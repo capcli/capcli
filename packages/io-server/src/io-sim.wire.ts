@@ -1,24 +1,16 @@
 import {
   DiagCode,
   type IoExecutionResult,
-  type IoOutboxQuotaRecord,
   type ResourceOpSpec,
-  type ResourceSpec,
-  type SimMode,
   createCapcliError,
+  normalizeIoReplyCore,
   validateSchemaNode,
 } from "@capcli/protocol";
-import type { IoHost } from "./driver.types.js";
-import { normalizeIoReplyCore } from "./io.core.js";
+import type { IoOutboxRecordInput } from "./driver.types.js";
 
-export async function executeIoSimCall(input: {
-  readonly host: IoHost;
-  readonly record: IoOutboxQuotaRecord;
-  readonly spec: ResourceSpec;
-  readonly opSpec: ResourceOpSpec;
-  readonly simMode: SimMode;
-  readonly nowMs: number;
-}): Promise<{ readonly result: IoExecutionResult }> {
+export async function executeIoSimCall(
+  input: Omit<IoOutboxRecordInput, "binding"> & { readonly opSpec: ResourceOpSpec },
+): Promise<{ readonly result: IoExecutionResult }> {
   const { host, record, spec, opSpec, simMode, nowMs } = input;
   if (simMode === "mock" && opSpec.sim_mock === undefined)
     throw createCapcliError({

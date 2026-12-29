@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
-import { constants, accessSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { IS_WINDOWS } from "./shared.wire.js";
+import { constants, accessSync, existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { IS_WINDOWS, ROOT_DIR, makeTempDir, runSync, walkRelativeFiles } from "./shared.wire.js";
 
-const rootDir = resolve(import.meta.dir, "..");
+const rootDir = ROOT_DIR;
 const binRel = IS_WINDOWS ? "dist/capcli.exe" : "dist/capcli";
 const binPath = join(rootDir, binRel);
 const SIZE_CAP = 167772160;
@@ -21,29 +20,17 @@ function fail(assertion: string, detail: string): never {
 }
 
 function run(cmd: readonly string[], cwd: string, env?: Readonly<Record<string, string>>): RunResult {
-  const proc = Bun.spawnSync([...cmd], {
-    cwd,
-    stdout: "pipe",
-    stderr: "pipe",
-    env:
-      env === undefined
-        ? process.env
-        : {
-            ...Object.fromEntries(
-              Object.entries(process.env).filter(([key]) => !Object.keys(env).some((k) => k.toUpperCase() === key.toUpperCase())),
-            ),
-            ...env,
-          },
-  });
-  return { code: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
-}
-
-function collectDistFiles(dir: string, relPrefix: string, out: string[]): void {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const rel = `${relPrefix}/${entry.name}`;
-    if (entry.isDirectory()) collectDistFiles(join(dir, entry.name), rel, out);
-    else if (entry.isFile()) out.push(rel);
-  }
+  const merged =
+    env === undefined
+      ? undefined
+      : {
+          ...Object.fromEntries(
+            Object.entries(process.env).filter(([key]) => !Object.keys(env).some((k) => k.toUpperCase() === key.toUpperCase())),
+          ),
+          ...env,
+        };
+  const result = runSync(cmd, cwd, merged);
+  return { code: result.code, stdout: result.stdout, stderr: result.stderr };
 }
 
 async function reproducibilityHash(): Promise<string> {
@@ -51,7 +38,7 @@ async function reproducibilityHash(): Promise<string> {
   for (const pkg of readdirSync(join(rootDir, "packages"), { withFileTypes: true })) {
     if (!pkg.isDirectory()) continue;
     const distDir = join(rootDir, "packages", pkg.name, "dist");
-    if (existsSync(distDir)) collectDistFiles(distDir, `packages/${pkg.name}/dist`, relFiles);
+    if (existsSync(distDir)) relFiles.push(...walkRelativeFiles(distDir, `packages/${pkg.name}/dist`));
   }
   relFiles.sort();
   relFiles.push(binRel);
@@ -115,7 +102,7 @@ async function main(): Promise<void> {
   await checkReproducibility();
   checkBinaryBasics();
 
-  const seedDir = mkdtempSync(join(tmpdir(), "capcli-smoke-seed-"));
+  const seedDir = makeTempDir("capcli-smoke-seed-");
   try {
     const init = run([binPath, "init", "--seed"], seedDir, restrictedPathEnv());
     if (init.code !== 0) fail("seed init", `${init.stdout}${init.stderr}`);
@@ -125,7 +112,7 @@ async function main(): Promise<void> {
   }
 
   for (const verb of ["verify", "status"]) {
-    const workDir = mkdtempSync(join(tmpdir(), `capcli-smoke-${verb}-`));
+    const workDir = makeTempDir(`capcli-smoke-${verb}-`);
     try {
       checkTypedFailure(verb, run([binPath, verb], workDir, restrictedPathEnv()), true);
     } finally {

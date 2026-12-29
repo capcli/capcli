@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import ts from "typescript";
-import type { SourceEntry } from "./ast-shared.core.js";
+import { type SourceEntry, walkDescendants } from "./ast-shared.core.js";
 import { type GateIssue, isProductSrc } from "./types.core.js";
 
 interface CodeUnit {
@@ -15,11 +15,9 @@ const SHINGLE_SIZE = 5;
 
 function countStatements(body: ts.Node): number {
   let count = 0;
-  const walk = (n: ts.Node): void => {
+  walkDescendants(body, (n) => {
     if (ts.isStatement(n) && !ts.isBlock(n)) count++;
-    ts.forEachChild(n, walk);
-  };
-  ts.forEachChild(body, walk);
+  });
   return count;
 }
 

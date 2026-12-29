@@ -249,7 +249,7 @@ printf 'sk_live_xxx' >"$WORK/.secret.in"
 export CAPCLI_SECRET_V2_7374726970655F7768736563="whsec_xxx"
 export CAPCLI_SECRET_V2_7374726970655F77687365635F6E657874="whsec_next_xxx"
 export CAPCLI_SECRET_V2_736C61636B5F626F745F746F6B656E="xoxb_xxx"
-"$BIN" permit secret reload >/dev/null
+expect_rc 5 E_IO_UPSTREAM "$BIN" permit secret reload --format json
 step grants_pre_apply_unknown_right
 expect_rc 1 E_CONTRACT_VIOLATION "$BIN" permit grant --principal agent --scope-key tenant_acme --turn-budget 10 --rights "emit:nosuch.msg" --format json
 expect_rc 1 E_CONTRACT_VIOLATION "$BIN" permit grant --principal agent --scope-key tenant_acme --turn-budget 10 --rights "emit:escrow_order.*" --format json

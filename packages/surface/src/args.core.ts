@@ -2,7 +2,7 @@ import {
   type CapcliVerb,
   type CliFlagSpec,
   DiagCode,
-  type RegistryViewEntry,
+  type ViewSpec,
   createCapcliError,
   findCliFlagSpec,
   validateCliFlagValueCore,
@@ -34,7 +34,7 @@ function assertAfterCursorCore(raw: string): void {
 
 export function parseAfterCursorCore(
   viewId: string,
-  entry: RegistryViewEntry,
+  entry: ViewSpec,
   after: string | undefined,
 ): { readonly key: string | undefined; readonly priority: number | undefined } {
   if (after === undefined) return { key: undefined, priority: undefined };
@@ -67,7 +67,7 @@ export function assertLimitCore(raw: number): void {
   validateCliFlagValueCore(specForFlag("--limit"), raw);
 }
 
-export function assertFieldsKnownCore(viewId: string, fields: readonly string[] | undefined, entry: RegistryViewEntry): void {
+export function assertFieldsKnownCore(viewId: string, fields: readonly string[] | undefined, entry: ViewSpec): void {
   if (fields === undefined) return;
   const columns = new Set(entry.columns.map((col) => col.name));
   for (const field of fields) {

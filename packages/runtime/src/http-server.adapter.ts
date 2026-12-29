@@ -8,19 +8,7 @@ import {
   concatBytes,
   utf8Bytes,
 } from "@capcli/protocol";
-
-interface TimerHandle {
-  readonly cancel: () => void;
-}
-
-const afterMs = (ms: number, fn: () => void): TimerHandle => {
-  const timer = setTimeout(fn, ms);
-  return {
-    cancel: (): void => {
-      clearTimeout(timer);
-    },
-  };
-};
+import type { AfterMsFn, TimerHandle } from "./runtime.types.js";
 
 interface ConnState {
   buffer: Uint8Array;
@@ -88,7 +76,8 @@ const writeAndClose = (state: ConnState, bytes: Uint8Array): void => {
   state.writer.write(bytes);
 };
 
-export function startRawHttpServer(
+export function startRawHttpServerWithDeps(
+  afterMs: AfterMsFn,
   options: RawHttpServerOptions,
   handler: RawHttpHandler,
   formatError: RawHttpErrorFormatter,

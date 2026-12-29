@@ -1,7 +1,10 @@
+import type { EngineStore } from "@capcli/engine";
 import { grantPermit, initMirrorSeed, initRuntimeMeta } from "@capcli/engine";
+import { openEngineStore } from "@capcli/engine";
 import { ensureVaultKeyFile } from "@capcli/io-server";
+import type { InitCommandOptions, VerbResult } from "@capcli/protocol";
 import { DiagCode, SKILL_MD_FILE, STARTER_CONTRACTS_DTS, createCapcliError, utf8Bytes } from "@capcli/protocol";
-import { generateEd25519KeyPairSync } from "@capcli/runtime";
+import { generateEd25519KeyPairSync, writePrivateKeyFileAtomic } from "@capcli/runtime";
 import { writeAtomicBytes } from "@capcli/runtime";
 import { nowMs, removeTree } from "@capcli/runtime";
 import { fileExists, join, newTraceId, writeTextFile } from "@capcli/runtime";
@@ -17,13 +20,11 @@ import {
   renderWorktreeTsconfig,
 } from "./scaffold.core.js";
 import { syncSkillMd } from "./skill.wire.js";
-import { type SurfaceStore, openSurfaceStore } from "./store.wire.js";
-import type { InitCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
+import type { SurfaceContext } from "./surface.types.js";
 
 export function ensureBundleSigningKey(stateDir: string): string {
   const keyPath = join(stateDir, "private", "keys", "bundle-signing.key");
-  if (!fileExists(keyPath))
-    writeAtomicBytes(keyPath, utf8Bytes(generateEd25519KeyPairSync().privateKeyPem), { mode: 0o600, dirMode: 0o700 });
+  if (!fileExists(keyPath)) writePrivateKeyFileAtomic(keyPath, generateEd25519KeyPairSync().privateKeyPem);
   return keyPath;
 }
 
@@ -132,9 +133,9 @@ export async function runInitWorkspaceVerb(
     `${stateDir}/public/contracts.d.ts`,
   ])
     tracker.track(p);
-  let store: SurfaceStore | undefined;
+  let store: EngineStore | undefined;
   try {
-    store = openSurfaceStore({ dbPath: ctx.storePath, policy: "bootstrap" });
+    store = openEngineStore({ dbPath: ctx.storePath, policy: { kind: "bootstrap" } });
     try {
       initRuntimeMeta(store, instanceId, instanceConfigJson);
       if (mirrorUri !== undefined) await initMirrorSeed({ uri: mirrorUri }, store.dbPath, instanceId, nowMs(), createS3Deps());

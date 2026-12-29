@@ -27,14 +27,13 @@ import {
 import type { WebhookHost } from "./driver.types.js";
 import { type WebhookServerOptions, startWebhookHttpServer } from "./webhook-http.wire.js";
 import {
-  type WebhookCryptoDeps,
-  assertWebhookSignatureCore,
   buildWebhookSignaturePayloadCore,
   deriveWebhookDedupKeyCore,
   extractWebhookFields,
   formatWebhookTarget,
   isWebhookJsonContentTypeCore,
-} from "./webhook.core.js";
+} from "./webhook-parse.core.js";
+import { type WebhookCryptoDeps, assertWebhookSignature } from "./webhook-verify.wire.js";
 
 const WEBHOOK_CRYPTO: WebhookCryptoDeps = {
   hmacSha256Hex: hmacSha256Hex,
@@ -45,7 +44,7 @@ const WEBHOOK_CRYPTO: WebhookCryptoDeps = {
   verifyEd25519: async (publicKey, signedPayload, signature) => verifyEd25519Sync(publicKey, signedPayload, encodeBase64(signature)),
 };
 
-function mapWebhookErrorStatus(err: Error | null): 400 | 401 | 429 {
+function mapWebhookErrorStatus(err: unknown): 400 | 401 | 429 {
   if (!(err instanceof CapcliDomainError)) return 400;
   const code = err.diagnostic.code;
   if (code === DiagCode.E_PERMIT_INVALID || code === DiagCode.E_PERMIT_REVOKED) return 401;
@@ -80,7 +79,7 @@ export async function handleWebhookIngress(args: {
   try {
     const permitId = await host.resolveWebhookPermit(resource.id, input.now_ms);
     const signedPayload = buildWebhookSignaturePayloadCore(resource.webhook.scheme, input.headers, input.raw_body);
-    await assertWebhookSignatureCore({
+    await assertWebhookSignature({
       scheme: resource.webhook.scheme,
       headers: input.headers,
       signedPayload,
@@ -109,7 +108,7 @@ export async function handleWebhookIngress(args: {
     );
     return { http_status: 202, signal_id: admitted.signal_id, deduplicated: admitted.deduplicated };
   } catch (err) {
-    return { http_status: mapWebhookErrorStatus(err instanceof Error ? err : null) };
+    return { http_status: mapWebhookErrorStatus(err) };
   }
 }
 
@@ -150,7 +149,7 @@ export function startWebhookServer(
           maxWebhookBytes: getMaxBytes(),
         });
       } catch (err) {
-        return { http_status: mapWebhookErrorStatus(err instanceof Error ? err : null) };
+        return { http_status: mapWebhookErrorStatus(err) };
       }
     },
     onMetrics: opts.renderMetrics,

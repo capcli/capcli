@@ -28,6 +28,9 @@ describe("exported bundle signature verification", () => {
             key_col: "id",
             optional_params: [],
             fence_cols: ["id"],
+            volatile_cols: [],
+            secret_cols: [],
+            root_only: false,
             columns: [{ name: "id", type: "string", field_class: "key" }],
             params: [],
           },
@@ -37,21 +40,21 @@ describe("exported bundle signature verification", () => {
         cellJsFiles: { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
         vaultRefs: [],
       });
-      materializeStagedBundle(bundlesDir, staged);
+      materializeStagedBundle(bundlesDir, staged, "dev");
       const stagedDir = join(bundlesDir, staged.bundle_sha256);
       for (const name of ["registry.json", "contracts.d.ts", "bundle.sig.json", "vault_refs.json", "cells", "views"]) {
         cpSync(join(stagedDir, name), join(exportDir, name), { recursive: true });
       }
-      const loaded = readExportedBundleDir(exportDir, (name) => /^[A-Za-z0-9_-]+\.(?:js|sql)$/.test(name), { stateDir });
+      const loaded = readExportedBundleDir(exportDir, (name) => /^[A-Za-z0-9_-]+\.(?:js|sql)$/.test(name), { stateDir, runtimeEnv: "dev" });
       expect(loaded.bundle_sha256).toBe(staged.bundle_sha256);
       const cellPath = join(exportDir, "cells", "order.js");
       const original = readFileSync(cellPath, "utf8");
       writeFileSync(cellPath, original.replace("= 1", "= 2"));
-      expect(() => readExportedBundleDir(exportDir, () => true, { stateDir })).toThrow("bundle signature");
+      expect(() => readExportedBundleDir(exportDir, () => true, { stateDir, runtimeEnv: "dev" })).toThrow("bundle signature");
       writeFileSync(cellPath, original);
       unlinkSync(join(exportDir, "bundle.sig.json"));
       expect(existsSync(join(exportDir, "bundle.sig.json"))).toBe(false);
-      expect(() => readExportedBundleDir(exportDir, () => true, { stateDir })).toThrow("unsigned bundle rejected");
+      expect(() => readExportedBundleDir(exportDir, () => true, { stateDir, runtimeEnv: "dev" })).toThrow("unsigned bundle rejected");
     } finally {
       rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       rmSync(exportDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -74,6 +77,9 @@ describe("exported bundle signature verification", () => {
             key_col: "id",
             optional_params: [],
             fence_cols: ["id"],
+            volatile_cols: [],
+            secret_cols: [],
+            root_only: false,
             columns: [{ name: "id", type: "string", field_class: "key" }],
             params: [],
           },
@@ -83,12 +89,12 @@ describe("exported bundle signature verification", () => {
         cellJsFiles: { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
         vaultRefs: [],
       });
-      const signed = materializeStagedBundle(bundlesDir, staged);
+      const signed = materializeStagedBundle(bundlesDir, staged, "dev");
       expect(typeof signed.bundle_sig_json).toBe("string");
       exportVerifyClientFiles(signed, exportDir, false);
       expect(existsSync(join(exportDir, "bundle.sig.json"))).toBe(true);
       expect(existsSync(join(exportDir, "vault_refs.json"))).toBe(true);
-      const loaded = readExportedBundleDir(exportDir, (name) => /^[A-Za-z0-9_-]+\.(?:js|sql)$/.test(name), { stateDir });
+      const loaded = readExportedBundleDir(exportDir, (name) => /^[A-Za-z0-9_-]+\.(?:js|sql)$/.test(name), { stateDir, runtimeEnv: "dev" });
       expect(loaded.bundle_sha256).toBe(staged.bundle_sha256);
       const remote = exportVerifyClientFiles(signed, "out", true);
       expect(Object.keys(remote ?? {}).sort()).toContain("out/bundle.sig.json");
@@ -118,6 +124,9 @@ describe("exported bundle missing files", () => {
               key_col: "id",
               optional_params: [],
               fence_cols: ["id"],
+              volatile_cols: [],
+              secret_cols: [],
+              root_only: false,
               columns: [{ name: "id", type: "string", field_class: "key" }],
               params: [],
             },
@@ -127,7 +136,7 @@ describe("exported bundle missing files", () => {
           cellJsFiles: { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
           vaultRefs: [],
         });
-        materializeStagedBundle(bundlesDir, staged);
+        materializeStagedBundle(bundlesDir, staged, "dev");
         const stagedDir = join(bundlesDir, staged.bundle_sha256);
         for (const entry of ["registry.json", "contracts.d.ts", "bundle.sig.json", "vault_refs.json", "cells", "views"]) {
           cpSync(join(stagedDir, entry), join(exportDir, entry), { recursive: true });
@@ -136,7 +145,7 @@ describe("exported bundle missing files", () => {
         let code = "NO_ERROR";
         let remedy = "";
         try {
-          readExportedBundleDir(exportDir, () => true, { stateDir });
+          readExportedBundleDir(exportDir, () => true, { stateDir, runtimeEnv: "dev" });
         } catch (err) {
           const diagnostic = err instanceof Error ? Object.getOwnPropertyDescriptor(err, "diagnostic")?.value : undefined;
           code = String(Object.getOwnPropertyDescriptor(diagnostic ?? {}, "code")?.value ?? "RAW");

@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RegistryViewEntry } from "@capcli/protocol";
+import type { ViewSpec } from "@capcli/protocol";
 import { DiagCode, assertBlobMimeMatches } from "@capcli/protocol";
 import { readFileBytes, readWorktreeBlobBytes } from "@capcli/runtime";
 import { parseAfterCursorCore } from "../src/args.core.js";
@@ -13,11 +13,14 @@ import { mergeFenceFieldsCore, scalarFenceColsCore } from "../src/sync-entity-po
 
 const enc = new TextEncoder();
 
-const priorityEntry: RegistryViewEntry = {
+const priorityEntry: ViewSpec = {
   key_col: "order_id",
   priority_col: "risk_rank",
   optional_params: ["status_filter"],
   fence_cols: ["status", "json_state"],
+  volatile_cols: [],
+  secret_cols: [],
+  root_only: false,
   columns: [
     { name: "order_id", type: "string", field_class: "key" },
     { name: "risk_rank", type: "int", field_class: "semantic" },
@@ -109,10 +112,13 @@ describe("after cursor validation", () => {
     expect(() => parseAfterCursorCore("escrow_queue", priorityEntry, "bogus_cursor_xyz")).toThrow(/priority view escrow_queue/);
   });
   test("numeric key view rejects non-numeric cursor; string key passes through as keyset position", () => {
-    const numericEntry: RegistryViewEntry = {
+    const numericEntry: ViewSpec = {
       key_col: "seq",
       optional_params: [],
       fence_cols: [],
+      volatile_cols: [],
+      secret_cols: [],
+      root_only: false,
       columns: [{ name: "seq", type: "int", field_class: "key" }],
     };
     expect(parseAfterCursorCore("seqs", numericEntry, "42")).toEqual({ key: "42", priority: undefined });

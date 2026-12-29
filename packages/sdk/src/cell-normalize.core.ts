@@ -17,13 +17,26 @@ import {
   type Taint,
   type TransitionPair,
   assertStrictJcs,
+  contractFail,
   fromEntries,
   isArrayOf,
+  isPlainRecord,
   objectEntries,
-  pickOneOf,
+  optBool,
+  optEnum,
+  optNum,
+  optObj,
+  optStr,
+  reqBool,
+  reqEnum,
+  reqNonEmptyStr,
+  reqNum,
+  reqObjArr,
+  reqObjValue,
+  reqStr,
 } from "@capcli/protocol";
-import { type TurnHandlerFn, buildHandle, reqArrObj } from "./cell-runtime.core.js";
-import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, fail, isRecord, isUnknownFn } from "./fail.core.js";
+import { type TurnHandlerFn, buildHandle } from "./cell-runtime.core.js";
+import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, isUnknownFn } from "./fail.core.js";
 import { normalizePrefetchParams } from "./prefetch-bind.core.js";
 import { isSchemaNodeCarrier } from "./schema.core.js";
 import { type UpcastStep, finalizeSteps, makeUpcastFrom, runUpcastChain } from "./upcast.core.js";
@@ -55,12 +68,9 @@ export interface CellState {
   readonly fixtures?: readonly CellFixtureTurn[];
 }
 
-const isTaintValue = (v: unknown): v is Taint => typeof v === "string" && pickOneOf(TAINT_VALUES, v) !== undefined;
-
 export const normalizeLimits = (input: unknown): CellLimits => {
-  if (!isRecord(input)) return fail("limits must be an object");
-  const turnBudget = input["turnBudget"];
-  if (turnBudget !== undefined && typeof turnBudget !== "number") return fail("turnBudget must be a number");
+  const spec = reqObjValue(input, "limits");
+  const turnBudget = optNum(spec, "turnBudget", { label: "turnBudget" });
   return Object.freeze({
     ...(turnBudget !== undefined ? { turn_budget_ceiling: assertPosIntCore(turnBudget, "turnBudget") } : {}),
   });
@@ -68,25 +78,25 @@ export const normalizeLimits = (input: unknown): CellLimits => {
 
 const normalizeTransitions = (pairs: unknown, label: string): readonly TransitionPair[] | undefined => {
   if (pairs === undefined) return undefined;
-  if (!isArrayOf(pairs)) return fail(`${label} transitions must be array`);
+  if (!isArrayOf(pairs)) return contractFail(`${label} transitions must be array`);
   return Object.freeze(
     pairs.map((pair): TransitionPair => {
-      if (!isArrayOf(pair) || pair.length !== 2) return fail(`${label} transition must be a [from, to] pair`);
+      if (!isArrayOf(pair) || pair.length !== 2) return contractFail(`${label} transition must be a [from, to] pair`);
       const [from, to] = pair;
-      if (typeof from !== "string" || typeof to !== "string") return fail(`${label} transition must be a [from, to] pair`);
+      if (typeof from !== "string" || typeof to !== "string") return contractFail(`${label} transition must be a [from, to] pair`);
       return [assertNonEmptyCore(from, `${label} transition from`), assertNonEmptyCore(to, `${label} transition to`)];
     }),
   );
 };
 
 export const normalizePrefetch = (views: unknown, label: string): Readonly<Record<string, PrefetchBindingSpec>> => {
-  if (!isRecord(views)) return fail(`prefetch ${label} must be a record of [viewId, bind descriptors] slots`);
+  if (!isPlainRecord(views)) return contractFail(`prefetch ${label} must be a record of [viewId, bind descriptors] slots`);
   return Object.freeze(
     fromEntries(
       objectEntries(views).map(([slot, entry]): readonly [string, PrefetchBindingSpec] => {
         assertNonEmptyCore(slot, `${label} prefetch slot`);
         if (!isArrayOf(entry) || entry.length !== 2 || typeof entry[0] !== "string")
-          return fail(`invalid prefetch binding ${label}.${slot}: expected [viewId, { param: bind.payload/state/const }]`);
+          return contractFail(`invalid prefetch binding ${label}.${slot}: expected [viewId, { param: bind.payload/state/const }]`);
         const viewId = assertSafeEntityIdCore(entry[0], `${label}.${slot} view_id`);
         const params = normalizePrefetchParams(entry[1], `${label}.${slot}`);
         return [slot, Object.freeze({ view_id: viewId, params })];
@@ -99,11 +109,11 @@ const RIGHT_RE = /^(emit|io|view):[A-Za-z0-9_*-]+(\.[A-Za-z0-9_*-]+)*$/;
 const REQUIRE_RIGHT_RE = /^(approve|emit|io|view):[A-Za-z0-9_-]+(\.[A-Za-z0-9_*-]+)*$/;
 
 export const normalizeRights = (rights: unknown): readonly string[] => {
-  if (!isArrayOf(rights)) return fail("rights must be an array");
+  if (!isArrayOf(rights)) return contractFail("rights must be an array");
   return Object.freeze([
     ...new Set(
       rights.map((r) =>
-        typeof r === "string" && RIGHT_RE.test(r) ? r : fail(`invalid cell right ${String(r)}; expected emit:|io:|view:<target>`),
+        typeof r === "string" && RIGHT_RE.test(r) ? r : contractFail(`invalid cell right ${String(r)}; expected emit:|io:|view:<target>`),
       ),
     ),
   ]);
@@ -112,37 +122,52 @@ export const normalizeRights = (rights: unknown): readonly string[] => {
 const normalizeRequireRight = (right: unknown, label: string): string =>
   typeof right === "string" && REQUIRE_RIGHT_RE.test(right)
     ? right
-    : fail(`invalid requireRight ${label}: ${String(right)}; expected approve:|emit:|io:|view:<target>`);
+    : contractFail(`invalid requireRight ${label}: ${String(right)}; expected approve:|emit:|io:|view:<target>`);
 
 export const normalizeIndex = (fields: string | readonly string[]): string | readonly string[] => {
   if (typeof fields === "string") return assertNonEmptyCore(fields, "index field");
-  if (!isArrayOf(fields) || fields.length === 0) return fail("compound index must be non-empty");
+  if (!isArrayOf(fields) || fields.length === 0) return contractFail("compound index must be non-empty");
   return Object.freeze(fields.map((field) => assertNonEmptyCore(field, "index field")));
 };
 
 const narrowUpcastStep = (label: string, value: unknown): UpcastStep => {
-  if (!isRecord(value) || typeof value["fromVer"] !== "number" || !isUnknownFn(value["upcast"]))
-    return fail(`message ${label} upcast must return u.from(...)`);
-  const upcastFn = value["upcast"];
-  return { fromVer: assertPosIntCore(value["fromVer"], `${label} upcast fromVer`), upcast: (v) => assertStrictJcs(upcastFn(v)) };
+  const step = reqObjValue(value, `message ${label} upcast`, {
+    fail: () => contractFail(`message ${label} upcast must return u.from(...)`),
+  });
+  const upcastFn = step["upcast"];
+  if (!isUnknownFn(upcastFn)) return contractFail(`message ${label} upcast must return u.from(...)`);
+  const fromVer = reqNum(step, "fromVer", { fail: () => contractFail(`message ${label} upcast must return u.from(...)`) });
+  return { fromVer: assertPosIntCore(fromVer, `${label} upcast fromVer`), upcast: (v) => assertStrictJcs(upcastFn(v)) };
 };
 
 const collectSignalUpcasts = (label: string, upcast: unknown): readonly UpcastStep[] => {
-  if (!isUnknownFn(upcast)) return fail(`message ${label} upcast must be a function`);
+  if (!isUnknownFn(upcast)) return contractFail(`message ${label} upcast must be a function`);
   const finalStep: unknown = upcast(Object.freeze({ from: makeUpcastFrom([]) }));
-  if (!isRecord(finalStep)) return fail(`message ${label} upcast must return u.from(...)`);
+  if (!isPlainRecord(finalStep)) return contractFail(`message ${label} upcast must return u.from(...)`);
   const steps = finalStep["steps"];
-  if (steps !== undefined && !isArrayOf(steps)) return fail(`message ${label} upcast steps must be an array`);
+  if (steps !== undefined && !isArrayOf(steps)) return contractFail(`message ${label} upcast steps must be an array`);
   return finalizeSteps(
     steps !== undefined ? steps.map((step) => narrowUpcastStep(label, step)) : [narrowUpcastStep(label, finalStep)],
     label,
   );
 };
 
-const requireCleanOf = (spec: Readonly<Record<string, unknown>>, label: string): boolean => {
-  const value = spec["requireClean"];
-  if (value !== undefined && typeof value !== "boolean") return fail(`${label} requireClean must be boolean`);
-  return value === true;
+const requireCleanOf = (spec: JcsObject, label: string): boolean =>
+  optBool(spec, "requireClean", { label: `${label} requireClean` }) ?? false;
+
+interface ManifestBase {
+  readonly schema: SchemaNode;
+  readonly require_clean: boolean;
+  readonly transitions?: readonly TransitionPair[] | undefined;
+}
+
+const manifestBaseOf = (specObj: JcsObject, label: string, schemaNode: SchemaNode): ManifestBase => {
+  const transitions = normalizeTransitions(specObj["transitions"], label);
+  return {
+    schema: schemaNode,
+    require_clean: requireCleanOf(specObj, label),
+    ...(transitions !== undefined ? { transitions } : {}),
+  };
 };
 
 export const normalizeMessages = (
@@ -153,22 +178,23 @@ export const normalizeMessages = (
   readonly signalUpcasts: ReadonlyMap<string, readonly UpcastStep[]>;
 } => {
   const entries = objectEntries(msgs);
-  if (entries.length === 0) return fail("messages must be non-empty");
+  if (entries.length === 0) return contractFail("messages must be non-empty");
   const signalUpcasts = new Map<string, readonly UpcastStep[]>();
   const msgEntries: (readonly [string, CellMessageManifest])[] = [];
   for (const [name, spec] of entries) {
     assertSafeEntityIdCore(name, "message name");
-    if (!isRecord(spec) || !isSchemaNodeCarrier(spec["schema"])) return fail(`message ${id}.${name} missing schema`);
-    if (spec["upcast"] !== undefined) signalUpcasts.set(name, collectSignalUpcasts(`${id}.${name}`, spec["upcast"]));
-    const transitions = normalizeTransitions(spec["transitions"], `${id}.${name}`);
+    if (!isPlainRecord(spec) || !isSchemaNodeCarrier(spec["schema"])) return contractFail(`message ${id}.${name} missing schema`);
+    const schema = spec["schema"];
+    const specObj = reqObjValue(spec, `message ${id}.${name}`);
+    if (specObj["upcast"] !== undefined) signalUpcasts.set(name, collectSignalUpcasts(`${id}.${name}`, specObj["upcast"]));
     msgEntries.push([
       name,
       Object.freeze({
-        schema: spec["schema"].node,
-        require_clean: requireCleanOf(spec, `${id}.${name}`),
-        ...(spec["prefetch"] !== undefined ? { prefetch: normalizePrefetch(spec["prefetch"], `${id}.${name}`) } : {}),
-        ...(spec["requireRight"] !== undefined ? { require_right: normalizeRequireRight(spec["requireRight"], `${id}.${name}`) } : {}),
-        ...(transitions !== undefined ? { transitions } : {}),
+        ...manifestBaseOf(specObj, `${id}.${name}`, schema.node),
+        ...(specObj["prefetch"] !== undefined ? { prefetch: normalizePrefetch(specObj["prefetch"], `${id}.${name}`) } : {}),
+        ...(specObj["requireRight"] !== undefined
+          ? { require_right: normalizeRequireRight(specObj["requireRight"], `${id}.${name}`) }
+          : {}),
       }),
     ]);
   }
@@ -182,37 +208,29 @@ export const normalizeSubscribes = (
   readonly subHandlers: ReadonlyMap<string, TurnHandlerFn>;
 } => {
   const entries = objectEntries(subs);
-  if (entries.length === 0) return fail("subscribes must be non-empty");
+  if (entries.length === 0) return contractFail("subscribes must be non-empty");
   const subHandlers = new Map<string, TurnHandlerFn>();
   const subEntries: (readonly [string, CellSubscribeManifest])[] = [];
   for (const [topic, spec] of entries) {
-    if (!topic.startsWith("topic.") || topic.length <= 6) return fail(`invalid topic ${topic}`);
-    if (!isRecord(spec) || !isSchemaNodeCarrier(spec["schema"]) || !isUnknownFn(spec["handle"]))
-      return fail(`invalid subscribe spec ${topic}`);
+    if (!topic.startsWith("topic.") || topic.length <= 6) return contractFail(`invalid topic ${topic}`);
+    if (!isPlainRecord(spec) || !isSchemaNodeCarrier(spec["schema"]) || !isUnknownFn(spec["handle"]))
+      return contractFail(`invalid subscribe spec ${topic}`);
+    const schema = spec["schema"];
     const handle = spec["handle"];
+    const specObj = reqObjValue(spec, `subscribe ${topic}`);
     subHandlers.set(topic, (args) => handle(args));
-    const transitions = normalizeTransitions(spec["transitions"], topic);
-    subEntries.push([
-      topic,
-      Object.freeze({
-        schema: spec["schema"].node,
-        require_clean: requireCleanOf(spec, topic),
-        ...(transitions !== undefined ? { transitions } : {}),
-      }),
-    ]);
+    subEntries.push([topic, Object.freeze(manifestBaseOf(specObj, topic, schema.node))]);
   }
   return { subscribes: Object.freeze(fromEntries(subEntries)), subHandlers };
 };
 
 const normalizeExpectEffects = (name: string, list: unknown): readonly ExpectedEffectSpec[] => {
-  if (!isArrayOf(list)) return fail(`fixture ${name} expectEffects must be array`);
+  if (!isArrayOf(list)) return contractFail(`fixture ${name} expectEffects must be array`);
   return Object.freeze(
     list.map((e): ExpectedEffectSpec => {
-      if (!isRecord(e) || typeof e["kind"] !== "string" || pickOneOf(EFFECT_KINDS, e["kind"]) === undefined)
-        return fail(`fixture ${name} invalid effect kind`);
-      const kind = pickOneOf(EFFECT_KINDS, e["kind"]) ?? fail(`fixture ${name} invalid effect kind`);
-      const target = e["target"];
-      if (target !== undefined && typeof target !== "string") return fail(`fixture ${name} target must be string`);
+      const effect = reqObjValue(e, `fixture ${name} effect`, { fail: () => contractFail(`fixture ${name} invalid effect kind`) });
+      const kind = reqEnum(effect, "kind", EFFECT_KINDS, { fail: () => contractFail(`fixture ${name} invalid effect kind`) });
+      const target = optStr(effect, "target", { label: `fixture ${name} target` });
       return Object.freeze({
         kind,
         ...(target !== undefined ? { target: assertNonEmptyCore(target, `fixture ${name} target`) } : {}),
@@ -223,17 +241,20 @@ const normalizeExpectEffects = (name: string, list: unknown): readonly ExpectedE
 
 const normalizeFixturePrefetch = (
   name: string,
-  raw: unknown,
+  raw: JcsObject,
 ): Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined => {
-  if (raw === undefined) return undefined;
-  if (!isRecord(raw)) return fail(`fixture ${name} prefetched must be an object`);
+  const prefetched = optObj(raw, "prefetched", { label: `fixture ${name} prefetched` });
+  if (prefetched === undefined) return undefined;
+  const strict = reqObjValue(assertStrictJcs(prefetched), `fixture ${name} prefetched`);
   return Object.freeze(
     fromEntries(
-      objectEntries(raw).map(([slot, v]): readonly [string, { readonly items: readonly JcsObject[] }] => {
-        if (!isRecord(v)) return fail(`fixture ${name}.${slot} must be { items }`);
+      objectEntries(strict).map(([slot, v]): readonly [string, { readonly items: readonly JcsObject[] }] => {
+        const slotObj = reqObjValue(v, `fixture ${name}.${slot}`, {
+          fail: () => contractFail(`fixture ${name}.${slot} must be { items }`),
+        });
         return [
           assertNonEmptyCore(slot, `fixture ${name} slot`),
-          Object.freeze({ items: Object.freeze(reqArrObj(assertStrictJcs(v["items"]), `fixture.${name}.${slot}.items`)) }),
+          Object.freeze({ items: Object.freeze(reqObjArr(slotObj, "items", { label: `fixture.${name}.${slot}.items` })) }),
         ];
       }),
     ),
@@ -249,42 +270,30 @@ interface FixtureFields {
   readonly schemaVer: number | undefined;
 }
 
-const fixtureOptFields = (raw: Readonly<Record<string, unknown>>, name: string): Pick<FixtureFields, "taint" | "ts" | "schemaVer"> => {
-  const taint = raw["taint"];
-  if (taint !== undefined && !isTaintValue(taint)) return fail(`fixture ${name} invalid taint`);
-  const ts = raw["ts"];
-  if (ts !== undefined && (typeof ts !== "number" || !Number.isFinite(ts))) return fail(`fixture ${name} ts must be finite`);
-  const schemaVer = raw["schemaVer"];
-  if (schemaVer !== undefined && typeof schemaVer !== "number") return fail(`fixture ${name} schemaVer must be number`);
-  return {
-    taint: isTaintValue(taint) ? taint : undefined,
-    ts: typeof ts === "number" ? ts : undefined,
-    schemaVer: typeof schemaVer === "number" ? schemaVer : undefined,
-  };
-};
+const fixtureOptFields = (raw: JcsObject, name: string): Pick<FixtureFields, "taint" | "ts" | "schemaVer"> => ({
+  taint: optEnum(raw, "taint", TAINT_VALUES, { fail: () => contractFail(`fixture ${name} invalid taint`) }),
+  ts: optNum(raw, "ts", { label: `fixture ${name} ts` }),
+  schemaVer: optNum(raw, "schemaVer", { label: `fixture ${name} schemaVer` }),
+});
 
-const fixtureFields = (raw: Readonly<Record<string, unknown>>): FixtureFields => {
-  const name = raw["name"];
-  if (typeof name !== "string") return fail("fixture name must be string");
-  assertNonEmptyCore(name, "fixture name");
-  const golden = raw["golden"];
-  if (typeof golden !== "boolean") return fail(`fixture ${name} golden must be boolean`);
-  const message = raw["message"];
-  if (typeof message !== "string") return fail(`fixture ${name} message must be string`);
+const fixtureFields = (raw: JcsObject): FixtureFields => {
+  const name = assertNonEmptyCore(reqNonEmptyStr(raw, "name", { label: "fixture name" }), "fixture name");
+  const golden = reqBool(raw, "golden", { label: `fixture ${name} golden` });
+  const message = reqStr(raw, "message", { label: `fixture ${name} message` });
   return { name, golden, message, ...fixtureOptFields(raw, name) };
 };
 
 export const normalizeFixture = (raw: unknown): CellFixtureTurn => {
-  if (!isRecord(raw)) return fail("fixture turn must be an object");
-  const fields = fixtureFields(raw);
-  const prefetched = normalizeFixturePrefetch(fields.name, raw["prefetched"]);
+  const rawObj = reqObjValue(raw, "fixture turn");
+  const fields = fixtureFields(rawObj);
+  const prefetched = normalizeFixturePrefetch(fields.name, rawObj);
   return Object.freeze({
     name: fields.name,
     golden: fields.golden,
     message: assertNonEmptyCore(fields.message, `fixture ${fields.name} message`),
-    state: raw["state"] === null ? null : assertStrictJcs(raw["state"]),
-    payload: assertStrictJcs(raw["payload"]),
-    expectEffects: normalizeExpectEffects(fields.name, raw["expectEffects"]),
+    state: rawObj["state"] === null ? null : assertStrictJcs(rawObj["state"]),
+    payload: assertStrictJcs(rawObj["payload"]),
+    expectEffects: normalizeExpectEffects(fields.name, rawObj["expectEffects"]),
     ...(fields.schemaVer !== undefined ? { schemaVer: assertPosIntCore(fields.schemaVer, `fixture ${fields.name} schemaVer`) } : {}),
     ...(prefetched !== undefined ? { prefetched } : {}),
     ...(fields.taint !== undefined ? { taint: fields.taint } : {}),
@@ -293,12 +302,13 @@ export const normalizeFixture = (raw: unknown): CellFixtureTurn => {
 };
 
 const assertReady = (id: string, state: CellState): readonly CellFixtureTurn[] => {
-  if (state.doc === undefined) return fail(`cell ${id} missing .doc()`);
-  if (state.concurrency === undefined) return fail(`cell ${id} missing mode`);
-  if (!state.hasState) return fail(`cell ${id} missing .state()`);
-  if (state.fixtures === undefined) return fail(`cell ${id} missing .fixtures()`);
-  if (state.messages === undefined && state.subscribes === undefined) return fail(`cell ${id} requires .messages() or .subscribes()`);
-  if (state.messages !== undefined && state.handlers === undefined) return fail(`cell ${id} missing .handlers()`);
+  if (state.doc === undefined) return contractFail(`cell ${id} missing .doc()`);
+  if (state.concurrency === undefined) return contractFail(`cell ${id} missing mode`);
+  if (!state.hasState) return contractFail(`cell ${id} missing .state()`);
+  if (state.fixtures === undefined) return contractFail(`cell ${id} missing .fixtures()`);
+  if (state.messages === undefined && state.subscribes === undefined)
+    return contractFail(`cell ${id} requires .messages() or .subscribes()`);
+  if (state.messages !== undefined && state.handlers === undefined) return contractFail(`cell ${id} missing .handlers()`);
   return state.fixtures;
 };
 
@@ -320,7 +330,7 @@ const assertPartitionKeySatisfied = (id: string, state: CellState): void => {
     }
     if (Object.hasOwn(node.properties, key)) return;
   }
-  if (provable) fail(`cell ${id} partition_by ${key} is in neither state nor any message/subscribe payload schema`);
+  if (provable) contractFail(`cell ${id} partition_by ${key} is in neither state nor any message/subscribe payload schema`);
 };
 
 const buildCellManifest = (id: string, state: CellState, schemaVer: number): CellManifest =>
@@ -347,7 +357,7 @@ export const buildCellModule = (id: string, state: CellState): BuiltCellModule =
   assertPartitionKeySatisfied(id, state);
   const knownMsgs = new Set([...Object.keys(state.messages ?? {}), ...Object.keys(state.subscribes ?? {})]);
   const badFix = fixtures.find((fixture) => !knownMsgs.has(fixture.message));
-  if (badFix !== undefined) return fail(`fixture ${id}.${badFix.name} targets unknown message ${badFix.message}`);
+  if (badFix !== undefined) return contractFail(`fixture ${id}.${badFix.name} targets unknown message ${badFix.message}`);
   const stateUpcasts = finalizeSteps(state.stateUpcasts, "state");
   const allFromVers = [
     ...stateUpcasts.map((s) => s.fromVer),
@@ -356,7 +366,7 @@ export const buildCellModule = (id: string, state: CellState): BuiltCellModule =
   const schemaVer = allFromVers.length === 0 ? 1 : Math.max(...allFromVers) + 1;
   const staleFixture = fixtures.find((fixture) => fixture.schemaVer !== undefined && fixture.schemaVer > schemaVer);
   if (staleFixture !== undefined)
-    return fail(`fixture ${id}.${staleFixture.name} schemaVer ${staleFixture.schemaVer} exceeds cell schema_ver ${schemaVer}`);
+    return contractFail(`fixture ${id}.${staleFixture.name} schemaVer ${staleFixture.schemaVer} exceeds cell schema_ver ${schemaVer}`);
   const manifest = buildCellManifest(id, state, schemaVer);
   const dispatchMap = new Map<string, TurnHandlerFn>([...(state.handlers ?? []), ...state.subHandlers]);
   return Object.freeze({

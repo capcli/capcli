@@ -1,12 +1,12 @@
 import {
   type JcsObject,
   type RegistryJson,
-  type RegistryViewEntry,
+  type ViewSpec,
   getDotPath,
   normalizeDotPath,
   parseSignalTarget,
   parseTargetPrefix,
-  resolveTargetPartition,
+  resolveFencePartition,
 } from "@capcli/protocol";
 
 function resolvePayloadStringPath(payload: JcsObject, pathExpr: string): string | undefined {
@@ -35,19 +35,14 @@ function resolveRefEdgeKey(payload: JcsObject, cell: CellEntry, keyCell: string,
 function resolveKeyCellRefKey(
   payload: JcsObject,
   parsed: ParsedCellTarget,
-  viewEntry: RegistryViewEntry,
+  viewEntry: ViewSpec,
   cell: CellEntry | undefined,
 ): string | undefined {
   if (viewEntry.key_cell === undefined || viewEntry.key_cell === parsed.cellId || cell === undefined) return undefined;
   return resolveRefEdgeKey(payload, cell, viewEntry.key_cell, parsed.msgName);
 }
 
-export function extractFenceTargetKeyCore(
-  target: string,
-  payload: JcsObject,
-  viewEntry: RegistryViewEntry,
-  registry: RegistryJson | null,
-): string {
+export function extractFenceTargetKeyCore(target: string, payload: JcsObject, viewEntry: ViewSpec, registry: RegistryJson | null): string {
   if (target.length === 0) return target;
   let parsed: ReturnType<typeof parseTargetPrefix>;
   try {
@@ -59,5 +54,5 @@ export function extractFenceTargetKeyCore(
   const cell = registry?.cells[parsed.cellId];
   const refKey = resolveKeyCellRefKey(payload, parsed, viewEntry, cell);
   if (refKey !== undefined) return refKey;
-  return resolveTargetPartition({ policy: "fence", parsed, concurrency: cell?.concurrency, payload }).partitionKey ?? target;
+  return resolveFencePartition({ parsed, concurrency: cell?.concurrency, payload }).partitionKey ?? target;
 }

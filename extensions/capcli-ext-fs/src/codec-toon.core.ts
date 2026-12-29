@@ -1,8 +1,7 @@
 import { canonicalizeJcs, isArrayOf, isJcsObject, utf8Bytes } from "@capcli/protocol";
-import type { JcsValue, SchemaNode } from "@capcli/protocol";
-import type { CodecOptions } from "./codec-json.core.js";
-import { assertValidValue, invalid, notPermitted } from "./codec.core.js";
-import type { FsCodec } from "./codec.types.js";
+import type { JcsValue } from "@capcli/protocol";
+import { assertValidValue, defineCodec, invalid, notPermitted } from "./codec.core.js";
+import type { CodecOptions, FsCodec } from "./codec.types.js";
 
 export const TOON_HEADER = "#!toon/1";
 
@@ -18,12 +17,10 @@ function encodeCell(value: JcsValue | undefined): string {
 }
 
 export function toonCodec<Doc = unknown>(options: CodecOptions = {}): FsCodec<Doc> {
-  const validate = options.validate;
-  return {
+  return defineCodec<Doc>(options, {
     id: "toon",
-    ext: "toon",
     mode: "ro",
-    encode(input: Doc | readonly Doc[], schema: SchemaNode): Uint8Array {
+    encode: (input, schema, validate) => {
       if (schema.kind !== "object") return invalid("toon encode requires an object schema");
       const columns = Object.keys(schema.properties);
       const rows: readonly unknown[] = isArrayOf<Doc>(input) ? input : [input];
@@ -35,8 +32,6 @@ export function toonCodec<Doc = unknown>(options: CodecOptions = {}): FsCodec<Do
       }
       return utf8Bytes(`${lines.join("\n")}\n`);
     },
-    decode(): never {
-      return notPermitted("toon is read-only");
-    },
-  };
+    decode: () => notPermitted("toon is read-only"),
+  });
 }

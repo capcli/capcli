@@ -14,7 +14,7 @@ import {
   evaluateApplyGateMatrixCore,
 } from "../src/apply-gate.core.js";
 import { parseLoadResult, parseScenarioOutcomes } from "../src/bundler.core.js";
-import { emitContractsDtsCore, sortRecord } from "../src/contracts-dts.core.js";
+import { emitContractsDtsCore } from "../src/contracts-dts.core.js";
 import { analyzeDeltaCore, diffGoldenNamesCore } from "../src/diff-delta.core.js";
 import { checkFixturesCore, checkPartitionAndIndexesCore } from "../src/graph-fixtures.core.js";
 import {
@@ -34,6 +34,7 @@ import {
 } from "../src/openapi-parse.core.js";
 import { toRegistryCell } from "../src/registry-mapper.core.js";
 import { classifySchemaChangeCore, classifyViewChangeCore, diffTransitions, setDelta } from "../src/schema-diff.core.js";
+import { sortRecordCore } from "../src/sorted-entries.core.js";
 import { countCodeLoc, externalViewSourceId, isExternalViewSourcePath, parseCellPath } from "../src/staging.core.js";
 import { assertViewTenantIsolationCore, buildViewTestParamsCore } from "../src/view-isolation.core.js";
 
@@ -142,7 +143,17 @@ describe("view isolation and schema diff", () => {
     expect(assertViewTenantIsolationCore("v1", [{ scope_key: "tenant_a" }], [{ scope_key: "tenant_b" }])).toEqual([]);
     const leaked = assertViewTenantIsolationCore("v1", [{ scope_key: "tenant_b" }, { other: 1 }], [{ scope_key: "tenant_a" }]);
     expect(leaked.length).toBe(2);
-    expect(buildViewTestParamsCore({ key_col: "id", optional_params: ["a", "b"], fence_cols: [], columns: [] })).toEqual({
+    expect(
+      buildViewTestParamsCore({
+        key_col: "id",
+        optional_params: ["a", "b"],
+        fence_cols: [],
+        volatile_cols: [],
+        secret_cols: [],
+        root_only: false,
+        columns: [],
+      }),
+    ).toEqual({
       a: null,
       b: null,
     });
@@ -235,7 +246,7 @@ describe("diff delta and graph checks", () => {
     const reg = registry({ order: richCell });
     const dts = emitContractsDtsCore(reg);
     expect(dts).toContain("order");
-    expect(sortRecord({ b: 1, a: 2 })).toEqual({ a: 2, b: 1 });
+    expect(sortRecordCore({ b: 1, a: 2 })).toEqual({ a: 2, b: 1 });
     const mapped = toRegistryCell({
       manifest: {
         id: "order",

@@ -1,9 +1,10 @@
-import { DiagCode, EXIT_CODES, type ExitCode, type VerbResult, createCapcliError, resolveEffectiveTty } from "@capcli/protocol";
+import { DiagCode, EXIT_CODES, type ExitCode, createCapcliError, resolveEffectiveTty } from "@capcli/protocol";
+import { wireStr } from "@capcli/protocol";
 import { readEnvMap } from "@capcli/runtime";
 import { buildRemoteCliHelpText } from "./cli-help.core.js";
-import { type ShellInvocation, wireStr } from "./cli-parse.core.js";
-import { serveTransportCli } from "./cli-serve.wire.js";
-import { emitControlResult } from "./control-emit.wire.js";
+import type { ShellInvocation } from "./cli-parse.core.js";
+import { serveTransportForShell } from "./cli-serve.wire.js";
+import { emitControlResult, okVerbResult } from "./control-emit.wire.js";
 import { resolveInlineJsonArg } from "./inline-json.wire.js";
 import { resolveShellHeaders, runMcpWithApp, runShellMain } from "./main-shell.wire.js";
 import { createRemoteTransportApp } from "./remote-app.wire.js";
@@ -35,13 +36,7 @@ async function runRemoteDown(
   effectiveTty: boolean,
 ): Promise<ExitCode> {
   const remote = await invokeRpcControlVerb(endpoint, "down", { mirror: null }, permitToken);
-  const result: VerbResult = {
-    ok: true,
-    verb: "down",
-    stateModified: remote.state_modified,
-    data: { stopped: true },
-    nextCommand: "capcli up",
-  };
+  const result = okVerbResult("down", { stopped: true }, remote.state_modified, "capcli up");
   return emitControlResult(result, { shell, workspaceDir: ctx.workspaceDir, effectiveTty, suppress: false });
 }
 
@@ -75,13 +70,13 @@ export async function runRemoteMain(argv: readonly string[], ctx: RemoteClientCo
         );
         return EXIT_CODES.OK;
       }
-      return serveTransportCli(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir), {
-        argv: shell.passthroughArgv,
-        isTty: effectiveTty,
-        authHeader: permitToken,
-        headers: resolveShellHeaders(shell, effectiveTty, env),
-        ...(typeof shell.wireArgs["secret_value"] === "string" ? { extraArgs: { secret_value: shell.wireArgs["secret_value"] } } : {}),
-      });
+      return serveTransportForShell(
+        createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir),
+        shell,
+        effectiveTty,
+        permitToken,
+        resolveShellHeaders(shell, effectiveTty, env),
+      );
     },
   });
 }

@@ -1,13 +1,11 @@
-import type { AuthenticatedPermit, JcsObject, PermitSummary } from "@capcli/protocol";
+import type { AuthenticatedPermit, InspectCellResult, JcsObject, PermitSummary } from "@capcli/protocol";
 
 export type CoveragePermitInput = Pick<AuthenticatedPermit, "id" | "principal" | "taint" | "scope_key" | "rights">;
 
-export interface CellCoverageSummary {
-  readonly covered: readonly string[];
-  readonly missing: readonly { readonly msg: string; readonly missing_right: string }[];
+export type CellCoverageSummary = InspectCellResult["coverage"] & {
   readonly total: number;
   readonly perMessage: Readonly<Record<string, { readonly covered: boolean; readonly missing_right?: string }>>;
-}
+};
 
 export interface DerivedRemedy {
   readonly remedy: string;

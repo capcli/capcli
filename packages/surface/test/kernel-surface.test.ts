@@ -2,10 +2,12 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readBusToken, writeBusToken } from "@capcli/engine";
 import { type CapsResult, DEFAULT_SYSTEM_LIMITS, type ExternalViewSpec, type RegistryJson, TOKEN_CAGE } from "@capcli/protocol";
 import { parseExternalViewTargetCore } from "@capcli/protocol";
-import { createWireServer } from "@capcli/wire";
-import { createBusClient, createSocketWireTransport, ipcErrorCode, readBusToken, writeBusToken } from "../src/bus-client.wire.js";
+import { extractErrCode } from "@capcli/protocol";
+import { createIpcSocketTransport } from "@capcli/runtime";
+import { createWireClient, createWireServer } from "@capcli/wire";
 import { projectServersCore } from "../src/caps-projection.core.js";
 import { toCapsSyncEntitiesCore } from "../src/caps-sync.core.js";
 import { assertGrantableRightsCore } from "../src/rights.core.js";
@@ -142,7 +144,12 @@ describe("bus transport roundtrip", () => {
   test("wire server health/query/repair over the surface socket transport; token enforced", async () => {
     const root = tempRoot();
     const socketPath = join(root, "chan.sock");
-    const transport = createSocketWireTransport({ socketPath, dataDir: root, token: "chan-token" });
+    const transport = createIpcSocketTransport({
+      kernelSocketPath: socketPath,
+      chanSocketPath: socketPath,
+      dataDir: root,
+      token: "chan-token",
+    });
     const server = await createWireServer(transport, async (req) => {
       if (req.method === "health") return { ok: true, high_water_commit_seq: 7, quarantined_count: 1 };
       if (req.method === "repair") return { provider: req.provider, rebuilt: true, high_water_commit_seq: 7, quarantined_count: 1 };
@@ -156,17 +163,17 @@ describe("bus transport roundtrip", () => {
       };
     });
     try {
-      const client = createBusClient({ socketPath, dataDir: root, token: "chan-token" });
+      const client = createWireClient(createIpcSocketTransport({ kernelSocketPath: socketPath, dataDir: root, token: "chan-token" }));
       expect((await client.health({ server_id: "graph" })).high_water_commit_seq).toBe(7);
       const routed = await client.queryRoute({ provider: "graph", view: "impact", scope_key: "tenant", params: { root: "n1" } });
       expect(routed.items).toEqual([{ id: "n2", depth: 1 }]);
       expect((await client.repair({ provider: "graph" })).rebuilt).toBe(true);
-      const wrong = createBusClient({ socketPath, dataDir: root, token: "wrong" });
+      const wrong = createWireClient(createIpcSocketTransport({ kernelSocketPath: socketPath, dataDir: root, token: "wrong" }));
       let code: string | undefined;
       try {
         await wrong.health({});
       } catch (err) {
-        code = ipcErrorCode(err);
+        code = extractErrCode(err);
       }
       expect(code).toBe("E_PERMISSION_DENIED");
       await client.saveCursorAtomic({ after_seq: 7, bundle_sha: "abc" });

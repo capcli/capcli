@@ -1,7 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-const relEscapes = (rel: string, allowEqual: boolean): boolean =>
-  rel === "" ? !allowEqual : rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
+import { relativePathEscapes } from "@capcli/protocol";
 
 export { dirname, isAbsolute, join, relative, resolve };
 
@@ -32,26 +31,27 @@ export function relativePosix(from: string, to: string): string {
 
 export function isPathInsideDir(candidatePath: string, rootDir: string): boolean {
   try {
-    return !relEscapes(relative(realpathSync(rootDir), realpathSync(candidatePath)), false);
+    return !relativePathEscapes(relative(realpathSync(rootDir), realpathSync(candidatePath)), false);
   } catch {
     return false;
   }
 }
 
+const relOrTarget = (base: string, target: string): string => {
+  const rel = relative(base, target);
+  return rel.length > 0 && !relativePathEscapes(rel, false) ? normPosix(rel) : target;
+};
+
 export function relativizeWorkspacePath(workspaceDir: string, target: string, opts?: { readonly realpathBase?: boolean }): string {
   if (!isAbsolute(target)) return target;
-  let base = workspaceDir;
   if (opts?.realpathBase === true) {
     try {
-      base = realpathSync(workspaceDir);
+      return relOrTarget(realpathSync(workspaceDir), target);
     } catch {
       return target;
     }
-    const rel = relative(base, target);
-    return rel.length > 0 && !relEscapes(rel, false) ? normPosix(rel) : target;
   }
-  const rel = relative(resolve(workspaceDir), resolve(target));
-  return rel.length > 0 && !relEscapes(rel, false) ? normPosix(rel) : target;
+  return relOrTarget(resolve(workspaceDir), resolve(target));
 }
 
 export function resolveWorkspaceDir(startDir: string = process.cwd()): string {

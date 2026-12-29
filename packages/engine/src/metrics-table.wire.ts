@@ -1,27 +1,30 @@
 import { type SqlScalar, fromEntries, safeTargetCellParts } from "@capcli/protocol";
 import { whereSqlOf, withScopeClauseCore } from "./query-scope.core.js";
-import { countRows, withEngineDb } from "./store-txn.core.js";
 import type { CellCountRecord, EngineMetricsSnapshot, EngineScopedCounts, EngineStore } from "./store.types.js";
 
 export type EngineDbCounts = Pick<EngineMetricsSnapshot, "quarantinedCells" | "dlqDepth" | "ambiguousIo" | "secretLeaks">;
 
 export const readEngineDbCounts = (store: EngineStore): EngineDbCounts =>
-  withEngineDb(store, "ro", (db) => ({
-    quarantinedCells: countRows(db, "SELECT COUNT(*) AS cnt FROM cells WHERE status = 'quarantined' AND deleted_at IS NULL"),
-    dlqDepth: countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status = 'dlq'"),
-    ambiguousIo: countRows(db, "SELECT COUNT(*) AS cnt FROM io_outbox WHERE status = 'ambiguous'"),
-    secretLeaks: countRows(db, "SELECT COUNT(*) AS cnt FROM journal WHERE error_code = 'E_SECRET_LEAK'"),
+  store.txn.withDb("ro", (db) => ({
+    quarantinedCells: store.txn.countRows(db, "SELECT COUNT(*) AS cnt FROM cells WHERE status = 'quarantined' AND deleted_at IS NULL"),
+    dlqDepth: store.txn.countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status = 'dlq'"),
+    ambiguousIo: store.txn.countRows(db, "SELECT COUNT(*) AS cnt FROM io_outbox WHERE status = 'ambiguous'"),
+    secretLeaks: store.txn.countRows(db, "SELECT COUNT(*) AS cnt FROM journal WHERE error_code = 'E_SECRET_LEAK'"),
   }));
 
 export function readEngineScopedCounts(store: EngineStore, scopeKey: string, cellStatusValue: string): EngineScopedCounts {
   const scoped = scopeKey !== "*";
   const sc = scoped ? " AND scope_key = ?" : "";
   const p = scoped ? [scopeKey] : [];
-  return withEngineDb(store, "ro", (db) => ({
-    quarantinedCells: countRows(db, `SELECT COUNT(*) AS cnt FROM cells WHERE status = 'quarantined' AND deleted_at IS NULL${sc}`, p),
-    dlqDepth: countRows(db, `SELECT COUNT(*) AS cnt FROM signals WHERE status = 'dlq'${sc}`, p),
-    ambiguousIo: countRows(db, `SELECT COUNT(*) AS cnt FROM io_outbox WHERE status = 'ambiguous'${sc}`, p),
-    statusCells: countRows(
+  return store.txn.withDb("ro", (db) => ({
+    quarantinedCells: store.txn.countRows(
+      db,
+      `SELECT COUNT(*) AS cnt FROM cells WHERE status = 'quarantined' AND deleted_at IS NULL${sc}`,
+      p,
+    ),
+    dlqDepth: store.txn.countRows(db, `SELECT COUNT(*) AS cnt FROM signals WHERE status = 'dlq'${sc}`, p),
+    ambiguousIo: store.txn.countRows(db, `SELECT COUNT(*) AS cnt FROM io_outbox WHERE status = 'ambiguous'${sc}`, p),
+    statusCells: store.txn.countRows(
       db,
       `SELECT COUNT(*) AS cnt FROM cells WHERE deleted_at IS NULL AND status = 'active' AND json_extract(json_state, '$.status') = ?${sc}`,
       [cellStatusValue, ...p],
@@ -30,7 +33,7 @@ export function readEngineScopedCounts(store: EngineStore, scopeKey: string, cel
 }
 
 function aggregateCellCounts(store: EngineStore, scopeKey: string, cellType?: string): readonly CellCountRecord[] {
-  return withEngineDb(store, "ro", (db) => {
+  return store.txn.withDb("ro", (db) => {
     const cellClauses = ["deleted_at IS NULL"];
     const cellParams: SqlScalar[] = [];
     if (cellType !== undefined) {
@@ -93,7 +96,7 @@ export function readAmbiguousIoCountsByResource(
     params.push(resourceId);
   }
   const scoped = withScopeClauseCore(clauses, params, scopeKey);
-  return withEngineDb(store, "ro", (db) => {
+  return store.txn.withDb("ro", (db) => {
     const rows = db.all<{ resource_id: string; cnt: number }>(
       `SELECT resource_id, COUNT(*) AS cnt FROM io_outbox ${whereSqlOf(scoped.clauses)} GROUP BY resource_id`,
       scoped.params,

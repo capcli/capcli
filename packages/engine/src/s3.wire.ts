@@ -1,6 +1,6 @@
-import { DiagCode, createCapcliError, decodeUtf8 } from "@capcli/protocol";
-import { hmacSha256Bytes, pinnedHttpRequest, readEnvVar, sha256Bytes, sha256Hex } from "@capcli/runtime";
-import type { S3Credentials, S3Deps, S3GetObjectResult, S3TransportFn, S3TransportResponse } from "./driver.types.js";
+import { DiagCode, createCapcliError, decodeUtf8, formatAmzDateCore } from "@capcli/protocol";
+import { type PinnedHttpResponse, hmacSha256Bytes, pinnedHttpRequest, readEnvVar, sha256Bytes, sha256Hex } from "@capcli/runtime";
+import type { S3Credentials, S3Deps, S3GetObjectResult, S3TransportFn } from "./driver.types.js";
 import {
   type S3SigningCreds,
   S3_GET_RESPONSE_BYTES,
@@ -10,7 +10,6 @@ import {
   S3_TIMEOUT_MS,
   assertS3HttpUrlAllowedCore,
   assertS3StatusOkCore,
-  formatAmzDateCore,
   parseS3ListXmlCore,
   resolveS3UrlCore,
   signS3RequestCore,
@@ -51,7 +50,7 @@ interface SignedFetchInput {
   readonly body?: Uint8Array | undefined;
 }
 
-const signedFetch = async (input: SignedFetchInput): Promise<S3TransportResponse> => {
+const signedFetch = async (input: SignedFetchInput): Promise<PinnedHttpResponse> => {
   const { method, httpUrl, headers, deps, maxBytes, body } = input;
   const url = assertS3HttpUrlAllowedCore(httpUrl);
   const payloadHash = body !== undefined && body.byteLength > 0 ? sha256Bytes(body) : "";

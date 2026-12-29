@@ -3,6 +3,13 @@ import { DiagCode, createCapcliError, normalizeRpcAddrCore, parseBindAddr } from
 const bindAddrHint = (flag: "--webhook-addr" | "--mcp-addr"): string =>
   `expected host:port with port 0..65535 (0 = ephemeral) for ${flag}; no scheme, path, query, fragment, or credentials`;
 
+const invalidBindAddr = (flag: string, raw: string, hint: string): Error =>
+  createCapcliError({
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    remedy: `invalid ${flag} ${JSON.stringify(raw)}; ${hint}`,
+    culprit: "caller",
+  });
+
 const parseBindAddrOrThrow = (
   flag: string,
   raw: string,
@@ -12,11 +19,7 @@ const parseBindAddrOrThrow = (
   try {
     return parseBindAddr(raw, { allowZeroPort });
   } catch {
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `invalid ${flag} ${JSON.stringify(raw)}; ${hint}`,
-      culprit: "caller",
-    });
+    throw invalidBindAddr(flag, raw, hint);
   }
 };
 
@@ -34,12 +37,7 @@ export function normalizeRpcAddr(raw: string, verb: "init" | "up"): string {
 
 export function normalizeBindAddr(flag: "--webhook-addr" | "--mcp-addr", raw: string): string {
   const hint = bindAddrHint(flag);
-  const invalid = (): Error =>
-    createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `invalid ${flag} ${JSON.stringify(raw)}; ${hint}`,
-      culprit: "caller",
-    });
+  const invalid = (): Error => invalidBindAddr(flag, raw, hint);
   if (!/^([^/:\s?#]+:\d+|:\d+|\[[^\]]+\]:\d+)$/.test(raw)) throw invalid();
   const parsed = parseBindAddrOrThrow(flag, raw, true, hint);
   if (parsed.path !== "/") throw invalid();

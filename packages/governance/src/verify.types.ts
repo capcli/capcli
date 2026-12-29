@@ -2,9 +2,8 @@ import type {
   BuiltCellModule,
   CellManifest,
   Diagnostic,
-  ExternalViewSpec,
   RegistryCellEntry,
-  ResourceSpec,
+  RegistryJson,
   StagedBundleArtifact,
   SystemManifest,
 } from "@capcli/protocol";
@@ -43,14 +42,13 @@ export interface StagedExtractedView {
   readonly sql: string;
 }
 
-export interface ExtractedBundleArtifacts {
+export interface ExtractedBundleArtifacts extends Pick<RegistryJson, "resources"> {
   readonly systemManifest: SystemManifest;
   readonly libFileLocs: readonly number[];
   readonly cellModules: Readonly<Record<string, StagedCellModuleEntry>>;
   readonly registryCells: Readonly<Record<string, RegistryCellEntry>>;
   readonly views: Readonly<Record<string, StagedExtractedView>>;
-  readonly resources: Readonly<Record<string, ResourceSpec>>;
-  readonly externalViews: Readonly<Record<string, ExternalViewSpec>>;
+  readonly externalViews: NonNullable<RegistryJson["external_views"]>;
   readonly scenarioFiles: readonly string[];
 }
 
@@ -73,7 +71,5 @@ export interface ThrashCheckResult {
 
 export interface SignedStagedBundle extends StagedBundleArtifact {
   readonly bundle_sig_json?: string | null | undefined;
-  readonly bundle_registry_text?: string | undefined;
-  readonly bundle_dir_files?: Readonly<Record<string, Uint8Array>> | undefined;
   readonly bundle_unsigned?: boolean | undefined;
 }

@@ -1,10 +1,10 @@
+import type { EngineStore } from "@capcli/engine";
 import { replayDlqSignal } from "@capcli/engine";
+import type { EmitCommandOptions, VerbResult } from "@capcli/protocol";
 import { type AuthenticatedPermit, DiagCode, createCapcliError } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
-import type { SurfaceStore } from "./store.wire.js";
-import type { EmitCommandOptions, VerbResult } from "./surface.types.js";
 
-export async function runReplayDlq(store: SurfaceStore, auth: AuthenticatedPermit, opts: EmitCommandOptions): Promise<VerbResult> {
+export async function runReplayDlq(store: EngineStore, auth: AuthenticatedPermit, opts: EmitCommandOptions): Promise<VerbResult> {
   if (auth.principal !== "human") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "replay-dlq requires human principal" });
   if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "replay-dlq requires root scope" });
   if (opts.dryRun !== true && opts.confirm !== true)

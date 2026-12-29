@@ -398,18 +398,10 @@ const parseConcat = (c: Cursor): ParseStep<Expr> => parseLeftAssoc(c, ["||"], pa
 const CMP_TOK_OPS: readonly string[] = Object.freeze(["=", "!=", "<>", "<", "<=", ">", ">="]);
 
 const parseInItems = (c: Cursor, left: Expr, negated: boolean): ParseStep<Expr> => {
-  let cur = expectPunct(c, "(");
+  const cur = expectPunct(c, "(");
   if (isKw(cur, "select")) sqlFail(c.viewId, "IN subquery forbidden");
-  const items: Expr[] = [];
-  const first = parseOr(cur);
-  items.push(first.value);
-  cur = { ...cur, pos: first.pos };
-  while (isTok(cur, "punct", ",")) {
-    const next = parseOr(adv(cur));
-    items.push(next.value);
-    cur = { ...cur, pos: next.pos };
-  }
-  return { value: { k: "in", expr: left, items, negated }, pos: expectPunct(cur, ")").pos };
+  const items = parseList(cur, parseOr);
+  return { value: { k: "in", expr: left, items: items.value, negated }, pos: expectPunct({ ...cur, pos: items.pos }, ")").pos };
 };
 
 const parseCmp = (c: Cursor): ParseStep<Expr> => {
@@ -474,9 +466,13 @@ const defaultAlias = (viewId: string, expr: Expr, idx: number): string => {
   return sqlFail(viewId, `projection #${idx + 1} requires explicit AS alias`);
 };
 
-const parseProjection = (c: Cursor, idx: number): ParseStep<Proj> => {
+const parseExprCursor = (c: Cursor): { readonly expr: ParseStep<Expr>; readonly cur: Cursor } => {
   const expr = parseOr(c);
-  const cur: Cursor = { ...c, pos: expr.pos };
+  return { expr, cur: { ...c, pos: expr.pos } };
+};
+
+const parseProjection = (c: Cursor, idx: number): ParseStep<Proj> => {
+  const { expr, cur } = parseExprCursor(c);
   if (isKw(cur, "as")) {
     const id = eat(adv(cur));
     if (id.value.kind !== "ident") sqlFail(c.viewId, "expected column alias");
@@ -486,8 +482,7 @@ const parseProjection = (c: Cursor, idx: number): ParseStep<Proj> => {
 };
 
 const parseOrderItem = (c: Cursor): ParseStep<OrderItem> => {
-  const expr = parseOr(c);
-  const cur: Cursor = { ...c, pos: expr.pos };
+  const { expr, cur } = parseExprCursor(c);
   if (isKw(cur, "desc")) return { value: { expr: expr.value, dir: "desc" }, pos: cur.pos + 1 };
   const asc = optKw(cur, "asc");
   return { value: { expr: expr.value, dir: "asc" }, pos: asc.pos };
@@ -559,25 +554,20 @@ const parseJoins = (
 const EMPTY_EXPRS: readonly Expr[] = Object.freeze([]);
 const EMPTY_ORDER: readonly OrderItem[] = Object.freeze([]);
 
-const parseOptionalExpr = (cur: Cursor, kw: string): { readonly value: Expr | null; readonly pos: number } => {
-  const step = isKw(cur, kw) ? parseOr(adv(cur)) : null;
-  return { value: step?.value ?? null, pos: step?.pos ?? cur.pos };
+const optionalStep = <T>(cur: Cursor, kw: string, read: (next: Cursor) => ParseStep<T>, empty: T): ParseStep<T> => {
+  const step = isKw(cur, kw) ? read(adv(cur)) : null;
+  return { value: step?.value ?? empty, pos: step?.pos ?? cur.pos };
 };
 
-const parseGroupBy = (cur: Cursor): { readonly value: readonly Expr[]; readonly pos: number } => {
-  const step = isKw(cur, "group") ? parseList(expectKw(adv(cur), "by"), parseOr) : null;
-  return { value: step?.value ?? EMPTY_EXPRS, pos: step?.pos ?? cur.pos };
-};
+const parseOptionalExpr = (cur: Cursor, kw: string): ParseStep<Expr | null> => optionalStep(cur, kw, parseOr, null);
 
-const parseOrderBy = (cur: Cursor): { readonly value: readonly OrderItem[]; readonly pos: number } => {
-  const step = isKw(cur, "order") ? parseList(expectKw(adv(cur), "by"), parseOrderItem) : null;
-  return { value: step?.value ?? EMPTY_ORDER, pos: step?.pos ?? cur.pos };
-};
+const parseGroupBy = (cur: Cursor): ParseStep<readonly Expr[]> =>
+  optionalStep(cur, "group", (next) => parseList(expectKw(next, "by"), parseOr), EMPTY_EXPRS);
 
-const parseLimit = (cur: Cursor): { readonly value: Expr | null; readonly pos: number } => {
-  const step = isKw(cur, "limit") ? parsePrimary(adv(cur)) : null;
-  return { value: step?.value ?? null, pos: step?.pos ?? cur.pos };
-};
+const parseOrderBy = (cur: Cursor): ParseStep<readonly OrderItem[]> =>
+  optionalStep(cur, "order", (next) => parseList(expectKw(next, "by"), parseOrderItem), EMPTY_ORDER);
+
+const parseLimit = (cur: Cursor): ParseStep<Expr | null> => optionalStep(cur, "limit", parsePrimary, null);
 
 const parseWithCtes = (
   viewId: string,
@@ -586,24 +576,24 @@ const parseWithCtes = (
   initialCtes: CteMap,
   proveSubquery: ProveSubquery,
 ): { readonly ctes: CteMap; readonly ownCtes: CteMap; readonly pos: number } => {
-  let cur: Cursor = { viewId, toks, pos: startPos };
+  const cur: Cursor = { viewId, toks, pos: startPos };
   if (!isKw(cur, "with")) return { ctes: initialCtes, ownCtes: {}, pos: cur.pos };
-  cur = adv(cur);
-  const ctes: Record<string, ProvenSelect> = { ...initialCtes };
-  const ownCtes: Record<string, ProvenSelect> = {};
-  for (;;) {
-    const nameTok = eat(cur);
+  const readCtes = (
+    itemCur: Cursor,
+    ctes: CteMap,
+    ownCtes: CteMap,
+  ): { readonly ctes: CteMap; readonly ownCtes: CteMap; readonly pos: number } => {
+    const nameTok = eat(itemCur);
     if (nameTok.value.kind !== "ident") sqlFail(viewId, "expected CTE name");
     if (Object.hasOwn(ctes, nameTok.value.norm)) sqlFail(viewId, `duplicate CTE ${nameTok.value.raw}`);
-    const afterAs = expectPunct(expectKw({ ...cur, pos: nameTok.pos }, "as"), "(");
+    const afterAs = expectPunct(expectKw({ ...itemCur, pos: nameTok.pos }, "as"), "(");
     const sub = proveSubquery(afterAs.pos, ctes);
-    ctes[nameTok.value.norm] = sub.value;
-    ownCtes[nameTok.value.norm] = sub.value;
-    cur = expectPunct({ ...cur, pos: sub.pos }, ")");
-    if (!isTok(cur, "punct", ",")) break;
-    cur = adv(cur);
-  }
-  return { ctes, ownCtes, pos: cur.pos };
+    const nextCtes = { ...ctes, [nameTok.value.norm]: sub.value };
+    const nextOwn = { ...ownCtes, [nameTok.value.norm]: sub.value };
+    const after = expectPunct({ ...itemCur, pos: sub.pos }, ")");
+    return isTok(after, "punct", ",") ? readCtes(adv(after), nextCtes, nextOwn) : { ctes: nextCtes, ownCtes: nextOwn, pos: after.pos };
+  };
+  return readCtes(adv(cur), initialCtes, {});
 };
 
 export function parseSelectAst(

@@ -1,7 +1,7 @@
 import type { TransportErrorPayload } from "@capcli/protocol";
 import { fdIsOpen, readEnvVar, readFdText, stdinIsTty, writeFdText, writeStderrText, writeStdoutText } from "@capcli/runtime";
 import { CliFlagError } from "./cli-parse.core.js";
-import type { TransportProgressEvent } from "./transport.types.js";
+import type { TransportProgressEvent } from "./client.types.js";
 
 interface CliChannelOptions {
   readonly progressFd?: number | undefined;

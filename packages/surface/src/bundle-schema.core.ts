@@ -1,5 +1,4 @@
 import {
-  DiagCode,
   type JcsObject,
   type RegistryCellEntry,
   type RegistryFieldClass,
@@ -7,10 +6,11 @@ import {
   type RegistryViewColumn,
   type SchemaMetaMap,
   type SchemaNode,
-  createCapcliError,
+  assertClosedKeys,
+  contractFail,
   fromEntries,
-  isArrayOf,
   objectEntries,
+  optStrArr,
 } from "@capcli/protocol";
 
 interface BundleSchemaFilters {
@@ -48,21 +48,12 @@ interface BundleSchemaViewProjection {
   readonly columns: readonly RegistryViewColumn[];
 }
 
-function contractError(remedy: string): never {
-  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy, culprit: "caller" });
-}
-
-const stringArrayField = (payload: JcsObject, key: string): readonly string[] | undefined => {
-  const value = payload[key];
-  if (value === undefined) return undefined;
-  if (!isArrayOf(value) || !value.every((item): item is string => typeof item === "string" && item.length > 0))
-    contractError(`bundle.schema payload ${key} must be an array of non-empty strings`);
-  return value;
-};
-
 export function parseBundleSchemaPayloadCore(payload: JcsObject): BundleSchemaFilters {
-  const cellTypes = stringArrayField(payload, "cell_types");
-  const views = stringArrayField(payload, "views");
+  assertClosedKeys(payload, ["cell_types", "views"], "bundle.schema payload", { style: "key-suggest" });
+  const cellTypes = optStrArr(payload, "cell_types", { label: "bundle.schema payload cell_types" });
+  const views = optStrArr(payload, "views", { label: "bundle.schema payload views" });
+  if (cellTypes?.some((item) => item.length === 0)) contractFail("bundle.schema payload cell_types must be an array of non-empty strings");
+  if (views?.some((item) => item.length === 0)) contractFail("bundle.schema payload views must be an array of non-empty strings");
   return {
     ...(cellTypes !== undefined ? { cellTypes } : {}),
     ...(views !== undefined ? { views } : {}),
@@ -176,7 +167,7 @@ export function projectBundleSchemaCore(input: {
   const views = fromEntries(
     objectEntries(registry.views).flatMap(([viewId, view]): readonly (readonly [string, BundleSchemaViewProjection])[] => {
       if (filters.views !== undefined && !filters.views.includes(viewId)) return [];
-      if (view.root_only === true && scopeKey !== "*") return [];
+      if (view.root_only && scopeKey !== "*") return [];
       if (!matchRight(`view:${viewId}`)) return [];
       return [
         [

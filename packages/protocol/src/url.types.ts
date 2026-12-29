@@ -21,5 +21,3 @@ export interface UrlLike {
   readonly hash: string;
   toJSON(): string;
 }
-
-export type UrlParts = UrlLike;

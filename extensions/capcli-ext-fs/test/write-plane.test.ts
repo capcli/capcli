@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { canonicalizeJcs, isJcsObject, parseJcs, sha256HexPure } from "@capcli/protocol";
 import type { JcsObject } from "@capcli/protocol";
 import { nfsStatusForDiag } from "../src/errno.core.js";
-import { FsStateIndex } from "../src/index-state.core.js";
+import { FsStateIndex } from "../src/index-state.wire.js";
 import type { MountConfig } from "../src/mount-config.core.js";
 import { FsNfsServer } from "../src/nfs-server.wire.js";
 import { FsTransportError } from "../src/transport.core.js";
@@ -103,13 +103,13 @@ class FakeBackend implements RpcInvoker {
     this.rows.set("buyer/acct_1", { doc: { id: "acct_1", name: "Ada", secret_key: "shh" }, epoch: 1, deletedAt: null, commitSeq: 10 });
   }
 
-  private entry(key: string, row: FakeRow, preWriteEpoch = false): unknown {
+  private entry(key: string, row: FakeRow): unknown {
     const [cellType = "", pk = ""] = key.split("/");
     return {
       kind: "row",
       commit_seq: row.commitSeq,
       seq: row.commitSeq,
-      state_epoch: preWriteEpoch ? row.epoch - 1 : row.epoch,
+      state_epoch: row.epoch,
       schema_ver: 1,
       cell_type: cellType,
       partition_key: pk,
@@ -187,7 +187,7 @@ class FakeBackend implements RpcInvoker {
         };
       }
       if (this.tailStuck) return { entries: [], high_water_commit_seq: after };
-      const entries = [...this.rows.entries()].filter(([, row]) => row.commitSeq > after).map(([key, row]) => this.entry(key, row, true));
+      const entries = [...this.rows.entries()].filter(([, row]) => row.commitSeq > after).map(([key, row]) => this.entry(key, row));
       return { entries, high_water_commit_seq: this.commitSeq };
     }
     if (verb === "query") {
@@ -696,6 +696,124 @@ describe("write plane fences and errors", () => {
     expect(nfsStatusForDiag("E_SOMETHING_UNKNOWN", 1)).toBe(5);
     expect(nfsStatusForDiag("E_SOMETHING_UNKNOWN", 4)).toBe(70);
     expect(nfsStatusForDiag("E_SOMETHING_UNKNOWN", 6)).toBe(10008);
+  });
+});
+
+describe("last_error slot and read-your-buffer semantics", () => {
+  test("last_error is one global slot: non-flush ops keep it, later failure overwrites, any success clears, held stable write clears", async () => {
+    const h = await makeHarness(policyMounts());
+    try {
+      const dir = await h.dir("policy");
+      const temp = await createFile(h, dir, "sedSlot123");
+      await writeFile(h, temp.handle, '{"id":"acct_1","limit":9}\n');
+      expect(await rename(h, dir, "sedSlot123", dir, "acct_1.json")).toBe(70);
+      const firstError = await h.lastError();
+      expect(firstError["path"]).toBe("/policy/acct_1.json");
+      expect(typeof firstError["seq"]).toBe("number");
+      const created = await createFile(h, dir, "acct_2.json");
+      expect(await writeFile(h, created.handle, '{"id":"acct_2","limit":2}\n', 0)).toBe(0);
+      const file = await h.lookup(dir, "acct_1.json");
+      expect((await h.read(file.handle)).text).toBe('{"id":"acct_1","limit":5}\n');
+      expect((await h.lastError())["path"]).toBe("/policy/acct_1.json");
+      const bad = await createFile(h, dir, "acct_3.json");
+      await writeFile(h, bad.handle, "not json\n", 0);
+      expect(await commitFile(h, bad.handle)).toBe(22);
+      const overwritten = await h.lastError();
+      expect(overwritten["seq"]).toBe(Number(firstError["seq"]) + 1);
+      expect(overwritten["path"]).toBe("/policy/acct_3.json");
+      expect(overwritten["code"]).toBe("E_CONTRACT_VIOLATION");
+      expect(await commitFile(h, created.handle)).toBe(0);
+      expect(await h.lastError()).toEqual({});
+      expect((await h.read(bad.handle)).text).toBe("not json\n");
+      expect(await commitFile(h, bad.handle)).toBe(22);
+      const afterClear = await h.lastError();
+      expect(afterClear["path"]).toBe("/policy/acct_3.json");
+      expect(afterClear["seq"]).toBe(Number(overwritten["seq"]) + 1);
+      const held = await createFile(h, dir, "acct_4.json");
+      expect(await writeReply(h, held.handle, "not json\n", 2)).toEqual({ status: 0, count: 9, stable: 0 });
+      expect(await h.lastError()).toEqual({});
+      expect(h.backend.emits).toHaveLength(1);
+    } finally {
+      h.close();
+    }
+  });
+
+  test("read-your-buffer: buffer overrides committed doc and stat size, _all stays committed, second connection shares the path buffer", async () => {
+    const h = await makeHarness(policyMounts());
+    const second = new Client(h.server.address().port);
+    try {
+      const dir = await h.dir("policy");
+      const file = await h.lookup(dir, "acct_1.json");
+      expect((await h.read(file.handle)).text).toBe('{"id":"acct_1","limit":5}\n');
+      await createFile(h, dir, "acct_1.json");
+      const buffered = '{"id":"acct_1","limit":7}\n';
+      expect(await writeFile(h, file.handle, buffered, 0)).toBe(0);
+      expect(h.backend.emits).toHaveLength(0);
+      expect((await h.read(file.handle)).text).toBe(buffered);
+      const node = h.server.namespace.resolvePath("/policy/acct_1.json");
+      if (node === null) throw new Error("row node missing");
+      expect((await h.server.namespace.stat(node)).size).toBe(buffered.length);
+      const all = await h.lookup(dir, "_all.jsonl");
+      expect((await h.read(all.handle)).text).toContain('"limit":5');
+      expect((await h.read(all.handle)).text).not.toContain('"limit":7');
+      await second.connect();
+      const secondDirReader = await second.nfs(3, new XdrWriter().opaqueVariable(h.root).string("policy"));
+      expect(secondDirReader.uint32()).toBe(0);
+      const secondDir = secondDirReader.opaqueVariable();
+      readPostOpMode(secondDirReader);
+      readPostOpMode(secondDirReader);
+      const secondFileReader = await second.nfs(3, new XdrWriter().opaqueVariable(secondDir).string("acct_1.json"));
+      expect(secondFileReader.uint32()).toBe(0);
+      const secondFile = secondFileReader.opaqueVariable();
+      readPostOpMode(secondFileReader);
+      readPostOpMode(secondFileReader);
+      const overwritten = '{"id":"acct_1","limit":8}\n';
+      const data = new TextEncoder().encode(overwritten);
+      const secondWrite = await second.nfs(
+        7,
+        new XdrWriter().opaqueVariable(secondFile).uint64(0n).uint32(data.length).uint32(0).opaqueVariable(data),
+      );
+      expect(secondWrite.uint32()).toBe(0);
+      expect((await h.read(file.handle)).text).toBe(overwritten);
+      expect(await commitFile(h, file.handle)).toBe(0);
+      expect(h.backend.emits).toHaveLength(1);
+      expect(h.backend.emits[0]?.["expected_epoch"]).toBe(1);
+      expect(h.backend.emits[0]?.["payload"]).toEqual({ id: "acct_1", limit: 8 });
+      expect((await h.read(file.handle)).text).toBe(overwritten);
+      expect(await h.lastError()).toEqual({});
+    } finally {
+      second.close();
+      h.close();
+    }
+  });
+
+  test("create without size seeds buffer, create size 0 truncates it; reading the buffer captures no baseline, rename-aside plus re-read recovers", async () => {
+    const h = await makeHarness(policyMounts());
+    try {
+      const dir = await h.dir("policy");
+      const dirNode = h.server.namespace.resolvePath("/policy");
+      if (dirNode === null || h.server.writePlane === null) throw new Error("write plane missing");
+      h.server.writePlane.create(dirNode, "acct_1.json", 0, undefined);
+      expect(new TextDecoder().decode(h.server.writePlane.bufferBytes("/policy/acct_1.json"))).toBe('{"id":"acct_1","limit":5}\n');
+      const created = await createFile(h, dir, "acct_1.json");
+      expect(created.status).toBe(0);
+      expect((await h.read(created.handle)).text).toBe("");
+      expect(await writeFile(h, created.handle, '{"id":"acct_1","limit":9}\n', 0)).toBe(0);
+      expect(await commitFile(h, created.handle)).toBe(70);
+      expect(h.backend.emits).toHaveLength(0);
+      expect((await h.read(created.handle)).text).toBe('{"id":"acct_1","limit":9}\n');
+      expect((await h.lastError())["code"]).toBe("E_STALE_FENCE");
+      expect(await rename(h, dir, "acct_1.json", dir, "sedRecover123")).toBe(0);
+      const file = await h.lookup(dir, "acct_1.json");
+      expect((await h.read(file.handle)).text).toBe('{"id":"acct_1","limit":5}\n');
+      expect(await rename(h, dir, "sedRecover123", dir, "acct_1.json")).toBe(0);
+      expect(h.backend.emits).toHaveLength(1);
+      expect(h.backend.emits[0]?.["expected_epoch"]).toBe(1);
+      expect((await h.read(file.handle)).text).toBe('{"id":"acct_1","limit":9}\n');
+      expect(await h.lastError()).toEqual({});
+    } finally {
+      h.close();
+    }
   });
 });
 

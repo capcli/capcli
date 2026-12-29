@@ -6,7 +6,7 @@ import type { SqlScalar } from "@capcli/protocol";
 import type { TurnCommitPlan, TurnFaultPlan } from "../src/driver.types.js";
 import { grantPermit } from "../src/permit.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { withEngineDb } from "../src/store-txn.core.js";
+import { withEngineDb } from "../src/store-txn.wire.js";
 import type { EngineStore, JournalInsert, SignalInsert, SignalRow } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import {

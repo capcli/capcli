@@ -238,17 +238,17 @@ function checkSrcObservabilityAndStubs(sf: ts.SourceFile, relPath: string, node:
 }
 
 function checkImportOrderAndFanOut(sf: ts.SourceFile, relPath: string, inSrc: boolean, issues: GateIssue[]): void {
-  let sawNonImport = false;
-  const localImports = new Set<string>();
-  for (const stmt of sf.statements) {
-    if (ts.isImportDeclaration(stmt)) {
-      if (sawNonImport) addNodeIssue(sf, relPath, stmt, "import-order", "imports must appear in contiguous top block", issues);
-      if (ts.isStringLiteral(stmt.moduleSpecifier) && stmt.moduleSpecifier.text.startsWith("."))
-        localImports.add(stmt.moduleSpecifier.text);
-      continue;
-    }
-    sawNonImport = true;
+  const firstNonImport = sf.statements.findIndex((stmt) => !ts.isImportDeclaration(stmt));
+  const imports = sf.statements.filter(ts.isImportDeclaration);
+  for (const stmt of imports) {
+    if (firstNonImport !== -1 && sf.statements.indexOf(stmt) > firstNonImport)
+      addNodeIssue(sf, relPath, stmt, "import-order", "imports must appear in contiguous top block", issues);
   }
+  const localImports = new Set(
+    imports
+      .map((stmt) => (ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : ""))
+      .filter((spec) => spec.startsWith(".")),
+  );
   if (inSrc && localImports.size > 10) {
     issues.push({
       file: relPath,

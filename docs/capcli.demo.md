@@ -588,7 +588,7 @@ export const { manifest, handle, fixtures } = cell('legacy_fee_calc')
 #### `cells/escrow_order/src/schemas.core.ts`
 
 ```ts
-import { s } from '@capcli/sdk';
+import { bind, s } from '@capcli/sdk';
 
 export const escrowStateSchema = s.object({
   status: s
@@ -645,7 +645,7 @@ export const escrowMessages = {
       invoice_pdf_blob: s.string().nullable(),
     }),
     prefetch: {
-      risk: ['buyer_risk_profile', (p: { buyer_account_id: string }) => ({ account_id: p.buyer_account_id })],
+      risk: ['buyer_risk_profile', { account_id: bind.payload('buyer_account_id') }],
     },
     requireClean: true,
     transitions: [['null', 'awaiting_payment']],
@@ -671,10 +671,7 @@ export const escrowMessages = {
   stripe_intent_ready: {
     schema: s.ioReply('stripe', 'create_intent'),
     prefetch: {
-      risk: [
-        'buyer_risk_profile',
-        (_p: CellMessages['escrow_order.stripe_intent_ready'], state: CellStates['escrow_order'] | null) => ({ account_id: state?.buyer.account_id ?? '' }),
-      ],
+      risk: ['buyer_risk_profile', { account_id: bind.state('buyer.account_id', '') }],
     },
     requireClean: false,
     transitions: [
@@ -748,7 +745,7 @@ export const escrowMessages = {
 ```ts
 import { cell } from '@capcli/sdk';
 import { computePlatformSplits, isValidWebhookReplayWindow } from '../../lib/escrow_math.core';
-import { escrowOrderFixtures } from './fixtures/turns.core';
+import { highValueApprovalFixture, v1CheckoutFixture } from './fixtures/turns.core';
 import { escrowMessages, escrowStateSchema, escrowStateV1Schema } from './src/schemas.core';
 
 export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('escrow_order')
@@ -1016,44 +1013,43 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
 Exercises both current `schemaVer` (`expectEffects` matching compacted `[Mutate, Send, Cancel, Send]`) and `schemaVer: 1` migration replay via `upcastState`/`upcastSignal`.
 
 ```ts
-export const escrowOrderFixtures = (f: { turn: (spec: never) => never }) => [
-  f.turn({
-    name: 'high_value_parks_at_approval_gate',
-    golden: true,
-    state: {
-      status: 'reserved',
-      buyer: { account_id: 'acct_9', email: 'a@b.com', tax_ref: 'TX-1' },
-      escrow: {
-        psp_intent_id: '',
-        currency: 'USD',
-        gross_cents: 150_000,
-        splits: [{ merchant_id: 'm_1', share_cents: 142_500, fee_bps: 500 }],
-        receipt_blob: null,
-      },
-      approval_gate: null,
-      meta: { last_corr_id: 'corr_1', turn_seq: 2 },
+export const highValueApprovalFixture = () => ({
+  name: 'high_value_parks_at_approval_gate',
+  golden: true,
+  state: {
+    status: 'reserved',
+    buyer: { account_id: 'acct_9', email: 'a@b.com', tax_ref: 'TX-1' },
+    escrow: {
+      psp_intent_id: '',
+      currency: 'USD',
+      gross_cents: 150_000,
+      splits: [{ merchant_id: 'm_1', share_cents: 142_500, fee_bps: 500 }],
+      receipt_blob: null,
     },
-    message: 'stripe_intent_ready',
-    payload: { ok: true, data: { id: 'pi_999', client_secret: 'sk_test_999' } },
-    prefetched: { risk: { items: [] } },
-    expectEffects: [
-      { kind: 'Mutate' },
-      { kind: 'Send', target: 'topic.escrow_event' },
-      { kind: 'Cancel' },
-      { kind: 'Send' },
-    ],
-  }),
-  f.turn({
-    name: 'v1_checkout_upcasts_to_v2',
-    golden: true,
-    schemaVer: 1,
-    state: null,
-    message: 'checkout_submitted',
-    payload: { order_id: 'ord_v1', buyer_id: 'acct_1', gross_cents: 10_000 },
-    prefetched: { risk: { items: [] } },
-    expectEffects: [{ kind: 'Mutate' }, { kind: 'Cancel' }, { kind: 'Send' }],
-  }),
-];
+    approval_gate: null,
+    meta: { last_corr_id: 'corr_1', turn_seq: 2 },
+  },
+  message: 'stripe_intent_ready',
+  payload: { ok: true, data: { id: 'pi_999', client_secret: 'sk_test_999' } },
+  prefetched: { risk: { items: [] } },
+  expectEffects: [
+    { kind: 'Mutate' },
+    { kind: 'Send', target: 'topic.escrow_event' },
+    { kind: 'Cancel' },
+    { kind: 'Send' },
+  ],
+});
+
+export const v1CheckoutFixture = () => ({
+  name: 'v1_checkout_upcasts_to_v2',
+  golden: true,
+  schemaVer: 1,
+  state: null,
+  message: 'checkout_submitted',
+  payload: { order_id: 'ord_v1', buyer_id: 'acct_1', gross_cents: 10_000 },
+  prefetched: { risk: { items: [] } },
+  expectEffects: [{ kind: 'Mutate' }, { kind: 'Cancel' }, { kind: 'Send' }],
+});
 ```
 
 ---
@@ -1258,6 +1254,24 @@ declare module "@capcli/sdk" {
     'escrow_order.stripe_webhook_captured': { order_id: string; psp_intent_id: string; captured_cents: number; webhook_ts: number };
     'escrow_order.stripe_refunded': { ok: boolean; data?: { id: string; status: string }; error_code?: string; http_status?: number };
   }
+  interface CellStates {
+    buyer_profile: { account_id: string; blocked: boolean; manual_review: boolean; tier: 'standard' | 'vip' };
+    ledger: { status: 'open' | 'reserved' | 'committed' | 'released'; amount_cents: number; hold_id: string | null };
+    risk_policy: { high_value_cents: number; freeze_captures: boolean };
+    escrow_order: {
+      status: 'awaiting_payment' | 'reserved' | 'awaiting_approval' | 'webhook_received' | 'captured' | 'disputed' | 'failed';
+      buyer: { account_id: string; email: string; tax_ref: string };
+      escrow: {
+        psp_intent_id: string;
+        currency: 'USD';
+        gross_cents: number;
+        splits: { merchant_id: string; share_cents: number; fee_bps: number; settled_at?: number }[];
+        receipt_blob: string | null;
+      } | null;
+      approval_gate: { gate_id: string; reason: 'high_value' | 'risk_flag' } | null;
+      meta: { last_corr_id: string; turn_seq: number };
+    };
+  }
   interface TopicMessages {
     'topic.escrow_event': { account_id: string; kind: string; gate_id?: string };
     'topic.fraud_flagged': Record<string, never>;
@@ -1371,7 +1385,8 @@ capcli status --env prod --format json
 # -> exit 1, stdout: {"code":"E_ENV_MISMATCH",...}, stderr empty (--format json)
 
 # 5. Agent exports endpoint + permit and runs budget-exempt orientation (L1 <=200 tokens, L2 <=150 tokens)
-export CAPCLI_ENDPOINT="https://127.0.0.1:8443"
+# Loopback RPC is plaintext by default; https:// requires capcli up --rpc-tls-cert/--rpc-tls-key (mTLS: --rpc-tls-ca).
+export CAPCLI_ENDPOINT="http://127.0.0.1:8443"
 export CAPCLI_PERMIT="cap_agt_9e4c_one_time_secret"
 export CAPCLI_SESSION="sess_abc123"
 capcli status --format json

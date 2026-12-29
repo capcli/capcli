@@ -1,3 +1,4 @@
+import { readActiveRegistry } from "@capcli/engine";
 import { readRuntimeMeta } from "@capcli/engine";
 import {
   DiagCode,
@@ -15,13 +16,13 @@ import { type ScopeMetadata, type TransportInvocationInput, ViewSigError } from 
 import { parseToken } from "@dyffr/viewsig";
 import { extractFenceTargetKeyCore } from "./fence-key.core.js";
 import { runQueryCycle } from "./query-sync.wire.js";
-import { readActiveRegistryJson } from "./store.wire.js";
+
 import { buildSyncCryptoProvider } from "./sync-cache.wire.js";
 import { checkEmitIfState } from "./sync-emit.wire.js";
 import { resolveRegisteredViewEntryCore, scalarFenceColsCore } from "./sync-entity-policy.core.js";
 import { extractScopeParamsCore } from "./sync-scope-meta.core.js";
 import type { CapcliTransportDeps, EmitPreFlightResult } from "./transport.types.js";
-import { executeWorkspaceView, workspaceSnapshotPayload } from "./view-exec.wire.js";
+import { loadWorkspaceSnapshot } from "./view-exec.wire.js";
 
 function resolveEmitFencePayload(input: {
   readonly rawPayload: JcsObject[string] | undefined;
@@ -64,7 +65,7 @@ export async function checkEmitPreFlight(
   scopeKey: string,
 ): Promise<EmitPreFlightResult> {
   const meta = readRuntimeMeta(deps.store);
-  const registry = readActiveRegistryJson(deps.store);
+  const registry = readActiveRegistry(deps.store);
   const target = typeof input.args["target"] === "string" ? input.args["target"] : "";
   const payloadObj = resolveEmitFencePayload({
     rawPayload: input.args["payload"],
@@ -98,7 +99,7 @@ export async function checkEmitPreFlight(
       scopeKey,
       crypto: buildSyncCryptoProvider(deps.syncDbHandle),
       syncDb,
-      activeBundleSha: meta.active_bundle_sha ?? "",
+      active_bundle_sha: meta.active_bundle_sha ?? "",
     },
     tok,
     scopeMeta,
@@ -107,8 +108,8 @@ export async function checkEmitPreFlight(
     targetKey,
     requiredFields: scalarFenceColsCore(viewEntry),
     currentCas: String(meta.write_seq),
-    loadSnapshot: async () => {
-      const snap = await executeWorkspaceView({
+    loadSnapshot: () =>
+      loadWorkspaceSnapshot({
         store: deps.store,
         stateDir: deps.stateDir,
         viewId: scopeMeta.command,
@@ -118,9 +119,7 @@ export async function checkEmitPreFlight(
         afterKey: tok.viewSig?.afterKey,
         activeBundleSha: meta.active_bundle_sha,
         supervisor: deps.supervisor,
-      });
-      return workspaceSnapshotPayload(snap);
-    },
+      }),
   });
 }
 

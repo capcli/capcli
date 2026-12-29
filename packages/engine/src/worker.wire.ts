@@ -1,5 +1,4 @@
 import {
-  CapcliDomainError,
   DiagCode,
   FROZEN_LIMITS,
   type JcsValue,
@@ -14,10 +13,11 @@ import {
   parseJcs,
   utf8Bytes,
 } from "@capcli/protocol";
+import type { SecretLeakConfidence } from "@capcli/protocol";
 import { type WorkerSpawnPlan, afterMs, pathExists, prepareWorkerSpawn, readCappedStream, spawnProcess } from "@capcli/runtime";
 import type { VaultScanFn, WorkerMode, WorkerRunOptions } from "./driver.types.js";
 import { resolveWorkerSandboxMode } from "./env-policy.wire.js";
-import type { SecretLeakConfidence } from "./schema-redact.core.js";
+import { domainOrWrapCore, errMessageCore, secretLeakErrorCore } from "./fault.core.js";
 import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core.js";
 
 export type { WorkerRunOptions } from "./driver.types.js";
@@ -31,12 +31,7 @@ export function cellWorkerPath(bundleDir: string, cellId: string): string {
 const assertScanClean = async (vaultScan: VaultScanFn | undefined, text: string): Promise<void> => {
   if (vaultScan === undefined) return;
   const result = await vaultScan(text);
-  if (result.leaked)
-    throw createCapcliError({
-      code: DiagCode.E_SECRET_LEAK,
-      remedy: `vault secret detected in payload (confidence=${result.confidence ?? "high"} kind=${result.kind ?? "raw"})`,
-      culprit: "cell",
-    });
+  if (result.leaked) throw secretLeakErrorCore(result);
 };
 
 async function encodeTurnWorkerInput(
@@ -81,12 +76,14 @@ async function spawnBunWorker(input: SpawnBunWorkerInput): Promise<string> {
       env: { ...plan.env, CAPCLI_WORKER_MODE: mode },
     });
   } catch (err) {
-    if (err instanceof CapcliDomainError) throw err;
-    throw createCapcliError({
-      code: DiagCode.E_WORKER_CRASH,
-      remedy: `worker spawn failed for ${workerFile}: ${err instanceof Error ? err.message : String(err)}`,
-      culprit: "engine",
-    });
+    throw domainOrWrapCore(
+      err,
+      createCapcliError({
+        code: DiagCode.E_WORKER_CRASH,
+        remedy: `worker spawn failed for ${workerFile}: ${errMessageCore(err)}`,
+        culprit: "engine",
+      }),
+    );
   }
   let timedOut = false;
   let stdoutOverflow = false;

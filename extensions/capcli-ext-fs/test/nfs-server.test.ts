@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { JcsObject } from "@capcli/protocol";
 import { runFsCli } from "../src/cli.wire.js";
-import { FsStateIndex } from "../src/index-state.core.js";
+import { FsStateIndex } from "../src/index-state.wire.js";
 import { FsNfsServer } from "../src/nfs-server.wire.js";
 import type { NfsServerOptions } from "../src/nfs-server.wire.js";
 import { FsTransportError } from "../src/transport.core.js";
@@ -452,8 +452,19 @@ describe("nfs read plane", () => {
       const text = new TextDecoder().decode((await readFile(client, node.handle)).data);
       expect(text).toContain('"code":"E_STALE_FENCE"');
       expect(text).toContain('"exit_code":4');
+      expect(text).toContain('"seq":1');
+      expect(server.namespace.lastError?.seq).toBe(1);
       server.namespace.clearLastError();
       expect(new TextDecoder().decode((await readFile(client, node.handle)).data)).toBe("{}\n");
+      server.namespace.setLastError({
+        code: "E_IO_UPSTREAM",
+        exit_code: 5,
+        path: "/buyer/acct_2.json",
+        remedy: "retry",
+        next_command: "cat acct_2.json",
+      });
+      expect(server.namespace.lastError?.seq).toBe(2);
+      expect(new TextDecoder().decode((await readFile(client, node.handle)).data)).toContain('"seq":2');
     });
   });
 });

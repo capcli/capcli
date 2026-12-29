@@ -1,6 +1,6 @@
 import { DiagCode, FROZEN_LIMITS, createCapcliError, createUtf8StreamDecoder, socketEndpointPath, utf8Bytes } from "@capcli/protocol";
 import { type SocketWriter, afterMs, connectSocket, createSocketWriter } from "@capcli/runtime";
-import { type RpcInvokeOptions, resolveRpcTimeoutMs, rpcAmbiguous, upstreamRetryable } from "./rpc-error.core.js";
+import { type RpcInvokeOptions, resolveRpcTimeoutMs, rpcAmbiguous, upstreamRetryable, waitDeadlineExceeded } from "./rpc-error.core.js";
 
 export const RPC_WAIT_TIMEOUT_MS = 15_000;
 
@@ -15,7 +15,7 @@ export function invokeRpcUnixSocket(endpoint: string, lineJson: string, opts?: R
     let settled = false;
     let opened = false;
     let activeSock: { readonly terminate: () => void } | undefined;
-    const ambiguous = (detail: string) => rpcAmbiguous(endpoint, detail);
+    const ambiguous = (detail: string) => rpcAmbiguous(endpoint, `${detail} after request was sent; outcome unknown`);
     const connectTimer = afterMs(FROZEN_LIMITS.RPC_CONNECT_TIMEOUT_MS, () => {
       if (settled || opened) return;
       settled = true;
@@ -35,14 +35,7 @@ export function invokeRpcUnixSocket(endpoint: string, lineJson: string, opts?: R
         return;
       }
       if (opts?.waitDeadline === true) {
-        reject(
-          createCapcliError({
-            code: DiagCode.E_TXN_TIMEOUT,
-            remedy: `emit --wait exceeded client deadline ${timeoutMs}ms; signal may still settle; inspect corr before retry`,
-            culprit: "engine",
-            retryable: true,
-          }),
-        );
+        reject(waitDeadlineExceeded(timeoutMs));
         return;
       }
       reject(ambiguous("timed out"));
@@ -50,8 +43,7 @@ export function invokeRpcUnixSocket(endpoint: string, lineJson: string, opts?: R
     const settle = (fn: () => void): void => {
       if (settled) return;
       settled = true;
-      timer.cancel();
-      connectTimer.cancel();
+      for (const handle of [timer, connectTimer]) handle.cancel();
       fn();
     };
     void connectSocket({

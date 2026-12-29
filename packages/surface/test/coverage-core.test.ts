@@ -3,6 +3,8 @@ import { existsSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JournalRow } from "@capcli/engine";
+import { openEngineStore } from "@capcli/engine";
+import type { VerbResult } from "@capcli/protocol";
 import {
   type CaughtFailure,
   DEFAULT_SYSTEM_BLOBS,
@@ -12,8 +14,8 @@ import {
   type MirrorLease,
   type RegistryCellEntry,
   type RegistryJson,
-  type RegistryViewEntry,
   type SchemaNode,
+  type ViewSpec,
   parseExternalViewTargetCore,
 } from "@capcli/protocol";
 import { BUNDLE_ENTRY_RE, validateBundleExportFilesCore } from "../src/archive.core.js";
@@ -52,7 +54,6 @@ import {
   renderWorktreeTsconfig,
 } from "../src/scaffold.core.js";
 import { readSkillMdFile, syncSkillMd } from "../src/skill.wire.js";
-import { openSurfaceStore } from "../src/store.wire.js";
 import {
   assertInspectFlagApplicabilityCore,
   assertKnownSlice,
@@ -63,7 +64,7 @@ import {
   resolveTransportAuthTokenCore,
   resolveTransportCommandSpecCore,
 } from "../src/surface-policy.core.js";
-import type { VerbResult } from "../src/surface.types.js";
+
 import {
   compileEntityPolicyConfigCore,
   externalViewEntryCore,
@@ -130,12 +131,15 @@ const cellEntry = (over: Partial<RegistryCellEntry> = {}): RegistryCellEntry => 
   ...over,
 });
 
-const viewEntry: RegistryViewEntry = {
+const viewEntry: ViewSpec = {
   key_col: "partition_key",
   key_cell: "buyer",
   priority_col: "risk",
   optional_params: ["status_filter"],
   fence_cols: ["status", "json_state"],
+  volatile_cols: ["ts"],
+  secret_cols: ["secret_col"],
+  root_only: false,
   columns: [
     { name: "partition_key", type: "string", field_class: "key" },
     { name: "status", type: "string", field_class: "identity" },
@@ -289,10 +293,10 @@ describe("archive + bundle dir cores", () => {
     rmSync(join(bundle, "surprise.txt"));
     writeFileSync(join(bundle, "cells", "notes.txt"), "x");
     expect(() => readExportedBundleBytes(bundle, () => true)).toThrow(/disallowed bundle entry/);
-    expect(() => readExportedBundleDir(bundle, () => true)).toThrow();
+    expect(() => readExportedBundleDir(bundle, () => true, { stateDir: dir, runtimeEnv: "dev" })).toThrow();
     const empty = join(dir, "empty");
     mkdirSync(empty);
-    expect(() => readExportedBundleDir(empty, () => true)).toThrow(/bundle missing registry\.json/);
+    expect(() => readExportedBundleDir(empty, () => true, { stateDir: dir, runtimeEnv: "dev" })).toThrow(/bundle missing registry\.json/);
   });
 });
 
@@ -739,8 +743,8 @@ describe("sync scope meta + entity policy cores", () => {
       extractScopeParamsCore({ scope: "s", command: "query", canonical_filters: null, authz_identity: "a", schema_hash: "h" }),
     ).toEqual({});
     const rows = [
-      { scope: "scope_aaa", stateDigest: "state_111", cas: "cas1", readEpoch: 1, bundleSha: "sha1" },
-      { scope: "scope_aab", stateDigest: "state_112", cas: "cas2", readEpoch: 1, bundleSha: "sha1" },
+      { scope: "scope_aaa", state_digest: "state_111", cas: "cas1", read_epoch: 1, bundle_sha: "sha1" },
+      { scope: "scope_aab", state_digest: "state_112", cas: "cas2", read_epoch: 1, bundle_sha: "sha1" },
     ];
     expect(resolveBaselinePrefixHitCore(rows, "scope_aaa", "state_111")?.cas).toBe("cas1");
     expect(resolveBaselinePrefixHitCore(rows, "scope_zzz", "state_111")).toBeNull();
@@ -749,16 +753,16 @@ describe("sync scope meta + entity policy cores", () => {
     expect(() =>
       resolveBaselinePrefixHitCore(
         [
-          { scope: "scope_aaa", stateDigest: "state_111", cas: "c1", readEpoch: 1, bundleSha: "s" },
-          { scope: "scope_aaa", stateDigest: "state_112", cas: "c2", readEpoch: 1, bundleSha: "s" },
+          { scope: "scope_aaa", state_digest: "state_111", cas: "c1", read_epoch: 1, bundle_sha: "s" },
+          { scope: "scope_aaa", state_digest: "state_112", cas: "c2", read_epoch: 1, bundle_sha: "s" },
         ],
         "scope_aaa",
         "state_11",
       ),
     ).toThrow(/ambiguous baseline state/);
     const metaRows = [
-      { scope: "scope_aaa", metaJson: "{}" },
-      { scope: "scope_aab", metaJson: '{"x":1}' },
+      { scope: "scope_aaa", meta_json: "{}" },
+      { scope: "scope_aab", meta_json: '{"x":1}' },
     ];
     expect(resolveScopeMetaPrefixHitCore(metaRows, "scope_aab")).toBe('{"x":1}');
     expect(resolveScopeMetaPrefixHitCore(metaRows, "scope_zzz")).toBeNull();
@@ -811,7 +815,7 @@ describe("sync scope meta + entity policy cores", () => {
         },
         close: (): void => undefined,
       },
-      activeBundleSha: "sha1",
+      active_bundle_sha: "sha1",
     };
     const meta = buildSyncScopeMeta({ session, entry: viewEntry, viewId: "orders", params: { status: "open" } });
     expect(meta.viewId).toBe("orders");
@@ -827,13 +831,13 @@ describe("sync scope meta + entity policy cores", () => {
         known_fields: { d1: ["id"] },
       },
       fieldsEntry: ["d2", ["status"]],
-      stateDigest: "digest",
+      state_digest: "digest",
       cas: "cas",
       entities: [{ id: "o1" }],
-      readEpoch: 3,
+      read_epoch: 3,
     });
     expect(put).toHaveLength(2);
-    const record = { scope: "s", stateDigest: "d", cas: "c", entities: [], readEpoch: 1, bundleSha: "sha1" };
+    const record = { scope: "s", state_digest: "d", cas: "c", entities: [], read_epoch: 1, bundle_sha: "sha1" };
     expect(isStaleBaseline(record, "sha1")).toBe(false);
     expect(isStaleBaseline(record, "sha2")).toBe(true);
   });
@@ -896,7 +900,7 @@ describe("metrics, receipt, scaffold, help, default views", () => {
 
   test("help text + paged help offsets and budgets", () => {
     expect(buildHelpText("status")).toContain("capcli status");
-    expect(buildHelpText("emit")).toContain("usage: capcli emit");
+    expect(buildHelpText("emit")).toContain("Usage: capcli emit");
     const page = buildPagedHelpResult("emit", { format: "json", budget: 40 });
     expect(Number(page.data["help_total_lines"])).toBeGreaterThan(1);
     const tail = buildPagedHelpResult("emit", { format: "json", after: "2" });
@@ -994,7 +998,7 @@ describe("mirror controller/lock + dispatch timer", () => {
     expect(await third).toBe(3);
     expect(order).toEqual(["first", "second", "third"]);
     const controller = createMirrorController(undefined);
-    const store = openSurfaceStore({ dbPath: join(tempRoot(), "capcli.db"), policy: "bootstrap" });
+    const store = openEngineStore({ dbPath: join(tempRoot(), "capcli.db"), policy: { kind: "bootstrap" } });
     await syncMirrorOnCommit(store, undefined, controller, lock);
     await syncMirrorOnCommit(store, "s3://b/p", controller, lock, true);
     await flushMirrorOnStop(store, "s3://b/p", controller, lock);

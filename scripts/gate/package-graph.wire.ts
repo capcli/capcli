@@ -1,21 +1,9 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import ts from "typescript";
+import { PACKAGE_BUILD_ORDER } from "../shared.wire.js";
 
-const DAG_ORDER: readonly string[] = [
-  "protocol",
-  "runtime",
-  "sdk",
-  "wire",
-  "ext-sdk",
-  "engine",
-  "io-server",
-  "sql-view-server",
-  "governance",
-  "surface",
-  "client",
-  "cli",
-];
+const DAG_ORDER: readonly string[] = PACKAGE_BUILD_ORDER;
 const ROLES: readonly string[] = ["types", "core", "adapter", "wire", "index", "other"];
 
 interface PkgInfo {
@@ -109,13 +97,18 @@ function objectOf(init: ts.Expression | undefined): ts.ObjectLiteralExpression |
   return obj !== undefined && ts.isObjectLiteralExpression(obj) ? obj : null;
 }
 
-function collectExitCodes(init: ts.Expression | undefined, out: Map<string, number>): void {
+function forEachObjectProp(init: ts.Expression | undefined, fn: (name: string, initializer: ts.Expression) => void): void {
   const obj = objectOf(init);
   if (obj === null) return;
   for (const prop of obj.properties) {
-    if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && ts.isNumericLiteral(prop.initializer))
-      out.set(prop.name.text, Number(prop.initializer.text));
+    if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name)) fn(prop.name.text, prop.initializer);
   }
+}
+
+function collectExitCodes(init: ts.Expression | undefined, out: Map<string, number>): void {
+  forEachObjectProp(init, (name, initializer) => {
+    if (ts.isNumericLiteral(initializer)) out.set(name, Number(initializer.text));
+  });
 }
 
 function collectDomainRanges(init: ts.Expression | undefined, out: [number, string][]): void {
@@ -129,12 +122,9 @@ function collectDomainRanges(init: ts.Expression | undefined, out: [number, stri
 }
 
 function collectExitOverrides(init: ts.Expression | undefined, out: Map<string, string>): void {
-  const obj = objectOf(init);
-  if (obj === null) return;
-  for (const prop of obj.properties) {
-    if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) continue;
-    if (ts.isPropertyAccessExpression(prop.initializer)) out.set(prop.name.text, prop.initializer.name.text);
-  }
+  forEachObjectProp(init, (name, initializer) => {
+    if (ts.isPropertyAccessExpression(initializer)) out.set(name, initializer.name.text);
+  });
 }
 
 interface DiagTables {

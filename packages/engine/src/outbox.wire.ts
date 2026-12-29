@@ -3,15 +3,19 @@ import {
   DiagCode,
   type IoOutboxQuotaRecord,
   type IoReply,
+  type IpcOutboxLease,
+  type OutboxAuthorizeResponse,
   type OutboxCompleteRequest,
   createCapcliError,
   parseJcs,
 } from "@capcli/protocol";
+import type { SqliteSession } from "@capcli/runtime";
 import { revokePermitRowInTxn } from "./permit-table.wire.js";
 import { decodeIoOutboxRow } from "./row-decode.core.js";
-import { enqueueReplyInTxn } from "./signal-lifecycle.wire.js";
-import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./store-txn.core.js";
-import type { EngineStore, IoOutboxInsert, IoOutboxRow, IoOutboxSqlRow, OutboxLease, StoreSession } from "./store.types.js";
+import { enqueueReplyInTxn } from "./signal-store.wire.js";
+import { bumpMutationSeq, countRows, inImmediateTxn, withEngineDb } from "./store-txn.wire.js";
+import type { EngineStore, IoOutboxInsert, IoOutboxRow, IoOutboxSqlRow } from "./store.types.js";
+import { assertMirrorNotFenced, latchMirrorFenceOnError } from "./store.wire.js";
 
 const IO_LEASE_MS = 60_000;
 export const createOutboxError = (msg: string): Error =>
@@ -23,13 +27,13 @@ interface OutboxReplyTarget {
   readonly reply_to: string;
 }
 
-export const readOutboxReplyTargetInTxn = (db: StoreSession, outboxId: string, onlyAmbiguous = false): OutboxReplyTarget | null =>
+export const readOutboxReplyTargetInTxn = (db: SqliteSession, outboxId: string, onlyAmbiguous = false): OutboxReplyTarget | null =>
   db.get<OutboxReplyTarget>(
     `SELECT signal_id, scope_key, reply_to FROM io_outbox WHERE id = ?${onlyAmbiguous ? " AND status = 'ambiguous'" : ""} LIMIT 1`,
     [outboxId],
   );
 
-export function insertIoOutboxRowInTxn(db: StoreSession, item: IoOutboxInsert, permitId: string): void {
+export function insertIoOutboxRowInTxn(db: SqliteSession, item: IoOutboxInsert, permitId: string): void {
   db.run(
     "INSERT OR IGNORE INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?)",
     [
@@ -113,7 +117,7 @@ export function claimPendingScenarioOutbox(store: EngineStore, holdKeys: Readonl
         continue;
       claimed.push({ ...row, status: "in_flight", attempts: row.attempts + 1, leased_until: nowMs + IO_LEASE_MS });
     }
-    if (claimed.length > 0) bumpWriteSeq(db);
+    if (claimed.length > 0) bumpMutationSeq(db, "meta");
     return claimed;
   });
 }
@@ -121,22 +125,24 @@ export function claimPendingScenarioOutbox(store: EngineStore, holdKeys: Readonl
 export interface ClaimOutboxOptions {
   readonly flushMirror?: (() => Promise<void>) | undefined;
   readonly deliveryOf?: ((resourceId: string, op: string) => "idempotent" | "at_most_once" | undefined) | undefined;
-  readonly rateLimitOf?: ((resourceId: string) => { readonly callsPerMin: number; readonly callsPerMonth: number } | undefined) | undefined;
+  readonly rateLimitOf?:
+    | ((resourceId: string) => { readonly calls_per_min: number; readonly calls_per_month: number } | undefined)
+    | undefined;
 }
 
-const quotaAllowsClaim = (db: StoreSession, resourceId: string, nowMs: number, opts: ClaimOutboxOptions): boolean => {
+const quotaAllowsClaim = (db: SqliteSession, resourceId: string, nowMs: number, opts: ClaimOutboxOptions): boolean => {
   const limit = opts.rateLimitOf?.(resourceId);
   if (limit === undefined) return true;
   const minCount = countRows(db, "SELECT COUNT(*) AS cnt FROM io_outbox WHERE resource_id = ? AND created_at >= ?", [
     resourceId,
     nowMs - 60_000,
   ]);
-  if (minCount >= limit.callsPerMin) return false;
+  if (minCount >= limit.calls_per_min) return false;
   const monthCount = countRows(db, "SELECT COUNT(*) AS cnt FROM io_outbox WHERE resource_id = ? AND created_at >= ?", [
     resourceId,
     nowMs - 30 * DAY_MS,
   ]);
-  return monthCount < limit.callsPerMonth;
+  return monthCount < limit.calls_per_month;
 };
 
 export async function claimOutboxLeases(
@@ -145,7 +151,7 @@ export async function claimOutboxLeases(
   limit: number,
   nowMs: number,
   opts: ClaimOutboxOptions = {},
-): Promise<readonly OutboxLease[]> {
+): Promise<readonly IpcOutboxLease[]> {
   if (resourceIds.length === 0 || limit <= 0) return [];
   const candidates = withEngineDb(store, "ro", (db) =>
     db
@@ -155,11 +161,17 @@ export async function claimOutboxLeases(
       )
       .map(decodeIoOutboxRow),
   );
+  assertMirrorNotFenced(store);
   if (candidates.some((row) => opts.deliveryOf?.(row.resource_id, row.op) === "at_most_once")) {
-    await opts.flushMirror?.();
+    try {
+      await opts.flushMirror?.();
+    } catch (err) {
+      latchMirrorFenceOnError(store, err);
+      throw err;
+    }
   }
   return inImmediateTxn(store, (db) => {
-    const leases: OutboxLease[] = [];
+    const leases: IpcOutboxLease[] = [];
     for (const row of candidates) {
       if (!quotaAllowsClaim(db, row.resource_id, nowMs, opts)) continue;
       const leasedUntil = nowMs + IO_LEASE_MS;
@@ -183,7 +195,7 @@ export async function claimOutboxLeases(
         leased_until: leasedUntil,
       });
     }
-    if (leases.length > 0) bumpWriteSeq(db);
+    if (leases.length > 0) bumpMutationSeq(db, "meta");
     return leases;
   });
 }
@@ -196,11 +208,11 @@ const settleReplyOf = (settle: OutboxSettleFact): IoReply =>
   settle.reply_payload ??
   (settle.status === "done" ? { ok: true, data: null } : { ok: false, error_code: settle.error_code ?? DiagCode.E_IO_UPSTREAM });
 
-export const cancelAwaitTimeoutsInTxn = (db: StoreSession, signalId: string): void => {
+export const cancelAwaitTimeoutsInTxn = (db: SqliteSession, signalId: string): void => {
   db.run("UPDATE signals SET status = 'cancelled' WHERE causation_id = ? AND cancel_key IS NOT NULL AND status = 'queued'", [signalId]);
 };
 
-const revokeOutboxPermitInTxn = (db: StoreSession, ioId: string, nowMs: number): void => {
+const revokeOutboxPermitInTxn = (db: SqliteSession, ioId: string, nowMs: number): void => {
   const permitId = db.get<{ permit_id: string }>("SELECT permit_id FROM io_outbox WHERE id = ? LIMIT 1", [ioId])?.permit_id;
   if (permitId !== undefined && permitId.length > 0) revokePermitRowInTxn(db, permitId, nowMs);
 };
@@ -234,7 +246,46 @@ export function settleOutboxFromServer(store: EngineStore, settle: OutboxSettleF
         nowMs,
       });
     }
-    bumpWriteSeq(db);
+    bumpMutationSeq(db, "meta");
     return true;
+  });
+}
+
+interface OutboxAuthorizeRow {
+  readonly status: string;
+  readonly resource_id: string;
+  readonly leaf_id: string | null;
+  readonly leaf_revoked_at: number | null;
+  readonly leaf_paused_until: number | null;
+  readonly root_revoked_at: number | null;
+  readonly root_paused_until: number | null;
+}
+
+export function authorizeOutbox(
+  store: EngineStore,
+  ioId: string,
+  nowMs: number,
+): OutboxAuthorizeResponse & { readonly resource_id: string | null } {
+  return withEngineDb(store, "ro", (db) => {
+    const row = db.get<OutboxAuthorizeRow>(
+      `SELECT o.status AS status, o.resource_id AS resource_id,
+              leaf.id AS leaf_id, leaf.revoked_at AS leaf_revoked_at, leaf.paused_until AS leaf_paused_until,
+              root.revoked_at AS root_revoked_at, root.paused_until AS root_paused_until
+       FROM io_outbox o
+       LEFT JOIN permits leaf ON leaf.id = o.permit_id
+       LEFT JOIN permits root ON root.id = leaf.root_id
+       WHERE o.id = ? LIMIT 1`,
+      [ioId],
+    );
+    if (row === null) return { authorized: false, error_code: DiagCode.E_CONTRACT_VIOLATION, resource_id: null };
+    if (row.status !== "in_flight") return { authorized: false, error_code: DiagCode.E_CONTRACT_VIOLATION, resource_id: row.resource_id };
+    if (row.leaf_id === null || row.leaf_revoked_at !== null || row.root_revoked_at !== null)
+      return { authorized: false, error_code: DiagCode.E_PERMIT_REVOKED, resource_id: row.resource_id };
+    if (
+      (row.leaf_paused_until !== null && row.leaf_paused_until > nowMs) ||
+      (row.root_paused_until !== null && row.root_paused_until > nowMs)
+    )
+      return { authorized: false, error_code: DiagCode.E_THRASH_COOLDOWN, resource_id: row.resource_id };
+    return { authorized: true, resource_id: row.resource_id };
   });
 }

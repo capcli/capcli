@@ -3,11 +3,11 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { engineRegistryViewOf, openEngineStore, withEngineDb } from "@capcli/engine";
+import { openEngineStore, withEngineDb } from "@capcli/engine";
 import type { SchemaNode } from "@capcli/protocol";
 import { buildViewDefinition, executeViewQuery } from "@capcli/sql-view-server";
 import { SQL_TABLES } from "../src/sql-parse.core.js";
-import { parseAndProveViewSqlCore, parseAndProveViewSqlDetailedCore } from "../src/sql-proof.core.js";
+import { proveViewEntryCore } from "../src/sql-proof.core.js";
 
 const prim = (primitive: "string" | "int" | "boolean"): SchemaNode => ({ kind: "primitive", primitive, meta: {} });
 const obj = (properties: Readonly<Record<string, SchemaNode>>): SchemaNode => ({
@@ -83,13 +83,13 @@ describe("sql prover canonical emission differential", () => {
   test("every corpus view proves, prepares in bun:sqlite, and columns match the registry entry", () => {
     const db = proofDb();
     for (const view of corpus) {
-      const proven = parseAndProveViewSqlDetailedCore(view.id, view.sql, stateSchemas);
-      expect(proven.rootOnly).toBe(view.rootOnly);
-      const stmt = db.prepare(proven.canonicalSql);
-      expect(stmt.columnNames).toEqual(proven.entry.columns.map((c) => c.name));
-      const reproven = parseAndProveViewSqlDetailedCore(view.id, proven.canonicalSql, stateSchemas);
-      expect(reproven.canonicalSql).toBe(proven.canonicalSql);
-      expect(reproven.rootOnly).toBe(view.rootOnly);
+      const proven = proveViewEntryCore(view.id, view.sql, stateSchemas);
+      expect(proven.root_only).toBe(view.rootOnly);
+      const stmt = db.prepare(proven.canonical_sql);
+      expect(stmt.columnNames).toEqual(proven.columns.map((c) => c.name));
+      const reproven = proveViewEntryCore(view.id, proven.canonical_sql, stateSchemas);
+      expect(reproven.canonical_sql).toBe(proven.canonical_sql);
+      expect(reproven.root_only).toBe(view.rootOnly);
     }
     db.close();
   });
@@ -97,15 +97,15 @@ describe("sql prover canonical emission differential", () => {
   test("canonical emission lowercases params and re-escapes literals", () => {
     const sql =
       "SELECT id AS id FROM signals WHERE (:CURSOR IS NULL OR id > :CURSOR) AND scope_key = :SCOPE_KEY AND status != 'it''s' ORDER BY id ASC LIMIT :LIMIT";
-    const proven = parseAndProveViewSqlDetailedCore("v_upper", sql, stateSchemas);
-    expect(proven.canonicalSql).toContain(":scope_key");
-    expect(proven.canonicalSql).toContain("'it''s'");
-    expect(proven.canonicalSql).not.toContain(":SCOPE_KEY");
+    const proven = proveViewEntryCore("v_upper", sql, stateSchemas);
+    expect(proven.canonical_sql).toContain(":scope_key");
+    expect(proven.canonical_sql).toContain("'it''s'");
+    expect(proven.canonical_sql).not.toContain(":SCOPE_KEY");
   });
 
   test("NBSP and unicode whitespace are rejected by the lexer", () => {
     const sql = SIGNALS_SQL.replace("SELECT id", "SELECT\u00a0id");
-    expect(() => parseAndProveViewSqlCore("v_nbsp", sql, stateSchemas)).toThrow("unicode whitespace forbidden");
+    expect(() => proveViewEntryCore("v_nbsp", sql, stateSchemas)).toThrow("unicode whitespace forbidden");
   });
 
   test("whole-column projection of JSON payload columns is denied", () => {
@@ -121,14 +121,14 @@ describe("sql prover canonical emission differential", () => {
       "SELECT turn_id AS turn_id, json_extract(audit_meta_json, '$.session_id') AS session_id FROM journal WHERE scope_key = :scope_key AND (:cursor IS NULL OR turn_id > :cursor) ORDER BY turn_id ASC LIMIT :limit",
     ];
     for (const sql of denied) {
-      expect(() => parseAndProveViewSqlCore("v_whole_json", sql, stateSchemas)).toThrow("whole-column use of");
+      expect(() => proveViewEntryCore("v_whole_json", sql, stateSchemas)).toThrow("whole-column use of");
     }
   });
 
   test("json_extract on checked json_state paths still proves", () => {
     const sql =
       "-- @cell order\n-- @key account_id\nSELECT partition_key AS account_id, json_extract(json_state, '$.tier') AS tier FROM cells WHERE cell_type = 'order' AND (:scope_key = '*' OR scope_key = :scope_key) AND (:cursor IS NULL OR partition_key > :cursor) ORDER BY account_id ASC LIMIT :limit";
-    expect(parseAndProveViewSqlCore("v_tier", sql, stateSchemas).key_col).toBe("account_id");
+    expect(proveViewEntryCore("v_tier", sql, stateSchemas).key_col).toBe("account_id");
   });
 });
 
@@ -147,24 +147,24 @@ describe("view execution scope enforcement", () => {
         "INSERT INTO pending_applies (id, root_id, bundle_sha256, env, change_class, proposed_by, created_at, status) VALUES ('p1', 'root', 'abc', 'dev', 'additive_test', 'human', 1, 'pending')",
       );
       raw.close();
-      const signals = parseAndProveViewSqlDetailedCore("v_signals", SIGNALS_SQL, stateSchemas);
-      const def = buildViewDefinition("v_signals", signals.canonicalSql, engineRegistryViewOf(signals.entry));
+      const signals = proveViewEntryCore("v_signals", SIGNALS_SQL, stateSchemas);
+      const def = buildViewDefinition("v_signals", signals.canonical_sql, signals);
       expect(
         withEngineDb(store, "ro", (db) => executeViewQuery(db, def, { scope_key: "tenant_a", params: {} })).items.map((r) => r["id"]),
       ).toEqual(["sig_a"]);
       expect(
         withEngineDb(store, "ro", (db) => executeViewQuery(db, def, { scope_key: "tenant_b", params: {} })).items.map((r) => r["id"]),
       ).toEqual(["sig_b"]);
-      const pending = parseAndProveViewSqlDetailedCore("my_pending", PENDING_SQL, stateSchemas);
-      const pendingDef = buildViewDefinition("my_pending", pending.canonicalSql, engineRegistryViewOf(pending.entry));
+      const pending = proveViewEntryCore("my_pending", PENDING_SQL, stateSchemas);
+      const pendingDef = buildViewDefinition("my_pending", pending.canonical_sql, pending);
       expect(() => withEngineDb(store, "ro", (db) => executeViewQuery(db, pendingDef, { scope_key: "tenant_a", params: {} }))).toThrow(
         "root-only",
       );
       expect(
         withEngineDb(store, "ro", (db) => executeViewQuery(db, pendingDef, { scope_key: "*", params: {} })).items.map((r) => r["id"]),
       ).toEqual(["p1"]);
-      const literal = parseAndProveViewSqlDetailedCore("v_literal", LITERAL_SQL, stateSchemas);
-      const literalDef = buildViewDefinition("v_literal", literal.canonicalSql, engineRegistryViewOf(literal.entry));
+      const literal = proveViewEntryCore("v_literal", LITERAL_SQL, stateSchemas);
+      const literalDef = buildViewDefinition("v_literal", literal.canonical_sql, literal);
       const literalRows = withEngineDb(store, "ro", (db) => executeViewQuery(db, literalDef, { scope_key: "tenant_a", params: {} })).items;
       expect(literalRows.map((r) => r["tag"])).toEqual(["queued:limit"]);
     } finally {

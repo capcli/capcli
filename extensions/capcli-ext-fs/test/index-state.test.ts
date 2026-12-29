@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { JcsObject } from "@capcli/protocol";
-import { FsStateIndex } from "../src/index-state.core.js";
+import { FsStateIndex } from "../src/index-state.wire.js";
 import { createRpcInvoker } from "../src/rpc-client.wire.js";
 import { decodeBundleSchema, projectDoc } from "../src/schema.core.js";
 import { FsTransportError } from "../src/transport.core.js";
@@ -247,7 +247,7 @@ describe("state index bootstrap and tail", () => {
           : snapshotPage([row({ partition_key: "acct_2", commit_seq: 9 })], 12),
       )
       .on("log.tail", () =>
-        tailBatch([row({ partition_key: "acct_2", state_epoch: 1, commit_seq: 11, post_state: { id: "acct_2", name: "Grace" } })], 11),
+        tailBatch([row({ partition_key: "acct_2", state_epoch: 2, commit_seq: 11, post_state: { id: "acct_2", name: "Grace" } })], 11),
       );
     const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
     const result = await index.bootstrap();
@@ -275,13 +275,13 @@ describe("state index bootstrap and tail", () => {
     const index = new FsStateIndex(fake);
     await index.bootstrap();
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "New" });
-    expect(index.expectedEpochFor("buyer", "acct_1")).toBe(3);
+    expect(index.expectedEpochFor("buyer", "acct_1")).toBe(2);
     expect(index.cursor).toBe(14);
   });
 
-  test("tail journal state_epoch is pre-write: epoch 1 row advances snapshot epoch 1 to 2", async () => {
+  test("tail journal state_epoch is post-write: epoch 2 row advances snapshot epoch 1 to 2, consumed directly", async () => {
     const fake = baseFake().replace("log.tail", () =>
-      tailBatch([row({ state_epoch: 1, commit_seq: 11, post_state: { id: "acct_1", name: "Updated" } })], 11),
+      tailBatch([row({ state_epoch: 2, commit_seq: 11, post_state: { id: "acct_1", name: "Updated" } })], 11),
     );
     const index = new FsStateIndex(fake);
     await index.bootstrap();
@@ -298,15 +298,41 @@ describe("state index bootstrap and tail", () => {
     const tombstone = index.get("buyer", "acct_1");
     expect(tombstone?.doc).toBeNull();
     expect(tombstone?.deletedAt).toBe(5000);
-    expect(index.expectedEpochFor("buyer", "acct_1")).toBe(3);
+    expect(index.expectedEpochFor("buyer", "acct_1")).toBe(2);
     expect(index.expectedEpochFor("buyer", "never_existed")).toBe(0);
     expect(index.list("buyer")).toHaveLength(0);
   });
 
+  test("post-write epoch sequence create 1 edit 2 delete 3 recreate 4 exact, no adjustment", async () => {
+    const fake = baseFake()
+      .replace("log.tail", () =>
+        tailBatch(
+          [
+            row({ partition_key: "acct_2", state_epoch: 1, commit_seq: 11, post_state: { id: "acct_2", name: "Grace" } }),
+            row({ state_epoch: 2, commit_seq: 12, post_state: { id: "acct_1", name: "Edited" } }),
+          ],
+          12,
+        ),
+      )
+      .on("log.tail", () => tailBatch([row({ state_epoch: 3, commit_seq: 13, deleted_at: 5000, post_state: null })], 13))
+      .on("log.tail", () => tailBatch([row({ state_epoch: 4, commit_seq: 14, post_state: { id: "acct_1", name: "Reborn" } })], 14));
+    const index = new FsStateIndex(fake);
+    await index.bootstrap();
+    expect(index.expectedEpochFor("buyer", "acct_2")).toBe(1);
+    expect(index.expectedEpochFor("buyer", "acct_1")).toBe(2);
+    await index.syncOnce();
+    expect(index.get("buyer", "acct_1")?.doc).toBeNull();
+    expect(index.get("buyer", "acct_1")?.deletedAt).toBe(5000);
+    expect(index.expectedEpochFor("buyer", "acct_1")).toBe(3);
+    await index.syncOnce();
+    expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Reborn" });
+    expect(index.expectedEpochFor("buyer", "acct_1")).toBe(4);
+  });
+
   test("tail orphan post_state null deleted_at null stays orphan, no forged deleted_at, epoch retained", async () => {
     const fake = baseFake()
-      .replace("log.tail", () => tailBatch([row({ state_epoch: 1, commit_seq: 11, deleted_at: null, post_state: null })], 11))
-      .on("log.tail", () => tailBatch([row({ state_epoch: 2, commit_seq: 12, post_state: { id: "acct_1", name: "Back" } })], 12));
+      .replace("log.tail", () => tailBatch([row({ state_epoch: 2, commit_seq: 11, deleted_at: null, post_state: null })], 11))
+      .on("log.tail", () => tailBatch([row({ state_epoch: 3, commit_seq: 12, post_state: { id: "acct_1", name: "Back" } })], 12));
     const index = new FsStateIndex(fake);
     await index.bootstrap();
     const orphan = index.get("buyer", "acct_1");
@@ -319,6 +345,7 @@ describe("state index bootstrap and tail", () => {
     await index.syncOnce();
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Back" });
     expect(index.get("buyer", "acct_1")?.orphan).toBe(false);
+    expect(index.expectedEpochFor("buyer", "acct_1")).toBe(3);
   });
 
   test("snapshot orphan for known cell retains epoch and is omitted from list", async () => {
@@ -352,9 +379,9 @@ describe("state index bootstrap and tail", () => {
 
   test("clean eviction marker evicts, stale clean cannot resurrect, higher epoch re-enters", async () => {
     const fake = baseFake()
-      .replace("log.tail", () => tailBatch([row({ state_epoch: 1, commit_seq: 11, taint: "untrusted", post_state: null })], 11))
-      .on("log.tail", () => tailBatch([row({ state_epoch: 1, commit_seq: 12, post_state: { id: "acct_1", name: "StaleClean" } })], 12))
-      .on("log.tail", () => tailBatch([row({ state_epoch: 2, commit_seq: 13, post_state: { id: "acct_1", name: "Back" } })], 13));
+      .replace("log.tail", () => tailBatch([row({ state_epoch: 2, commit_seq: 11, taint: "untrusted", post_state: null })], 11))
+      .on("log.tail", () => tailBatch([row({ state_epoch: 2, commit_seq: 12, post_state: { id: "acct_1", name: "StaleClean" } })], 12))
+      .on("log.tail", () => tailBatch([row({ state_epoch: 3, commit_seq: 13, post_state: { id: "acct_1", name: "Back" } })], 13));
     const index = new FsStateIndex(fake);
     await index.bootstrap();
     expect(index.get("buyer", "acct_1")?.doc).toBeNull();
@@ -364,6 +391,7 @@ describe("state index bootstrap and tail", () => {
     expect(index.get("buyer", "acct_1")?.doc).toBeNull();
     await index.syncOnce();
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Back" });
+    expect(index.expectedEpochFor("buyer", "acct_1")).toBe(3);
   });
 
   test("permit and scope errors propagate typed without retry", async () => {
@@ -647,7 +675,7 @@ describe("rebuild and views", () => {
         const fire = tailArmed;
         tailArmed = false;
         return fire
-          ? tailBatch([row({ state_epoch: 1, commit_seq: 11, post_state: { id: "acct_1", name: "Grace" } })], 11)
+          ? tailBatch([row({ state_epoch: 2, commit_seq: 11, post_state: { id: "acct_1", name: "Grace" } })], 11)
           : tailBatch([], 10);
       })
       .on("query", () => {

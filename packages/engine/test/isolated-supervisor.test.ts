@@ -2,8 +2,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { envForServerKind, spawnPolicyForServerKind } from "../src/bus.wire.js";
 import { createKernelBus } from "../src/bus.wire.js";
+import { envForServerKind, spawnPolicyForServerKind } from "../src/server-policy.core.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { startServerSupervisor } from "../src/supervisor.wire.js";
@@ -80,6 +80,7 @@ describe("isolated supervisor fail-closed", () => {
       CAPCLI_WEBHOOK_ADDR: "127.0.0.1:9999",
       CAPCLI_METRICS_TOKEN: "t",
       CAPCLI_WEBHOOK_ALLOW_PLAINTEXT_NONLOOPBACK: "1",
+      CAPCLI_BUNDLE_PUBKEY: "pub",
       HOME: "/home/x",
     };
     expect(envForServerKind("io", extra)).toEqual({
@@ -89,8 +90,10 @@ describe("isolated supervisor fail-closed", () => {
       CAPCLI_WEBHOOK_ADDR: "127.0.0.1:9999",
       CAPCLI_METRICS_TOKEN: "t",
       CAPCLI_WEBHOOK_ALLOW_PLAINTEXT_NONLOOPBACK: "1",
+      CAPCLI_BUNDLE_PUBKEY: "pub",
     });
-    for (const kind of ["sql_view", "view", "sink"] as const) {
+    expect(envForServerKind("sql_view", extra)).toEqual({ PATH: "/usr/bin", CAPCLI_BUNDLE_PUBKEY: "pub" });
+    for (const kind of ["view", "sink"] as const) {
       expect(envForServerKind(kind, extra)).toEqual({ PATH: "/usr/bin" });
     }
   });

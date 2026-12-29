@@ -69,15 +69,23 @@ export function insertPendingApply(db: SqliteSession, row: QueuedApplyRow, nowMs
 }
 
 export function getPendingApply(db: SqliteSession, pendingId: string): QueuedApplyRow | null {
-  const row = db.get<RawRow>("SELECT * FROM pending_applies WHERE id = ?", [pendingId]);
+  const row = db.get<RawRow>(
+    "SELECT id, root_id, bundle_sha256, base_bundle_sha, env, change_class, proposed_by, created_at, status FROM pending_applies WHERE id = ?",
+    [pendingId],
+  );
   return row === null ? null : decodeRow(row);
 }
 
 export function listPendingApplies(db: SqliteSession, status?: QueuedApplyStatus): readonly QueuedApplyRow[] {
   const rows =
     status === undefined
-      ? db.all<RawRow>("SELECT * FROM pending_applies ORDER BY created_at DESC, id ASC")
-      : db.all<RawRow>("SELECT * FROM pending_applies WHERE status = ? ORDER BY created_at DESC, id ASC", [status]);
+      ? db.all<RawRow>(
+          "SELECT id, root_id, bundle_sha256, base_bundle_sha, env, change_class, proposed_by, created_at, status FROM pending_applies ORDER BY created_at DESC, id ASC",
+        )
+      : db.all<RawRow>(
+          "SELECT id, root_id, bundle_sha256, base_bundle_sha, env, change_class, proposed_by, created_at, status FROM pending_applies WHERE status = ? ORDER BY created_at DESC, id ASC",
+          [status],
+        );
   return rows.map(decodeRow);
 }
 

@@ -9,11 +9,14 @@ import type {
   JcsObject,
   MirrorConfig,
   MirrorLease,
-  ResolvedViewEntry,
+  RegistryJson,
+  ResolvedViewSpec,
   RuntimeEnv,
   SchemaNode,
   Taint,
   TransitionPair,
+  TurnInputEnvelope,
+  TurnViewData,
   VaultRef,
   ViewEnvelope,
   ViewFenceSpec,
@@ -22,8 +25,6 @@ import type {
 } from "@capcli/protocol";
 import type { PinnedHttpRequest, PinnedHttpResponse } from "@capcli/runtime";
 import type { CellRow, IoOutboxInsert, JournalInsert, PermitRow, SignalInsert } from "./store.types.js";
-
-export type { EngineRegistry, EngineRegistryCell, EngineRegistryResource } from "./registry.types.js";
 
 export interface BootPragmaSnapshot {
   readonly journalMode: string;
@@ -38,7 +39,7 @@ export interface ScopedBlobRecord {
 
 export interface ClaimedPrefetchRequest {
   readonly slot: string;
-  readonly def: ResolvedViewEntry;
+  readonly def: ResolvedViewSpec;
   readonly params: JcsObject;
 }
 
@@ -241,9 +242,7 @@ export interface S3Credentials {
 
 export type S3TransportRequest = Omit<PinnedHttpRequest, "egressHosts">;
 
-export type S3TransportResponse = PinnedHttpResponse;
-
-export type S3TransportFn = (req: S3TransportRequest) => Promise<S3TransportResponse>;
+export type S3TransportFn = (req: S3TransportRequest) => Promise<PinnedHttpResponse>;
 
 export interface S3Deps {
   readonly credentials: S3Credentials;
@@ -289,13 +288,41 @@ export interface VaultScanResult {
 export type VaultScanFn = (text: string) => Promise<VaultScanResult>;
 
 export type SqlViewQueryInput = ViewQueryInput & {
-  readonly def: ResolvedViewEntry;
+  readonly def: ResolvedViewSpec;
 };
 
 export type SqlViewQueryFn = (input: SqlViewQueryInput) => Promise<ViewEnvelope>;
 
 export interface EngineHandleOptions {
+  readonly mirror?: MirrorBinding | undefined;
   readonly vaultScan?: VaultScanFn | undefined;
   readonly sqlViewQuery?: SqlViewQueryFn | undefined;
   readonly requireVaultScan?: boolean | undefined;
+}
+
+export interface DedupSignalInput {
+  readonly scopeKey: string;
+  readonly resolvedTarget: string;
+  readonly auditPayloadJson: string;
+  readonly idempotencyKey: string;
+  readonly dedupGlobal?: boolean | undefined;
+}
+
+export interface AdmittedSignalInput extends DedupSignalInput {
+  readonly signalId: string;
+  readonly permitId: string;
+  readonly rootId: string;
+  readonly corrId: string;
+  readonly priority: SignalInsert["priority"];
+  readonly schemaVer: number;
+  readonly preconditionJson: string | null;
+  readonly taint: Taint;
+  readonly auditMetaJson: string | null;
+}
+
+export interface PreparedTurnContext {
+  readonly turnCtx: ClaimedTurnContext;
+  readonly turnInput: TurnInputEnvelope;
+  readonly prefetched: Readonly<Record<string, TurnViewData>>;
+  readonly registry: RegistryJson | null;
 }

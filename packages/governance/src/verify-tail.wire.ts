@@ -1,4 +1,4 @@
-import { countLiveCellsByType, parseRegistryJsonCore, readActiveBundle, readInstanceConfig } from "@capcli/engine";
+import { type EngineStore, countLiveCellsByType, readActiveRegistry, readInstanceConfig } from "@capcli/engine";
 import { validateResourceSimMocks } from "@capcli/io-server";
 import {
   DiagCode,
@@ -12,7 +12,6 @@ import {
 import { nowMs } from "@capcli/runtime";
 import { commitStagedBundleCutover } from "./cutover.wire.js";
 import { checkGoldenDiffCore } from "./diff.core.js";
-import type { GovernanceStore } from "./engine-store.wire.js";
 import { validateExternalViewSpecCore } from "./external-view.core.js";
 import { checkSafeRetireCore } from "./safe-retire.core.js";
 import { readSafeRetireMetrics } from "./safe-retire.wire.js";
@@ -21,7 +20,7 @@ import { collectPendingUpcasts } from "./upcast.wire.js";
 import { toStageDiagnosticCore } from "./verify-report.core.js";
 import type { ExtractedBundleArtifacts } from "./verify.types.js";
 
-export function runResourcesStage(store: GovernanceStore, artifacts: ExtractedBundleArtifacts, startMs: number): VerifyStageResult {
+export function runResourcesStage(store: EngineStore, artifacts: ExtractedBundleArtifacts, startMs: number): VerifyStageResult {
   try {
     const config = readInstanceConfig(store);
     for (const spec of objectValues(artifacts.externalViews)) {
@@ -36,7 +35,7 @@ export function runResourcesStage(store: GovernanceStore, artifacts: ExtractedBu
       if (config.sim.mode !== "mock" && config.sim.mode !== "dry-run" && config.endpoints[ref] === undefined) {
         throw createCapcliError({
           code: DiagCode.E_MISSING_SECRET,
-          remedy: `missing endpoint binding ${res.http.base_url_ref} for resource ${res.id}; add endpoints.${ref} to instance.json`,
+          remedy: `missing endpoint binding ${res.http.base_url_ref} for resource ${res.id}; add endpoints.${ref} to instance.json, then run capcli init --refresh-surface to reload it`,
           culprit: "caller",
         });
       }
@@ -53,8 +52,8 @@ export function runResourcesStage(store: GovernanceStore, artifacts: ExtractedBu
 }
 
 interface SnapshotTailInput {
-  readonly store: GovernanceStore;
-  readonly snapStore: GovernanceStore;
+  readonly store: EngineStore;
+  readonly snapStore: EngineStore;
   readonly stagingDir: string;
   readonly snapPath: string;
   readonly bundleDir: string;
@@ -66,8 +65,7 @@ interface SnapshotTailInput {
 export async function runSnapshotAndTailStages(input: SnapshotTailInput, startMs: number): Promise<readonly VerifyStageResult[]> {
   const { store, snapStore, stagingDir, snapPath, bundleDir, staged, artifacts, sliceCell } = input;
   const snapStart = startMs;
-  const { bundle: prevBundle } = readActiveBundle(store);
-  const prevRegistry: RegistryJson | null = prevBundle !== null ? parseRegistryJsonCore(prevBundle.registry_json) : null;
+  const prevRegistry: RegistryJson | null = readActiveRegistry(store);
   const snapDiags =
     sliceCell !== undefined
       ? []

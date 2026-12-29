@@ -3,12 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerSupervisor } from "@capcli/engine";
+import type { ParsedCommand, VerbResult } from "@capcli/protocol";
 import type { JcsObject } from "@capcli/protocol";
 import { activeContracts, dryRunPlan, knownCellIds } from "../src/init-plan.wire.js";
 import { ensureBundleSigningKey } from "../src/init-workspace.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
 import { assertCliEnvReady, assertOfflineDispatchAllowed, dispatchVerb } from "../src/lifecycle.wire.js";
-import type { LocalSurfaceContext, ParsedCommand, SurfaceContext, VerbResult } from "../src/surface.types.js";
+import type { LocalSurfaceContext, SurfaceContext } from "../src/surface.types.js";
 import { withLocalTransportApp } from "../src/transport.wire.js";
 
 const roots: string[] = [];
@@ -185,7 +186,7 @@ beforeAll(async () => {
 }, 60_000);
 
 describe("init variants", () => {
-  test("dry-run plans for workspace/scaffold/resource/worktree/refresh modes", async () => {
+  test.serial("dry-run plans for workspace/scaffold/resource/worktree/refresh modes", async () => {
     const fresh = tempWs();
     const plan = dryRunPlan(ctxFor(fresh), { dryRun: true, seed: true }, []);
     expect(plan.ok).toBe(true);
@@ -202,7 +203,7 @@ describe("init variants", () => {
     expect(existsSync(join(fresh, "system.manifest"))).toBe(false);
   });
 
-  test("scaffold cell/view/scenario, bad names, refresh-surface, already initialized", async () => {
+  test.serial("scaffold cell/view/scenario, bad names, refresh-surface, already initialized", async () => {
     const cell = await runInitVerb(ctx, {}, ["scaffold", "cell", "draftcell"], noRpc);
     expect(cell.ok).toBe(true);
     expect(existsSync(join(ws, "cells", "draftcell.ts"))).toBe(true);
@@ -216,13 +217,13 @@ describe("init variants", () => {
     rmSync(join(ws, "scenarios", "draftscen.ts"), { force: true });
   });
 
-  test("worktree init for known slice, unknown slice rejected", async () => {
+  test.serial("worktree init for known slice, unknown slice rejected", async () => {
     const worktree = await runInitVerb(ctx, { sliceCell: "order" }, [], noRpc);
     expect(worktree.ok).toBe(true);
     expect(await codeOf(runInitVerb(ctx, { sliceCell: "ghost" }, [], noRpc))).toContain("E_");
   });
 
-  test("openapi resource from confined local file; missing and escaping paths rejected", async () => {
+  test.serial("openapi resource from confined local file; missing and escaping paths rejected", async () => {
     writeFileSync(
       join(ws, "openapi.json"),
       JSON.stringify({
@@ -256,19 +257,23 @@ describe("init variants", () => {
     expect(await codeOf(runInitVerb(ctx, { openapi: "../escape.json" }, ["pets3"], noRpc))).toContain("E_");
   });
 
-  test("prod init mints no agent permit; scoped init does", async () => {
-    const prod = tempWs();
-    const prodInit = await runInitVerb(ctxFor(prod), { seed: true, env: "prod" }, [], noRpc);
-    expect(prodInit.ok).toBe(true);
-    expect(existsSync(join(prod, ".capcli", "private", "keys", "agent.key"))).toBe(false);
-    const scoped = tempWs();
-    const scopedInit = await runInitVerb(ctxFor(scoped), { seed: true, env: "prod", scopeKey: "tenant_a" }, [], noRpc);
-    expect(scopedInit.ok).toBe(true);
-  }, 30_000);
+  test.serial(
+    "prod init mints no agent permit; scoped init does",
+    async () => {
+      const prod = tempWs();
+      const prodInit = await runInitVerb(ctxFor(prod), { seed: true, env: "prod" }, [], noRpc);
+      expect(prodInit.ok).toBe(true);
+      expect(existsSync(join(prod, ".capcli", "private", "keys", "agent.key"))).toBe(false);
+      const scoped = tempWs();
+      const scopedInit = await runInitVerb(ctxFor(scoped), { seed: true, env: "prod", scopeKey: "tenant_a" }, [], noRpc);
+      expect(scopedInit.ok).toBe(true);
+    },
+    30_000,
+  );
 });
 
 describe("status + lifecycle dispatch", () => {
-  test("status plain/caps/attention/drift/receipt/session and combo errors", async () => {
+  test.serial("status plain/caps/attention/drift/receipt/session and combo errors", async () => {
     const plain = await run(asRoot({ verb: "status", positional: [], options: {} }));
     expect(plain.ok).toBe(true);
     const caps = await run(asRoot({ verb: "status", positional: [], options: { caps: true, sliceCell: "order", session: "sess1" } }));
@@ -285,7 +290,7 @@ describe("status + lifecycle dispatch", () => {
     expect(await codeOf(run(asRoot({ verb: "status", positional: ["extra"], options: {} })))).toContain("E_");
   });
 
-  test("down without endpoint, unreachable endpoint, routed verbs rejected offline", async () => {
+  test.serial("down without endpoint, unreachable endpoint, routed verbs rejected offline", async () => {
     const down = await run({ verb: "down", positional: [], options: {} });
     expect(down.data["stopped"]).toBe(false);
     const unreachable = {
@@ -322,7 +327,7 @@ describe("status + lifecycle dispatch", () => {
 });
 
 describe("permit verbs", () => {
-  test("list/inspect/grant/revoke lifecycle with gates and arg-shape errors", async () => {
+  test.serial("list/inspect/grant/revoke lifecycle with gates and arg-shape errors", async () => {
     const list = await run(asRoot({ verb: "permit", positional: ["list"], options: {} }));
     expect(Number(list.data["count"])).toBeGreaterThanOrEqual(2);
     const ids = Array.isArray(list.data["ids"]) ? list.data["ids"].filter((v): v is string => typeof v === "string") : [];
@@ -364,7 +369,7 @@ describe("permit verbs", () => {
     expect(revoked.ok).toBe(true);
   });
 
-  test("agent permit restrictions and approve with no gate candidates", async () => {
+  test.serial("agent permit restrictions and approve with no gate candidates", async () => {
     const asAgent = (parsed: ParsedCommand): ParsedCommand => ({ ...parsed, options: { ...parsed.options, permit: agentToken } });
     expect(await codeOf(run(asAgent({ verb: "permit", positional: ["list"], options: {} })))).toContain("E_");
     expect(await codeOf(run(asRoot({ verb: "permit", positional: ["approve", "gate-404"], options: {} })))).toContain("E_");
@@ -392,7 +397,7 @@ const invoke = async (command: string, args: JcsObject, sync: SyncFlags = {}, pe
 const outcomeText = (outcome: unknown): string => JSON.stringify(outcome);
 
 describe("emit verbs (offline admission + dry-run)", () => {
-  test("admit, dedup, fixture dry-run, state override, @file payload", async () => {
+  test.serial("admit, dedup, fixture dry-run, state override, @file payload", async () => {
     const admitted = await run(
       asRoot({ verb: "emit", positional: ["order:o1.open"], options: { target: "order:o1.open", dedupKey: "cov-dedup-1" } }),
     ).catch((err: unknown) => err);
@@ -419,7 +424,7 @@ describe("emit verbs (offline admission + dry-run)", () => {
     rmSync(join(ws, "payload.json"), { force: true });
   });
 
-  test("emit validation errors: unknown cell/msg, topic, io op, combos, wait offline, replay", async () => {
+  test.serial("emit validation errors: unknown cell/msg, topic, io op, combos, wait offline, replay", async () => {
     expect(outcomeText(await invoke("emit", { target: "ghost:g1.open", payload: "{}" }))).toContain("error");
     expect(outcomeText(await invoke("emit", { target: "order:o1.nope", payload: "{}" }))).toContain("error");
     expect(outcomeText(await invoke("emit", { target: "topic.x", payload: "{}" }))).toContain("error");
@@ -436,7 +441,7 @@ describe("emit verbs (offline admission + dry-run)", () => {
 });
 
 describe("query + inspect via transport", () => {
-  test("query orders, sync token reuse, fields, budget, params errors", async () => {
+  test.serial("query orders, sync token reuse, fields, budget, params errors", async () => {
     const first = await invoke("query", { view: "orders" });
     expect(outcomeText(first)).toContain("ok");
     const tokenMatch = /"sync_token":"([^"]+)"/.exec(outcomeText(first)) ?? /"token":"([^"]+)"/.exec(outcomeText(first));
@@ -459,7 +464,7 @@ describe("query + inspect via transport", () => {
     expect(outcomeText(limited)).toContain("ok");
   });
 
-  test("default views + inspect targets", async () => {
+  test.serial("default views + inspect targets", async () => {
     for (const view of ["inbox", "dlq", "quarantined", "ambiguous", "turns"]) {
       expect(outcomeText(await invoke("query", { view }))).toContain("ok");
     }
@@ -486,7 +491,7 @@ describe("query + inspect via transport", () => {
     expect(outcomeText(forPermit).length).toBeGreaterThan(0);
   });
 
-  test("external view query via injected provider seam", async () => {
+  test.serial("external view query via injected provider seam", async () => {
     const result = await invoke("query", { view: "graph.impact", params: JSON.stringify({ root: "n1" }) });
     expect(outcomeText(result)).toContain("Downstream");
     expect(outcomeText(await invoke("query", { view: "graph.nope", params: "{}" }))).toContain("error");
@@ -495,7 +500,7 @@ describe("query + inspect via transport", () => {
     );
   });
 
-  test("help paging, pick/out/quiet, unsupported command, denial for unprivileged permit", async () => {
+  test.serial("help paging, pick/out/quiet, unsupported command, denial for unprivileged permit", async () => {
     const help = await invoke("status", { help: true });
     expect(outcomeText(help)).toContain("capcli status");
     const picked = await invoke("status", { caps: true, pick: "cells" });
@@ -510,7 +515,7 @@ describe("query + inspect via transport", () => {
 });
 
 describe("data verbs", () => {
-  test("blob put/get, backup dry+real, restore dry, repair/reconcile errors", async () => {
+  test.serial("blob put/get, backup dry+real, restore dry, repair/reconcile errors", async () => {
     writeFileSync(join(ws, "blob.json"), JSON.stringify({ hello: "blob" }));
     const put = await run(asRoot({ verb: "data", positional: ["blob-put", "blob.json"], options: { mime: "application/json" } }));
     expect(put.ok).toBe(true);
@@ -548,49 +553,65 @@ describe("data verbs", () => {
 });
 
 describe("verify + apply variants", () => {
-  test("contracts-only, infer-rights, bundle-out, stage-only, approve/reject unknown", async () => {
-    const fixture = await setupWorkspace();
-    try {
-      const runV = (parsed: ParsedCommand): Promise<VerbResult> =>
-        dispatchVerb(fixture.ctx, { ...parsed, options: { ...parsed.options, permit: fixture.rootToken } }, noRpc);
-      const contracts = await runV({ verb: "verify", positional: [], options: { fast: true, contractsOnly: true } });
-      expect(contracts.ok).toBe(true);
-      const infer = await runV({ verb: "verify", positional: [], options: { fast: true, inferRights: true } });
-      expect(infer.ok).toBe(true);
-      const bundleOut = await runV({ verb: "verify", positional: [], options: { fast: true, bundleOut: join(fixture.ws, "bundle-out") } });
-      expect(String(bundleOut.data["bundle_sha256"])).toMatch(/^[0-9a-f]{64}$/);
-      expect(existsSync(join(fixture.ws, "bundle-out", "registry.json"))).toBe(true);
-      const applyExported = await runV({ verb: "apply", positional: [join(fixture.ws, "bundle-out")], options: {} });
-      expect(["applied", "staged", "noop"].includes(String(applyExported.data["outcome"]))).toBe(true);
-      rmSync(join(fixture.ws, "bundle-out"), { recursive: true, force: true });
-      expect(await codeOf(runV({ verb: "apply", positional: ["not-a-target!!"], options: {} }))).toContain("E_");
-      expect(await codeOf(runV({ verb: "apply", positional: [], options: { approveId: "pend_404" } }))).toContain("E_");
-      expect(await codeOf(runV({ verb: "apply", positional: [], options: { rejectId: "pend_404" } }))).toContain("E_");
-      const stageOnly = await runV({ verb: "apply", positional: [], options: { stageOnly: true } });
-      expect(stageOnly.ok).toBe(true);
-    } finally {
-      void fixture;
-    }
-  }, 60_000);
+  test.serial(
+    "contracts-only, infer-rights, bundle-out, stage-only, approve/reject unknown",
+    async () => {
+      const fixture = await setupWorkspace();
+      try {
+        const runV = (parsed: ParsedCommand): Promise<VerbResult> =>
+          dispatchVerb(fixture.ctx, { ...parsed, options: { ...parsed.options, permit: fixture.rootToken } }, noRpc);
+        const contracts = await runV({ verb: "verify", positional: [], options: { fast: true, contractsOnly: true } });
+        expect(contracts.ok).toBe(true);
+        const infer = await runV({ verb: "verify", positional: [], options: { fast: true, inferRights: true } });
+        expect(infer.ok).toBe(true);
+        const bundleOut = await runV({
+          verb: "verify",
+          positional: [],
+          options: { fast: true, bundleOut: join(fixture.ws, "bundle-out") },
+        });
+        expect(String(bundleOut.data["bundle_sha256"])).toMatch(/^[0-9a-f]{64}$/);
+        expect(existsSync(join(fixture.ws, "bundle-out", "registry.json"))).toBe(true);
+        const applyExported = await runV({ verb: "apply", positional: [join(fixture.ws, "bundle-out")], options: {} });
+        expect(["applied", "staged", "noop"].includes(String(applyExported.data["outcome"]))).toBe(true);
+        rmSync(join(fixture.ws, "bundle-out"), { recursive: true, force: true });
+        expect(await codeOf(runV({ verb: "apply", positional: ["not-a-target!!"], options: {} }))).toContain("E_");
+        expect(await codeOf(runV({ verb: "apply", positional: [], options: { approveId: "pend_404" } }))).toContain("E_");
+        expect(await codeOf(runV({ verb: "apply", positional: [], options: { rejectId: "pend_404" } }))).toContain("E_");
+        const stageOnly = await runV({ verb: "apply", positional: [], options: { stageOnly: true } });
+        expect(stageOnly.ok).toBe(true);
+      } finally {
+        void fixture;
+      }
+    },
+    60_000,
+  );
 
-  test("broken cell verify diagnostics, then restore", async () => {
-    writeFileSync(join(ws, "cells", "broken.ts"), "export default 42;\n");
-    const code = await codeOf(run(asRoot({ verb: "verify", positional: [], options: { fast: true } })));
-    expect(code).toContain("E_");
-    rmSync(join(ws, "cells", "broken.ts"), { force: true });
-  }, 60_000);
+  test.serial(
+    "broken cell verify diagnostics, then restore",
+    async () => {
+      writeFileSync(join(ws, "cells", "broken.ts"), "export default 42;\n");
+      const code = await codeOf(run(asRoot({ verb: "verify", positional: [], options: { fast: true } })));
+      expect(code).toContain("E_");
+      rmSync(join(ws, "cells", "broken.ts"), { force: true });
+    },
+    60_000,
+  );
 
-  test("fresh workspace apply with no staged bundle errors", async () => {
-    const fresh = tempWs();
-    const freshCtx = ctxFor(fresh);
-    await runInitVerb(freshCtx, { seed: true }, [], noRpc);
-    const token = readFileSync(join(fresh, ".capcli", "private", "keys", "root.key"), "utf8").trim();
-    expect(await codeOf(dispatchVerb(freshCtx, { verb: "apply", positional: [], options: { permit: token } }, noRpc))).toContain("E_");
-  }, 30_000);
+  test.serial(
+    "fresh workspace apply with no staged bundle errors",
+    async () => {
+      const fresh = tempWs();
+      const freshCtx = ctxFor(fresh);
+      await runInitVerb(freshCtx, { seed: true }, [], noRpc);
+      const token = readFileSync(join(fresh, ".capcli", "private", "keys", "root.key"), "utf8").trim();
+      expect(await codeOf(dispatchVerb(freshCtx, { verb: "apply", positional: [], options: { permit: token } }, noRpc))).toContain("E_");
+    },
+    30_000,
+  );
 });
 
 describe("sync fence, denial thrash, remote data, inspect ids", () => {
-  test("emit --if-state fence ok, invalid token, caps token rejected", async () => {
+  test.serial("emit --if-state fence ok, invalid token, caps token rejected", async () => {
     const query = await invoke("query", { view: "orders" });
     const token = /"sync_token":"([^"]+)"/.exec(outcomeText(query))?.[1] ?? /"token":"([^"]+)"/.exec(outcomeText(query))?.[1] ?? "";
     expect(token.length).toBeGreaterThan(0);
@@ -614,7 +635,7 @@ describe("sync fence, denial thrash, remote data, inspect ids", () => {
     }
   });
 
-  test("repeated denials for root-only view eventually conflict or stay typed errors", async () => {
+  test.serial("repeated denials for root-only view eventually conflict or stay typed errors", async () => {
     const grant = await run(
       asRoot({
         verb: "permit",
@@ -632,7 +653,7 @@ describe("sync fence, denial thrash, remote data, inspect ids", () => {
     expect(last).toContain("ERROR");
   });
 
-  test("inspect turn/corr/session/permit ids from turns view", async () => {
+  test.serial("inspect turn/corr/session/permit ids from turns view", async () => {
     const turns = await invoke("query", { view: "turns", params: JSON.stringify({ limit: 5 }) });
     const text = outcomeText(turns);
     const turnId = /"turn_id":"([^"]+)"/.exec(text)?.[1];
@@ -645,7 +666,7 @@ describe("sync fence, denial thrash, remote data, inspect ids", () => {
     if (ids[0] !== undefined) expect(outcomeText(await invoke("inspect", { target: ids[0] }))).toContain("OK");
   });
 
-  test("remote-mode data backup/blob-get return client files; blob-put rejected", async () => {
+  test.serial("remote-mode data backup/blob-get return client files; blob-put rejected", async () => {
     const remoteCtx = ctxFor(ws, { mode: "remote" });
     const backup = await dispatchVerb(
       remoteCtx,

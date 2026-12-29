@@ -21,12 +21,14 @@ const colValueOk = (type: string, value: JcsObject[string]): boolean => {
   return typeof value === "number" && Number.isFinite(value);
 };
 
-const checkFixturePrefetched = (
-  registry: RegistryJson,
-  cid: string,
-  cell: RegistryCellEntry,
-  fixture: RegistryCellEntry["fixtures"][number],
-): readonly Diagnostic[] => {
+interface FixtureCtx {
+  readonly registry: RegistryJson;
+  readonly cid: string;
+  readonly cell: RegistryCellEntry;
+  readonly fixture: RegistryCellEntry["fixtures"][number];
+}
+
+const checkFixturePrefetched = ({ registry, cid, cell, fixture }: FixtureCtx): readonly Diagnostic[] => {
   const slots = {
     ...(cell.prefetch ?? {}),
     ...(cell.messages[fixture.message]?.prefetch ?? {}),
@@ -57,13 +59,18 @@ const checkFixturePrefetched = (
   });
 };
 
-const checkFixture = (
-  registry: RegistryJson,
+const fixtureSchemaDiags = (
   cid: string,
-  cell: RegistryCellEntry,
-  fixture: RegistryCellEntry["fixtures"][number],
-): readonly Diagnostic[] => {
-  const diags = [...checkFixturePrefetched(registry, cid, cell, fixture)];
+  fixtureName: string,
+  label: string,
+  schema: Parameters<typeof validateSchemaNode>[0],
+  value: Parameters<typeof validateSchemaNode>[1],
+): readonly Diagnostic[] =>
+  validateSchemaNode(schema, value).map((err) => graphDiagCore(DiagCode.E_VERIFY_COMPILE, `fixture ${cid}.${fixtureName} ${label} ${err}`));
+
+const checkFixture = (ctx: FixtureCtx): readonly Diagnostic[] => {
+  const { cid, cell, fixture } = ctx;
+  const diags = [...checkFixturePrefetched(ctx)];
   const ver = fixture.schema_ver ?? cell.schema_ver;
   if (ver > cell.schema_ver) {
     diags.push(
@@ -76,21 +83,16 @@ const checkFixture = (
   }
   if (ver < cell.schema_ver) return diags;
   const msgSchema = cell.messages[fixture.message]?.schema ?? cell.subscribes[fixture.message]?.schema;
-  if (msgSchema !== undefined) {
-    for (const err of validateSchemaNode(msgSchema, fixture.payload)) {
-      diags.push(graphDiagCore(DiagCode.E_VERIFY_COMPILE, `fixture ${cid}.${fixture.name} payload ${err}`));
-    }
-  }
-  if (cell.state_schema !== null && fixture.state !== null) {
-    for (const err of validateSchemaNode(cell.state_schema, fixture.state)) {
-      diags.push(graphDiagCore(DiagCode.E_VERIFY_COMPILE, `fixture ${cid}.${fixture.name} state ${err}`));
-    }
-  }
+  if (msgSchema !== undefined) diags.push(...fixtureSchemaDiags(cid, fixture.name, "payload", msgSchema, fixture.payload));
+  if (cell.state_schema !== null && fixture.state !== null)
+    diags.push(...fixtureSchemaDiags(cid, fixture.name, "state", cell.state_schema, fixture.state));
   return diags;
 };
 
 export const checkFixturesCore = (registry: RegistryJson): readonly Diagnostic[] =>
-  objectEntries(registry.cells).flatMap(([cid, cell]) => cell.fixtures.flatMap((f) => checkFixture(registry, cid, cell, f)));
+  objectEntries(registry.cells).flatMap(([cid, cell]) =>
+    cell.fixtures.flatMap((fixture) => checkFixture({ registry, cid, cell, fixture })),
+  );
 
 export const checkPartitionAndIndexesCore = (registry: RegistryJson): readonly Diagnostic[] =>
   objectEntries(registry.cells).flatMap(([cid, cell]) => {

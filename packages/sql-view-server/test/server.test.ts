@@ -5,7 +5,8 @@ import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodeIpcFrames, encodeIpcFrame } from "@capcli/protocol";
-import type { ResolvedViewEntry } from "@capcli/protocol";
+import type { ResolvedViewSpec } from "@capcli/protocol";
+import { createIpcSocketTransport } from "@capcli/runtime";
 import type { WireClient } from "@capcli/wire";
 import { openSqlViewHandle, startSqlViewServer } from "../src/server.wire.js";
 
@@ -36,16 +37,16 @@ const seedDb = (dir: string): string => {
   return dbPath;
 };
 
-const ordersView: ResolvedViewEntry = {
+const ordersView: ResolvedViewSpec = {
   id: "orders",
   sql: "SELECT partition_key AS id, json_state, taint FROM cells WHERE scope_key = :scope_key AND (:cursor IS NULL OR partition_key > :cursor) ORDER BY id ASC LIMIT :limit",
-  keyCol: "id",
-  optionalParams: [],
+  key_col: "id",
+  optional_params: [],
   columns: [],
-  fenceCols: ["id"],
-  volatileCols: [],
-  secretCols: [],
-  rootOnly: false,
+  fence_cols: ["id"],
+  volatile_cols: [],
+  secret_cols: [],
+  root_only: false,
 };
 
 describe("sql-view-server readonly handle", () => {
@@ -75,7 +76,7 @@ describe("sql-view-server readonly handle", () => {
     try {
       const envelope = await view.prefetch({ def: ordersView, scope_key: "other", params: {} });
       expect(envelope.items).toHaveLength(1);
-      const rootView: ResolvedViewEntry = { ...ordersView, id: "root_orders", rootOnly: true };
+      const rootView: ResolvedViewSpec = { ...ordersView, id: "root_orders", root_only: true };
       expect(() => view.execute(rootView, { scope_key: "tenant", params: {} })).toThrow();
     } finally {
       view.close();
@@ -95,6 +96,7 @@ describe("startSqlViewServer query route", () => {
       logTail: unused,
       outboxClaim: unused,
       outboxComplete: unused,
+      outboxAuthorize: unused,
       bundleSwap: unused,
       serverRegister: async (req) => {
         registered.push(req);
@@ -148,9 +150,7 @@ describe("startSqlViewServer chan socket", () => {
     const server = await startSqlViewServer({
       dbPath,
       defs: () => ({ orders: ordersView }),
-      chanSocketPath: chanPath,
-      chanToken: "chan-token-2",
-      dataDir: dir,
+      chan: createIpcSocketTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir, token: "chan-token-2" }),
     });
     const rpc = (frame: Uint8Array): Promise<unknown> =>
       new Promise((resolvePromise, rejectPromise) => {
@@ -188,6 +188,89 @@ describe("startSqlViewServer chan socket", () => {
       expect(repair).toMatchObject({ id: "r1", ok: true, result: { rebuilt: true } });
       const denied = await rpc(encodeIpcFrame({ id: "d1", method: "health", token: "wrong", params: {} }));
       expect(denied).toMatchObject({ id: "d1", ok: false, error: { code: "E_PERMISSION_DENIED" } });
+    } finally {
+      await server.stop();
+    }
+  });
+});
+
+describe("sql-view-server read txn lifecycle", () => {
+  test("no open read txn after query/health/prefetch/failure: wal_checkpoint(TRUNCATE) unblocked, fresh snapshot next query", async () => {
+    const dbPath = seedDb(makeDir());
+    const writer = new Database(dbPath);
+    const view = openSqlViewHandle({ dbPath });
+    try {
+      writer.run("INSERT INTO cells VALUES ('order', 'tenant', 'ord_4', '{\"total\": 3}', 'clean')");
+      writer.run("UPDATE runtime_meta SET write_seq = 8, commit_seq = 8 WHERE id = 1");
+      const envelope = view.execute(ordersView, { scope_key: "tenant", params: {} });
+      expect(envelope.items).toHaveLength(3);
+      expect(envelope.read_epoch).toBe(8);
+      expect(view.commitSeq()).toBe(8);
+      expect(view.health().high_water_commit_seq).toBe(8);
+      expect((await view.prefetch({ def: ordersView, scope_key: "tenant", params: {} })).items).toHaveLength(3);
+      expect(writer.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0, log: 0 });
+      const broken: ResolvedViewSpec = { ...ordersView, id: "broken", sql: "SELECT nope FROM missing_table LIMIT :limit" };
+      expect(() => view.execute(broken, { scope_key: "tenant", params: {} })).toThrow();
+      writer.run("INSERT INTO cells VALUES ('order', 'tenant', 'ord_5', '{\"total\": 4}', 'clean')");
+      writer.run("UPDATE runtime_meta SET write_seq = 9, commit_seq = 9 WHERE id = 1");
+      expect(writer.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0, log: 0 });
+      const fresh = view.execute(ordersView, { scope_key: "tenant", params: {} });
+      expect(fresh.items).toHaveLength(4);
+      expect(fresh.read_epoch).toBe(9);
+      expect(writer.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0, log: 0 });
+    } finally {
+      view.close();
+      writer.close();
+    }
+  });
+
+  test("failed registration releases chan socket and view handle", async () => {
+    const dir = makeDir();
+    const dbPath = seedDb(dir);
+    const chanPath = join(dir, "chan.sock");
+    const unused = async (): Promise<never> => {
+      throw new Error("unused wire client method");
+    };
+    const failingClient: WireClient = {
+      logSnapshot: unused,
+      logTail: unused,
+      outboxClaim: unused,
+      outboxComplete: unused,
+      outboxAuthorize: unused,
+      bundleSwap: unused,
+      serverRegister: async () => {
+        throw new Error("kernel refused registration");
+      },
+      queryRoute: unused,
+      health: unused,
+      repair: unused,
+      vaultScan: unused,
+      vaultSecretSet: unused,
+      vaultReload: unused,
+      vaultCheck: unused,
+      webhookAdmit: unused,
+      loadCursor: async () => null,
+      saveCursorAtomic: async () => undefined,
+      appendQuarantine: async () => undefined,
+      countQuarantine: async () => 0,
+      sleep: async () => undefined,
+    };
+    await expect(
+      startSqlViewServer({
+        dbPath,
+        defs: () => ({ orders: ordersView }),
+        client: failingClient,
+        chan: createIpcSocketTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir }),
+      }),
+    ).rejects.toThrow("kernel refused registration");
+    const server = await startSqlViewServer({
+      dbPath,
+      defs: () => ({ orders: ordersView }),
+      chan: createIpcSocketTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir }),
+    });
+    try {
+      const health = await server.handleMethod("health", {});
+      expect(health).toMatchObject({ ok: true, high_water_commit_seq: 7 });
     } finally {
       await server.stop();
     }

@@ -23,6 +23,9 @@ export interface CellMountConfig {
 
 export type MountConfig = Readonly<Record<string, CellMountConfig>>;
 
+export const isRwMount = (mounts: MountConfig, cellType: string | undefined): boolean =>
+  cellType !== undefined && mounts[cellType]?.mode === "rw";
+
 type MapperOp = "create" | "update" | "delete";
 
 const MAPPER_OPS: readonly MapperOp[] = ["create", "update", "delete"];

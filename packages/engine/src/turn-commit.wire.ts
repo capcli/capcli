@@ -1,4 +1,5 @@
 import {
+  type DispatchCycleResult,
   type IoExecutionResult,
   type IoReply,
   type ReconcileIoInput,
@@ -8,7 +9,7 @@ import {
   parseSignalTarget,
   utf8Bytes,
 } from "@capcli/protocol";
-import { hmacSha256Hex, zstdCompressBytes } from "@capcli/runtime";
+import { type SqliteSession, hmacSha256Hex, zstdCompressBytes } from "@capcli/runtime";
 import type { IoSettleStatus, TurnCellWritePlan, TurnCommitPlan, TurnFaultPlan } from "./driver.types.js";
 import { insertJournalInTxn } from "./journal.wire.js";
 import {
@@ -18,12 +19,12 @@ import {
   readOutboxReplyTargetInTxn,
   settleOutboxFromServer,
 } from "./outbox.wire.js";
-import { enqueueReplyInTxn, insertSignalInTxn } from "./signal-lifecycle.wire.js";
-import { detachSignalBlobs } from "./signal.wire.js";
-import { bumpCommitSeq, bumpWriteSeq, inImmediateTxn } from "./store-txn.core.js";
-import type { EngineStore, SignalRow, StoreSession } from "./store.types.js";
+import { detachSignalBlobs, enqueueReplyInTxn, insertSignalInTxn } from "./signal-store.wire.js";
+import { bumpMutationSeq, inImmediateTxn } from "./store-txn.wire.js";
+import type { EngineStore, SignalRow } from "./store.types.js";
+import { assertMirrorNotFenced } from "./store.wire.js";
 
-const applyCellWrite = (db: StoreSession, cw: TurnCellWritePlan): void => {
+const applyCellWrite = (db: SqliteSession, cw: TurnCellWritePlan): void => {
   if (cw.mode === "delete") {
     db.run(
       "UPDATE cells SET deleted_at = ?, status = 'deleted', state_epoch = ?, last_ts = ? WHERE cell_type = ? AND scope_key = ? AND partition_key = ?",
@@ -46,10 +47,8 @@ const postStateZstOf = (plan: TurnCommitPlan): Uint8Array | null =>
     ? zstdCompressBytes(utf8Bytes(plan.postStateJson))
     : null;
 
-export function commitTurnPlan(
-  store: EngineStore,
-  plan: TurnCommitPlan,
-): { readonly claimed: number; readonly committed: number; readonly failed: number } {
+export function commitTurnPlan(store: EngineStore, plan: TurnCommitPlan): DispatchCycleResult {
+  assertMirrorNotFenced(store);
   return inImmediateTxn(store, (db) => {
     const claimed = db.run("UPDATE signals SET status = ?, leased_until = NULL WHERE id = ? AND status = 'leased'", [
       plan.terminalStatus,
@@ -66,21 +65,18 @@ export function commitTurnPlan(
     for (const child of plan.childSignals) insertSignalInTxn(store, db, child);
     for (const item of plan.ioOutboxItems) insertIoOutboxRowInTxn(db, item, plan.journalRow.permit_id);
     detachSignalBlobs(db, plan.journalRow.scope_key, plan.signalId);
-    const commitSeq = plan.cellWrite !== null ? bumpCommitSeq(db) : null;
+    const commitSeq = plan.cellWrite !== null ? bumpMutationSeq(db, "state") : null;
     insertJournalInTxn(db, {
       ...plan.journalRow,
       commit_seq: commitSeq,
       post_state_zst: postStateZstOf(plan),
     });
-    bumpWriteSeq(db);
+    if (plan.cellWrite === null) bumpMutationSeq(db, "meta");
     return { claimed: 1, committed: plan.terminalStatus === "committed" ? 1 : 0, failed: plan.terminalStatus === "dlq" ? 1 : 0 };
   });
 }
 
-export function commitTurnFaultPlan(
-  store: EngineStore,
-  plan: TurnFaultPlan,
-): { readonly claimed: number; readonly committed: number; readonly failed: number } {
+export function commitTurnFaultPlan(store: EngineStore, plan: TurnFaultPlan): DispatchCycleResult {
   return inImmediateTxn(store, (db) => {
     const updated = db.run("UPDATE signals SET status = ?, deliver_at = ?, leased_until = NULL WHERE id = ? AND status = 'leased'", [
       plan.nextSignalStatus,
@@ -106,16 +102,12 @@ export function commitTurnFaultPlan(
     for (const refundId of plan.refundBudgetPermitIds) db.run("UPDATE permits SET turn_budget = turn_budget + 1 WHERE id = ?", [refundId]);
     if (plan.nextSignalStatus === "dlq") detachSignalBlobs(db, plan.journalRow.scope_key, plan.signalId);
     insertJournalInTxn(db, plan.journalRow);
-    bumpWriteSeq(db);
+    bumpMutationSeq(db, "meta");
     return { claimed: 1, committed: 0, failed: 1 };
   });
 }
 
-export function stageIoProbeOutbox(
-  store: EngineStore,
-  signal: SignalRow,
-  nowMs: number,
-): { readonly claimed: number; readonly committed: number; readonly failed: number } {
+export function stageIoProbeOutbox(store: EngineStore, signal: SignalRow, nowMs: number): DispatchCycleResult {
   return inImmediateTxn(store, (db) => {
     const parsed = parseSignalTarget(signal.target);
     if (parsed.kind !== "io") throw createOutboxError(`invalid io probe target ${signal.target}`);
@@ -162,7 +154,7 @@ export function stageIoProbeOutbox(
       taint: signal.taint,
       schema_ver: signal.schema_ver,
     });
-    bumpWriteSeq(db);
+    bumpMutationSeq(db, "meta");
     return { claimed: 1, committed: 1, failed: 0 };
   });
 }
@@ -192,7 +184,7 @@ export function reconcileAmbiguousIoRow(store: EngineStore, input: ReconcileIoIn
         nowMs,
         priorityOverride: "OPS",
       });
-    bumpWriteSeq(db);
+    bumpMutationSeq(db, "meta");
     return true;
   });
 }
@@ -221,6 +213,6 @@ export function settleScenarioOutboxItem(
         dedupPrefix: "settle",
         nowMs,
       });
-    bumpWriteSeq(db);
+    bumpMutationSeq(db, "meta");
   });
 }

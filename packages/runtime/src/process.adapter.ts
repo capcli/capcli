@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { DiagCode, createCapcliError, extractErrCode } from "@capcli/protocol";
+import { bunExecutableNotFoundError, extractErrCode, ioUpstreamError } from "@capcli/protocol";
+import type { TimerHandle } from "./runtime.types.js";
 
 const IS_WIN32 = process.platform === "win32";
 
@@ -16,11 +17,7 @@ function resolveExecPath(): string {
       return candidate;
     }
   }
-  throw createCapcliError({
-    code: DiagCode.E_IO_UPSTREAM,
-    remedy: `bun executable not found (process.execPath=${process.execPath}); reinstall bun or put bun on PATH`,
-    culprit: "engine",
-  });
+  throw bunExecutableNotFoundError(process.execPath);
 }
 
 const isBunCommand = (cmd0: string): boolean => {
@@ -50,12 +47,7 @@ function spawnGuarded<T>(cmd: readonly string[], run: (cmd: readonly string[]) =
 
 function spawnError(cmd0: string, err: unknown): Error {
   if (err instanceof Error && err.name === "CapcliDomainError") return err;
-  const code = extractErrCode(err instanceof Error ? err : null);
-  return createCapcliError({
-    code: DiagCode.E_IO_UPSTREAM,
-    remedy: `failed to spawn ${cmd0}${code !== undefined ? ` (${code})` : ""}: ${err instanceof Error ? err.message : String(err)}`,
-    culprit: "engine",
-  });
+  return ioUpstreamError(`failed to spawn ${cmd0}`, err);
 }
 
 export interface SpawnProcessOptions {
@@ -117,6 +109,10 @@ export function whichExecutable(name: string): string | null {
 
 export function nowMs(): number {
   return Date.now();
+}
+
+export function sleepSyncMs(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 export function sleepMs(ms: number): Promise<void> {
@@ -192,10 +188,6 @@ export function stderrLog(event: string, fields: Readonly<Record<string, string 
 
 export function writeStderrJsonLog(event: string, fields: Readonly<Record<string, string | number | boolean>>): void {
   stderrLog(event, { ts: nowMs(), ...fields });
-}
-
-export interface TimerHandle {
-  readonly cancel: () => void;
 }
 
 export function afterMs(ms: number, fn: () => void): TimerHandle {

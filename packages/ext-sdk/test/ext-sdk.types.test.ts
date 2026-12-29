@@ -1,5 +1,5 @@
 import { externalView, s } from "@capcli/sdk";
-import { type ViewDefInput, fromContract, sinkExtension, viewExtension } from "../src/index.js";
+import { type ExtCursor, type ViewDefInput, fromContract, sinkExtension, viewExtension } from "../src/index.js";
 
 interface Store {
   readonly rows: Map<string, string>;
@@ -279,6 +279,14 @@ const proofFromContract = (): void => {
   fromContract<Store>(spec, { query: () => ({ items: [] }) });
 };
 
+const proofExtCursor = (): void => {
+  const cursor: ExtCursor = { to_seq: 1, after_seq: 1, bundle_sha: null };
+  void cursor.to_seq;
+  // @ts-expect-error ExtCursor is snake_case only
+  const camel: ExtCursor = { toSeq: 1, after_seq: 1, bundle_sha: null };
+  void camel;
+};
+
 export const typeProofs: readonly unknown[] = [
   proofOnceOnly,
   proofStrictOrder,
@@ -287,4 +295,5 @@ export const typeProofs: readonly unknown[] = [
   proofSinkIsolation,
   proofViewCompleteness,
   proofFromContract,
+  proofExtCursor,
 ];

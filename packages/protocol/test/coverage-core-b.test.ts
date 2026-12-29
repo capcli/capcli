@@ -10,16 +10,17 @@ import {
   formatJsonHttpError,
   hostHeaderOk,
   mapWaitFailure,
-  optBoolField,
+  optBool,
   optEnum,
   optNum,
-  optPlainObj,
+  optObj,
+  optStr,
   parseManifestAnchorCore,
   parseRawHttpRequest,
   readSqlString,
-  reqPosInt,
+  reqInt,
+  reqNonEmptyStr,
   reqStrArr,
-  reqStrField,
   rewriteSqlParams,
   skipCommentSql,
   sqlParamNames,
@@ -32,30 +33,30 @@ import {
 import type { ResourceSpec, SchemaNode, VerbResult, WaitOutcome } from "../src/index.js";
 
 describe("decode helpers", () => {
-  test("optNum/reqPosInt/optEnum/optPlainObj/assertJcsObject", () => {
+  test("optNum/reqInt/optEnum/optObj/assertJcsObject", () => {
     expect(optNum({}, "n")).toBeUndefined();
     expect(optNum({ n: 2.5 }, "n")).toBe(2.5);
     expect(() => optNum({ n: "x" }, "n")).toThrow();
-    expect(reqPosInt({ n: 3 }, "n")).toBe(3);
-    expect(() => reqPosInt({ n: 0 }, "n")).toThrow("positive integer");
-    expect(() => reqPosInt({ n: 1.5 }, "n")).toThrow("positive integer");
+    expect(reqInt({ n: 3 }, "n", { min: 1 })).toBe(3);
+    expect(() => reqInt({ n: 0 }, "n", { min: 1 })).toThrow("integer >= 1");
+    expect(() => reqInt({ n: 1.5 }, "n", { min: 1 })).toThrow("must be an integer");
     expect(optEnum({}, "m", ["a", "b"] as const)).toBeUndefined();
     expect(optEnum({ m: "b" }, "m", ["a", "b"] as const)).toBe("b");
     expect(() => optEnum({ m: "z" }, "m", ["a", "b"] as const)).toThrow();
-    expect(optPlainObj({}, "o")).toBeUndefined();
-    expect(optPlainObj({ o: { x: 1 } }, "o")).toEqual({ x: 1 });
+    expect(optObj({}, "o")).toBeUndefined();
+    expect(optObj({ o: { x: 1 } }, "o")).toEqual({ x: 1 });
     expect(assertJcsObject({ a: 1 })).toEqual({ a: 1 });
     expect(() => assertJcsObject([1])).toThrow("expected JCS object");
     expect(() => assertJcsObject(null)).toThrow("expected JCS object");
   });
-  test("reqStrArr/reqStrField/optBoolField/assertJsonText failures", () => {
+  test("reqStrArr/reqNonEmptyStr/optBool/assertJsonText failures", () => {
     expect(reqStrArr({ a: ["x"] }, "a")).toEqual(["x"]);
     expect(() => reqStrArr({ a: [1] }, "a")).toThrow("string array");
     expect(() => reqStrArr({ a: "x" }, "a")).toThrow("string array");
-    expect(() => reqStrField({ s: "" }, "s", "label", { nonEmpty: true })).toThrow("non-empty string");
-    expect(() => reqStrField({ s: 5 }, "s", "label", { article: false })).toThrow("must be string");
-    expect(optBoolField({}, "b", "label")).toBeUndefined();
-    expect(optBoolField({ b: true }, "b", "label")).toBe(true);
+    expect(() => reqNonEmptyStr({ s: "" }, "s", { label: "label" })).toThrow("label must be a non-empty string");
+    expect(() => optStr({ s: 5 }, "s", { label: "label" })).toThrow("label must be a string");
+    expect(optBool({}, "b", { label: "label" })).toBeUndefined();
+    expect(optBool({ b: true }, "b", { label: "label" })).toBe(true);
     expect(() => assertJsonText('{"a":1}')).not.toThrow();
     expect(() => assertJsonText("{bad")).toThrow();
   });

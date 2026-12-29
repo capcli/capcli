@@ -1,20 +1,17 @@
-import {
-  assertRuntimeEnvConfig,
-  assertWorkspaceSystemManifest,
-  matchPermitRightCore,
-  readActiveBundle,
-  syncInstanceConfigForStore,
-} from "@capcli/engine";
+import { readInstanceConfig } from "@capcli/engine";
+import type { EngineStore } from "@capcli/engine";
+import { readActiveRegistry } from "@capcli/engine";
+import { assertRuntimeEnvConfig, assertWorkspaceSystemManifest, matchPermitRightCore } from "@capcli/engine";
 import {
   type SignedStagedBundle,
+  bundleArtifactsWithSig,
   createVerifyGate,
   materializeStagedBundle,
-  parseRegistryJsonCore,
   runWithVerifySlot,
   verifySystemArchive,
 } from "@capcli/governance";
+import type { VerbResult, VerifyCommandOptions } from "@capcli/protocol";
 import {
-  BUNDLE_FILE_RE,
   CapcliDomainError,
   DiagCode,
   EXIT_CODES,
@@ -24,8 +21,8 @@ import {
   TOKEN_CAGE,
   type VerifyReport,
   assertSafeRelativePath,
+  assertTokenCage,
   bannedFlagsInText,
-  canonicalizeJcs,
   createCapcliError,
   createDiagnostic,
   fromEntries,
@@ -33,15 +30,16 @@ import {
 } from "@capcli/protocol";
 import { decodeUtf8, utf8Bytes } from "@capcli/protocol";
 import { collectWorktreeArchive, encodeBase64, join, readOptionalTextFile } from "@capcli/runtime";
+import { validateBundleExportFilesCore } from "./archive.core.js";
 import { assertSurfaceAssetsIntegrity, embeddedAssetsDir } from "./assets-integrity.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { projectCaps } from "./caps-projection.core.js";
 import { writeBundleFiles } from "./materialize.wire.js";
 import { checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
 import { readSkillMdFile } from "./skill.wire.js";
-import { type SurfaceStore, readActiveRegistryJson } from "./store.wire.js";
+
 import { assertKnownSlice } from "./surface-policy.core.js";
-import type { SurfaceContext, VerbResult, VerifyCommandOptions } from "./surface.types.js";
+import type { SurfaceContext } from "./surface.types.js";
 
 const verifyGate = createVerifyGate();
 
@@ -53,32 +51,14 @@ export function verifySurfaceConformance(
 ): readonly string[] {
   const expected = renderSkillMd(report.registry);
   const activeExpected = prevRegistry !== undefined ? renderSkillMd(prevRegistry) : null;
-  assertSkillTokenCage(expected);
+  assertTokenCage("skill", utf8Bytes(expected).byteLength);
   const onDisk = actualSkillMd ?? readSkillMdFile(workspaceDir) ?? "";
-  assertSkillTokenCage(onDisk);
+  assertTokenCage("skill", utf8Bytes(onDisk).byteLength);
   const drift = resolveSkillDrift(onDisk, expected, activeExpected);
   appendBannedFlagDrift(onDisk, expected, drift);
   appendCageDrift(report, drift);
   appendMinimalCellDrift(drift);
   return drift;
-}
-
-function skillTokenCount(skillMd: string): number {
-  return Math.ceil(utf8Bytes(skillMd).byteLength / 4);
-}
-
-function assertSkillTokenCage(skillMd: string): void {
-  const bytes = utf8Bytes(skillMd).byteLength;
-  const tokens = skillTokenCount(skillMd);
-  if (tokens > TOKEN_CAGE.SKILL_MD_TOKENS || bytes > TOKEN_CAGE.L3_LEAF_BYTES) {
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `SKILL.md exceeds ${TOKEN_CAGE.SKILL_MD_TOKENS} tokens / ${TOKEN_CAGE.L3_LEAF_BYTES} bytes (measured ${tokens} tokens, ${bytes} bytes)`,
-      culprit: "engine",
-      measured: tokens,
-      ceiling: TOKEN_CAGE.SKILL_MD_TOKENS,
-    });
-  }
 }
 
 const MINIMAL_CELL_MARKERS: readonly string[] = [".partitioned(", "prefetch:", "transitions:", "upcast(", "golden: true"];
@@ -140,13 +120,12 @@ function resolveRemoteSkillText(remoteArchive: SourceArchive | undefined): strin
 }
 
 function assertNoSurfaceDrift(
-  store: SurfaceStore,
+  store: EngineStore,
   ctx: SurfaceContext,
   report: VerifyReport,
   remoteArchive: SourceArchive | undefined,
 ): void {
-  const { bundle: activeBundle } = readActiveBundle(store);
-  const prevReg = activeBundle !== null ? parseRegistryJsonCore(activeBundle.registry_json) : null;
+  const prevReg = readActiveRegistry(store);
   const drift = verifySurfaceConformance(ctx.workspaceDir, report, resolveRemoteSkillText(remoteArchive), prevReg);
   if (drift.length === 0) return;
   const first = drift[0] ?? "SKILL.md drift";
@@ -176,17 +155,8 @@ export function exportVerifyClientFiles(
       remedy: "bundle signature missing; refusing unsigned bundle export",
       culprit: "engine",
     });
-  const exportFiles = {
-    ...bundle.cell_js_files,
-    "registry.json": utf8Bytes(canonicalizeJcs(bundle.registry)),
-    "contracts.d.ts": utf8Bytes(bundle.contracts_dts),
-    "vault_refs.json": utf8Bytes(canonicalizeJcs(bundle.vault_refs)),
-    "bundle.sig.json": utf8Bytes(sigText),
-  };
-  for (const key of Object.keys(exportFiles)) {
-    if (assertSafeRelativePath(key) !== key || !BUNDLE_FILE_RE.test(key))
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `disallowed bundle file ${key}`, culprit: "caller" });
-  }
+  const exportFiles = bundleArtifactsWithSig({ ...bundle, bundle_sig_json: sigText });
+  validateBundleExportFilesCore(exportFiles);
   if (remote) {
     const safeOut = assertSafeRelativePath(bundleOut);
     return fromEntries(objectEntries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64(v)]));
@@ -196,13 +166,12 @@ export function exportVerifyClientFiles(
 }
 
 export async function runVerifyVerb(
-  store: SurfaceStore,
+  store: EngineStore,
   ctx: SurfaceContext,
   opts: VerifyCommandOptions,
   remoteArchive?: SourceArchive,
 ): Promise<VerbResult> {
   assertRuntimeEnvConfig();
-  syncInstanceConfigForStore(store);
   if (remoteArchive === undefined) assertWorkspaceSystemManifest(ctx.workspaceDir);
   const auth = resolveRequestPermit(store, ctx, opts);
   if (!matchPermitRightCore(auth.rights, "verify")) {
@@ -220,7 +189,7 @@ export async function runVerifyVerb(
   if (!opts.noSurface) assertNoSurfaceDrift(store, ctx, report, remoteArchive);
   const stagedBundle =
     report.staged_bundle !== undefined && (opts.sliceCell === undefined || opts.sliceCell.length === 0)
-      ? materializeStagedBundle(`${ctx.stateDir}/public/bundles`, report.staged_bundle)
+      ? materializeStagedBundle(`${ctx.stateDir}/public/bundles`, report.staged_bundle, readInstanceConfig(store).env)
       : report.staged_bundle;
   const clientFiles =
     opts.bundleOut !== undefined && stagedBundle !== undefined
@@ -230,7 +199,7 @@ export async function runVerifyVerb(
 }
 
 async function executeVerifyArchive(
-  store: SurfaceStore,
+  store: EngineStore,
   ctx: SurfaceContext,
   opts: VerifyCommandOptions,
   remoteArchive: SourceArchive | undefined,
@@ -239,7 +208,7 @@ async function executeVerifyArchive(
     assertSurfaceAssetsIntegrity();
     const archive = remoteArchive ?? collectWorktreeArchive(ctx.workspaceDir, opts.sliceCell);
     if (opts.sliceCell !== undefined && opts.sliceCell.length > 0) {
-      const known = new Set<string>(Object.keys(readActiveRegistryJson(store)?.cells ?? {}));
+      const known = new Set<string>(Object.keys(readActiveRegistry(store)?.cells ?? {}));
       for (const entry of archive.entries) {
         const match = /^cells\/([^/]+?)(?:\.ts|\/index\.ts)$/.exec(entry.path);
         if (match?.[1] !== undefined) known.add(match[1]);

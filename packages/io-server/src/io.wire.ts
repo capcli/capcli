@@ -9,23 +9,16 @@ import {
   type SimMode,
   assertStrictJcs,
   createCapcliError,
+  normalizeIoReplyCore,
   objectEntries,
   validateSchemaNode,
 } from "@capcli/protocol";
-import type { IoHost } from "./driver.types.js";
+import type { IoHost, IoOutboxRecordInput } from "./driver.types.js";
 import { executeIoOutboxRecord } from "./io-exec.wire.js";
-import { normalizeIoReplyCore, resolveOutboxEndpointCore } from "./io.core.js";
+import { resolveOutboxEndpointCore } from "./io.core.js";
 
-export async function executeIoOutboxItem(input: {
-  readonly host: IoHost;
-  readonly record: IoOutboxQuotaRecord;
-  readonly binding: EndpointBinding;
-  readonly spec: ResourceSpec;
-  readonly simMode: SimMode;
-  readonly nowMs: number;
-}): Promise<IoExecutionResult> {
-  const { host, record, binding, spec, simMode, nowMs } = input;
-  return (await executeIoOutboxRecord({ host, record, binding, spec, simMode, nowMs })).result;
+export async function executeIoOutboxItem(input: IoOutboxRecordInput): Promise<IoExecutionResult> {
+  return (await executeIoOutboxRecord(input)).result;
 }
 
 const markOutboxRetry = async (host: IoHost, record: IoOutboxQuotaRecord, err: Error, nowMs: number): Promise<void> => {

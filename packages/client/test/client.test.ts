@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { extractCapcliShellArgs, rpcTlsOptionsFromWire } from "../src/index.js";
+import { parseShellInvocation, rpcTlsOptionsFromWire } from "../src/index.js";
 
 const tmpRoots: string[] = [];
 const binPath = join(import.meta.dir, "..", "..", "cli", "src", "remote-bin.wire.ts");
@@ -109,7 +109,7 @@ describe("capcli-remote bin", () => {
 
 describe("rpc tls flags", () => {
   test("up parses https rpc addr with tls material", () => {
-    const shell = extractCapcliShellArgs([
+    const shell = parseShellInvocation([
       "up",
       "--rpc-addr",
       "https://127.0.0.1:9443",
@@ -131,9 +131,9 @@ describe("rpc tls flags", () => {
   });
 
   test("up rejects unpaired tls material and https without tls", () => {
-    expect(() => extractCapcliShellArgs(["up", "--rpc-addr", "http://127.0.0.1:9443", "--rpc-tls-cert", "cert.pem"])).toThrow(
+    expect(() => parseShellInvocation(["up", "--rpc-addr", "http://127.0.0.1:9443", "--rpc-tls-cert", "cert.pem"])).toThrow(
       /must be supplied together/,
     );
-    expect(() => extractCapcliShellArgs(["up", "--rpc-addr", "https://127.0.0.1:9443"])).toThrow(/without --rpc-tls-cert/);
+    expect(() => parseShellInvocation(["up", "--rpc-addr", "https://127.0.0.1:9443"])).toThrow(/without --rpc-tls-cert/);
   });
 });

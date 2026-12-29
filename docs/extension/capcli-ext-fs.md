@@ -58,7 +58,7 @@ All three planes dial `public/capcli.sock` or `--rpc-addr` with the attenuated `
 - Both verbs require the `view:journal` right and are scope-locked to the permit `scope_key`; a payload `scope_key` only narrows within it.
 - `max_taint` defaults to `clean`: snapshot omits untrusted rows, and tail emits a redacted eviction marker with `post_state: null` for untrusted rows, so a `clean` → `untrusted` flip evicts the row from the index without leaking its bytes. Explicit `max_taint: "untrusted"` returns full untrusted entries.
 - Snapshot is paginated: `limit <= 200`, `after_key` requests the next page, `next_cursor` carries the continuation. Page 1 fixes `snapshot_commit_seq`; after replaying all pages the mount tails with `after_seq = snapshot_commit_seq`. Pages may drift while tailing; replay plus tail converge through idempotent `(cell_type, pk, state_epoch)` upsert.
-- Row `state_epoch` semantics differ by verb: `log.snapshot` rows carry the partition's current epoch; `log.tail` rows carry the pre-write epoch of the committed turn, so the epoch after applying a tail row is `state_epoch + 1`. Index upsert compares snapshot epochs directly and tail epochs plus one. A committed delete turn journals `deleted_at` at the turn timestamp; tail tombstones carry `deleted_at != null` with `post_state: null`, distinct from orphan rows (`post_state: null`, `deleted_at: null`, clean taint). Orphan rows stay hidden from the namespace with their epoch retained, and a recreate fences at the orphan epoch. Deletes journaled before `deleted_at` existed surface as orphans and fence identically.
+- Row `state_epoch` is canonical post-write on both verbs: `log.snapshot` rows carry the partition's current live epoch and `log.tail` rows carry the live epoch after the committed turn — the same value, applied directly with no epoch arithmetic. Index upsert compares snapshot and tail epochs identically: a row applies iff its `state_epoch` exceeds the indexed epoch (equal-epoch taint eviction markers excepted), and baselines/fences use the indexed post-write epoch as-is. A committed delete turn journals `deleted_at` at the turn timestamp; tail tombstones carry `deleted_at != null` with `post_state: null`, distinct from orphan rows (`post_state: null`, `deleted_at: null`, clean taint). Orphan rows stay hidden from the namespace with their epoch retained, and a recreate fences at the orphan epoch. Deletes journaled before `deleted_at` existed surface as orphans and fence identically.
 - `mode: "history"` is denied on the control RPC, and `limit` above `200` is rejected.
 
 ### Write Plane (`emit --wait`)
@@ -88,7 +88,7 @@ All three planes dial `public/capcli.sock` or `--rpc-addr` with the attenuated `
     _all.jsonl               # ro stream
     _all.toon                # ro token-compact LLM digest
   escrow_queue.toon          # views/*.sql promoted as top-level read-only table
-  .last_error                # ro JSON: last rejected write { code, exit_code, path, remedy, next_command }
+  .last_error                # ro JSON: mount-global last error { seq, code, exit_code, path, remedy, next_command } or {} when clear
 ```
 
 ### Field Projection
@@ -111,6 +111,8 @@ All three planes dial `public/capcli.sock` or `--rpc-addr` with the attenuated `
 ### Atomic Edit & `sed -i` Semantics (`writeOn: "file_sync_commit_rename"`)
 Flush triggers are a complete `DATA_SYNC`/`FILE_SYNC` write, `COMMIT`, and `RENAME`. Writes buffer in memory until a stable write completes the document (`fsync()`), `COMMIT` (explicit commit op), or `RENAME` onto the target path; `close()` alone never emits, and the buffer stays keyed to its path for a later flush trigger. A stable chunk whose buffered bytes are not yet a complete valid document is held: the `WRITE` reply carries stable flag `UNSTABLE` (`0`) with status `0`, zero emits run, and `.last_error` stays clear until `COMMIT` or a completing chunk decides the document; `COMMIT` on still-malformed bytes rejects `EINVAL` and sets `.last_error` then. The `WRITE` reply stable flag is `FILE_SYNC` (`2`) only when the write committed, `UNSTABLE` (`0`) otherwise. A `stable_how` outside `0..2` rejects `EINVAL`.
 
+**Read-your-buffer (uncommitted writes):** Write buffers are mount-global, keyed by path — not per-client, per-handle, or per-open. While a buffer exists for a row or temp path, `READ` and `GETATTR` on that path return the buffered bytes and buffered size to every client of the mount, ahead of committed index content; `_all.jsonl`/`_all.toon` streams and view files always render committed index state and never include uncommitted buffers. Reading a buffered row file creates and refreshes no read baseline (baselines record committed epochs only, §4.1), so read-your-buffer never arms a blind overwrite. NFSv3 has no `close()` operation and the mount synthesizes none: closing a file descriptor, unmounting a client, or an `UNSTABLE` write leaves the buffer intact under its path until a flush trigger (stable `WRITE` completing the document, `COMMIT`, `RENAME` onto the target) commits it, `REMOVE` of a temp/buffer path discards it, or the host process exits. A failed flush retains the buffer (a failed `RENAME` restores it under the source path and restores any prior target buffer), so the next `READ` still returns the uncommitted bytes and a corrected retry needs no re-upload; a successful flush deletes the buffer and baseline, refreshes the index to at least the settled `commit_seq`, and only then returns success, so the next `READ` returns committed truth. Concurrent writers to one path share the one buffer: writes splice into it by offset in arrival order, and the flush fence (baseline epoch) decides which commit lands — the loser rejects `ESTALE` with its buffer retained.
+
 Row file names are canonical percent-escaped partition keys only. An unescaped, double-escaped, or otherwise non-canonical row name does not resolve, and `CREATE`, `RENAME`, and `COMMIT` against a non-canonical row name reject `EINVAL`.
 
 1. `READ` of a target records a short-lived baseline `{ epoch, content_sha256, captured_at }` with bounded TTL, surviving temp-file renames. `LOOKUP`, `GETATTR`, and directory scans never create or refresh a baseline.
@@ -123,6 +125,10 @@ Row file names are canonical percent-escaped partition keys only. An unescaped, 
 6. Successful settled `emit --wait` refreshes the in-memory index to `>= commit_seq`, using the returned `commit_seq`, before returning success so an immediate `cat` reflects the committed state.
 
 ---
+
+### `.last_error` Concurrency
+
+`.last_error` is one mount-global slot — not per-client, per-path, or per-permit (the mount itself is one `Permit` + one `scope_key`). Its payload is exactly `{ seq, code, exit_code, path, remedy, next_command }`, or `{}` when clear; `seq` is monotonic per set and never resets on clear, and `path` names the mount path whose operation failed. Every failure overwrites the slot atomically as one whole value: a concurrent `READ` returns either the complete prior JSON document or the complete new one, never a torn or merged record, and the file's NFS change attribute increments on every set and clear, giving readers a monotonic ordering signal for successive values. Last writer wins across all clients and operations (write-plane failures, view-query failures): a failure from one client replaces another client's unread error, and any successful settled emit, temp-buffer `REMOVE`, or held-incomplete stable write clears the slot to `{}`. `.last_error` is diagnostic surface only — the synchronous errno reply to the failing operation is authoritative, and no client blocks, queues, or retries based on `.last_error` contents.
 
 ### CLI Entrypoint
 
@@ -227,7 +233,7 @@ Cells may optionally declare mount defaults via existing `cell().meta('fs', { fo
 - **1 file = 1 cell partition = 1 atomic SQLite `BEGIN IMMEDIATE`.**
 - Multi-row atomicity is achieved strictly by lifting the invariant into a single cell partition (per `docs/capcli.architecture.md` §1.1). No cross-actor 2PC.
 - `dedup_key = sha256(target + expected_epoch + canonical_payload)` ensures client retries never double-execute.
-- Failed writes never leave phantom state in memory; the next `read()` returns actual committed truth.
+- Failed writes never commit phantom state: the index keeps committed truth, the uncommitted buffer stays readable at its path for correction/retry (§4 read-your-buffer), and the first `read()` after a successful flush or buffer discard returns committed truth.
 
 ### Diagnostic → POSIX Errno Mapping
 

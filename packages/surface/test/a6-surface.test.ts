@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { VerbResult } from "@capcli/protocol";
 import {
   type CapcliVerb,
   type CellMessageManifest,
@@ -16,7 +17,7 @@ import { renderPrometheusMetrics } from "../src/metrics.core.js";
 import { createRpcGate, drainActive } from "../src/rpc-gate.wire.js";
 import { createDaemonRpcLineHandler, trustedUidFromPeer } from "../src/rpc-server.wire.js";
 import { isStaleSocketCleanupAllowed, normalizeRpcSocketPath, startRpcSocketServer } from "../src/rpc-socket.wire.js";
-import type { VerbResult } from "../src/surface.types.js";
+
 import { classifySyncError, mapViewSigCode } from "../src/sync-error.core.js";
 import { buildParsedCommandFromTransport } from "../src/transport-options.core.js";
 

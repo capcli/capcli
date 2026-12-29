@@ -1,27 +1,17 @@
 import {
   DiagCode,
-  type JcsValue,
   TRANSPORT_HEADERS,
   type TransportInvocationResult,
   createCapcliError,
   decodeTransportResult,
+  hasRequestedOutFileCore,
   receiptOutFrame,
   utf8Bytes,
 } from "@capcli/protocol";
 import { relativizeWorkspacePath, stringWidth, writeConfinedClientFile } from "@capcli/runtime";
+import type { TransportInvocationInput } from "@dyffr/contracts";
+import type { BlobPutResult } from "./client.types.js";
 import { formatControlResult } from "./format.core.js";
-import type { BlobPutResult, TransportInvocationInput } from "./transport.types.js";
-
-export interface OutFileRequestShape {
-  readonly args: Readonly<Record<string, JcsValue>>;
-  readonly headers?: Readonly<Record<string, string>> | undefined;
-}
-
-export function hasRequestedOutFile<T extends OutFileRequestShape>(input: T): boolean {
-  const outArg = input.args["out"];
-  const headerOut = input.headers?.[TRANSPORT_HEADERS.OUT];
-  return (typeof outArg === "string" && outArg.length > 0) || (headerOut?.length ?? 0) > 0;
-}
 
 export const isDryRunInput = (input: TransportInvocationInput): boolean =>
   input.args["dry_run"] === true ||
@@ -29,7 +19,7 @@ export const isDryRunInput = (input: TransportInvocationInput): boolean =>
   input.headers?.[TRANSPORT_HEADERS.DRY_RUN] === "true";
 
 export function requestedOutFile(input: TransportInvocationInput, workspaceDir: string): string | undefined {
-  if (!hasRequestedOutFile(input)) return undefined;
+  if (!hasRequestedOutFileCore(input)) return undefined;
   const rawOut =
     typeof input.args["out"] === "string" && input.args["out"].length > 0 ? input.args["out"] : input.headers?.[TRANSPORT_HEADERS.OUT];
   return rawOut !== undefined && rawOut.length > 0 ? relativizeWorkspacePath(workspaceDir, rawOut, { realpathBase: true }) : undefined;

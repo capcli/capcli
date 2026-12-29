@@ -5,15 +5,16 @@ import {
   resolveCommandSpec,
   specAppliesToVerb,
   validateCliFlagValueCore,
-  validateVerbArgs,
-} from "./command-contract.core.js";
+} from "./cli-flags.core.js";
+import { validateVerbArgs } from "./cli-verbs.core.js";
 import { contractError } from "./diagnostics.core.js";
 import { TRANSPORT_HEADERS } from "./enums.core.js";
 import { canonicalizeJcs } from "./jcs.core.js";
 import { isJcsObject, objectEntries, objectValues } from "./object.core.js";
-import type { CapcliVerb, CliFlagSpec } from "./protocol.types.js";
+import type { CapcliVerb, CliFlagSpec, ScaffoldTargetKind, VerifyOptions } from "./protocol.types.js";
 import { suggestionSuffix } from "./suggest.core.js";
-import type { JcsObject, JcsValue } from "./wire.types.js";
+import type { RuntimeEnv } from "./system.types.js";
+import type { JcsObject, JcsValue, JournalOutcome, Principal, Taint } from "./wire.types.js";
 
 const headerSpecFor = (key: string): CliFlagSpec | undefined => CLI_FLAG_SPECS.find((spec) => spec.headerKey === key);
 
@@ -320,3 +321,143 @@ export function bannedFlagsInText(text: string): readonly string[] {
   }
   return found;
 }
+
+export interface OutFileRequestShape {
+  readonly args: Readonly<Record<string, JcsValue>>;
+  readonly headers?: Readonly<Record<string, string>> | undefined;
+}
+
+export function hasRequestedOutFileCore(input: OutFileRequestShape): boolean {
+  const outArg = input.args["out"];
+  const headerOut = input.headers?.[TRANSPORT_HEADERS.OUT];
+  return (typeof outArg === "string" && outArg.length > 0) || (headerOut?.length ?? 0) > 0;
+}
+
+const DURATION_FACTORS: Readonly<Record<string, number>> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+
+export function parseDurationMsCore(raw: string): number | null {
+  const match = /^([0-9]+)(ms|s|m|h|d)?$/.exec(raw);
+  if (match === null) return null;
+  const value = Number(match[1]) * (DURATION_FACTORS[match[2] ?? "ms"] ?? 1);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+export interface SharedCommandOptions {
+  readonly env?: RuntimeEnv | undefined;
+  readonly permit?: string | undefined;
+  readonly scopeKey?: string | undefined;
+  readonly intent?: string | undefined;
+  readonly corrId?: string | undefined;
+  readonly pick?: string | undefined;
+  readonly out?: string | undefined;
+  readonly dryRun?: boolean | undefined;
+  readonly confirm?: boolean | undefined;
+  readonly quiet?: boolean | undefined;
+  readonly noColor?: boolean | undefined;
+  readonly help?: boolean | undefined;
+  readonly session?: string | undefined;
+}
+
+export interface InitCommandOptions extends SharedCommandOptions {
+  readonly sliceCell?: string | undefined;
+  readonly seed?: boolean | undefined;
+  readonly mirror?: string | undefined;
+  readonly refreshSurface?: boolean | undefined;
+  readonly fromCorr?: string | undefined;
+  readonly toKind?: ScaffoldTargetKind | undefined;
+  readonly openapi?: string | undefined;
+  readonly ops?: readonly string[] | undefined;
+  readonly fetchRemote?: boolean | undefined;
+  readonly rpcAddr?: string | undefined;
+  readonly profile?: string | undefined;
+  readonly template?: string | undefined;
+}
+
+export interface UpCommandOptions extends SharedCommandOptions {
+  readonly mirror?: string | undefined;
+  readonly recovery?: boolean | undefined;
+  readonly webhookAddr?: string | undefined;
+  readonly rpcAddr?: string | undefined;
+}
+
+export interface DownCommandOptions extends SharedCommandOptions {
+  readonly mirror?: string | undefined;
+}
+
+export interface McpCommandOptions extends SharedCommandOptions {
+  readonly mcpAddr?: string | undefined;
+}
+
+export interface StatusCommandOptions extends SharedCommandOptions {
+  readonly sliceCell?: string | undefined;
+  readonly attention?: boolean | undefined;
+  readonly caps?: boolean | undefined;
+  readonly drift?: boolean | undefined;
+  readonly receipt?: boolean | undefined;
+  readonly watch?: boolean | undefined;
+}
+
+export type InspectCommandOptions = SharedCommandOptions & {
+  readonly forPermit?: string | undefined;
+  readonly turns?: boolean | undefined;
+  readonly within?: string | undefined;
+  readonly outcome?: JournalOutcome | undefined;
+  readonly limit?: number | undefined;
+};
+
+export interface EmitCommandOptions extends SharedCommandOptions {
+  readonly target?: string | undefined;
+  readonly expectedEpoch?: number | undefined;
+  readonly dedupKey?: string | undefined;
+  readonly wait?: boolean | undefined;
+  readonly replayDlq?: string | undefined;
+  readonly fixture?: string | undefined;
+  readonly state?: string | undefined;
+}
+
+export type VerifyCommandOptions = SharedCommandOptions &
+  Pick<VerifyOptions, "sliceCell" | "fast" | "contractsOnly" | "inferRights"> & {
+    readonly noSurface?: boolean | undefined;
+    readonly bundleOut?: string | undefined;
+  };
+
+export interface ApplyCommandOptions extends SharedCommandOptions {
+  readonly stageOnly?: boolean | undefined;
+  readonly approveId?: string | undefined;
+  readonly rejectId?: string | undefined;
+}
+
+export interface PermitCommandOptions extends SharedCommandOptions {
+  readonly principal?: Principal | undefined;
+  readonly taint?: Taint | undefined;
+  readonly rights?: readonly string[] | undefined;
+  readonly turnBudget?: number | undefined;
+  readonly webhook?: string | undefined;
+  readonly note?: string | undefined;
+  readonly wait?: boolean | undefined;
+  readonly dedupKey?: string | undefined;
+  readonly secretValue?: string | undefined;
+}
+
+export interface DataCommandOptions extends SharedCommandOptions {
+  readonly mime?: string | undefined;
+  readonly dropPoison?: boolean | undefined;
+  readonly resolution?: "ok" | "fail" | undefined;
+  readonly payload?: string | undefined;
+}
+
+export type ParsedCommand =
+  | { readonly verb: "init"; readonly positional: readonly string[]; readonly options: InitCommandOptions }
+  | { readonly verb: "up"; readonly positional: readonly string[]; readonly options: UpCommandOptions }
+  | { readonly verb: "down"; readonly positional: readonly string[]; readonly options: DownCommandOptions }
+  | { readonly verb: "mcp"; readonly positional: readonly string[]; readonly options: McpCommandOptions }
+  | { readonly verb: "status"; readonly positional: readonly string[]; readonly options: StatusCommandOptions }
+  | { readonly verb: "inspect"; readonly positional: readonly string[]; readonly options: InspectCommandOptions }
+  | { readonly verb: "query"; readonly positional: readonly string[]; readonly options: SharedCommandOptions }
+  | { readonly verb: "emit"; readonly positional: readonly string[]; readonly options: EmitCommandOptions }
+  | { readonly verb: "verify"; readonly positional: readonly string[]; readonly options: VerifyCommandOptions }
+  | { readonly verb: "apply"; readonly positional: readonly string[]; readonly options: ApplyCommandOptions }
+  | { readonly verb: "permit"; readonly positional: readonly string[]; readonly options: PermitCommandOptions }
+  | { readonly verb: "data"; readonly positional: readonly string[]; readonly options: DataCommandOptions };
+
+export type CommandOptions = ParsedCommand["options"];

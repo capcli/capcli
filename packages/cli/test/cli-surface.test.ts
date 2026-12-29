@@ -20,7 +20,7 @@ import {
   isJcsObject,
   isOutputFormat,
   parseJcs,
-  reqPlainObj,
+  reqObj,
   reqStr,
   reqStrArr,
 } from "@capcli/protocol";
@@ -42,7 +42,7 @@ describe("scaffold emits the flattened worktree layout", () => {
   test("tsconfig paths point at flattened sdk/protocol files, no contracts package", () => {
     const root = parseJcs(renderWorktreeTsconfig());
     if (!isJcsObject(root)) throw new Error("expected tsconfig object");
-    const paths = reqPlainObj(reqPlainObj(root, "compilerOptions"), "paths");
+    const paths = reqObj(reqObj(root, "compilerOptions"), "paths");
     expect(reqStrArr(paths, "@capcli/sdk")).toEqual(["./.capcli/worktree/sdk/index.d.ts", "./.capcli/worktree/sdk/index.ts"]);
     expect(reqStrArr(paths, "@capcli/protocol")).toEqual([
       "./.capcli/worktree/protocol/index.d.ts",
@@ -56,7 +56,7 @@ describe("scaffold emits the flattened worktree layout", () => {
     const manifest = parseJcs(renderWorkspaceManifest());
     if (!isJcsObject(manifest)) throw new Error("expected manifest object");
     expect(reqStr(manifest, "capcli_version")).toBe(SYSTEM_MANIFEST_VERSION);
-    expect(reqStr(manifest, "capcli_version")).toBe("1");
+    expect(reqStr(manifest, "capcli_version")).toBe("1.0.0");
   });
   test("fixture renderer preserves the actual effect kinds of the corr", () => {
     const code = renderScaffoldFromCorr(

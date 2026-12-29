@@ -1,15 +1,4 @@
-import {
-  type JcsValue,
-  type SchemaNode,
-  fromEntries,
-  isArrayOf,
-  isJcsObject,
-  objectEntries,
-  objectFields,
-  unwrapSchema,
-} from "@capcli/protocol";
-
-export type SecretLeakConfidence = "high" | "low";
+import { type JcsValue, type SchemaNode, type SecretLeakConfidence, mapValueWithSchemaCore } from "@capcli/protocol";
 
 export function secretLeakConfidenceOfReasonCore(reason: string): SecretLeakConfidence | null {
   if (reason.includes("confidence=high")) return "high";
@@ -17,20 +6,8 @@ export function secretLeakConfidenceOfReasonCore(reason: string): SecretLeakConf
   return null;
 }
 
-function redactSecretsInner(value: JcsValue, schema: SchemaNode | null): JcsValue {
-  if (schema === null || value === null) return value;
-  const unwrapped = unwrapSchema(schema);
-  if (schema.meta.secret || unwrapped.meta.secret) return "[REDACTED]";
-  if (unwrapped.kind === "array" && isArrayOf(value)) return value.map((item) => redactSecretsInner(item, unwrapped.items));
-  if (unwrapped.kind === "object" && isJcsObject(value)) {
-    const fields = objectFields(schema);
-    return fromEntries(
-      objectEntries(value).map(([k, v]) => [k, redactSecretsInner(v, Object.hasOwn(fields, k) ? (fields[k] ?? null) : null)]),
-    );
-  }
-  return value;
-}
-
 export function redactSecrets(value: JcsValue, schema: SchemaNode): JcsValue {
-  return redactSecretsInner(value, schema);
+  return mapValueWithSchemaCore(value, schema, (_value, node, unwrapped) =>
+    node.meta.secret || unwrapped.meta.secret ? "[REDACTED]" : undefined,
+  );
 }

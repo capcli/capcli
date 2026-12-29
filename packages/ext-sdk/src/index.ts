@@ -1,7 +1,6 @@
-export { isJcsObject } from "@capcli/protocol";
+export { isJcsObject, registeredViewKeyCore } from "@capcli/protocol";
 export { int, s } from "@capcli/sdk";
 export { fromContract, sinkExtension, viewExtension } from "./define.core.js";
-export { registeredViewKeyCore } from "./query.core.js";
 export { runExtension } from "./runner.wire.js";
 export type {
   BatchArg,
@@ -35,7 +34,6 @@ export type {
   SinkLifecycleInput,
   SinkLimitsInput,
   SinkPhase,
-  SourceInput,
   SourceInputBase,
   StartFrom,
   StepResult,

@@ -94,7 +94,7 @@ describe("registry view root_only decode", () => {
   test("decodeRegistryView passes root_only through and rejects non-boolean", () => {
     const raw = { key_col: "id", optional_params: [], fence_cols: ["id"], columns: [], root_only: true };
     expect(decodeRegistryView(raw).root_only).toBe(true);
-    expect(decodeRegistryView({ key_col: "id", optional_params: [], fence_cols: [], columns: [] }).root_only).toBeUndefined();
-    expect(() => decodeRegistryView({ ...raw, root_only: "yes" })).toThrow("root_only must be boolean");
+    expect(decodeRegistryView({ key_col: "id", optional_params: [], fence_cols: [], columns: [] }).root_only).toBe(false);
+    expect(() => decodeRegistryView({ ...raw, root_only: "yes" })).toThrow("root_only");
   });
 });

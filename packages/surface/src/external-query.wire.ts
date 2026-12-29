@@ -1,44 +1,39 @@
+import { readActiveRegistry } from "@capcli/engine";
 import { readInstanceConfig, readRuntimeMeta, redactSecrets } from "@capcli/engine";
+import type { VerbResult } from "@capcli/protocol";
 import {
   DiagCode,
   type ExternalViewSpec,
   type JcsObject,
   type QueryRouteRequest,
   type QueryRouteResult,
-  TOKEN_CAGE,
   canonicalizeJcs,
   createCapcliError,
+  extractErrCode,
   isJcsObject,
   parseExternalViewTargetCore,
   stripUndefined,
 } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
-import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
+import type { JsonObject } from "@dyffr/contracts";
 import { assertFieldsKnownCore } from "./args.core.js";
-import { createKernelBusClient, ipcErrorCode, readBusToken } from "./bus-client.wire.js";
-import { readActiveRegistryJson } from "./store.wire.js";
-import type { VerbResult } from "./surface.types.js";
-import { externalViewEntryCore, resolveExternalViewSpecCore } from "./sync-entity-policy.core.js";
-import { runEntitySyncCycle } from "./sync-entity.wire.js";
-import type { CapcliTransportDeps } from "./transport.types.js";
+import { createSurfaceBusClient } from "./bus-client.wire.js";
 
-interface ExternalQueryInput {
-  readonly deps: CapcliTransportDeps;
-  readonly input: TransportInvocationInput;
+import { externalViewEntryCore, resolveExternalViewSpecCore } from "./sync-entity-policy.core.js";
+import { runQueryEntitySyncCycle } from "./sync-entity.wire.js";
+import type { CapcliTransportDeps, SyncCycleActor } from "./transport.types.js";
+
+interface ExternalQueryInput extends SyncCycleActor {
   readonly target: string;
   readonly params: JsonObject;
-  readonly principal: string;
-  readonly scopeKey: string;
-  readonly effectiveTty: boolean;
-  readonly limit?: number | undefined;
 }
 
 async function routeQuery(deps: CapcliTransportDeps, req: QueryRouteRequest): Promise<QueryRouteResult> {
   if (deps.supervisor !== undefined) return deps.supervisor.queryRoute(req);
   try {
-    return await createKernelBusClient(deps.stateDir, readBusToken(deps.stateDir)).queryRoute(req);
+    return await createSurfaceBusClient(deps.stateDir).queryRoute(req);
   } catch (err) {
-    const code = ipcErrorCode(err);
+    const code = extractErrCode(err);
     if (code !== undefined && code !== DiagCode.E_IO_UPSTREAM) throw err;
     throw createCapcliError({
       code: DiagCode.E_IO_UPSTREAM,
@@ -53,7 +48,7 @@ async function assertNoVaultLeakViaIoServer(deps: CapcliTransportDeps, text: str
   const leaked =
     deps.supervisor !== undefined
       ? (await deps.supervisor.vaultScan(text)).leaked
-      : (await createKernelBusClient(deps.stateDir, readBusToken(deps.stateDir)).vaultScan({ text })).leaked;
+      : (await createSurfaceBusClient(deps.stateDir).vaultScan({ text })).leaked;
   if (leaked)
     throw createCapcliError({
       code: DiagCode.E_SECRET_LEAK,
@@ -67,7 +62,7 @@ export async function runExternalQueryCycle(cycle: ExternalQueryInput): Promise<
   const parsed = parseExternalViewTargetCore(target);
   if (parsed === undefined)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid external view target ${target}`, culprit: "caller" });
-  const registry = readActiveRegistryJson(deps.store);
+  const registry = readActiveRegistry(deps.store);
   const spec: ExternalViewSpec = resolveExternalViewSpecCore(registry, target);
   const viewEntry = externalViewEntryCore(spec);
   assertFieldsKnownCore(target, input.sync.fields, viewEntry);
@@ -106,23 +101,20 @@ export async function runExternalQueryCycle(cycle: ExternalQueryInput): Promise<
     read_epoch: provider.read_epoch,
     pagination: { ...provider.pagination },
   };
-  return runEntitySyncCycle(deps, input, {
+  return runQueryEntitySyncCycle(deps, input, {
     verb: "query",
     viewId: target,
     viewEntry,
     params,
     principal,
     scopeKey,
-    writeSeq: meta.write_seq,
     effectiveTty,
-    activeBundleSha: meta.active_bundle_sha ?? "",
-    maxBudgetDefault: TOKEN_CAGE.L3_LEAF_TOKENS,
-    nextCommand: `capcli query ${target}`,
+    meta,
     loadSnapshot: async () => ({
       items: redactedItems,
-      readEpoch: provider.read_epoch,
-      viewSha256,
-      resultSha256,
+      read_epoch: provider.read_epoch,
+      view_sha256: viewSha256,
+      result_sha256: resultSha256,
       pagination: provider.pagination,
       taint: provider.taint,
       degraded: provider.degraded === true,

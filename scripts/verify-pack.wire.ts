@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ALLOWED_WORKSPACE_DEPS, PACKAGE_TIER_RANK } from "./gate/types.core.js";
 import { packPackage } from "./pack-packages.wire.js";
-import { IS_WINDOWS, binCommand, tarFileCommand } from "./shared.wire.js";
+import { IS_WINDOWS, ROOT_DIR, binCommand, listPackageNames, makeTempDir, tarFileCommand } from "./shared.wire.js";
 import {
+  type PackedManifest,
   checkBinImportFootgun,
   checkInstalledSeedVerify,
   checkNpmPackManifests,
@@ -18,8 +18,7 @@ import {
   tarballText,
 } from "./verify-pack-checks.wire.js";
 
-const rootDir = resolve(import.meta.dir, "..");
-const packagesRoot = join(rootDir, "packages");
+const rootDir = ROOT_DIR;
 const BUILTINS: ReadonlySet<string> = new Set([
   "assert",
   "buffer",
@@ -47,19 +46,9 @@ const BUILTINS: ReadonlySet<string> = new Set([
   "zlib",
 ]);
 
-type JsonValue = string | number | boolean | null | readonly JsonValue[] | { readonly [key: string]: JsonValue };
+type PkgJson = PackedManifest & { readonly name: string; readonly version: string; readonly bin?: Readonly<Record<string, string>> };
 
-interface PkgJson {
-  readonly name: string;
-  readonly version: string;
-  readonly dependencies?: Readonly<Record<string, string>>;
-  readonly devDependencies?: Readonly<Record<string, string>>;
-  readonly scripts?: Readonly<Record<string, string>>;
-  readonly exports?: JsonValue;
-  readonly bin?: Readonly<Record<string, string>>;
-}
-
-function collectStrings(value: JsonValue | undefined, out: string[]): void {
+function collectStrings(value: unknown, out: string[]): void {
   if (typeof value === "string") {
     out.push(value);
     return;
@@ -71,13 +60,6 @@ function collectStrings(value: JsonValue | undefined, out: string[]): void {
   if (typeof value === "object" && value !== null) {
     for (const item of Object.values(value)) collectStrings(item, out);
   }
-}
-
-function packageDirs(): string[] {
-  return readdirSync(packagesRoot, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && existsSync(join(packagesRoot, e.name, "package.json")))
-    .map((e) => e.name)
-    .sort();
 }
 
 function tarballFiles(tgz: string): string[] {
@@ -112,7 +94,7 @@ function checkBareImports(pkg: string, tgz: string, files: readonly string[], de
 
 function packAll(destDir: string): Map<string, string> {
   const tarballs = new Map<string, string>();
-  for (const pkg of packageDirs()) {
+  for (const pkg of listPackageNames(rootDir)) {
     try {
       tarballs.set(pkg, packPackage(rootDir, pkg, destDir));
     } catch (error) {
@@ -199,16 +181,24 @@ function checkInstalledImports(dir: string, tarballs: ReadonlyMap<string, string
   if (nodeImported.code !== 0) fail(`node import protocol/sdk/wire/ext-sdk: ${nodeImported.out}`);
 }
 
-function smokeInstall(tarballs: ReadonlyMap<string, string>): void {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-pack-smoke-"));
-  const deps: Record<string, string> = {};
-  for (const [pkg, tgz] of tarballs) deps[`@capcli/${pkg}`] = fileDep(tgz);
+function writeSmokeManifest(dir: string, name: string, deps: Readonly<Record<string, string>>): void {
   writeFileSync(
     join(dir, "package.json"),
-    `${JSON.stringify({ name: "pack-smoke", private: true, type: "module", dependencies: deps, overrides: deps, resolutions: deps }, null, 2)}\n`,
+    `${JSON.stringify({ name, private: true, type: "module", dependencies: deps, overrides: deps, resolutions: deps }, null, 2)}\n`,
   );
+}
+
+function installSmokeDeps(dir: string, label: string, deps: Readonly<Record<string, string>>): void {
+  writeSmokeManifest(dir, label, deps);
   const install = run(["bun", "install"], dir);
-  if (install.code !== 0) fail(`smoke install: ${install.out}`);
+  if (install.code !== 0) fail(`${label} install: ${install.out}`);
+}
+
+function smokeInstall(tarballs: ReadonlyMap<string, string>): void {
+  const dir = makeTempDir("capcli-pack-smoke-");
+  const deps: Record<string, string> = {};
+  for (const [pkg, tgz] of tarballs) deps[`@capcli/${pkg}`] = fileDep(tgz);
+  installSmokeDeps(dir, "pack-smoke", deps);
   checkInstalledImports(dir, tarballs);
   const bin = installedBin(dir, "capcli");
   const version = run([...bin, "--version"], dir);
@@ -236,18 +226,13 @@ function checkRemoteHelp(dir: string, bin: readonly string[]): void {
 }
 
 function installGraphSmoke(name: string, tarballs: ReadonlyMap<string, string>, pkgs: readonly string[]): string {
-  const dir = mkdtempSync(join(tmpdir(), `capcli-${name}-smoke-`));
+  const dir = makeTempDir(`capcli-${name}-smoke-`);
   const deps: Record<string, string> = {};
   for (const pkg of pkgs) {
     const tgz = tarballs.get(pkg);
     if (tgz !== undefined) deps[`@capcli/${pkg}`] = fileDep(tgz);
   }
-  writeFileSync(
-    join(dir, "package.json"),
-    `${JSON.stringify({ name: `${name}-smoke`, private: true, type: "module", dependencies: deps, overrides: deps, resolutions: deps }, null, 2)}\n`,
-  );
-  const install = run(["bun", "install"], dir);
-  if (install.code !== 0) fail(`${name} smoke install: ${install.out}`);
+  installSmokeDeps(dir, `${name}-smoke`, deps);
   return dir;
 }
 
@@ -278,7 +263,7 @@ function checkClientGraph(tarballs: ReadonlyMap<string, string>): void {
 function main(): void {
   const build = run(["bun", "run", "scripts/build-packages.wire.ts"], rootDir);
   if (build.code !== 0) fail(`build before pack: ${build.out}`);
-  const destDir = mkdtempSync(join(tmpdir(), "capcli-pack-"));
+  const destDir = makeTempDir("capcli-pack-");
   mkdirSync(destDir, { recursive: true });
   checkNpmPackManifests(destDir);
   const tarballs = packAll(destDir);

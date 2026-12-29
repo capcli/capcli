@@ -3,9 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodeIpcFrame, encodeIpcFrame, isJcsObject } from "@capcli/protocol";
-import { connectSocket } from "@capcli/runtime";
+import { connectSocket, serveIpcSocket } from "@capcli/runtime";
 import { type SurfaceContext, runInitVerb } from "@capcli/surface";
-import { SVC_NAMES, readSvcEnv, runSvcMain } from "../src/svc.wire.js";
+import { SVC_NAMES, readSvcEnv, renderReadonlySvcMetrics, runSvcMain } from "../src/svc.wire.js";
 
 const roots: string[] = [];
 let ws = "";
@@ -116,7 +116,13 @@ const startSvc = async (name: string): Promise<{ chanSocket: string; chanValue: 
   setEnv("CAPCLI_CHAN_SOCKET", chanSocket);
   setEnv("CAPCLI_CHAN_TOKEN", chanValue);
   setEnv("CAPCLI_SERVER_DATA_DIR", dataDir);
-  setEnv("CAPCLI_KERNEL_SOCKET", join(ws, "no-kernel.sock"));
+  const kernelSocket = join(ws, `${name}-kernel.sock`);
+  await serveIpcSocket(kernelSocket, async (frame) => {
+    const decoded = decodeIpcFrame(frame);
+    const id = decoded !== null && isJcsObject(decoded.value) && typeof decoded.value["id"] === "string" ? decoded.value["id"] : "1";
+    return encodeIpcFrame({ id, ok: true, result: { registered: true, commit_seq: 0 } });
+  });
+  setEnv("CAPCLI_KERNEL_SOCKET", kernelSocket);
   setEnv("CAPCLI_STATE_DIR", ctx.stateDir);
   setEnv("CAPCLI_SERVER_ID", name);
   setEnv("CAPCLI_WEBHOOK_ADDR", "127.0.0.1:0");
@@ -152,6 +158,22 @@ describe("svc env and dispatch gates", () => {
     expect(await runSvcMain(["__svc", "nope"], ctx)).not.toBe(0);
     expect(await runSvcMain(["__svc"], ctx)).not.toBe(0);
     expect(await runSvcMain(["__svc", "surface"], ctx)).not.toBe(0);
+  });
+});
+
+describe("svc metrics readonly snapshot route", () => {
+  test("renders daemon store counts without opening the store rw", () => {
+    const text = renderReadonlySvcMetrics(ctx.storePath);
+    expect(text).toContain("capcli_quarantined_cells ");
+    expect(text).toContain("capcli_dlq_depth ");
+    expect(text).toContain("capcli_ambiguous_io ");
+    expect(text).toContain("capcli_wal_bytes ");
+    expect(text).toContain("capcli_free_disk_pct ");
+    expect(text).toContain("capcli_secret_leaks ");
+  });
+  test("missing daemon store fails typed naming the store path", () => {
+    const missing = join(ws, "nope", "private", "capcli.db");
+    expect(() => renderReadonlySvcMetrics(missing)).toThrow(missing);
   });
 });
 

@@ -5,7 +5,6 @@ import {
   DIAGNOSTIC_CODES,
   DiagCode,
   type DiagnosticCode,
-  type HealthResponse,
   type IoReply,
   type IpcMethod,
   type IpcRequestFrame,
@@ -21,22 +20,25 @@ import {
   type ServerConfig,
   type ServerHealth,
   type ServerRegisterResponse,
-  WEBHOOK_ALLOW_PLAINTEXT_ENV,
+  contractError,
+  contractFail,
   createCapcliError,
   decodeIpcFrames,
   decodeIpcRequestFrame,
+  decodeUtf8Lossy,
   encodeIpcFrame,
   isJcsObject,
-  numParamOfCore,
-  optNumParamOfCore,
-  optStrParamOfCore,
+  optNum,
+  optStr,
+  optStrArr,
   queryRouteRequestOfParamsCore,
+  registeredViewKeyCore,
+  reqStr,
   serverHealthOfRawCore,
-  strArrayParamOfCore,
-  strParamOfCore,
   stripUndefined,
   toJcsValue,
   unknownArrayOf,
+  utf8Bytes,
 } from "@capcli/protocol";
 import {
   type SpawnedProcess,
@@ -48,8 +50,9 @@ import {
   lstat,
   prepareServerSpawn,
   randomBytes,
-  readBytesFile,
   readEnvVar,
+  readFileBytes,
+  readOptionalTextFile,
   nowMs as runtimeNowMs,
   serveIpcSocket,
   sha256Bytes,
@@ -57,28 +60,35 @@ import {
   spawnProcess,
   stderrLog,
   timingSafeTokenEq,
+  writeAtomicBytes,
 } from "@capcli/runtime";
 import { defaultBundleSwap, webhookAdmitMethod } from "./bus-admin.wire.js";
+import { busSocketPath, busTokenPath } from "./bus-paths.core.js";
 import {
   assertBusRightCore,
-  assertServerDataDirCore,
   checkQueryResultCore,
+  hasOutboxClaimRightCore,
   initialServerEntryCore,
   markServerDownCore,
   markServerRegisteredCore,
   propagateMinCommitSeqCore,
-  registeredViewKeyCore,
   restartBackoffMsCore,
   rightsForServerKindCore,
-  serverBinCmdCore,
 } from "./bus.core.js";
-import type { EngineHandleOptions } from "./driver.types.js";
-import { isAbsoluteBinPathCore, isBannedServerEnvKeyCore, isExtensionBinPathCore } from "./instance-config.core.js";
+import type { EngineHandleOptions, MirrorBinding } from "./driver.types.js";
+import { errMessageCore, ipcErrorPayloadCore, upstreamErrorCore } from "./fault.core.js";
 import { handleLogSnapshot, handleLogTail } from "./log.wire.js";
-import { claimOutboxLeases, settleOutboxFromServer } from "./outbox.wire.js";
-import { readRuntimeMeta } from "./store-meta.wire.js";
+import { authorizeOutbox, claimOutboxLeases, settleOutboxFromServer } from "./outbox.wire.js";
+import {
+  assertServerDataDirCore,
+  envForServerKind,
+  serverBinCmdCore,
+  serverBinPathCore,
+  serverDataDirCore,
+  spawnPolicyForServerKind,
+} from "./server-policy.core.js";
 import type { EngineStore, ServerEntry } from "./store.types.js";
-import { readActiveRegistry } from "./store.wire.js";
+import { readActiveRegistry, readStoreCommitSeq } from "./store.wire.js";
 
 export interface KernelBusOptions {
   readonly stateDir: string;
@@ -90,6 +100,7 @@ export interface KernelBusOptions {
   readonly defaultServerCmd?: ((server: ServerConfig) => readonly string[] | null) | undefined;
   readonly extraEnv?: Readonly<Record<string, string>> | undefined;
   readonly busToken?: string | undefined;
+  readonly mirror?: MirrorBinding | undefined;
   readonly requestTimeoutMs?: number | undefined;
   readonly nowMs?: (() => number) | undefined;
   readonly selfExe?: string | undefined;
@@ -111,62 +122,25 @@ export interface KernelBus {
   readonly servers: () => readonly ServerEntry[];
   readonly kernelSocketPath: string;
   readonly queryRoute: (req: QueryRouteRequest) => Promise<QueryRouteResult>;
-  readonly health: (serverId?: string) => Promise<HealthResponse>;
+  readonly health: (serverId?: string) => Promise<ServerHealth>;
   readonly repair: (req: RepairRequest) => Promise<RepairResponse>;
   readonly peerRequest: (serverId: string, method: IpcMethod, params: JcsObject) => Promise<JcsValue>;
   readonly restartServer: (serverId: string) => Promise<void>;
 }
 
-const contractError = (remedy: string): Error => createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy, culprit: "caller" });
-
-const IO_ENV_KEYS: readonly string[] = ["CAPCLI_WEBHOOK_ADDR", "CAPCLI_METRICS_TOKEN", WEBHOOK_ALLOW_PLAINTEXT_ENV];
-
-export function envForServerKind(
-  kind: ServerConfig["kind"],
-  extraEnv: Readonly<Record<string, string>> | undefined,
-  serverEnv?: Readonly<Record<string, string>> | undefined,
-): Readonly<Record<string, string>> {
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(extraEnv ?? {})) {
-    const upper = key.toUpperCase();
-    if (upper === "PATH") out["PATH"] = value;
-    else if (kind === "io" && (upper.startsWith("CAPCLI_VAULT_") || upper.startsWith("CAPCLI_SECRET_") || IO_ENV_KEYS.includes(upper)))
-      out[upper] = value;
-  }
-  for (const [key, value] of Object.entries(serverEnv ?? {})) {
-    if (isBannedServerEnvKeyCore(key)) throw contractError(`server env key ${key} is banned`);
-    out[key] = value;
-  }
-  return out;
+export function readBusToken(stateDir: string): string | undefined {
+  const raw = readOptionalTextFile(busTokenPath(stateDir))?.trim();
+  return raw !== undefined && raw.length > 0 ? raw : undefined;
 }
 
-export interface ServerSpawnPolicy {
-  readonly readOnlyPaths: readonly string[];
-  readonly writePaths: readonly string[];
-  readonly network: "none" | "host";
-}
-
-export function spawnPolicyForServerKind(kind: ServerConfig["kind"], stateDir: string, serverId: string): ServerSpawnPolicy {
-  const priv = `${stateDir}/private`;
-  const db = `${priv}/capcli.db`;
-  const stateReads: readonly string[] = [db, `${db}-wal`, `${db}-shm`, `${priv}/instance.json`, `${stateDir}/public/bundles`];
-  if (kind === "io") return { readOnlyPaths: stateReads, writePaths: [`${priv}/keys/vault.key`, `${priv}/vault`], network: "host" };
-  if (kind === "sql_view") return { readOnlyPaths: stateReads, writePaths: [], network: "none" };
-  const extensionPaths = {
-    readOnlyPaths: [`${priv}/extensions/${serverId}`],
-    writePaths: [`${priv}/servers/${serverId}`],
-  };
-  if (kind === "sink") return { ...extensionPaths, network: "host" };
-  return { ...extensionPaths, network: "none" };
+export function writeBusToken(stateDir: string, token: string): void {
+  writeAtomicBytes(busTokenPath(stateDir), utf8Bytes(`${token}\n`), { mode: 0o600, dirMode: 0o700 });
 }
 
 const healthStatusOf = (raw: JcsObject): "up" | "degraded" | "rebuilding" => {
   if (raw["rebuilding"] === true) return "rebuilding";
   return raw["degraded"] === true || raw["ok"] === false ? "degraded" : "up";
 };
-
-const upstreamError = (remedy: string): Error =>
-  createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy, culprit: "engine", retryable: true });
 
 const JOURNAL_OUTCOMES: readonly JournalOutcome[] = [
   "committed",
@@ -184,7 +158,7 @@ const outcomesParam = (params: JcsObject): readonly JournalOutcome[] | undefined
   const raw: JcsValue | undefined = params["outcomes"];
   if (raw === undefined) return undefined;
   const rawItems: readonly unknown[] = unknownArrayOf(raw);
-  const values = strArrayParamOfCore(params, "outcomes");
+  const values = optStrArr(params, "outcomes");
   if (values === undefined || values.length !== rawItems.length)
     throw contractError("log.tail outcomes must be an array of journal outcome strings");
   for (const value of values) {
@@ -222,6 +196,15 @@ interface PeerProcess {
 
 const STABLE_UPTIME_MS = 60_000;
 
+export function resolveServerBinCmd(binPath: string, selfExe?: string): readonly string[] {
+  return serverBinCmdCore({
+    binPath,
+    selfExe: selfExe ?? currentExecPath(),
+    platform: currentPlatform(),
+    comspec: readEnvVar("COMSPEC"),
+  });
+}
+
 export function createKernelBus(store: EngineStore, options: KernelBusOptions): KernelBus {
   if (options.profile === "isolated" && options.vaultHandler !== undefined)
     throw contractError("vaultHandler is embedded-only; profile isolated routes vault operations to the io peer process");
@@ -242,9 +225,8 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   }
 
   const serversRoot = `${options.stateDir}/private/servers`;
-  const kernelSocketPath = `${options.stateDir}/private/bus.sock`;
-  const dataDirOf = (server: ServerConfig): string =>
-    `${options.stateDir}/${assertServerDataDirCore(server.id, server.data_dir).join("/")}`;
+  const kernelSocketPath = busSocketPath(options.stateDir);
+  const dataDirOf = (server: ServerConfig): string => serverDataDirCore(options.stateDir, server);
   const chanSocketOf = (server: ServerConfig): string => `${dataDirOf(server)}/chan.sock`;
 
   const assertDataDirContained = (server: ServerConfig): string => {
@@ -269,7 +251,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
 
   const entryOf = (serverId: string): ServerEntry => {
     const entry = entries.get(serverId);
-    if (entry === undefined) throw upstreamError(`unknown server ${serverId}`);
+    if (entry === undefined) throw upstreamErrorCore(`unknown server ${serverId}`);
     return entry;
   };
 
@@ -281,7 +263,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       if (entry.config.kind === "sink") continue;
       if (entry.views.includes(key)) return entry;
     }
-    throw upstreamError(`no view server registered for provider ${provider}`);
+    throw upstreamErrorCore(`no view server registered for provider ${provider}`);
   };
 
   const peerError = (server: ServerConfig, method: IpcMethod, error: JcsValue | undefined): Error => {
@@ -297,24 +279,22 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     });
   };
 
-  const embeddedRequest = async (
-    server: ServerConfig,
-    handler: EmbeddedServerHandler,
-    method: IpcMethod,
-    params: JcsObject,
-  ): Promise<JcsValue> => {
+  const guardPeerCall = async <T>(describe: string, run: () => Promise<T>): Promise<T> => {
     try {
-      return await handler(method, params);
+      return await run();
     } catch (err) {
       if (err instanceof CapcliDomainError) throw err;
-      throw upstreamError(`server ${server.id} ${method} failed: ${err instanceof Error ? err.message : String(err)}`);
+      throw upstreamErrorCore(`${describe}: ${errMessageCore(err)}`);
     }
   };
+
+  const embeddedRequest = (server: ServerConfig, handler: EmbeddedServerHandler, method: IpcMethod, params: JcsObject): Promise<JcsValue> =>
+    guardPeerCall(`server ${server.id} ${method} failed`, () => handler(method, params));
 
   const peerRequest = async (server: ServerConfig, method: IpcMethod, params: JcsObject): Promise<JcsValue> => {
     const handler = options.profile === "isolated" ? undefined : embedded.get(server.id);
     if (handler !== undefined) return embeddedRequest(server, handler, method, params);
-    if (server.kind === "sink") throw upstreamError(`server ${server.id} kind sink has no listening channel socket`);
+    if (server.kind === "sink") throw upstreamErrorCore(`server ${server.id} kind sink has no listening channel socket`);
     const peer = processes.get(server.id);
     nextFrameId += 1;
     const frame = encodeIpcFrame({
@@ -323,15 +303,9 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       ...(peer !== undefined ? { token: peer.token } : {}),
       params,
     });
-    let raw: Uint8Array;
-    try {
-      raw = await ipcSocketRequest(chanSocketOf(server), frame, timeoutMs);
-    } catch (err) {
-      if (err instanceof CapcliDomainError) throw err;
-      throw upstreamError(`server ${server.id} unreachable: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    const raw = await guardPeerCall(`server ${server.id} unreachable`, () => ipcSocketRequest(chanSocketOf(server), frame, timeoutMs));
     const value = decodeIpcFrames(raw).values[0];
-    if (!isJcsObject(value)) throw upstreamError(`server ${server.id} returned a non-object frame`);
+    if (!isJcsObject(value)) throw upstreamErrorCore(`server ${server.id} returned a non-object frame`);
     if (value["ok"] === true) return value["result"] ?? null;
     throw peerError(server, method, value["error"]);
   };
@@ -339,11 +313,12 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   const vaultMethod = async (method: IpcMethod, params: JcsObject): Promise<JcsValue> => {
     if (options.profile !== "isolated" && options.vaultHandler !== undefined) return options.vaultHandler(method, params);
     const io = [...entries.values()].find((entry) => entry.config.kind === "io");
-    if (io === undefined) throw upstreamError("no io-server registered for vault operation");
+    if (io === undefined) throw upstreamErrorCore("no io-server registered for vault operation");
     return peerRequest(io.config, method, params);
   };
 
   const engineOptions: EngineHandleOptions = {
+    ...(options.mirror !== undefined ? { mirror: options.mirror } : {}),
     vaultScan: async (text) => {
       const raw = await vaultMethod("vault.scan", { text });
       const obj = isJcsObject(raw) ? raw : {};
@@ -356,7 +331,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
 
   const queryRoute = async (req: QueryRouteRequest): Promise<QueryRouteResult> => {
     const entry = findProvider(req.provider, req.view);
-    const propagated = propagateMinCommitSeqCore(req, entry.config, readRuntimeMeta(store).commit_seq);
+    const propagated = propagateMinCommitSeqCore(req, entry.config, readStoreCommitSeq(store));
     const raw = await peerRequest(
       entry.config,
       "query.route",
@@ -368,10 +343,10 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   const itemsRawOf = (raw: JcsObject): JcsValue => raw["items"] ?? null;
 
   const queryResultOf = (raw: JcsValue, serverId: string): QueryRouteResult => {
-    if (!isJcsObject(raw)) throw upstreamError(`server ${serverId} query.route returned a non-object result`);
+    if (!isJcsObject(raw)) throw upstreamErrorCore(`server ${serverId} query.route returned a non-object result`);
     const pagination = raw["pagination"];
     if (!Array.isArray(raw["items"]) || !isJcsObject(pagination) || typeof raw["read_epoch"] !== "number")
-      throw upstreamError(`server ${serverId} query.route returned a malformed result`);
+      throw upstreamErrorCore(`server ${serverId} query.route returned a malformed result`);
     return {
       items: unknownArrayOf(itemsRawOf(raw)).filter(isJcsObject),
       pagination: {
@@ -417,12 +392,12 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   };
 
   const healthOf = async (entry: ServerEntry): Promise<ServerHealth> => {
-    const kernelSeq = readRuntimeMeta(store).commit_seq;
+    const kernelSeq = readStoreCommitSeq(store);
     const current = entryOf(entry.config.id);
     if (current.config.kind === "sink") return sinkHealthOf(current, kernelSeq);
     try {
       const raw = await peerRequest(current.config, "health", { server_id: current.config.id });
-      if (!isJcsObject(raw)) throw upstreamError(`server ${current.config.id} health malformed`);
+      if (!isJcsObject(raw)) throw upstreamErrorCore(`server ${current.config.id} health malformed`);
       const highWater = typeof raw["high_water_commit_seq"] === "number" ? raw["high_water_commit_seq"] : 0;
       const latest = entryOf(current.config.id);
       const health: ServerHealth = {
@@ -441,13 +416,13 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     }
   };
 
-  const health = async (serverId?: string): Promise<HealthResponse> => {
+  const health = async (serverId?: string): Promise<ServerHealth> => {
     if (serverId !== undefined) return healthOf(entryOf(serverId));
     const all = await Promise.all([...entries.values()].map(healthOf));
     return {
       ok: all.every((h) => h.ok),
       status: all.some((h) => h.status === "down") ? "degraded" : "up",
-      high_water_commit_seq: readRuntimeMeta(store).commit_seq,
+      high_water_commit_seq: readStoreCommitSeq(store),
       lag_commit_seq: all.reduce((max, h) => Math.max(max, h.lag_commit_seq ?? 0), 0),
       quarantined_count: all.reduce((sum, h) => sum + (h.quarantined_count ?? 0), 0),
       degraded: all.some((h) => h.degraded === true || h.status === "down"),
@@ -457,7 +432,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   const repair = async (req: RepairRequest): Promise<RepairResponse> => {
     const entry = findProvider(req.provider, "");
     const raw = await peerRequest(entry.config, "repair", stripUndefined({ ...req }));
-    if (!isJcsObject(raw)) throw upstreamError(`server ${entry.config.id} repair returned a non-object result`);
+    if (!isJcsObject(raw)) throw upstreamErrorCore(`server ${entry.config.id} repair returned a non-object result`);
     return {
       rebuilt: raw["rebuilt"] === true,
       high_water_commit_seq: typeof raw["high_water_commit_seq"] === "number" ? raw["high_water_commit_seq"] : 0,
@@ -465,48 +440,43 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     };
   };
 
-  const logSnapshot = (params: JcsObject): JcsValue => {
-    const cellTypes = strArrayParamOfCore(params, "cell_types");
-    const scopeKeys = strArrayParamOfCore(params, "scope_keys");
+  const logFilterParams = (params: JcsObject) => {
+    const cellTypes = optStrArr(params, "cell_types");
+    const scopeKeys = optStrArr(params, "scope_keys");
     const metaTags = metaTagsOf(params["meta_tags"]);
-    return toJcsValue(
-      handleLogSnapshot(store, {
-        mode: logModeOf(params),
-        ...(cellTypes !== undefined ? { cell_types: cellTypes } : {}),
-        ...(scopeKeys !== undefined ? { scope_keys: scopeKeys } : {}),
-        ...(metaTags !== undefined ? { meta_tags: metaTags } : {}),
-      }),
-    );
+    return {
+      ...(cellTypes !== undefined ? { cell_types: cellTypes } : {}),
+      ...(scopeKeys !== undefined ? { scope_keys: scopeKeys } : {}),
+      ...(metaTags !== undefined ? { meta_tags: metaTags } : {}),
+    };
   };
 
+  const logSnapshot = (params: JcsObject): JcsValue =>
+    toJcsValue(handleLogSnapshot(store, { mode: logModeOf(params), ...logFilterParams(params) }));
+
   const logTail = (params: JcsObject): JcsValue => {
-    const cellTypes = strArrayParamOfCore(params, "cell_types");
-    const scopeKeys = strArrayParamOfCore(params, "scope_keys");
     const outcomes = outcomesParam(params);
-    const metaTags = metaTagsOf(params["meta_tags"]);
     return toJcsValue(
       handleLogTail(store, {
-        after_seq: numParamOfCore(params, "after_seq", 0),
-        limit: numParamOfCore(params, "limit", 100),
+        after_seq: optNum(params, "after_seq") ?? 0,
+        limit: optNum(params, "limit") ?? 100,
         mode: logModeOf(params),
-        ...(cellTypes !== undefined ? { cell_types: cellTypes } : {}),
-        ...(scopeKeys !== undefined ? { scope_keys: scopeKeys } : {}),
+        ...logFilterParams(params),
         ...(outcomes !== undefined ? { outcomes } : {}),
-        ...(metaTags !== undefined ? { meta_tags: metaTags } : {}),
       }),
     );
   };
 
   const outboxClaim = async (params: JcsObject): Promise<JcsValue> => {
     const req: OutboxClaimRequest = {
-      resource_ids: strArrayParamOfCore(params, "resource_ids") ?? [],
-      limit: numParamOfCore(params, "limit", 1),
+      resource_ids: optStrArr(params, "resource_ids") ?? [],
+      limit: optNum(params, "limit") ?? 1,
     };
     const registry = readActiveRegistry(store);
     const leases = await claimOutboxLeases(store, req.resource_ids, req.limit, now(), {
       ...(options.flushMirror !== undefined ? { flushMirror: options.flushMirror } : {}),
       deliveryOf: (resourceId, op) => registry?.resources[resourceId]?.operations[op]?.delivery,
-      rateLimitOf: (resourceId) => registry?.resources[resourceId]?.rateLimit,
+      rateLimitOf: (resourceId) => registry?.resources[resourceId]?.http.rate_limit,
     });
     return toJcsValue({ leases });
   };
@@ -514,7 +484,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   const replyPayloadOf = (params: JcsObject): IoReply | undefined => {
     const replyRaw = params["reply_payload"];
     if (!isJcsObject(replyRaw)) return undefined;
-    const httpStatus = optNumParamOfCore(replyRaw, "http_status");
+    const httpStatus = optNum(replyRaw, "http_status");
     if (replyRaw["ok"] === true)
       return {
         ok: true as const,
@@ -531,14 +501,14 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   const outboxComplete = (params: JcsObject): JcsValue => {
     const statusRaw = params["status"];
     const status = statusRaw === "retry" || statusRaw === "ambiguous" || statusRaw === "failed" ? statusRaw : "done";
-    const httpStatus = optNumParamOfCore(params, "http_status");
-    const errorCode = optStrParamOfCore(params, "error_code");
-    const nextDeliverAt = optNumParamOfCore(params, "next_deliver_at");
+    const httpStatus = optNum(params, "http_status");
+    const errorCode = optStr(params, "error_code");
+    const nextDeliverAt = optNum(params, "next_deliver_at");
     const replyPayload = replyPayloadOf(params);
     const settled = settleOutboxFromServer(
       store,
       {
-        io_id: strParamOfCore(params, "io_id"),
+        io_id: reqStr(params, "io_id"),
         status,
         ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
         ...(errorCode !== undefined ? { error_code: errorCode } : {}),
@@ -552,18 +522,20 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
 
   const bundleSwap = async (params: JcsObject): Promise<JcsValue> => {
     const req: BundleSwapRequest = {
-      bundle_sha256: strParamOfCore(params, "bundle_sha256"),
+      bundle_sha256: reqStr(params, "bundle_sha256"),
       direction: params["direction"] === "rollback" ? "rollback" : "forward",
-      schema_hash: strParamOfCore(params, "schema_hash"),
+      schema_hash: reqStr(params, "schema_hash"),
     };
     return toJcsValue(
-      options.onBundleSwap !== undefined ? await options.onBundleSwap(req) : await defaultBundleSwap(store, entries, now, req),
+      options.onBundleSwap !== undefined
+        ? await options.onBundleSwap(req)
+        : await defaultBundleSwap(store, entries, now, req, options.mirror),
     );
   };
 
   const serverRegister = (params: JcsObject): JcsValue => {
-    const reqId = strParamOfCore(params, "id");
-    const reqKind = strParamOfCore(params, "kind");
+    const reqId = reqStr(params, "id");
+    const reqKind = reqStr(params, "kind");
     const entry = entryOf(reqId);
     if (entry.config.kind !== reqKind)
       throw createCapcliError({
@@ -571,7 +543,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
         remedy: `server ${reqId} registered kind ${reqKind} != configured ${entry.config.kind}`,
         culprit: "caller",
       });
-    const views = strArrayParamOfCore(params, "views");
+    const views = optStrArr(params, "views");
     if (entry.config.kind === "sink" && views !== undefined && views.length > 0)
       throw createCapcliError({
         code: DiagCode.E_CONTRACT_VIOLATION,
@@ -589,27 +561,38 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     } else {
       entries.set(reqId, registered);
     }
-    const res: ServerRegisterResponse = { registered: true, commit_seq: readRuntimeMeta(store).commit_seq };
+    const res: ServerRegisterResponse = { registered: true, commit_seq: readStoreCommitSeq(store) };
     return toJcsValue(res);
   };
 
   const queryRouteMethod = async (params: JcsObject): Promise<JcsValue> =>
     toJcsValue(await queryRoute(queryRouteRequestOfParamsCore(params, false)));
 
-  type MethodHandler = (params: JcsObject) => Promise<JcsValue>;
+  type MethodHandler = (params: JcsObject, rights: readonly string[]) => Promise<JcsValue>;
   const handlers: Readonly<Record<IpcMethod, MethodHandler>> = {
     "log.snapshot": async (params) => logSnapshot(params),
     "log.tail": async (params) => logTail(params),
     "outbox.claim": outboxClaim,
     "outbox.complete": async (params) => outboxComplete(params),
+    "outbox.authorize": async (params, rights) => {
+      const result = authorizeOutbox(store, reqStr(params, "io_id"), now());
+      if (result.resource_id !== null && !hasOutboxClaimRightCore(rights, result.resource_id))
+        throw createCapcliError({
+          code: DiagCode.E_PERMISSION_DENIED,
+          remedy: `bus caller missing right outbox:claim:${result.resource_id}`,
+          culprit: "caller",
+        });
+      return toJcsValue({
+        authorized: result.authorized,
+        ...(result.error_code !== undefined ? { error_code: result.error_code } : {}),
+      });
+    },
     "bundle.swap": bundleSwap,
     "server.register": async (params) => serverRegister(params),
     "query.route": queryRouteMethod,
-    health: async (params) => toJcsValue(await health(optStrParamOfCore(params, "server_id"))),
+    health: async (params) => toJcsValue(await health(optStr(params, "server_id"))),
     repair: async (params) =>
-      toJcsValue(
-        await repair({ provider: strParamOfCore(params, "provider"), ...(params["drop_poison"] === true ? { drop_poison: true } : {}) }),
-      ),
+      toJcsValue(await repair({ provider: reqStr(params, "provider"), ...(params["drop_poison"] === true ? { drop_poison: true } : {}) })),
     "vault.scan": (params) => vaultMethod("vault.scan", params),
     "vault.secret_set": (params) => vaultMethod("vault.secret_set", params),
     "vault.reload": (params) => vaultMethod("vault.reload", params),
@@ -622,7 +605,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       ctx.rights ??
       (ctx.serverId !== undefined && entries.has(ctx.serverId) ? rightsForServerKindCore(entryOf(ctx.serverId).config.kind) : ["*"]);
     assertBusRightCore(rights, method, params);
-    return handlers[method](params);
+    return handlers[method](params, rights);
   };
 
   const callerContextOf = (request: IpcRequestFrame): BusCallerContext => {
@@ -641,31 +624,18 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
 
   const handleFrame = async (frame: Uint8Array): Promise<Uint8Array> => {
     let id = "";
+    let response: JcsValue;
     try {
       const decoded = decodeIpcFrames(frame);
       const value = decoded.values[0];
-      if (value === undefined || decoded.rest.byteLength > 0)
-        throw createCapcliError({
-          code: DiagCode.E_CONTRACT_VIOLATION,
-          remedy: "ipc transport must carry exactly one frame",
-          culprit: "caller",
-        });
+      if (value === undefined || decoded.rest.byteLength > 0) contractFail("ipc transport must carry exactly one frame");
       const request: IpcRequestFrame = decodeIpcRequestFrame(value);
       id = request.id;
-      const result = await handle(request.method, request.params, callerContextOf(request));
-      return encodeIpcFrame({ id, ok: true, result });
+      response = { id, ok: true, result: await handle(request.method, request.params, callerContextOf(request)) };
     } catch (err) {
-      const code = err instanceof CapcliDomainError ? err.diagnostic.code : DiagCode.E_IO_UPSTREAM;
-      return encodeIpcFrame({
-        id,
-        ok: false,
-        error: {
-          code,
-          message: err instanceof Error ? err.message : String(err),
-          retryable: err instanceof CapcliDomainError ? err.diagnostic.retryable === true : true,
-        },
-      });
+      response = { id, ok: false, error: ipcErrorPayloadCore(err) };
     }
+    return encodeIpcFrame(response);
   };
 
   const verifyBinSha = (server: ServerConfig, binPath: string): void => {
@@ -676,11 +646,11 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     try {
       stat = lstat(binPath);
     } catch {
-      throw upstreamError(`server ${server.id} bin not found: ${binPath}`);
+      throw upstreamErrorCore(`server ${server.id} bin not found: ${binPath}`);
     }
     if (stat.isSymbolicLink || !stat.isFile) throw contractError(`server ${server.id} bin must be a regular non-symlink file: ${binPath}`);
     if (server.bin_sha256 !== undefined) {
-      const actual = sha256Bytes(readBytesFile(binPath));
+      const actual = sha256Bytes(readFileBytes(binPath, { noFollow: false }));
       if (!timingSafeTokenEq(actual, server.bin_sha256.toLowerCase()))
         throw createCapcliError({
           code: DiagCode.E_CONTRACT_VIOLATION,
@@ -693,20 +663,9 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   const resolveSpawnCmd = (server: ServerConfig): readonly string[] | null => {
     const fromDefault = options.defaultServerCmd?.(server) ?? null;
     if (fromDefault !== null) return fromDefault;
-    if (server.bin === undefined) return null;
-    let binPath: string;
-    if (isAbsoluteBinPathCore(server.bin)) binPath = server.bin;
-    else if (isExtensionBinPathCore(server.id, server.bin)) binPath = `${options.stateDir}/${server.bin}`;
-    else
-      throw contractError(
-        `server ${server.id} bin ${JSON.stringify(server.bin)} must be an absolute path or strictly inside private/extensions/${server.id}/; bare package specifiers are rejected`,
-      );
-    return serverBinCmdCore({
-      binPath,
-      selfExe: options.selfExe ?? currentExecPath(),
-      platform: currentPlatform(),
-      comspec: readEnvVar("COMSPEC"),
-    });
+    const binPath = serverBinPathCore(options.stateDir, server);
+    if (binPath === null) return null;
+    return resolveServerBinCmd(binPath, options.selfExe);
   };
 
   const ensureServerDirs = (server: ServerConfig): void => {
@@ -756,6 +715,16 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       },
     });
     const proc = spawnProcess({ cmd: plan.cmd, cwd: plan.cwd, env: plan.env });
+    const outputTail = { text: "" };
+    const drain = async (stream: ReadableStream<Uint8Array>): Promise<void> => {
+      try {
+        for await (const chunk of stream) outputTail.text = (outputTail.text + decodeUtf8Lossy(chunk)).slice(-4096);
+      } catch {
+        return;
+      }
+    };
+    void drain(proc.stdout);
+    void drain(proc.stderr);
     const startedAtMs = now();
     processes.set(server.id, { proc, token, cleanup: plan.cleanup, startedAtMs });
     tokens.set(token, server.id);
@@ -768,7 +737,11 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       const entry = entryOf(server.id);
       const intentional = stopped || restarting.has(server.id);
       entries.set(server.id, intentional ? markServerDownCore(entry) : markServerDownCore(entry, code, now()));
-      stderrLog("server_exited", { server: server.id, code });
+      stderrLog("server_exited", {
+        server: server.id,
+        code,
+        ...(outputTail.text.trim().length > 0 ? { output_tail: outputTail.text.trim().slice(-1024) } : {}),
+      });
       if (intentional) return;
       const attempts = (now() - startedAtMs >= STABLE_UPTIME_MS ? 0 : entry.restartAttempts) + 1;
       entries.set(server.id, { ...entryOf(server.id), restartAttempts: attempts });
@@ -779,9 +752,17 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       void sleepMs(restartBackoffMsCore(attempts - 1))
         .then(() => spawnServer(server))
         .catch((err: unknown) => {
-          stderrLog("server_respawn_failed", { server: server.id, error: err instanceof Error ? err.message : String(err) });
+          stderrLog("server_respawn_failed", { server: server.id, error: errMessageCore(err) });
         });
     });
+  };
+
+  const killPeer = async (peer: PeerProcess, waitAfterKill: boolean): Promise<void> => {
+    peer.proc.kill(15);
+    const exited = await Promise.race([peer.proc.exited.then(() => true), sleepMs(2_000).then(() => false)]);
+    if (exited) return;
+    peer.proc.kill(9);
+    if (waitAfterKill) await Promise.race([peer.proc.exited.then(() => true), sleepMs(2_000).then(() => false)]);
   };
 
   const restartServer = async (serverId: string): Promise<void> => {
@@ -791,12 +772,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     if (peer !== undefined) {
       restarting.add(serverId);
       try {
-        peer.proc.kill(15);
-        const exited = await Promise.race([peer.proc.exited.then(() => true), sleepMs(2_000).then(() => false)]);
-        if (!exited) {
-          peer.proc.kill(9);
-          await Promise.race([peer.proc.exited.then(() => true), sleepMs(2_000).then(() => false)]);
-        }
+        await killPeer(peer, true);
       } finally {
         restarting.delete(serverId);
       }
@@ -807,7 +783,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     for (;;) {
       const health = await healthOf(entryOf(serverId));
       if (health.ok && health.status !== "down") return;
-      if (now() >= deadline) throw upstreamError(`server ${serverId} did not become healthy after restart; is capcli up?`);
+      if (now() >= deadline) throw upstreamErrorCore(`server ${serverId} did not become healthy after restart; is capcli up?`);
       await sleepMs(50);
     }
   };
@@ -826,9 +802,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   const stop = async (): Promise<void> => {
     stopped = true;
     for (const [id, peer] of processes) {
-      peer.proc.kill(15);
-      const exited = await Promise.race([peer.proc.exited.then(() => true), sleepMs(2_000).then(() => false)]);
-      if (!exited) peer.proc.kill(9);
+      await killPeer(peer, false);
       peer.cleanup();
       entries.set(id, markServerDownCore(entryOf(id)));
     }

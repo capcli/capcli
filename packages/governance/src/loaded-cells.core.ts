@@ -6,10 +6,10 @@ import {
   type ResourceSpec,
   createCapcliError,
   decodeExternalViewSpecCore,
-  externalViewKeyCore,
   isArrayOf,
   isJcsObject,
   objectEntries,
+  registeredViewKeyCore,
 } from "@capcli/protocol";
 import { toRegistryCell } from "./registry-mapper.core.js";
 import type { CellModuleDescriptor, StagedCellModuleEntry } from "./verify.types.js";
@@ -143,7 +143,7 @@ export const parseLoadedExternalViewsCore = (
         culprit: "cell",
       });
     }
-    const key = externalViewKeyCore(spec);
+    const key = registeredViewKeyCore(spec.provider, spec.view);
     const existingPath = pathByKey[key];
     if (existingPath !== undefined)
       throw createCapcliError({

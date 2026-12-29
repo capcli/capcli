@@ -61,3 +61,12 @@ export function buildJournalArchiveFilenameCore(fromSeq: number, toSeq: number):
 export function assertTopologySupportedCore(topologyMode: TopologyMode): void {
   if (topologyMode === "sharded") throw new UnimplementedError("topology_mode sharded");
 }
+
+export function isLiveDbPathCore(dbPath: string): boolean {
+  const norm = dbPath.replace(/\\/g, "/");
+  return norm === "capcli.db" || norm.endsWith("/capcli.db");
+}
+
+export function liveDbLockPathCore(dbPath: string): string {
+  return `${deriveStateDirFromDbPathCore(dbPath)}/private/capcli.lock`;
+}

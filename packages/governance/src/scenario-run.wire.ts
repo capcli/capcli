@@ -1,8 +1,8 @@
 import {
   type EngineHandleOptions,
+  type EngineStore,
   admitSignalWithoutVaultScanSync,
   deriveStateDirFromDbPathCore,
-  engineRegistryViewOf,
   grantPermit,
   markIoOutboxResult,
   readCellJsonState,
@@ -10,14 +10,7 @@ import {
   runDispatchTick,
   withEngineDb,
 } from "@capcli/engine";
-import {
-  createIoVaultContext,
-  deriveWebhookDedupKey,
-  extractWebhookFields,
-  formatWebhookTarget,
-  normalizeIoReplyCore,
-  vaultScanText,
-} from "@capcli/io-server";
+import { createIoVaultContext, deriveWebhookDedupKey, extractWebhookFields, formatWebhookTarget, vaultScanText } from "@capcli/io-server";
 import {
   CapcliDomainError,
   DiagCode,
@@ -25,6 +18,7 @@ import {
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
+  type ResolvedViewSpec,
   type ScenarioDrainOptions,
   type ScenarioHarness,
   type ScenarioQueryResult,
@@ -34,15 +28,15 @@ import {
   createCapcliError,
   findDiagnosticCode,
   fromEntries,
+  normalizeIoReplyCore,
   objectEntries,
   parseSignalTarget,
   validateSchemaNode,
 } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
-import { type ResolvedViewEntry, buildViewDefinition, executeSqlViewQueryInput, executeViewQuery } from "@capcli/sql-view-server";
-import type { GovernanceStore } from "./engine-store.wire.js";
+import { buildViewDefinition, executeSqlViewQueryInput, executeViewQuery } from "@capcli/sql-view-server";
 import { type ScenarioMockState, ioKey, processScenarioOutbox } from "./scenario-outbox.wire.js";
-import { parseAndProveViewSqlCore } from "./sql-proof.core.js";
+import { proveViewEntryCore } from "./sql-proof.core.js";
 import type { ScenarioHarnessArtifacts } from "./verify.types.js";
 
 const MAX_DRAIN_CYCLES = 1_000;
@@ -82,7 +76,7 @@ const parseScenarioQueryOpts = (
 };
 
 export function createScenarioHarness(
-  store: GovernanceStore,
+  store: EngineStore,
   bundleDir: string,
   artifacts: ScenarioHarnessArtifacts,
   scopeKey: string,
@@ -109,7 +103,7 @@ export function createScenarioHarness(
   const mocks: ScenarioMockState = { defaults: new Map(), queues: new Map(), faults: new Map() };
   const emittedSignalIds: string[] = [];
   const pendingDenials: { readonly signalIds: readonly string[]; readonly expectedCode: DiagnosticCode }[] = [];
-  const viewCache = new Map<string, ResolvedViewEntry>();
+  const viewCache = new Map<string, ResolvedViewSpec>();
   const stateSchemas: Readonly<Record<string, SchemaNode>> = fromEntries(
     objectEntries(artifacts.cellManifests).flatMap(([id, m]) => (m.state_schema !== null ? [[id, m.state_schema] as const] : [])),
   );
@@ -202,10 +196,10 @@ export function createScenarioHarness(
     if (def === undefined) {
       const view = artifacts.views[viewId];
       if (view === undefined) failScenario(`unknown scenario view ${viewId}`);
-      def = buildViewDefinition(viewId, view.sql, engineRegistryViewOf(parseAndProveViewSqlCore(viewId, view.sql, stateSchemas)));
+      def = buildViewDefinition(viewId, view.sql, proveViewEntryCore(viewId, view.sql, stateSchemas));
       viewCache.set(viewId, def);
     }
-    const parsed = parseScenarioQueryOpts(params, viewId, def.priorityCol !== undefined);
+    const parsed = parseScenarioQueryOpts(params, viewId, def.priority_col !== undefined);
     const env = withEngineDb(store, "ro", (db) => executeViewQuery(db, def, { scope_key: targetScope, ...parsed }));
     return {
       items: env.items,

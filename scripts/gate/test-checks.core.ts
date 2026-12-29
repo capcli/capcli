@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { walkDescendants } from "./ast-shared.core.js";
 import { type GateIssue, MOCK_TEST_IMPORTS, SKIP_TEST_PROPS, WEAK_MATCHERS, addNodeIssue, isTestPath } from "./types.core.js";
 
 const TEST_RUNNERS: ReadonlySet<string> = new Set(["test", "it"]);
@@ -18,29 +19,25 @@ function isExpectCall(node: ts.Node): node is ts.CallExpression {
 
 function hasAssertionsCountCall(body: ts.Node): boolean {
   let found = false;
-  const walk = (n: ts.Node): void => {
+  walkDescendants(body, (n) => {
     if (found) return;
     if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression)) {
       if (n.expression.expression.text === "expect" && n.expression.name.text === "assertions") found = true;
     }
-    ts.forEachChild(n, walk);
-  };
-  ts.forEachChild(body, walk);
+  });
   return found;
 }
 
 function hasRealAssert(body: ts.Node): boolean {
   let count = 0;
-  const walk = (n: ts.Node): void => {
+  walkDescendants(body, (n) => {
     if (
       ts.isCallExpression(n) &&
       ts.isIdentifier(n.expression) &&
       (n.expression.text === "expect" || n.expression.text.startsWith("assert"))
     )
       count++;
-    ts.forEachChild(n, walk);
-  };
-  ts.forEachChild(body, walk);
+  });
   return count > 0;
 }
 

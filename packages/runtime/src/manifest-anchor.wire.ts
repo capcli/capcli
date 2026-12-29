@@ -8,7 +8,9 @@ import {
 } from "@capcli/protocol";
 import { sha256Bytes } from "./crypto.adapter.js";
 import { fileExists, readFileBytes, resolveCanonicalPath, walkDir } from "./fs.adapter.js";
-import { join } from "./path.adapter.js";
+import { fileUrlToPath, isBunfsPath } from "./module-loader.adapter.js";
+import { dirname, join, resolve } from "./path.adapter.js";
+import { currentExecPath } from "./process.adapter.js";
 
 export const MANIFEST_FILE_NAME = "manifest.json";
 
@@ -50,4 +52,35 @@ export function verifyAnchoredDirectory(
   }
   assertManifestHashesCore(manifest, hashes, expectedVersion);
   return manifest.files;
+}
+
+export interface AnchoredAssetsDirInput {
+  readonly moduleUrl: string;
+  readonly packageAssetsRelPath: string;
+  readonly exeAssetsRelPath: string;
+  readonly expectedManifestSha256: string;
+  readonly expectedVersion?: string | undefined;
+  readonly label: string;
+  readonly requiredFiles?: readonly string[] | undefined;
+  readonly execPath?: string | undefined;
+}
+
+export function resolveAnchoredAssetsDir(input: AnchoredAssetsDirInput): string {
+  const moduleDir = dirname(fileUrlToPath(input.moduleUrl));
+  const searched: string[] = [];
+  const candidates: string[] = [];
+  if (!isBunfsPath(moduleDir)) candidates.push(resolve(moduleDir, input.packageAssetsRelPath));
+  candidates.push(join(dirname(input.execPath ?? currentExecPath()), input.exeAssetsRelPath));
+  for (const dir of candidates) {
+    searched.push(dir);
+    if (!fileExists(join(dir, MANIFEST_FILE_NAME))) continue;
+    if (input.requiredFiles !== undefined && !input.requiredFiles.every((name) => fileExists(join(dir, name)))) continue;
+    verifyAnchoredDirectory(dir, input.expectedManifestSha256, input.expectedVersion);
+    return dir;
+  }
+  throw createCapcliError({
+    code: DiagCode.E_IO_UPSTREAM,
+    remedy: `${input.label} assets missing (searched ${searched.join(", ")}); run \`bun run build\` in the capcli checkout, or reinstall the package / restore the assets directory beside the executable`,
+    culprit: "engine",
+  });
 }

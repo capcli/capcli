@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
-import { PURE_PACKAGE_DIRS, type PackageContext } from "./types.core.js";
+import { dirname, resolve } from "node:path";
+import { PURE_PACKAGE_DIRS, type PackageContext, relPosix } from "./types.core.js";
 
 export function resolvePackageContext(rootDir: string, filePath: string): PackageContext | null {
-  const rel = relative(rootDir, filePath).replaceAll("\\", "/");
+  const rel = relPosix(rootDir, filePath);
   const [group, pkgDir] = rel.split("/");
   if (group === "packages" && pkgDir !== undefined) {
     return {
@@ -39,7 +39,7 @@ export function resolveLocalTarget(rootDir: string, fromFile: string, specifier:
     `${base}/index.ts`,
     `${base}/index.tsx`,
   ]) {
-    if (existsSync(candidate)) return relative(rootDir, candidate).replaceAll("\\", "/");
+    if (existsSync(candidate)) return relPosix(rootDir, candidate);
   }
   return null;
 }

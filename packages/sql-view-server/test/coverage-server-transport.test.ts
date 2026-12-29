@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodeIpcFrame } from "@capcli/protocol";
 import type { SqlScalar } from "@capcli/protocol";
-import { type SqliteSession, openSqliteDatabase } from "@capcli/runtime";
-import { createSocketWireTransport } from "../src/index.js";
-import { createSqlViewKernelClient, openSqlViewHandle, startSqlViewServer } from "../src/server.wire.js";
+import { type SqliteSession, createIpcSocketTransport, kernelSocketTransport, openSqliteDatabase } from "@capcli/runtime";
+import { createWireClient } from "@capcli/wire";
+import { openSqlViewHandle, startSqlViewServer } from "../src/server.wire.js";
 import { bindViewScopeParamsCore, buildViewDefinitionCore, buildViewPaginationCore, sanitizeViewRowCore } from "../src/view.core.js";
 
 const roots: string[] = [];
@@ -56,7 +56,7 @@ describe("socket wire transport", () => {
   test("serve + request round trip, cursor and quarantine files", async () => {
     const dir = makeDir();
     const sock = join(dir, "kernel.sock");
-    const transport = createSocketWireTransport({ kernelSocketPath: sock, chanSocketPath: sock, dataDir: dir, token: "tok1" });
+    const transport = createIpcSocketTransport({ kernelSocketPath: sock, chanSocketPath: sock, dataDir: dir, token: "tok1" });
     const server = await transport.serve(async (frame) => frame);
     try {
       const frame = encodeIpcFrame({ id: "1", method: "health", params: {} });
@@ -76,21 +76,21 @@ describe("socket wire transport", () => {
   });
   test("request to missing socket rejects", async () => {
     const dir = makeDir();
-    const transport = createSocketWireTransport({ kernelSocketPath: join(dir, "missing.sock"), dataDir: dir });
+    const transport = createIpcSocketTransport({ kernelSocketPath: join(dir, "missing.sock"), dataDir: dir });
     await expect(transport.request(encodeIpcFrame({ id: "1", method: "health", params: {} }))).rejects.toThrow();
   });
   test("kernel client over served socket", async () => {
     const dir = makeDir();
     const sock = join(dir, "kernel.sock");
-    const transport = createSocketWireTransport({ kernelSocketPath: sock, chanSocketPath: sock, dataDir: dir });
+    const transport = createIpcSocketTransport({ kernelSocketPath: sock, chanSocketPath: sock, dataDir: dir });
     const server = await transport.serve(async () =>
       encodeIpcFrame({ id: "1", ok: true, result: { ok: true, status: "up", high_water_commit_seq: 3, lag_commit_seq: 0 } }),
     );
     try {
-      const client = createSqlViewKernelClient({ kernelSocketPath: sock, dataDir: dir, token: "tok1" });
+      const client = createWireClient(kernelSocketTransport({ kernelSocketPath: sock, dataDir: dir, token: "tok1" }));
       const health = await client.health();
       expect(health.ok).toBe(true);
-      const bare = createSqlViewKernelClient({ kernelSocketPath: sock, dataDir: dir });
+      const bare = createWireClient(kernelSocketTransport({ kernelSocketPath: sock, dataDir: dir }));
       expect((await bare.health()).status).toBe("up");
     } finally {
       await server.stop();
@@ -100,16 +100,16 @@ describe("socket wire transport", () => {
 
 describe("view core helpers", () => {
   const entry = {
-    keyCol: "id",
-    optionalParams: [],
+    key_col: "id",
+    optional_params: [],
     columns: [],
-    fenceCols: ["id"],
-    volatileCols: [],
-    secretCols: [],
-    rootOnly: false,
+    fence_cols: ["id"],
+    volatile_cols: [],
+    secret_cols: [],
+    root_only: false,
   };
   test("buildViewDefinitionCore", () => {
-    expect(buildViewDefinitionCore("v1", "SELECT 1", entry).id).toBe("v1");
+    expect(buildViewDefinitionCore("v1", "SELECT 1", entry)).toEqual({ id: "v1", sql: "SELECT 1", ...entry });
     expect(() => buildViewDefinitionCore("", "SELECT 1", entry)).toThrow("invalid view definition");
   });
   test("param type checks incl json/boolean/string/null and primitive guard", () => {

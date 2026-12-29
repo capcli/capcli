@@ -1,6 +1,5 @@
 import { BUNDLE_SIG_FILENAME } from "@capcli/engine";
 import {
-  ARCHIVE_LIMITS,
   DiagCode,
   type StagedBundleArtifact,
   assertBundleSha64,
@@ -17,7 +16,6 @@ import {
   join,
   newTraceId,
   pathExists,
-  readEnvVarStrict,
   readFileBytes,
   readOptionalTextFile,
   removeTree,
@@ -46,7 +44,7 @@ const bundleDirMatches = (dir: string, staged: StagedBundleArtifact): boolean =>
     if (registryShaOfText(regText) !== staged.bundle_sha256) return false;
     if (dtsText !== staged.contracts_dts) return false;
     for (const [rel, bytes] of objectEntries(staged.cell_js_files)) {
-      const existing = readFileBytes(join(dir, rel), bytes.byteLength + 1);
+      const existing = readFileBytes(join(dir, rel), { maxBytes: bytes.byteLength + 1 });
       if (existing.byteLength !== bytes.byteLength) return false;
       for (let i = 0; i < bytes.byteLength; i += 1) if (existing[i] !== bytes[i]) return false;
     }
@@ -57,7 +55,7 @@ const bundleDirMatches = (dir: string, staged: StagedBundleArtifact): boolean =>
       BUNDLE_SIG_FILENAME,
       ...Object.keys(staged.cell_js_files),
     ]);
-    return walkWorktreeEntries(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS }).every((entry) => expected.has(entry.path));
+    return walkWorktreeEntries(dir).every((entry) => expected.has(entry.path));
   } catch {
     return false;
   }
@@ -113,7 +111,6 @@ interface StagedBundleDirBytes {
   readonly vaultRefsText: string | null;
   readonly sigText: string | null;
   readonly cellJsFiles: Readonly<Record<string, Uint8Array>>;
-  readonly dirFiles: Readonly<Record<string, Uint8Array>>;
 }
 
 export function readStagedBundleDir(bundlesDir: string, bundleSha: string): StagedBundleDirBytes {
@@ -143,9 +140,7 @@ export function readStagedBundleDir(bundlesDir: string, bundleSha: string): Stag
     });
   }
   const cellJsFiles: Record<string, Uint8Array> = {};
-  const dirFiles: Record<string, Uint8Array> = {};
-  for (const entry of walkWorktreeEntries(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
-    dirFiles[entry.path] = entry.bytes;
+  for (const entry of walkWorktreeEntries(dir)) {
     if ((entry.path.startsWith("cells/") && entry.path.endsWith(".js")) || (entry.path.startsWith("views/") && entry.path.endsWith(".sql")))
       cellJsFiles[entry.path] = entry.bytes;
   }
@@ -156,7 +151,6 @@ export function readStagedBundleDir(bundlesDir: string, bundleSha: string): Stag
     vaultRefsText: readOptionalTextFile(join(dir, "vault_refs.json")),
     sigText: readOptionalTextFile(join(dir, BUNDLE_SIG_FILENAME)),
     cellJsFiles,
-    dirFiles,
   };
 }
 
@@ -166,64 +160,10 @@ export const writeContractsDts = (destFile: string, contractsDts: string): void 
 export const promotePublicSdkContracts = (bundlesDir: string, contractsDts: string): void =>
   writeContractsDts(join(dirname(bundlesDir), "sdk", "contracts.d.ts"), contractsDts);
 
-interface BundleTrustEnv {
-  readonly pinnedPublicKey: string | undefined;
-  readonly signingKeyPath: string | undefined;
-  readonly allowUnsigned: boolean;
-}
-
-export function readBundleTrustEnv(): BundleTrustEnv {
-  const pinned = readEnvVarStrict("CAPCLI_BUNDLE_PUBKEY", "set it to the pinned Ed25519 public key (base64 SPKI DER or PEM) or unset it");
-  const signingKeyPath = readEnvVarStrict(
-    "CAPCLI_BUNDLE_SIGNING_KEY",
-    "set it to the bundle signing key path or unset it to use <state>/private/keys/bundle-signing.key",
-  );
-  const allowUnsignedRaw = readEnvVarStrict(
-    "CAPCLI_ALLOW_UNSIGNED_BUNDLE",
-    "set it to 1 to accept unsigned bundles outside prod, 0 to reject them, or unset it",
-  );
-  if (allowUnsignedRaw !== undefined && allowUnsignedRaw !== "0" && allowUnsignedRaw !== "1") {
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `CAPCLI_ALLOW_UNSIGNED_BUNDLE must be 0 or 1 (found ${JSON.stringify(allowUnsignedRaw)})`,
-      culprit: "caller",
-    });
-  }
-  return {
-    pinnedPublicKey: pinned,
-    signingKeyPath,
-    allowUnsigned: allowUnsignedRaw === "1",
-  };
-}
-
-export function readInstanceEnv(stateDir: string | null): string | undefined {
-  if (stateDir === null) return undefined;
-  const text = readOptionalTextFile(join(stateDir, "private", "instance.json"));
-  if (text === null) return undefined;
-  try {
-    const raw: unknown = parseJcs(text);
-    return isJcsObject(raw) && typeof raw["env"] === "string" ? raw["env"] : undefined;
-  } catch {
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `instance.json is not valid JSON: ${join(stateDir, "private", "instance.json")}`,
-      culprit: "caller",
-    });
-  }
-}
-
-export const localBundleSigningKeyPath = (stateDir: string): string => join(stateDir, "private", "keys", "bundle-signing.key");
-
-export const stateDirFromBundlesDir = (bundlesDir: string): string => dirname(dirname(bundlesDir));
-
-export function writeBundleSig(bundleDir: string, sigJson: string): void {
-  writeAtomicBytes(join(bundleDir, BUNDLE_SIG_FILENAME), utf8Bytes(sigJson), { mode: PUBLIC_FILE_MODE });
-}
-
-export const readBundleSigText = (bundleDir: string): string | null => readOptionalTextFile(join(bundleDir, BUNDLE_SIG_FILENAME));
-
 export function readBundleDirFiles(bundleDir: string): Readonly<Record<string, Uint8Array>> {
   const out: Record<string, Uint8Array> = {};
-  for (const entry of walkWorktreeEntries(bundleDir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) out[entry.path] = entry.bytes;
+  for (const entry of walkWorktreeEntries(bundleDir)) out[entry.path] = entry.bytes;
   return out;
 }
+
+export const stateDirFromBundlesDir = (bundlesDir: string): string => dirname(dirname(bundlesDir));

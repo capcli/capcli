@@ -1,6 +1,5 @@
 import type { CellCountRecord, CorrSignalRecord, JournalRow, TransitionCountRecord } from "@capcli/engine";
 import {
-  CapcliDomainError,
   DiagCode,
   type Effect,
   type FixtureDryRunResult,
@@ -25,15 +24,6 @@ import type { CellCoverageSummary, DerivedRemedy, InspectPermitResult } from "./
 
 const FENCE_DRIFT_REMEDY: Readonly<Record<typeof DiagCode.E_STALE_FENCE, DerivedRemedy>> = {
   [DiagCode.E_STALE_FENCE]: { remedy: "fence drifted; re-read view and retry with fresh token", next_command: "capcli status --caps" },
-};
-
-const msgOfTarget = (target: string): string => {
-  try {
-    return messageOfTarget(target);
-  } catch (err) {
-    if (err instanceof CapcliDomainError) return target;
-    throw err;
-  }
 };
 
 function hasStatusFieldInSchemaCore(schema: SchemaNode | null): boolean {
@@ -92,7 +82,7 @@ export function projectInspectCell(input: {
 }
 
 function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRemedy {
-  const msgName = msgOfTarget(row.target);
+  const msgName = registry?.cells[row.cell_type] === undefined ? "" : messageOfTarget(row.target);
   const reqRight = registry?.cells[row.cell_type]?.messages[msgName]?.require_right;
   const scopeFlag = row.scope_key !== "*" ? ` --scope-key ${row.scope_key}` : "";
   if (row.error_code === DiagCode.E_PERMISSION_DENIED && reqRight !== undefined) {
@@ -138,23 +128,30 @@ function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRe
 
 export function projectInspectTurn(row: JournalRow, registry: RegistryJson | null, permit?: PermitSummary | null): InspectTurnResult {
   const derived = deriveRemedy(row, registry);
-  const msgName = msgOfTarget(row.target);
+  const msgName = registry?.cells[row.cell_type] === undefined ? "" : messageOfTarget(row.target);
   const reqRight =
     row.error_code === DiagCode.E_PERMISSION_DENIED ? registry?.cells[row.cell_type]?.messages[msgName]?.require_right : undefined;
+  const {
+    seq: _seq,
+    partition_key: _partition_key,
+    audit_meta_json: _audit_meta_json,
+    input_json: _input_json,
+    prefetched_json: _prefetched_json,
+    ctx_ts: _ctx_ts,
+    attempts: _attempts,
+    effects_json: _effects_json,
+    logs_json: _logs_json,
+    ingest_ts: _ingest_ts,
+    commit_seq: _commit_seq,
+    state_epoch: _state_epoch,
+    schema_ver: _schema_ver,
+    taint: _taint,
+    deleted_at: _deleted_at,
+    post_state_zst: _post_state_zst,
+    ...turnBase
+  } = row;
   return {
-    turn_id: row.turn_id,
-    signal_id: row.signal_id,
-    corr_id: row.corr_id,
-    target: row.target,
-    cell_type: row.cell_type,
-    scope_key: row.scope_key,
-    permit_id: row.permit_id,
-    outcome: row.outcome,
-    error_code: row.error_code,
-    duration_ms: row.duration_ms,
-    budget_spent: row.budget_spent,
-    pre_state_json: row.pre_state_json,
-    state_diff_json: row.state_diff_json,
+    ...turnBase,
     remedy: derived.remedy,
     next_command: derived.next_command,
     ...(reqRight !== undefined

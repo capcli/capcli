@@ -3,13 +3,14 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { VerbResult } from "@capcli/protocol";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, isJcsObject, parseJcs, pickJsonField } from "@capcli/protocol";
 import type { RegistryJson } from "@capcli/protocol";
 import { resolveStaticInspectTargetCore } from "../src/inspect-target.core.js";
 import { createRpcGate, drainActive } from "../src/rpc-gate.wire.js";
 import { startRpcSocketServer } from "../src/rpc-socket.wire.js";
 import { statusBlockingReasons } from "../src/status-verb.wire.js";
-import type { VerbResult } from "../src/surface.types.js";
+
 import { openSyncCacheDb } from "../src/sync-cache.wire.js";
 import { buildSyncDbConfig } from "../src/sync-options.core.js";
 import { pickSourceOf, withSyncCacheRebuildOutcome } from "../src/transport.wire.js";

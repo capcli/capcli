@@ -97,7 +97,7 @@ function pruneQuarantines(dbPath: string): void {
       try {
         unlinkFile(`${dir}/${old.name}${suffix}`);
       } catch (err) {
-        if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
+        if (extractErrCode(err) !== "ENOENT") throw err;
       }
     }
   }

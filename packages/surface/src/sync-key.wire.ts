@@ -25,7 +25,7 @@ export function loadOrCreateHmacKey(hmacKeyPath: string): string {
   try {
     return readValidatedHmacKey(hmacKeyPath);
   } catch (err) {
-    if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
+    if (extractErrCode(err) !== "ENOENT") throw err;
   }
   ensureDir(dirname(hmacKeyPath), { mode: 0o700 });
   const generated = Array.from(randomBytes(32), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -33,7 +33,7 @@ export function loadOrCreateHmacKey(hmacKeyPath: string): string {
     writeNewFile(hmacKeyPath, generated, { mode: 0o600 });
     return readValidatedHmacKey(hmacKeyPath);
   } catch (err) {
-    if (extractErrCode(err instanceof Error ? err : null) === "EEXIST") return readValidatedHmacKey(hmacKeyPath);
+    if (extractErrCode(err) === "EEXIST") return readValidatedHmacKey(hmacKeyPath);
     throw err;
   }
 }

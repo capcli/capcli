@@ -1,8 +1,8 @@
 import { readStdinLines } from "@capcli/runtime";
+import type { TransportApp } from "@dyffr/contracts";
 import { handleMcpLine } from "./mcp-jsonrpc.wire.js";
 import type { ServeMcpOptions } from "./mcp.types.js";
 import { writePrimaryFrame } from "./stdio.wire.js";
-import type { TransportApp } from "./transport.types.js";
 
 export async function serveMcpStdio(app: TransportApp, options?: ServeMcpOptions): Promise<void> {
   for await (const line of readStdinLines()) {

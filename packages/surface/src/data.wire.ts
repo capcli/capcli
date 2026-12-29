@@ -1,12 +1,14 @@
+import type { EngineStore } from "@capcli/engine";
+import { readActiveRegistry } from "@capcli/engine";
 import {
   createBackupSnapshot,
   getBlob,
-  narrowScopeKey,
   readInstanceConfig,
   reconcileAmbiguousIoRow,
   repairQuarantinedCell,
   restoreFromSnapshot,
 } from "@capcli/engine";
+import type { DataCommandOptions, VerbResult } from "@capcli/protocol";
 import {
   type DataSubcommand,
   DiagCode,
@@ -32,14 +34,27 @@ import {
   writeBinaryFile,
 } from "@capcli/runtime";
 import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire.js";
-import { resolveRequestPermit } from "./auth.wire.js";
-import { createKernelBusClient, readBusToken } from "./bus-client.wire.js";
+import { resolveScopedPermit } from "./auth.wire.js";
+import { createSurfaceBusClient } from "./bus-client.wire.js";
 import { createS3Deps } from "./mirror-controller.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
-import { type SurfaceStore, readActiveRegistryJson } from "./store.wire.js";
-import type { DataCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
+
+import type { SurfaceContext } from "./surface.types.js";
 
 const MAX_INLINE_RPC_BYTES = Math.floor((FROZEN_LIMITS.MAX_RPC_BYTES * 3) / 4) - 65_536;
+
+const dataOk = (
+  data: VerbResult["data"],
+  nextCommand: string,
+  extra: { readonly stateModified?: boolean | undefined; readonly clientFiles?: VerbResult["clientFiles"] } = {},
+): VerbResult => ({
+  ok: true,
+  verb: "data",
+  stateModified: extra.stateModified === true,
+  data,
+  ...(extra.clientFiles !== undefined ? { clientFiles: extra.clientFiles } : {}),
+  nextCommand,
+});
 
 type BackupSnapshot = { readonly snapshot_id: string; readonly file_path: string };
 
@@ -61,39 +76,19 @@ const backupTempSnap = (snap: BackupSnapshot, safeOutDir: string): { readonly re
   }
 };
 
-function runDataBackupVerb(store: SurfaceStore, ctx: SurfaceContext, target: string, opts: DataCommandOptions): VerbResult {
+function runDataBackupVerb(store: EngineStore, ctx: SurfaceContext, target: string, opts: DataCommandOptions): VerbResult {
   const outDir = target.length > 0 ? target : `${ctx.stateDir}/private/snapshots`;
   const safeOutDir = ctx.mode === "remote" ? assertSafeRelativePath(outDir) : outDir;
-  if (opts.dryRun)
-    return {
-      ok: true,
-      verb: "data",
-      stateModified: false,
-      data: { dry_run: true, out_dir: safeOutDir },
-      nextCommand: "capcli data backup",
-    };
+  if (opts.dryRun) return dataOk({ dry_run: true, out_dir: safeOutDir }, "capcli data backup");
   const snap = createBackupSnapshot(store, ctx.mode === "remote" ? `${ctx.stateDir}/private/snapshots` : safeOutDir, nowMs());
   if (ctx.mode === "remote") {
     const { relOut, b64 } = backupTempSnap(snap, safeOutDir);
-    return {
-      ok: true,
-      verb: "data",
-      stateModified: false,
-      data: { snapshot_id: snap.snapshot_id, file_path: relOut },
-      clientFiles: { [relOut]: b64 },
-      nextCommand: "capcli status",
-    };
+    return dataOk({ snapshot_id: snap.snapshot_id, file_path: relOut }, "capcli status", { clientFiles: { [relOut]: b64 } });
   }
-  return {
-    ok: true,
-    verb: "data",
-    stateModified: false,
-    data: { snapshot_id: snap.snapshot_id, file_path: snap.file_path },
-    nextCommand: "capcli status",
-  };
+  return dataOk({ snapshot_id: snap.snapshot_id, file_path: snap.file_path }, "capcli status");
 }
 
-async function runDataRestoreVerb(store: SurfaceStore, ctx: SurfaceContext, target: string, opts: DataCommandOptions): Promise<VerbResult> {
+async function runDataRestoreVerb(store: EngineStore, ctx: SurfaceContext, target: string, opts: DataCommandOptions): Promise<VerbResult> {
   if (!opts.dryRun && !opts.confirm)
     throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "data restore requires --dry-run or --confirm" });
   const snapPath =
@@ -108,13 +103,7 @@ async function runDataRestoreVerb(store: SurfaceStore, ctx: SurfaceContext, targ
         remedy: `snapshot ${target} not found at ${snapPath}`,
         culprit: "caller",
       });
-    return {
-      ok: true,
-      verb: "data",
-      stateModified: false,
-      data: { dry_run: true, snapshot: target, snapshot_path: snapPath },
-      nextCommand: `capcli data restore ${target} --confirm`,
-    };
+    return dataOk({ dry_run: true, snapshot: target, snapshot_path: snapPath }, `capcli data restore ${target} --confirm`);
   }
   if (ctx.endpoint !== undefined)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "stop daemon with capcli down before restore" });
@@ -125,39 +114,28 @@ async function runDataRestoreVerb(store: SurfaceStore, ctx: SurfaceContext, targ
     nowMs(),
     mirrorUri !== undefined ? { config: { uri: mirrorUri }, s3: createS3Deps() } : undefined,
   );
-  return { ok: true, verb: "data", stateModified: true, data: { restored: target }, nextCommand: "capcli up" };
+  return dataOk({ restored: target }, "capcli up", { stateModified: true });
 }
 
-function runDataBlobPutVerb(
-  store: SurfaceStore,
-  ctx: SurfaceContext,
-  scopeKey: string,
-  target: string,
-  opts: DataCommandOptions,
-): VerbResult {
+interface DataBlobVerbInput {
+  readonly store: EngineStore;
+  readonly ctx: SurfaceContext;
+  readonly scopeKey: string;
+  readonly target: string;
+  readonly opts: DataCommandOptions;
+}
+
+function runDataBlobPutVerb({ store, ctx, scopeKey, target, opts }: DataBlobVerbInput): VerbResult {
   if (ctx.mode === "remote" && !opts.dryRun)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "remote blob-put must use control endpoint" });
   const bytes = readWorkspaceBlobSource(ctx.workspaceDir, target);
   assertBlobMimeMatches(bytes, opts.mime ?? "application/octet-stream");
-  if (opts.dryRun)
-    return {
-      ok: true,
-      verb: "data",
-      stateModified: false,
-      data: { dry_run: true, sha256: sha256Bytes(bytes), bytes: bytes.byteLength },
-      nextCommand: "capcli data blob-put <file>",
-    };
+  if (opts.dryRun) return dataOk({ dry_run: true, sha256: sha256Bytes(bytes), bytes: bytes.byteLength }, "capcli data blob-put <file>");
   const sha256 = uploadWorkspaceBlob(store, scopeKey, bytes, opts.mime ?? "application/octet-stream");
-  return { ok: true, verb: "data", stateModified: true, data: { sha256 }, nextCommand: "capcli status" };
+  return dataOk({ sha256 }, "capcli status", { stateModified: true });
 }
 
-function runDataBlobGetVerb(
-  store: SurfaceStore,
-  ctx: SurfaceContext,
-  scopeKey: string,
-  target: string,
-  opts: DataCommandOptions,
-): VerbResult {
+function runDataBlobGetVerb({ store, ctx, scopeKey, target, opts }: DataBlobVerbInput): VerbResult {
   if (opts.out === undefined && !opts.dryRun)
     throw createCapcliError({
       code: DiagCode.E_NEEDS_INPUT,
@@ -169,13 +147,7 @@ function runDataBlobGetVerb(
   const blob = getBlob(store, scopeKey, target, policy.strict_blob_isolation);
   if (blob === null) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `blob ${target} not found` });
   if (opts.dryRun)
-    return {
-      ok: true,
-      verb: "data",
-      stateModified: false,
-      data: { dry_run: true, sha256: blob.sha256, bytes: blob.bytes.byteLength },
-      nextCommand: "capcli data blob-get <sha256> --out <file>",
-    };
+    return dataOk({ dry_run: true, sha256: blob.sha256, bytes: blob.bytes.byteLength }, "capcli data blob-get <sha256> --out <file>");
   if (ctx.mode === "remote" && blob.bytes.byteLength > MAX_INLINE_RPC_BYTES) {
     throw createCapcliError({
       code: DiagCode.E_EGRESS_OVERFLOW,
@@ -188,21 +160,14 @@ function runDataBlobGetVerb(
   const outPath = ctx.mode === "remote" ? assertSafeRelativePath(opts.out ?? "") : (opts.out ?? "");
   const clientFiles = ctx.mode === "remote" ? { [outPath]: encodeBase64(blob.bytes) } : undefined;
   if (ctx.mode !== "remote") writeBinaryFile(outPath, blob.bytes);
-  return {
-    ok: true,
-    verb: "data",
-    stateModified: false,
-    data: { sha256: blob.sha256, out: outPath },
-    clientFiles,
-    nextCommand: "capcli status",
-  };
+  return dataOk({ sha256: blob.sha256, out: outPath }, "capcli status", { clientFiles });
 }
 
 type RepairTargetKind = "cell" | "provider" | "ambiguous";
 
-function repairTargetKind(store: SurfaceStore, target: string): RepairTargetKind {
+function repairTargetKind(store: EngineStore, target: string): RepairTargetKind {
   if (target.includes(":") || target.includes(".")) return "cell";
-  const registry = readActiveRegistryJson(store);
+  const registry = readActiveRegistry(store);
   const isCell = registry?.cells[target] !== undefined;
   const isExternalProvider = Object.keys(registry?.external_views ?? {}).some((id) => id.startsWith(`${target}.`));
   let isInstanceServer = false;
@@ -216,7 +181,7 @@ function repairTargetKind(store: SurfaceStore, target: string): RepairTargetKind
 }
 
 async function runDataRepairVerb(
-  store: SurfaceStore,
+  store: EngineStore,
   ctx: SurfaceContext,
   scopeKey: string,
   target: string,
@@ -233,39 +198,28 @@ async function runDataRepairVerb(
   if (kind === "provider") {
     const repairReq = { provider: target, ...(opts.dropPoison ? { drop_poison: true } : {}) };
     const result =
-      ctx.supervisor !== undefined
-        ? await ctx.supervisor.repair(repairReq)
-        : await createKernelBusClient(ctx.stateDir, readBusToken(ctx.stateDir)).repair(repairReq);
-    return {
-      ok: true,
-      verb: "data",
-      stateModified: true,
-      data: { provider: target, ...result },
-      nextCommand: "capcli status --caps",
-    };
+      ctx.supervisor !== undefined ? await ctx.supervisor.repair(repairReq) : await createSurfaceBusClient(ctx.stateDir).repair(repairReq);
+    return dataOk({ provider: target, ...result }, "capcli status --caps", { stateModified: true });
   }
   if (!opts.confirm) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "data repair requires --confirm" });
   const repaired = repairQuarantinedCell(store, scopeKey, target, Boolean(opts.dropPoison));
-  return {
-    ok: true,
-    verb: "data",
-    stateModified: true,
-    data: { cell_type: repaired.cell_type, partition_key: repaired.partition_key },
-    nextCommand: "capcli status",
-  };
+  return dataOk({ cell_type: repaired.cell_type, partition_key: repaired.partition_key }, "capcli status", { stateModified: true });
 }
 
-async function runDataReconcileIoVerb(store: SurfaceStore, target: string, opts: DataCommandOptions): Promise<VerbResult> {
+async function runDataReconcileIoVerb(store: EngineStore, target: string, opts: DataCommandOptions): Promise<VerbResult> {
   const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;
   const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
   const input =
     (opts.resolution ?? "ok") === "ok"
       ? ({ io_id: target, resolution: "ok", ...(payload !== undefined ? { payload } : {}) } as const)
       : ({ io_id: target, resolution: "fail", ...(errCode !== undefined ? { error_code: errCode } : {}) } as const);
-  const reply =
-    input.resolution === "ok"
-      ? normalizeIoReplyCore(true, assertStrictJcs(input.payload ?? null), undefined, undefined, input.io_id)
-      : normalizeIoReplyCore(false, undefined, input.error_code ?? DiagCode.E_IO_UPSTREAM, undefined, input.io_id);
+  const reply = normalizeIoReplyCore(
+    input.resolution === "ok",
+    input.resolution === "ok" ? assertStrictJcs(input.payload ?? null) : undefined,
+    input.resolution === "fail" ? (input.error_code ?? DiagCode.E_IO_UPSTREAM) : undefined,
+    undefined,
+    input.io_id,
+  );
   const reconciled = await reconcileAmbiguousIoRow(store, input, reply, nowMs());
   if (!reconciled)
     throw createCapcliError({
@@ -274,21 +228,20 @@ async function runDataReconcileIoVerb(store: SurfaceStore, target: string, opts:
       culprit: "caller",
       nextCommand: "capcli inspect ambiguous",
     });
-  return { ok: true, verb: "data", stateModified: true, data: { io_id: target, reconciled: true }, nextCommand: "capcli status" };
+  return dataOk({ io_id: target, reconciled: true }, "capcli status", { stateModified: true });
 }
 
 export async function runDataVerb(
-  store: SurfaceStore,
+  store: EngineStore,
   ctx: SurfaceContext,
   sub: DataSubcommand,
   target: string,
   opts: DataCommandOptions,
 ): Promise<VerbResult> {
   assertDataArgShape(sub, target, opts);
-  const auth = resolveRequestPermit(store, ctx, opts);
-  const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
-  if (sub === "blob-put") return runDataBlobPutVerb(store, ctx, scopeKey, target, opts);
-  if (sub === "blob-get") return runDataBlobGetVerb(store, ctx, scopeKey, target, opts);
+  const { auth, scopeKey } = resolveScopedPermit(store, ctx, opts);
+  if (sub === "blob-put") return runDataBlobPutVerb({ store, ctx, scopeKey, target, opts });
+  if (sub === "blob-get") return runDataBlobGetVerb({ store, ctx, scopeKey, target, opts });
   if (auth.principal !== "human")
     throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: `data ${sub} requires human principal` });
   const handlers: Readonly<Record<Exclude<DataSubcommand, "blob-put" | "blob-get">, () => Promise<VerbResult> | VerbResult>> = {
@@ -318,12 +271,11 @@ function assertDataArgShape(sub: DataSubcommand, target: string, opts: DataComma
       culprit: "caller",
       nextCommand: `capcli data ${sub} <arg>`,
     });
-  const rules: readonly (readonly [readonly string[], boolean, string])[] = [
+  assertSubcommandFlagRules(sub, [
     [["blob-put"], opts.mime !== undefined, `--mime is invalid for data ${sub}; valid on data blob-put`],
     [["repair"], opts.dropPoison === true, `--drop-poison is invalid for data ${sub}; valid on data repair`],
     [["reconcile-io"], opts.resolution !== undefined || opts.payload !== undefined, `--resolution/--payload are invalid for data ${sub}`],
     [["backup", "restore", "blob-put", "blob-get"], opts.dryRun === true, `--dry-run is invalid for data ${sub}; use --confirm`],
     [["restore", "repair", "reconcile-io"], opts.confirm === true, `--confirm is invalid for data ${sub}`],
-  ];
-  assertSubcommandFlagRules(sub, rules);
+  ]);
 }

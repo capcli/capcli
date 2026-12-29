@@ -1,7 +1,7 @@
 import { hasCtrlChar } from "./ids.core.js";
 import { isArrayOf, isJcsObject, isValidJcsValueCore } from "./object.core.js";
 import type { SchemaNode, SchemaPrimitiveKind } from "./schema.types.js";
-import type { JcsValue } from "./wire.types.js";
+import type { JcsObject, JcsValue } from "./wire.types.js";
 
 type IoResSchemaResolver = (resourceId: string, op: string) => SchemaNode | undefined;
 
@@ -13,23 +13,29 @@ const PRIMITIVE_CHECKS: Readonly<Record<SchemaPrimitiveKind, (v: JcsValue) => bo
   boolean: (v) => typeof v === "boolean",
 };
 
-const validateObject = (
-  node: Extract<SchemaNode, { readonly kind: "object" }>,
-  value: JcsValue,
-  path: string,
-  resolveIoRes?: IoResSchemaResolver,
-): readonly string[] => {
-  if (!isJcsObject(value)) return [`${path}: expected object`];
-  if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
+type ObjectCheck = { readonly obj: JcsObject } | { readonly errs: readonly string[] };
+
+const checkObjectValue = (value: JcsValue, path: string, expected: string): ObjectCheck => {
+  if (!isJcsObject(value)) return { errs: [`${path}: expected ${expected}`] };
+  if (Object.hasOwn(value, "__proto__")) return { errs: [`${path}.__proto__: forbidden key`] };
+  return { obj: value };
+};
+
+type ObjectValidator<TNode> = (node: TNode, value: JcsValue, path: string, resolveIoRes?: IoResSchemaResolver) => readonly string[];
+
+const validateObject: ObjectValidator<Extract<SchemaNode, { readonly kind: "object" }>> = (node, value, path, resolveIoRes) => {
+  const check = checkObjectValue(value, path, "object");
+  if ("errs" in check) return check.errs;
+  const obj = check.obj;
   const errs: string[] = [];
-  for (const k of node.required) if (!Object.hasOwn(value, k)) errs.push(`${path}.${k}: missing required field`);
-  for (const k of Object.keys(value)) {
+  for (const k of node.required) if (!Object.hasOwn(obj, k)) errs.push(`${path}.${k}: missing required field`);
+  for (const k of Object.keys(obj)) {
     if (!Object.hasOwn(node.properties, k)) {
       errs.push(`${path}.${k}: unexpected field`);
       continue;
     }
     const prop = node.properties[k];
-    if (prop !== undefined) errs.push(...validateAt(prop, value[k] ?? null, `${path}.${k}`, resolveIoRes));
+    if (prop !== undefined) errs.push(...validateAt(prop, obj[k] ?? null, `${path}.${k}`, resolveIoRes));
   }
   return errs;
 };
@@ -68,18 +74,14 @@ const ioReplyFailErrs = (value: Readonly<Record<string, JcsValue>>, path: string
   return errs;
 };
 
-const validateIoReply = (
-  node: Extract<SchemaNode, { readonly kind: "io_reply" }>,
-  value: JcsValue,
-  path: string,
-  resolveIoRes?: IoResSchemaResolver,
-): readonly string[] => {
-  if (!isJcsObject(value)) return [`${path}: expected io_reply object`];
-  if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
-  const errs = ioReplyScalarErrs(value, path);
-  for (const k of Object.keys(value)) if (!IO_REPLY_KEYS.includes(k)) errs.push(`${path}.${k}: unexpected io_reply field`);
-  if (value["ok"] === true) errs.push(...ioReplyOkErrs(node, value, path, resolveIoRes));
-  else if (value["ok"] === false) errs.push(...ioReplyFailErrs(value, path));
+const validateIoReply: ObjectValidator<Extract<SchemaNode, { readonly kind: "io_reply" }>> = (node, value, path, resolveIoRes) => {
+  const check = checkObjectValue(value, path, "io_reply object");
+  if ("errs" in check) return check.errs;
+  const obj = check.obj;
+  const errs = ioReplyScalarErrs(obj, path);
+  for (const k of Object.keys(obj)) if (!IO_REPLY_KEYS.includes(k)) errs.push(`${path}.${k}: unexpected io_reply field`);
+  if (obj["ok"] === true) errs.push(...ioReplyOkErrs(node, obj, path, resolveIoRes));
+  else if (obj["ok"] === false) errs.push(...ioReplyFailErrs(obj, path));
   return errs;
 };
 

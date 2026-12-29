@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ROOT_DIR, makeTempDir } from "./shared.wire.js";
 
-const rootDir = resolve(import.meta.dir, "..");
+const rootDir = ROOT_DIR;
 const bin = process.env["CAPCLI_BIN"] ?? join(rootDir, "dist", process.platform === "win32" ? "capcli.exe" : "capcli");
 const minimalSrc = join(rootDir, "packages", "surface", "assets-src", "sdk", "examples", "minimal.cell.ts");
 const guideSrc = join(rootDir, "packages", "surface", "assets-src", "sdk", "GUIDE.md");
@@ -17,14 +17,17 @@ if (!existsSync(bin)) fail(`capcli binary not found at ${bin}; build+compile fir
 if (!existsSync(minimalSrc)) fail(`minimal.cell.ts missing at ${minimalSrc}`);
 if (!existsSync(guideSrc)) fail(`GUIDE.md missing at ${guideSrc}`);
 
-const work = mkdtempSync(join(tmpdir(), "capcli-minimal-"));
-try {
-  const run = (args: readonly string[]): { status: number; stdout: string; stderr: string } => {
-    const env = { ...process.env };
-    env["CAPCLI_ENDPOINT"] = undefined;
-    const result = spawnSync(bin, [...args], { cwd: work, encoding: "utf8", env });
+const binRunner =
+  (cwd: string) =>
+  (args: readonly string[], permit?: string): { status: number; stdout: string; stderr: string } => {
+    const env = { ...process.env, CAPCLI_ENDPOINT: undefined, CAPCLI_PERMIT: permit };
+    const result = spawnSync(bin, [...args], { cwd, encoding: "utf8", env });
     return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
   };
+
+const work = makeTempDir("capcli-minimal-");
+try {
+  const run = binRunner(work);
   const init = run(["init"]);
   if (init.status !== 0) fail(`capcli init failed (${init.status}): ${init.stderr || init.stdout}`);
   mkdirSync(join(work, "cells"), { recursive: true });
@@ -50,7 +53,7 @@ try {
   const skillBytes = readFileSync(join(work, "SKILL.md")).length;
   if (skillBytes > 2000) fail(`SKILL.md is ${skillBytes} bytes, cage is 2000`);
   process.env["CAPCLI_PERMIT"] = readFileSync(join(work, ".capcli", "private", "keys", "root.key"), "utf8").trim();
-  const verify = run(["verify"]);
+  const verify = run(["verify"], process.env["CAPCLI_PERMIT"]);
   process.env["CAPCLI_PERMIT"] = undefined;
   if (verify.status !== 0) fail(`capcli verify failed on minimal.cell (${verify.status}): ${verify.stderr || verify.stdout}`);
   console.log(`ci-minimal-verify: capcli verify passed on minimal.cell (SKILL.md ${skillBytes} bytes)`);
@@ -59,15 +62,9 @@ try {
 }
 
 for (const profile of ["minimal", "knowledge-graph", "observability"]) {
-  const profileWork = mkdtempSync(join(tmpdir(), `capcli-profile-${profile}-`));
+  const profileWork = makeTempDir(`capcli-profile-${profile}-`);
   try {
-    const runProfile = (args: readonly string[], permit?: string): { status: number; stdout: string; stderr: string } => {
-      const env = { ...process.env };
-      env["CAPCLI_ENDPOINT"] = undefined;
-      env["CAPCLI_PERMIT"] = permit;
-      const result = spawnSync(bin, [...args], { cwd: profileWork, encoding: "utf8", env });
-      return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
-    };
+    const runProfile = binRunner(profileWork);
     const dryRun = runProfile(["init", "--profile", profile, "--dry-run"]);
     if (dryRun.status !== 0)
       fail(`capcli init --profile ${profile} --dry-run failed (${dryRun.status}): ${dryRun.stderr || dryRun.stdout}`);

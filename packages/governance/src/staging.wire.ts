@@ -1,5 +1,4 @@
 import {
-  ARCHIVE_LIMITS,
   DiagCode,
   type SourceArchive,
   assertEntityId,
@@ -99,7 +98,7 @@ export function cleanupStagingDir(stagingDir: string): void {
 
 export const readDirectoryTsFiles = (dirPath: string): Readonly<Record<string, string>> => {
   const out: Record<string, string> = {};
-  for (const entry of walkWorktreeEntries(dirPath, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
+  for (const entry of walkWorktreeEntries(dirPath)) {
     if (!entry.path.endsWith(".ts")) continue;
     out[entry.path] = decodeUtf8Lossy(entry.bytes);
   }
@@ -119,6 +118,24 @@ interface StageAcc {
   readonly libSources: Record<string, { readonly file_path: string; readonly source_text: string }>;
 }
 
+type StagedSourceRecord = { readonly file_path: string; readonly source_text: string };
+
+const stagedSource = (acc: StageAcc, rel: string, text: string): StagedSourceRecord => ({
+  file_path: join(acc.stagingDir, rel),
+  source_text: text,
+});
+
+const recordStageHandler = (
+  match: (rel: string) => boolean,
+  target: (acc: StageAcc) => Record<string, StagedSourceRecord>,
+  idOf: (rel: string) => string,
+): { readonly match: (rel: string) => boolean; readonly apply: (acc: StageAcc, rel: string, text: string) => void } => ({
+  match,
+  apply: (acc, rel, text) => {
+    target(acc)[idOf(rel)] = stagedSource(acc, rel, text);
+  },
+});
+
 const STAGE_HANDLERS: readonly {
   readonly match: (rel: string) => boolean;
   readonly apply: (acc: StageAcc, rel: string, text: string) => void;
@@ -127,7 +144,7 @@ const STAGE_HANDLERS: readonly {
     match: (r) => r.startsWith("lib/") && r.endsWith(".ts"),
     apply: (a, r, t) => {
       a.libFileLocs.push(countCodeLoc(t));
-      a.libSources[r] = { file_path: join(a.stagingDir, r), source_text: t };
+      a.libSources[r] = stagedSource(a, r, t);
     },
   },
   {
@@ -136,32 +153,29 @@ const STAGE_HANDLERS: readonly {
       const { cellId, isEntry } = parseCellPath(r);
       if (a.sliceCell !== undefined && a.sliceCell.length > 0 && cellId !== a.sliceCell) return;
       if (!isEntry) {
-        a.cellSupportSources.push({ cell_id: cellId, file_path: join(a.stagingDir, r), source_text: t });
+        a.cellSupportSources.push({ cell_id: cellId, ...stagedSource(a, r, t) });
         return;
       }
       if (Object.hasOwn(a.cellSources, cellId))
         throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `duplicate entrypoint for cell ${cellId}`, culprit: "cell" });
-      a.cellSources[cellId] = { file_path: join(a.stagingDir, r), source_text: t };
+      a.cellSources[cellId] = stagedSource(a, r, t);
     },
   },
-  {
-    match: (r) => r.startsWith("resources/") && r.endsWith(".ts"),
-    apply: (a, r, t) => {
-      a.resourceSources[assertEntityId(r.slice(10, -3), "resource id")] = { file_path: join(a.stagingDir, r), source_text: t };
-    },
-  },
-  {
-    match: (r) => isExternalViewSourcePath(r),
-    apply: (a, r, t) => {
-      a.externalViewSources[externalViewSourceId(r)] = { file_path: join(a.stagingDir, r), source_text: t };
-    },
-  },
-  {
-    match: (r) => r.startsWith("scenarios/") && r.endsWith(".ts"),
-    apply: (a, r, t) => {
-      a.scenarioSources[assertEntityId(r.slice(10, -3), "scenario id")] = { file_path: join(a.stagingDir, r), source_text: t };
-    },
-  },
+  recordStageHandler(
+    (r) => r.startsWith("resources/") && r.endsWith(".ts"),
+    (a) => a.resourceSources,
+    (r) => assertEntityId(r.slice(10, -3), "resource id"),
+  ),
+  recordStageHandler(
+    (r) => isExternalViewSourcePath(r),
+    (a) => a.externalViewSources,
+    (r) => externalViewSourceId(r),
+  ),
+  recordStageHandler(
+    (r) => r.startsWith("scenarios/") && r.endsWith(".ts"),
+    (a) => a.scenarioSources,
+    (r) => assertEntityId(r.slice(10, -3), "scenario id"),
+  ),
   {
     match: (r) => r.startsWith("views/") && r.endsWith(".sql"),
     apply: (a, r, t) => {
@@ -185,7 +199,7 @@ export function readStagedSourceTexts(stagingDir: string, sliceCell?: string): S
     libSources: {},
     cellSupportSources: [],
   };
-  for (const entry of walkWorktreeEntries(stagingDir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
+  for (const entry of walkWorktreeEntries(stagingDir)) {
     const handler = STAGE_HANDLERS.find((h) => h.match(entry.path));
     if (handler !== undefined) handler.apply(acc, entry.path, decodeUtf8Lossy(entry.bytes));
   }
@@ -213,7 +227,7 @@ export function collectTypecheckSupportFiles(stagingDir: string, sources: Staged
     if (sub === "src" && pkg === "sdk") needsSdkAmbient = true;
     const dir = join(pkgDir, pkg, sub);
     if (!pathExists(dir)) continue;
-    for (const entry of walkWorktreeEntries(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
+    for (const entry of walkWorktreeEntries(dir)) {
       if (entry.path.endsWith(".ts")) extra[`node_modules/@capcli/${pkg}/${sub}/${entry.path}`] = decodeUtf8Lossy(entry.bytes);
     }
   }

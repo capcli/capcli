@@ -2,11 +2,26 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseRegistryJsonCore } from "@capcli/engine";
-import { DiagCode, type JcsObject, type StagedBundleArtifact, isJcsObject, parseJcs, parseSystemManifest } from "@capcli/protocol";
+import {
+  DiagCode,
+  type JcsObject,
+  type RuntimeEnv,
+  type StagedBundleArtifact,
+  canonicalizeJcs,
+  isJcsObject,
+  parseJcs,
+  parseSystemManifest,
+} from "@capcli/protocol";
 import { generateEd25519KeyPairSync } from "@capcli/runtime";
-import { buildBundleMetadata, loadStagedBundle, materializeStagedBundle, signStagedBundle } from "../src/bundle.wire.js";
-import { parseAndProveViewSqlCore } from "../src/sql-proof.core.js";
+import {
+  buildBundleMetadata,
+  loadStagedBundle,
+  materializeStagedBundle,
+  signStagedBundle,
+  verifyHydratedBundleDir,
+  verifyStagedBundleSignature,
+} from "../src/bundle.wire.js";
+import { proveViewEntryCore } from "../src/sql-proof.core.js";
 
 const enc = new TextEncoder();
 const IS_WIN32 = process.platform === "win32";
@@ -16,7 +31,7 @@ const expectSigningKeyMode = (keyPath: string): void => {
   else expect(mode).toBe(0o600);
 };
 
-const loadBundle = (bundlesDir: string, sha: string) => loadStagedBundle(bundlesDir, sha, parseRegistryJsonCore);
+const loadBundle = (bundlesDir: string, sha: string, env: RuntimeEnv = "dev") => loadStagedBundle(bundlesDir, sha, env);
 const VIEW_SQL =
   "SELECT id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key ORDER BY id ASC LIMIT :limit";
 
@@ -30,7 +45,7 @@ interface Fixture {
 const makeFixture = (cellJs: string): Fixture => {
   const stateDir = mkdtempSync(join(tmpdir(), "capcli-bundle-sign-"));
   const bundlesDir = join(stateDir, "public", "bundles");
-  const views = { v_signals: parseAndProveViewSqlCore("v_signals", VIEW_SQL, {}) };
+  const views = { v_signals: proveViewEntryCore("v_signals", VIEW_SQL, {}) };
   const staged = buildBundleMetadata({
     archive: { entries: [{ path: "cells/order.ts", bytes: enc.encode(cellJs) }] },
     bundleDir: bundlesDir,
@@ -42,7 +57,7 @@ const makeFixture = (cellJs: string): Fixture => {
     cellJsFiles: { "cells/order.js": enc.encode(cellJs), "views/v_signals.sql": enc.encode(VIEW_SQL) },
     vaultRefs: [],
   });
-  materializeStagedBundle(bundlesDir, staged);
+  materializeStagedBundle(bundlesDir, staged, "dev");
   return { stateDir, bundlesDir, staged, bundleDir: join(bundlesDir, staged.bundle_sha256) };
 };
 
@@ -211,13 +226,13 @@ describe("bundle signing key custody and closed schema", () => {
         chmodSync(keyPath, 0o666);
         expectSigningKeyMode(keyPath);
         expect(loadBundle(fx.bundlesDir, fx.staged.bundle_sha256).bundle_sha256).toBe(fx.staged.bundle_sha256);
-        expect(signStagedBundle(fx.stateDir, fx.staged).length).toBeGreaterThan(0);
+        expect(signStagedBundle(fx.stateDir, fx.staged, "dev").length).toBeGreaterThan(0);
         const alt = join(fx.stateDir, "alt-signing.key");
         writeFileSync(alt, readFileSync(keyPath));
         chmodSync(alt, 0o666);
         withEnv("CAPCLI_BUNDLE_SIGNING_KEY", alt, () => {
           expect(loadBundle(fx.bundlesDir, fx.staged.bundle_sha256).bundle_sha256).toBe(fx.staged.bundle_sha256);
-          expect(signStagedBundle(fx.stateDir, fx.staged).length).toBeGreaterThan(0);
+          expect(signStagedBundle(fx.stateDir, fx.staged, "dev").length).toBeGreaterThan(0);
         });
       } finally {
         rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -230,10 +245,10 @@ describe("bundle signing key custody and closed schema", () => {
         const keyPath = join(fx.stateDir, "private", "keys", "bundle-signing.key");
         chmodSync(keyPath, mode);
         expect(errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_PERMISSION_DENIED);
-        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe(DiagCode.E_PERMISSION_DENIED);
+        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged, "dev")).code).toBe(DiagCode.E_PERMISSION_DENIED);
         chmodSync(keyPath, 0o400);
         expect(loadBundle(fx.bundlesDir, fx.staged.bundle_sha256).bundle_sha256).toBe(fx.staged.bundle_sha256);
-        expect(signStagedBundle(fx.stateDir, fx.staged).length).toBeGreaterThan(0);
+        expect(signStagedBundle(fx.stateDir, fx.staged, "dev").length).toBeGreaterThan(0);
       } finally {
         rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
@@ -245,7 +260,7 @@ describe("bundle signing key custody and closed schema", () => {
       chmodSync(alt, 0o666);
       withEnv("CAPCLI_BUNDLE_SIGNING_KEY", alt, () => {
         expect(errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_PERMISSION_DENIED);
-        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe(DiagCode.E_PERMISSION_DENIED);
+        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged, "dev")).code).toBe(DiagCode.E_PERMISSION_DENIED);
       });
     } finally {
       rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -317,14 +332,14 @@ describe("bundle signing key custody and closed schema", () => {
       const corrupt = errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256));
       expect(corrupt.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       expect(corrupt.remedy.includes("OPENSSL")).toBe(false);
-      expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
+      expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged, "dev")).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       unlinkSync(keyPath);
       expect(errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       withEnv("CAPCLI_BUNDLE_SIGNING_KEY", join(fx.stateDir, "missing.key"), () => {
         const missing = errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256));
         expect(missing.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
         expect(missing.remedy.includes("missing.key")).toBe(true);
-        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
+        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged, "dev")).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       });
     } finally {
       rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -335,10 +350,10 @@ describe("bundle signing key custody and closed schema", () => {
     const fx = makeFixture("export const order = 9;\n");
     try {
       mkdirSync(join(fx.stateDir, "private"), { recursive: true });
-      writeFileSync(join(fx.stateDir, "private", "instance.json"), JSON.stringify({ env: "prod" }));
+      writeFileSync(join(fx.stateDir, "private", "instance.json"), JSON.stringify({ env: "dev" }));
       unlinkSync(join(fx.bundleDir, "bundle.sig.json"));
       withEnv("CAPCLI_ALLOW_UNSIGNED_BUNDLE", "1", () => {
-        const info = errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256));
+        const info = errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256, "prod"));
         expect(info.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
         expect(info.remedy.includes("prod")).toBe(true);
       });
@@ -358,6 +373,52 @@ describe("bundle signing key custody and closed schema", () => {
       } finally {
         rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
+    }
+  });
+});
+
+describe("canonical staged bytes are the only verified bytes", () => {
+  test("disk bundle-dir files cannot override in-memory staged bytes, either direction", () => {
+    const fx = makeFixture("export const order = 11;\n");
+    try {
+      const sigText = readFileSync(join(fx.bundleDir, "bundle.sig.json"), "utf8");
+      const signed = { ...fx.staged, bundle_sig_json: sigText };
+      const registryPath = join(fx.bundleDir, "registry.json");
+      const originalRegistry = readFileSync(registryPath, "utf8");
+      writeFileSync(registryPath, originalRegistry.replace('"timeout_ms":10000', '"timeout_ms":10001'));
+      expect(verifyStagedBundleSignature(signed, fx.stateDir, "dev").unsigned).toBe(false);
+      writeFileSync(registryPath, originalRegistry);
+      const tamperedStaged = {
+        ...signed,
+        registry: { ...fx.staged.registry, limits: { ...fx.staged.registry.limits, timeout_ms: 10001 } },
+      };
+      expect(errorInfo(() => verifyStagedBundleSignature(tamperedStaged, fx.stateDir, "dev")).code).toBe(DiagCode.E_SCHEMA_DRIFT);
+    } finally {
+      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  test("hydrated verify uses DB registry/contracts/vault_refs bytes over disk overrides", () => {
+    const fx = makeFixture("export const order = 12;\n");
+    try {
+      const registryText = canonicalizeJcs(fx.staged.registry);
+      writeFileSync(join(fx.bundleDir, "registry.json"), registryText.replace('"timeout_ms":10000', '"timeout_ms":10001'));
+      writeFileSync(join(fx.bundleDir, "contracts.d.ts"), "export type Tampered = 1;\n");
+      writeFileSync(join(fx.bundleDir, "vault_refs.json"), '["vault://tampered"]');
+      verifyHydratedBundleDir(fx.bundlesDir, fx.staged.bundle_sha256, registryText, fx.staged.contracts_dts, fx.staged.vault_refs, "dev");
+      const info = errorInfo(() =>
+        verifyHydratedBundleDir(
+          fx.bundlesDir,
+          fx.staged.bundle_sha256,
+          registryText.replace('"timeout_ms":10000', '"timeout_ms":10001'),
+          fx.staged.contracts_dts,
+          fx.staged.vault_refs,
+          "dev",
+        ),
+      );
+      expect(info.code).toBe(DiagCode.E_SCHEMA_DRIFT);
+    } finally {
+      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

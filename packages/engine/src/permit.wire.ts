@@ -1,17 +1,15 @@
+import type { RegistryJson } from "@capcli/protocol";
 import type { AuthenticatedPermit, PermitAuthContext, PermitGrantInput, PermitGrantResult, Principal, RuntimeEnv } from "@capcli/protocol";
 import { newTraceId, sha256Hex } from "@capcli/runtime";
+import { findApprovalGateCandidatesCore } from "./approval-gate.core.js";
 import { readActiveCells } from "./cell.wire.js";
-import type { ApprovalGateCandidateFact, EngineRegistry, MirrorBinding } from "./driver.types.js";
-import { refreshMirrorHeartbeat } from "./mirror.wire.js";
+import type { ApprovalGateCandidateFact, MirrorBinding } from "./driver.types.js";
+import { refreshMirrorHeartbeat, verifyMirrorHeadFreshness, withMirrorFenceLatch } from "./mirror.wire.js";
 import { grantPermitFromGrantorRow, insertPermit, readPermitByHash, revokePermitRow } from "./permit-table.wire.js";
-import {
-  assertActivePermitCore,
-  assertAgentIntentCore,
-  buildNewPermitRecordCore,
-  findApprovalGateCandidatesCore,
-  narrowScopeKey,
-} from "./permit.core.js";
+import { assertActivePermitCore, assertAgentIntentCore, buildNewPermitRecordCore, narrowScopeKey } from "./permit.core.js";
+
 import type { EngineStore } from "./store.types.js";
+import { assertMirrorNotFenced } from "./store.wire.js";
 
 export function authenticatePermit(store: EngineStore, ctx: PermitAuthContext, nowMs: number): AuthenticatedPermit {
   const hash = ctx.bearerToken !== undefined && ctx.bearerToken.length > 0 ? sha256Hex(ctx.bearerToken) : "";
@@ -40,8 +38,11 @@ export function grantPermitFromGrantor(store: EngineStore, grantorPermitId: stri
 }
 
 export async function revokePermit(store: EngineStore, permitId: string, nowMs: number, mirror?: MirrorBinding): Promise<boolean> {
+  assertMirrorNotFenced(store);
+  if (mirror !== undefined) await withMirrorFenceLatch(store, () => verifyMirrorHeadFreshness(store, mirror));
   const revoked = revokePermitRow(store, permitId, nowMs);
-  if (revoked && mirror !== undefined) await refreshMirrorHeartbeat(mirror.config, mirror.lease, nowMs, mirror.s3);
+  if (revoked && mirror !== undefined)
+    await withMirrorFenceLatch(store, () => refreshMirrorHeartbeat(mirror.config, mirror.lease, nowMs, mirror.s3));
   return revoked;
 }
 
@@ -53,7 +54,7 @@ export function findApprovalGateCandidates(
   store: EngineStore,
   scopeKey: string,
   gateId: string,
-  registry: EngineRegistry | null,
+  registry: RegistryJson | null,
   note?: string,
 ): readonly ApprovalGateCandidateFact[] {
   return findApprovalGateCandidatesCore(readActiveCells(store, scopeKey), gateId, registry, note);

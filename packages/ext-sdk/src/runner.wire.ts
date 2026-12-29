@@ -11,6 +11,7 @@ import {
   type ServerHealth,
   createCapcliError,
   extractErrCode,
+  registeredViewKeyCore,
   toJcsValue,
 } from "@capcli/protocol";
 import { type CursorState, type WireClient, createWireClient, createWireServer } from "@capcli/wire";
@@ -24,14 +25,15 @@ import type {
   StepResult,
   ViewExtensionSpec,
 } from "./ext.types.js";
-import { executeQueryCore, registeredViewKeyCore } from "./query.core.js";
+import { executeQuery } from "./query.wire.js";
 
-const errorCodeOf = (err: unknown): string | undefined => (err instanceof CapcliDomainError ? err.diagnostic.code : extractErrCode(err));
+const isCursorExpired = (err: unknown): boolean =>
+  (err instanceof CapcliDomainError ? err.diagnostic.code : extractErrCode(err)) === DiagCode.E_CURSOR_EXPIRED;
 
 const errorMessageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 const extCursorOf = (cursor: CursorState): ExtCursor => ({
-  toSeq: cursor.after_seq,
+  to_seq: cursor.after_seq,
   after_seq: cursor.after_seq,
   bundle_sha: cursor.bundle_sha,
 });
@@ -48,12 +50,9 @@ interface RunnerState {
   quarantinedCount: number;
   opsSinceCheckpoint: number;
   lastCheckpointAtMs: number;
-  emptyPollsSinceFlush: number;
-  seqsSinceFlush: number;
-  cursorDirty: boolean;
   pollsSinceHeartbeat: number;
   lastSchemaHash: string | null;
-  seenClean: Map<string, ChangefeedRowEntry>;
+  seenClean: Set<string>;
   waiters: Set<() => void>;
 }
 
@@ -75,12 +74,9 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     quarantinedCount: 0,
     opsSinceCheckpoint: 0,
     lastCheckpointAtMs: now(),
-    emptyPollsSinceFlush: 0,
-    seqsSinceFlush: 0,
-    cursorDirty: false,
     pollsSinceHeartbeat: 0,
     lastSchemaHash: null,
-    seenClean: new Map(),
+    seenClean: new Set(),
     waiters: new Set(),
   };
   let serverHandle: { readonly stop: () => Promise<void> } | null = null;
@@ -129,9 +125,6 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
 
   const flushCursor = async (): Promise<void> => {
     await client.saveCursorAtomic(state.cursor);
-    state.cursorDirty = false;
-    state.emptyPollsSinceFlush = 0;
-    state.seqsSinceFlush = 0;
   };
 
   const seenKeyOf = (entry: ChangefeedRowEntry): string => `${entry.cell_type}\u0000${entry.scope_key}\u0000${entry.partition_key}`;
@@ -154,7 +147,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
       if (entry.kind !== "row") continue;
       const key = seenKeyOf(entry);
       if (entry.deleted_at !== null || entry.taint === "untrusted") state.seenClean.delete(key);
-      else state.seenClean.set(key, entry);
+      else state.seenClean.add(key);
     }
   };
 
@@ -191,7 +184,6 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     });
     state.opsSinceCheckpoint = 0;
     state.lastCheckpointAtMs = now();
-    await flushCursor();
   };
 
   const applyBatch = async (entries: readonly ChangefeedEntry[], fromSeq: number, toSeq: number, snapshot: boolean): Promise<boolean> => {
@@ -276,9 +268,8 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     if (!applied) return false;
     state.cursor = { after_seq: snap.snapshot_commit_seq, bundle_sha: snap.bundle_sha };
     state.knownHighWater = Math.max(state.knownHighWater, snap.snapshot_commit_seq);
-    state.cursorDirty = true;
-    await maybeCheckpoint(false);
     await flushCursor();
+    await maybeCheckpoint(false);
     state.rebuilding = false;
     state.ok = true;
     wakeWaiters();
@@ -286,18 +277,25 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   };
 
   const bundleDecision = async (entry: ChangefeedBundleChangedEntry): Promise<"rebuild" | "noop"> => {
-    if (spec.lifecycle.onBundleChange !== undefined)
-      return spec.lifecycle.onBundleChange({ handle: state.handle, change: entry, cursor: extCursorOf(state.cursor) });
-    if (entry.to_sha !== state.cursor.bundle_sha) return "rebuild";
-    if (state.lastSchemaHash !== null && entry.schema_hash !== state.lastSchemaHash) return "rebuild";
-    return "noop";
+    const declared =
+      spec.lifecycle.onBundleChange === undefined
+        ? "rebuild"
+        : await spec.lifecycle.onBundleChange({ handle: state.handle, change: entry, cursor: extCursorOf(state.cursor) });
+    if (declared !== "rebuild" && declared !== "noop")
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `extension ${spec.id} onBundleChange must return rebuild or noop`,
+        culprit: "caller",
+      });
+    if (declared === "noop" && entry.schema_hash !== state.lastSchemaHash) return "rebuild";
+    return declared;
   };
 
   const handleBundleChanged = async (entry: ChangefeedBundleChangedEntry): Promise<"rebuilt" | "noop" | "halted"> => {
     if (spec.kind === "sink") {
       state.cursor = { after_seq: Math.max(state.cursor.after_seq, entry.commit_seq), bundle_sha: entry.to_sha };
       state.lastSchemaHash = entry.schema_hash;
-      state.cursorDirty = true;
+      await flushCursor();
       return "noop";
     }
     state.rebuilding = true;
@@ -313,7 +311,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     state.lastSchemaHash = entry.schema_hash;
     if (decision === "noop") {
       state.cursor = { after_seq: Math.max(state.cursor.after_seq, entry.commit_seq), bundle_sha: entry.to_sha };
-      state.cursorDirty = true;
+      await flushCursor();
       state.rebuilding = false;
       wakeWaiters();
       return "noop";
@@ -361,16 +359,15 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     return stepResult(0, rebuilt);
   };
 
+  const advanceCursorTo = async (commitSeq: number): Promise<void> => {
+    if (commitSeq <= state.cursor.after_seq) return;
+    state.cursor = { after_seq: commitSeq, bundle_sha: state.cursor.bundle_sha };
+    await flushCursor();
+  };
+
   const stepEmptyTail = async (tail: Awaited<ReturnType<WireClient["logTail"]>>): Promise<void> => {
-    const skipped = Math.max(0, tail.high_water_commit_seq - state.cursor.after_seq);
-    if (skipped > 0) {
-      state.cursor = { after_seq: tail.high_water_commit_seq, bundle_sha: state.cursor.bundle_sha };
-      state.cursorDirty = true;
-      state.seqsSinceFlush += skipped;
-    }
-    state.emptyPollsSinceFlush += 1;
+    await advanceCursorTo(tail.high_water_commit_seq);
     await maybeCheckpoint(false);
-    if (state.cursorDirty && (state.emptyPollsSinceFlush >= 20 || state.seqsSinceFlush >= 1_000)) await flushCursor();
     wakeWaiters();
   };
 
@@ -391,7 +388,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     if (!applied) return false;
     progress.appliedEntries += rows.length;
     state.cursor = { after_seq: Math.max(state.cursor.after_seq, last.commit_seq), bundle_sha: state.cursor.bundle_sha };
-    state.cursorDirty = true;
+    await flushCursor();
     return true;
   };
 
@@ -410,14 +407,8 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   };
 
   const finishTailEntries = async (tail: Awaited<ReturnType<WireClient["logTail"]>>): Promise<void> => {
-    if (!state.halted && tail.entries.length < spec.source.batchSize && tail.high_water_commit_seq > state.cursor.after_seq) {
-      state.cursor = { after_seq: tail.high_water_commit_seq, bundle_sha: state.cursor.bundle_sha };
-      state.cursorDirty = true;
-    }
-    if (!state.halted) {
-      await maybeCheckpoint(false);
-      if (state.cursorDirty) await flushCursor();
-    }
+    if (!state.halted && tail.entries.length < spec.source.batchSize) await advanceCursorTo(tail.high_water_commit_seq);
+    if (!state.halted) await maybeCheckpoint(false);
     wakeWaiters();
   };
 
@@ -435,7 +426,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     try {
       tail = await client.logTail(tailRequest());
     } catch (err) {
-      if (errorCodeOf(err) === DiagCode.E_CURSOR_EXPIRED) return stepCursorExpired();
+      if (isCursorExpired(err)) return stepCursorExpired();
       throw err;
     }
     state.knownHighWater = Math.max(state.knownHighWater, tail.high_water_commit_seq);
@@ -494,7 +485,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
       state.waiters.delete(wake);
       staleSnapshot = state.cursor.after_seq < minSeq;
     }
-    return executeQueryCore(
+    return executeQuery(
       viewSpec,
       {
         rebuilding: state.rebuilding,
@@ -519,6 +510,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     if (spec.kind === "sink") {
       state.cursor = { after_seq: 0, bundle_sha: null };
       state.seenClean.clear();
+      await flushCursor();
       await catchUpInner();
     } else {
       const rebuilt = await rebuildFromSnapshot("repair");
@@ -538,8 +530,8 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     stopResolve?.();
     wakeWaiters();
     await enqueue(async (): Promise<void> => {
+      await flushCursor();
       await maybeCheckpoint(true);
-      if (state.cursorDirty) await flushCursor();
     });
     if (pollLoop !== null) await pollLoop;
     try {
@@ -573,11 +565,16 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     try {
       loaded = await client.loadCursor();
     } catch (err) {
-      if (errorCodeOf(err) === DiagCode.E_CURSOR_EXPIRED) cursorExpired = true;
+      if (isCursorExpired(err)) cursorExpired = true;
       else throw err;
     }
     if (loaded !== null && !cursorExpired) {
       state.cursor = loaded;
+      if (cleanOnly) {
+        const rebuilt = await rebuildFromSnapshot("bootstrap");
+        if (!rebuilt) state.rebuilding = true;
+        return;
+      }
       state.rebuilding = false;
       return;
     }

@@ -1,5 +1,6 @@
-import type { EngineStore, ServerSupervisor } from "@capcli/engine";
-import type { DiagnosticCode, RegistryViewEntry, SqlScalar, Taint, ViewFenceSpec, ViewPagination } from "@capcli/protocol";
+import type { EngineStore } from "@capcli/engine";
+import type { AuthenticatedPermit, CommandOptions, ParsedCommand, SourceArchive, VerbResult } from "@capcli/protocol";
+import type { DiagnosticCode, SqlScalar, ViewEnvelope, ViewFenceSpec, ViewSpec } from "@capcli/protocol";
 import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
 import type {
   CompiledEntityPolicy,
@@ -8,9 +9,10 @@ import type {
   JsonObject,
   ProtocolVersion,
   ScopeMetadata,
+  TransportInvocationInput,
   TransportInvocationResult,
 } from "@dyffr/contracts";
-import type { CommandOptions, SurfaceTextRenderer, VerbResult } from "./surface.types.js";
+import type { SurfaceContext, SurfaceContextBase, SurfaceTextRenderer } from "./surface.types.js";
 
 export type SqlRowRecord = { readonly [columnName: string]: SqlScalar };
 
@@ -19,28 +21,17 @@ export interface SyncRebuildOutcome {
   readonly reason: string;
 }
 
-export interface RawSyncDbHandle {
-  readonly rebuiltFromCorruption: SyncRebuildOutcome | null;
-  readonly findBaselineCandidates: (
-    scope: string,
-    stateDigest: string,
-  ) => readonly {
-    readonly scope: string;
-    readonly stateDigest: string;
-    readonly cas: string;
-    readonly readEpoch: number;
-    readonly bundleSha: string;
-  }[];
-  readonly readEntitiesJson: (scope: string, stateDigest: string) => string | null;
-  readonly findScopeMetaCandidates: (scopeOrPrefix: string) => readonly { readonly scope: string; readonly metaJson: string }[];
-  readonly putState: (
-    scope: string,
-    metaJson: string,
-    record: CachedBaselineRecord,
-    entitiesJson: string,
-    maxBaselinesPerScope: number,
-  ) => void;
-  readonly close: () => void;
+export interface BaselineCandidateRow {
+  readonly scope: string;
+  readonly state_digest: string;
+  readonly cas: string;
+  readonly read_epoch: number;
+  readonly bundle_sha: string;
+}
+
+export interface ScopeMetaCandidateRow {
+  readonly scope: string;
+  readonly meta_json: string;
 }
 
 export interface SyncDbHandle {
@@ -62,28 +53,24 @@ export interface SurfaceSyncDbConfig {
 
 export interface CachedBaselineRecord {
   readonly scope: string;
-  readonly stateDigest: string;
+  readonly state_digest: string;
   readonly cas: string;
   readonly entities: readonly EntityRecord[];
-  readonly readEpoch: number;
-  readonly bundleSha: string;
+  readonly read_epoch: number;
+  readonly bundle_sha: string;
 }
-
-export type BaselineRowMeta = Omit<CachedBaselineRecord, "entities">;
 
 export interface SyncScopeMeta {
   readonly viewId: string;
-  readonly registryView: RegistryViewEntry;
+  readonly registryView: ViewSpec;
   readonly policy: CompiledEntityPolicy<EntityRecord>;
   readonly codec: CodecInstance<EntityRecord>;
   readonly scope: string;
 }
 
-export interface CapcliTransportDeps {
+export interface CapcliTransportDeps
+  extends Pick<SurfaceContextBase, "workspaceDir" | "stateDir" | "endpoint" | "onWatchTick" | "supervisor" | "mirror"> {
   readonly store: EngineStore;
-  readonly workspaceDir: string;
-  readonly stateDir: string;
-  readonly endpoint?: string | undefined;
   readonly permitToken: string | undefined;
   readonly trustedUid?: number | undefined;
   readonly headers: Readonly<Record<string, string>>;
@@ -92,20 +79,20 @@ export interface CapcliTransportDeps {
   readonly syncDbHandle: SyncDbHandle;
   readonly mode: "local" | "remote";
   readonly renderText?: SurfaceTextRenderer | undefined;
-  readonly onWatchTick?: ((result: VerbResult) => void) | undefined;
-  readonly supervisor?: ServerSupervisor | undefined;
 }
 
-export interface SyncSnapshotPayload {
-  readonly items: readonly JsonObject[];
-  readonly readEpoch: number;
-  readonly viewSha256: string;
-  readonly resultSha256?: string | undefined;
-  readonly pagination: ViewPagination;
-  readonly taint?: Taint | undefined;
-  readonly degraded?: boolean | undefined;
-  readonly quarantined_count?: number | undefined;
-  readonly stale_snapshot?: boolean | undefined;
+export interface VerbRouteEnv {
+  readonly deps: CapcliTransportDeps;
+  readonly input: TransportInvocationInput;
+  readonly ctx: SurfaceContext;
+  readonly parsed: ParsedCommand;
+  readonly auth: AuthenticatedPermit;
+  readonly effectiveTty: boolean;
+  readonly remoteArchive?: SourceArchive | undefined;
+}
+
+export interface SyncSnapshotPayload extends Omit<ViewEnvelope, "result_sha256"> {
+  readonly result_sha256?: string | undefined;
 }
 
 export interface SyncSession {
@@ -114,7 +101,7 @@ export interface SyncSession {
   readonly scopeKey: string;
   readonly crypto: CryptoProvider;
   readonly syncDb: SyncDbHandle;
-  readonly activeBundleSha: string;
+  readonly active_bundle_sha: string;
 }
 
 export interface SyncReadCycleInput {
@@ -128,14 +115,8 @@ export interface SyncReadCycleInput {
   readonly loadSnapshot: () => Promise<SyncSnapshotPayload>;
 }
 
-export interface SyncReadCycleResult {
+export interface SyncReadCycleResult extends Omit<ViewEnvelope, "items" | "read_epoch" | "result_sha256"> {
   readonly frame: FrameResult;
-  readonly viewSha256: string;
-  readonly pagination: ViewPagination;
-  readonly taint?: Taint | undefined;
-  readonly degraded?: boolean | undefined;
-  readonly quarantined_count?: number | undefined;
-  readonly stale_snapshot?: boolean | undefined;
 }
 
 export type EmitPreFlightResult =
@@ -151,3 +132,12 @@ export type EmitPreFlightResult =
 export type CommandRunOutcome =
   | { readonly kind: "ok"; readonly result: VerbResult; readonly opts: CommandOptions; readonly effectiveTty: boolean }
   | { readonly kind: "conflict"; readonly result: TransportInvocationResult };
+
+export interface SyncCycleActor {
+  readonly deps: CapcliTransportDeps;
+  readonly input: TransportInvocationInput;
+  readonly principal: string;
+  readonly scopeKey: string;
+  readonly effectiveTty: boolean;
+  readonly limit?: number | undefined;
+}

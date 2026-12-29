@@ -7,28 +7,28 @@ import {
   ensureDir,
   pathExists,
   randomBytes,
-  readBytesFile,
   readDirEntries,
+  readFileBytes,
   writeNewFile,
 } from "@capcli/runtime";
 
 export const decodeVaultKey = (raw: string, label: string): Uint8Array => {
   const trimmed = raw.trim();
-  const fail = (): never => {
+  let out: Uint8Array | null = null;
+  if (/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) && trimmed.length % 4 === 0) {
+    try {
+      out = decodeBase64(trimmed);
+    } catch {
+      out = null;
+    }
+  }
+  if (out === null || out.byteLength !== 32 || encodeBase64(out) !== trimmed) {
     throw createCapcliError({
       code: DiagCode.E_MISSING_SECRET,
       remedy: `${label} must be base64-encoded 32 bytes (44 base64 chars, optional trailing newline in a key file); hex and raw bytes are not accepted`,
       culprit: "caller",
     });
-  };
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) || trimmed.length % 4 !== 0) return fail();
-  let out: Uint8Array;
-  try {
-    out = decodeBase64(trimmed);
-  } catch {
-    return fail();
   }
-  if (out.byteLength !== 32 || encodeBase64(out) !== trimmed) return fail();
   return out;
 };
 
@@ -38,16 +38,11 @@ export const readVaultKeyFile = (stateDir: string): Uint8Array | null => {
   const keyPath = vaultKeyFilePath(stateDir);
   if (!pathExists(keyPath)) return null;
   assertPrivateKeyFileMode(keyPath, "vault key file");
-  let text: string;
+  let text = "";
   try {
-    text = decodeUtf8(readBytesFile(keyPath));
+    text = decodeUtf8(readFileBytes(keyPath, { noFollow: true, maxBytes: 4096 }));
   } catch {
-    throw createCapcliError({
-      code: DiagCode.E_MISSING_SECRET,
-      remedy:
-        "vault key file must contain base64-encoded 32 bytes (44 base64 chars, optional trailing newline); hex and raw bytes are not accepted",
-      culprit: "caller",
-    });
+    text = "";
   }
   return decodeVaultKey(text, "vault key file");
 };

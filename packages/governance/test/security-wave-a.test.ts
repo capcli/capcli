@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { admitSignal } from "@capcli/engine";
 import type { EngineHandleOptions } from "@capcli/engine";
 import { assertVaultScanClean, loadExecutionContext } from "@capcli/engine";
-import { claimPendingIoOutboxIds, readIoOutboxItem } from "@capcli/engine";
+import { authorizeOutbox, claimPendingIoOutboxIds, penalizePermit, readIoOutboxItem } from "@capcli/engine";
 import { assertPermitRowActiveCore } from "@capcli/engine";
 import { readWebhookPermit, revokePermitRow } from "@capcli/engine";
 import { grantPermit } from "@capcli/engine";
@@ -258,7 +258,7 @@ describe("endpoint bindings reach io egress", () => {
         [permitId, now, now],
       );
     });
-    return { store, now, dir };
+    return { store, now, dir, permitId };
   };
   const outboxRow = (store: ReturnType<typeof openStore>) =>
     withEngineDb(store, "ro", (db) =>
@@ -281,6 +281,10 @@ describe("endpoint bindings reach io egress", () => {
           revokePermitRow(seeded.store, permitId, revokeNow);
         },
         vaultSecrets: (refs) => resolveVaultSecrets(refs, seeded.dir, { backend: "plaintext" }, cache),
+        authorizeOutbox: async (outboxId) => {
+          const auth = authorizeOutbox(seeded.store, outboxId, nowMs);
+          return auth.authorized ? { authorized: true } : { authorized: false, error_code: auth.error_code };
+        },
         limits: () => DEFAULT_SYSTEM_LIMITS,
         env: () => "sim",
       },
@@ -365,6 +369,41 @@ describe("endpoint bindings reach io egress", () => {
     } finally {
       seeded.store.close();
     }
+  });
+
+  test("paused permit settles retryable E_THRASH_COOLDOWN and revoked permit settles failed, zero egress", async () => {
+    let hits = 0;
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => {
+        hits += 1;
+        return Response.json({ id: "x" });
+      },
+    });
+    servers.push(upstream);
+    const binding = { probe_api: { base_url: `http://127.0.0.1:${upstream.port}`, egress_hosts: ["127.0.0.1"], allow_http: true } };
+
+    const paused = seedOutbox(makeDir(), binding);
+    try {
+      penalizePermit(paused.store, paused.permitId, 1, paused.now + 60_000);
+      await tick(paused, spec("/echo"), binding, paused.now);
+      expect(outboxRow(paused.store)?.status).toBe("pending");
+      expect(outboxRow(paused.store)?.error_code).toBe(DiagCode.E_THRASH_COOLDOWN);
+    } finally {
+      paused.store.close();
+    }
+
+    const revoked = seedOutbox(makeDir(), binding);
+    try {
+      revokePermitRow(revoked.store, revoked.permitId, revoked.now);
+      await tick(revoked, spec("/echo"), binding, revoked.now);
+      expect(outboxRow(revoked.store)?.status).toBe("failed");
+      expect(outboxRow(revoked.store)?.error_code).toBe(DiagCode.E_PERMIT_REVOKED);
+    } finally {
+      revoked.store.close();
+    }
+    expect(hits).toBe(0);
   });
 });
 
@@ -464,6 +503,23 @@ describe("vault key validation and migration coverage", () => {
     withEnv({ CAPCLI_VAULT_KEY: keyB64(2), CAPCLI_VAULT_KEY_PREVIOUS: keyB64(1), CAPCLI_VAULT_BACKEND: undefined }, () => {
       writeVaultSecret(dir, "vault://b", "second-secret-value", { backend: "aes256gcm" }, createVaultCacheCore());
       expect(existsSync(join(dir, "private/vault/b"))).toBe(true);
+    });
+  });
+
+  test("env secret colliding with vault_file fails closed on resolve and on write", () => {
+    const dir = makeDir();
+    writeVaultSecret(dir, "vault://probe/api_key", "file-secret-value", { backend: "plaintext" }, createVaultCacheCore());
+    const envKey = `CAPCLI_SECRET_V2_${Buffer.from("probe/api_key", "utf8").toString("hex").toUpperCase()}`;
+    withEnv({ [envKey]: "env-secret-value" }, () => {
+      expect(codeOf(() => resolveVaultSecrets(["vault://probe/api_key"], dir, { backend: "plaintext" }, createVaultCacheCore()))).toBe(
+        DiagCode.E_CONTRACT_VIOLATION,
+      );
+      expect(
+        codeOf(() => writeVaultSecret(dir, "vault://probe/api_key", "overwrite-value", { backend: "plaintext" }, createVaultCacheCore())),
+      ).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    });
+    expect(resolveVaultSecrets(["vault://probe/api_key"], dir, { backend: "plaintext" }, createVaultCacheCore())).toEqual({
+      "vault://probe/api_key": "file-secret-value",
     });
   });
 

@@ -174,18 +174,14 @@ function routeSink(issue: GateIssue, shadows: Shadows, b: Buckets): boolean {
 }
 
 function routeOwnerOrSink(issue: GateIssue, shadows: Shadows, b: Buckets): boolean {
-  if (issue.rule === "wrong-owner") {
-    const m = /^'([^']+)' belongs in ([^(]+)/.exec(issue.message);
+  const ownerRoute = (pattern: RegExp, ownerOf: (m: RegExpExecArray) => string): boolean => {
+    const m = pattern.exec(issue.message);
     if (m === null) return false;
-    addNestedSet(b.owner, shortOwners((m[2] ?? "").trim()), `${shortPath(issue.file)}:${issue.line}`, m[1] ?? "");
+    addNestedSet(b.owner, ownerOf(m), `${shortPath(issue.file)}:${issue.line}`, m[1] ?? "");
     return true;
-  }
-  if (issue.rule === "ssot-magic") {
-    const m = /^(?:constant|diagnostic code) '([^']+)'/.exec(issue.message);
-    if (m === null) return false;
-    addNestedSet(b.owner, "protocol", `${shortPath(issue.file)}:${issue.line}`, m[1] ?? "");
-    return true;
-  }
+  };
+  if (issue.rule === "wrong-owner") return ownerRoute(/^'([^']+)' belongs in ([^(]+)/, (m) => shortOwners((m[2] ?? "").trim()));
+  if (issue.rule === "ssot-magic") return ownerRoute(/^(?:constant|diagnostic code) '([^']+)'/, () => "protocol");
   if (issue.rule === "single-owner-import" || issue.rule === "single-owner-sink") return routeSink(issue, shadows, b);
   return false;
 }

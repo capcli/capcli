@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { DiagCode } from "@capcli/protocol";
 import type { SimulateTurnInput } from "@capcli/protocol";
-import { type PreTurnPolicyInput, assertPreTurnPolicyCore, collectPreTurnDenialsCore } from "../src/dispatch-admit.core.js";
-import { evaluateDryRunWouldDenyCore } from "../src/dispatch-exec.core.js";
-import { buildClaimedTurnContextCore } from "../src/dispatch-exec.core.js";
-import { assertPreTurnPermitCore } from "../src/dispatch-exec.core.js";
+import { assertPreTurnPolicyCore, collectPreTurnDenialsCore } from "../src/dispatch-admit.core.js";
+import { assertPreTurnPermitCore, buildClaimedTurnContextCore } from "../src/dispatch-exec.core.js";
+import type { PreTurnPolicyInput } from "../src/driver.types.js";
 import type { AdmissionContext, ClaimedTurnContext } from "../src/driver.types.js";
+import { evaluateDryRunWouldDenyCore } from "../src/dry-run.core.js";
 import type { CellRow, SignalRow } from "../src/store.types.js";
 
 const NOW = 1_000;

@@ -1,3 +1,4 @@
+import type { CommandOptions, VerbResult } from "@capcli/protocol";
 import {
   FROZEN_LIMITS,
   type JcsObject,
@@ -17,13 +18,13 @@ import {
 } from "@capcli/protocol";
 import { decodeBase64, newTraceId, writeConfinedFile } from "@capcli/runtime";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
+import { executeTransportCommand } from "./dispatch.wire.js";
 import { receiptOutResult } from "./receipt.core.js";
-import { openSurfaceStore } from "./store.wire.js";
-import type { CommandOptions, SurfaceContext, SurfaceTextRenderer, VerbResult } from "./surface.types.js";
+import { openExistingSurfaceStore } from "./store.wire.js";
+import type { SurfaceContext, SurfaceTextRenderer } from "./surface.types.js";
 import { openSyncCacheDb } from "./sync-cache.wire.js";
 import { classifySyncError } from "./sync-error.core.js";
 import { buildSyncDbConfig } from "./sync-options.core.js";
-import { executeTransportCommand } from "./transport-dispatch.wire.js";
 import type { CapcliTransportDeps, SyncDbHandle } from "./transport.types.js";
 
 export function buildTransportDeps(input: {
@@ -51,6 +52,7 @@ export function buildTransportDeps(input: {
     renderText,
     onWatchTick: ctx.onWatchTick,
     supervisor: ctx.supervisor,
+    mirror: ctx.mirror,
   };
 }
 
@@ -64,13 +66,7 @@ export async function withLocalTransportApp<T>(
   },
   fn: (app: TransportApp) => Promise<T>,
 ): Promise<T> {
-  const store = openSurfaceStore({
-    dbPath: ctx.storePath,
-    mustExist: true,
-    policy: "existing",
-    workspaceDir: ctx.workspaceDir,
-    stateDir: ctx.stateDir,
-  });
+  const store = openExistingSurfaceStore({ ...ctx, mustExist: true });
   try {
     const syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
     try {
@@ -95,12 +91,16 @@ export async function withLocalTransportApp<T>(
   }
 }
 
+const CAPCLI_TRANSPORT_APP = {
+  name: "capcli",
+  version: FROZEN_LIMITS.PROTOCOL_VERSION,
+  capabilities: TRANSPORT_CAPABILITIES,
+  commands: buildTransportCommands(),
+};
+
 export function createCapcliTransportApp(deps: CapcliTransportDeps): TransportApp {
   return {
-    name: "capcli",
-    version: FROZEN_LIMITS.PROTOCOL_VERSION,
-    capabilities: TRANSPORT_CAPABILITIES,
-    commands: buildTransportCommands(),
+    ...CAPCLI_TRANSPORT_APP,
     invoke: async (input: TransportInvocationInput) => (await invokeCapcliTransportWithFiles(deps, input)).result,
   };
 }

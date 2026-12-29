@@ -37,7 +37,6 @@ export type {
   PrefetchSlotEntry,
   ResolveAugmentedMap,
   SchemaNodeCarrier,
-  SetPhase,
   TypedCellRight,
   ViewParamsOf,
   ViewRowOf,
@@ -73,7 +72,7 @@ export { externalView } from "./external-view.core.js";
 export type { ExternalViewBuilder, ExternalViewBuildPhase, InitialExternalViewPhase } from "./external-view.types.js";
 export { resource } from "./resource.core.js";
 export { scenario } from "./scenario.core.js";
-export { int, s } from "./schema.core.js";
+export { int, once, s } from "./schema.core.js";
 export { bind } from "./prefetch-bind.core.js";
 export type { WorkerIo, WorkerMode } from "./worker.types.js";
 export { runSerializedTurn, runWorkerEntrypoint, runWorkerProcess } from "./worker.wire.js";

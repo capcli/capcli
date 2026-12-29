@@ -7,8 +7,8 @@ import {
   mapTransportFailure,
 } from "@capcli/protocol";
 import { newTraceId } from "@capcli/runtime";
+import type { TransportInvocationInput } from "@dyffr/contracts";
 import { isDryRunInput } from "./output-delivery.wire.js";
-import type { TransportInvocationInput } from "./transport.types.js";
 
 export const READ_ONLY_COMMANDS: readonly string[] = ["status", "query", "inspect", "help"];
 

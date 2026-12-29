@@ -17,6 +17,8 @@ import {
   type VaultScanResponse,
   type VaultSecretSetResponse,
   type WebhookServerHandle,
+  type WireServerHandle,
+  type WireTransport,
   createCapcliError,
   isVaultRef,
   outboxCompleteRequestCore,
@@ -24,27 +26,13 @@ import {
   stripUndefined,
   unknownArrayOf,
 } from "@capcli/protocol";
-import {
-  ensurePrivateSocketDir,
-  kernelSocketTransport,
-  nowMs as runtimeNowMs,
-  serveIpcSocket,
-  sleepMs,
-  stderrLog,
-  timingSafeTokenEq,
-} from "@capcli/runtime";
-import { type WireClient, createWireClient, handleIpcFrame } from "@capcli/wire";
+import { nowMs, sleepMs, stderrLog } from "@capcli/runtime";
+import { type WireClient, handleIpcFrame } from "@capcli/wire";
 import type { IoHost, VaultCache, WebhookHost } from "./driver.types.js";
 import { runIoOutboxTick } from "./io.wire.js";
 import { findVaultLeakCore, redactVaultLiteralsCore } from "./secret-leak.core.js";
-import {
-  assertVaultBackendReady,
-  createVaultCacheCore,
-  reloadVaultCache,
-  resolveAllVaultLiterals,
-  resolveVaultSecrets,
-  writeVaultSecret,
-} from "./vault.wire.js";
+import { createVaultCacheCore } from "./vault-policy.core.js";
+import { assertVaultBackendReady, reloadVaultCache, resolveAllVaultLiterals, resolveVaultSecrets, writeVaultSecret } from "./vault.wire.js";
 import { type StartWebhookServerOptions, type WebhookServerEntry, startWebhookServer } from "./webhook.wire.js";
 
 export interface IoVaultContext {
@@ -150,20 +138,24 @@ export interface StartIoServerOptions {
         readonly options: StartWebhookServerOptions;
       }
     | undefined;
-  readonly chanSocketPath?: string | undefined;
-  readonly chanToken?: string | undefined;
-  readonly dataDir?: string | undefined;
+  readonly chan?: Pick<WireTransport, "serve" | "token" | "compareToken"> | undefined;
   readonly pollMs?: number | undefined;
   readonly nowMsOf?: (() => number) | undefined;
 }
 
-export interface IoServerHandle {
+export interface IoServerHandle extends WireServerHandle {
   readonly host: IoHost;
   readonly tick: () => Promise<{ readonly processed: number }>;
   readonly vaultScan: (text: string) => VaultScanResponse;
   readonly handleVault: (method: IpcMethod, params: JcsObject) => Promise<JcsValue>;
-  readonly stop: () => Promise<void>;
 }
+
+const authorizeOutboxSlot = (options: StartIoServerOptions): Pick<IoHost, "authorizeOutbox"> => {
+  if (options.host?.authorizeOutbox !== undefined) return { authorizeOutbox: options.host.authorizeOutbox };
+  const client = options.client;
+  if (client === undefined) return {};
+  return { authorizeOutbox: async (outboxId: string) => client.outboxAuthorize({ io_id: outboxId }) };
+};
 
 const buildIoHost = (options: StartIoServerOptions, vault: IoVaultContext): IoHost => {
   const client = options.client;
@@ -180,6 +172,7 @@ const buildIoHost = (options: StartIoServerOptions, vault: IoVaultContext): IoHo
           });
         await client.outboxComplete(outboxCompleteRequestCore(outboxId, result));
       }),
+    ...authorizeOutboxSlot(options),
     ...(options.host?.revokePermit !== undefined ? { revokePermit: options.host.revokePermit } : {}),
     ...(options.host?.flushAtMostOnce !== undefined ? { flushAtMostOnce: options.host.flushAtMostOnce } : {}),
     vaultSecrets:
@@ -207,8 +200,13 @@ const buildIoClaim = (options: StartIoServerOptions): ((limit: number, nowMs: nu
   };
 };
 
+const serveVaultChan = async (vault: IoVaultContext, chan: StartIoServerOptions["chan"]): Promise<WireServerHandle | null> =>
+  chan === undefined
+    ? null
+    : chan.serve((frame) => handleIpcFrame(frame, (request) => handleVaultMethod(vault, request.method, request.params), chan));
+
 export async function startIoServer(options: StartIoServerOptions): Promise<IoServerHandle> {
-  const now = options.nowMsOf ?? runtimeNowMs;
+  const now = options.nowMsOf ?? nowMs;
   const vault = options.vault;
   const host = buildIoHost(options, vault);
   const claim = buildIoClaim(options);
@@ -234,23 +232,7 @@ export async function startIoServer(options: StartIoServerOptions): Promise<IoSe
     );
   }
 
-  let chanHandle: { readonly stop: () => Promise<void> } | null = null;
-  if (options.chanSocketPath !== undefined) {
-    ensurePrivateSocketDir(options.dataDir ?? vault.stateDir);
-    chanHandle = await serveIpcSocket(options.chanSocketPath, (frame) =>
-      handleIpcFrame(
-        frame,
-        async (request) => {
-          if (request.method === "health") return { ok: true, high_water_commit_seq: 0 };
-          return handleVaultMethod(vault, request.method, request.params);
-        },
-        {
-          ...(options.chanToken !== undefined ? { token: options.chanToken } : {}),
-          compareToken: timingSafeTokenEq,
-        },
-      ),
-    );
-  }
+  const chanHandle = await serveVaultChan(vault, options.chan);
 
   const pollMs = options.pollMs ?? 250;
   const pollLoop = async (): Promise<void> => {
@@ -277,14 +259,6 @@ export async function startIoServer(options: StartIoServerOptions): Promise<IoSe
       if (chanHandle !== null) await chanHandle.stop();
     },
   };
-}
-
-export function createIoKernelClient(input: {
-  readonly kernelSocketPath: string;
-  readonly dataDir: string;
-  readonly token?: string | undefined;
-}): WireClient {
-  return createWireClient(kernelSocketTransport(input));
 }
 
 export function createIsolatedWebhookHost(input: {

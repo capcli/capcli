@@ -10,7 +10,7 @@ export function walkWorktreeEntries(
   rootDir: string,
   opts?: { readonly skipDirs?: ReadonlySet<string>; readonly maxFiles?: number; readonly maxBytes?: number },
 ): readonly SourceArchiveEntry[] {
-  const skip = opts?.skipDirs ?? ARCHIVE_LIMITS.SKIP_DIRS;
+  const skip = opts?.skipDirs ?? new Set(ARCHIVE_LIMITS.SKIP_DIRS);
   const maxFiles = opts?.maxFiles ?? ARCHIVE_LIMITS.MAX_FILES;
   const maxBytes = opts?.maxBytes ?? ARCHIVE_LIMITS.MAX_BYTES;
   const root = resolve(rootDir);

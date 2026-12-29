@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { type JcsValue, decodeIpcFrame, decodeIpcRequestFrame, encodeIpcFrame } from "@capcli/protocol";
+import type { WireTransport } from "@capcli/protocol";
 import {
   WireRpcError,
   countQuarantineEntries,
@@ -11,7 +12,6 @@ import {
   parseCursor,
   parseQuarantine,
 } from "../src/index.js";
-import type { WireTransport } from "../src/index.js";
 
 interface MemoryState {
   cursor: string | null;
@@ -180,9 +180,10 @@ describe("wire server", () => {
 describe("wire client method surface", () => {
   test("every RPC method frames through the transport", async () => {
     const state: MemoryState = { cursor: null, quarantine: "", requests: [] };
-    const client = createWireClient(memoryTransport(state, () => ({})));
+    const client = createWireClient(memoryTransport(state, (method) => (method === "outbox.authorize" ? { authorized: true } : {})));
     await client.outboxClaim({ resource_ids: ["stripe"], limit: 1 });
     await client.outboxComplete({ io_id: "io1", status: "done", http_status: 200 });
+    await client.outboxAuthorize({ io_id: "io1" });
     await client.bundleSwap({ bundle_sha256: "a".repeat(64), direction: "forward", schema_hash: "b".repeat(64) });
     await client.queryRoute({ provider: "graph", view: "impact", scope_key: "*", params: { root: "n1" }, min_commit_seq: 3 });
     await client.health();
@@ -195,6 +196,7 @@ describe("wire client method surface", () => {
     expect(state.requests.map((r) => r.method)).toEqual([
       "outbox.claim",
       "outbox.complete",
+      "outbox.authorize",
       "bundle.swap",
       "query.route",
       "health",

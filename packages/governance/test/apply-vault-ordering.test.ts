@@ -6,7 +6,7 @@ import { initRuntimeMeta, openEngineStore, withEngineDb } from "@capcli/engine";
 import { parseSystemManifest } from "@capcli/protocol";
 import { applyBundleCutover, assertBundleVaultSecretsResolvable } from "../src/apply.wire.js";
 import { buildBundleMetadata, materializeStagedBundle } from "../src/bundle.wire.js";
-import { parseAndProveViewSqlCore } from "../src/sql-proof.core.js";
+import { proveViewEntryCore } from "../src/sql-proof.core.js";
 
 const enc = new TextEncoder();
 const VIEW_SQL =
@@ -42,7 +42,7 @@ describe("apply vault ordering", () => {
       withEngineDb(store, "rw", (db) =>
         db.run("UPDATE runtime_meta SET active_bundle_sha = ?, write_seq = 11 WHERE id = 1", [SENTINEL_ACTIVE_SHA]),
       );
-      const views = { v_signals: parseAndProveViewSqlCore("v_signals", VIEW_SQL, {}) };
+      const views = { v_signals: proveViewEntryCore("v_signals", VIEW_SQL, {}) };
       const staged = buildBundleMetadata({
         archive: { entries: [{ path: "cells/order.ts", bytes: enc.encode("export {};\n") }] },
         bundleDir: bundlesDir,
@@ -54,7 +54,7 @@ describe("apply vault ordering", () => {
         cellJsFiles: { "cells/order.js": enc.encode("export {};\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
         vaultRefs: ["vault://missing_secret"],
       });
-      materializeStagedBundle(bundlesDir, staged);
+      materializeStagedBundle(bundlesDir, staged, "dev");
 
       await expect(assertBundleVaultSecretsResolvable(staged)).rejects.toThrow(/vaultCheck/);
       const prodErr = await assertBundleVaultSecretsResolvable(staged, undefined, "prod").catch((err: unknown) => err);

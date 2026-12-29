@@ -7,10 +7,10 @@ import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs } from "@capcli/protocol";
 import { restoreFromSnapshot } from "../src/backup-snapshot.wire.js";
 import { deleteArchivedJournalRows } from "../src/journal.wire.js";
-import { claimNextSignals } from "../src/signal-lifecycle.wire.js";
+import { claimNextSignals } from "../src/signal-claim.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
-import { withEngineDb } from "../src/store-txn.core.js";
+import { withEngineDb } from "../src/store-txn.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { runColdCellWorker } from "../src/worker.wire.js";
 
@@ -209,9 +209,7 @@ describe("snapshot restore", () => {
     await expect(restoreFromSnapshot(dbPath, snapPath, 2_000)).rejects.toMatchObject({
       diagnostic: { code: DiagCode.E_SCHEMA_DRIFT },
     });
-    const db = new Database(dbPath, { readonly: true });
-    expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(1);
-    db.close();
+    expect(readFileSync(dbPath, "utf8")).toBe("previous local db");
   });
 });
 
@@ -234,21 +232,28 @@ describe("claimNextSignals", () => {
     store.close();
   });
 
-  test("two claimers: one wins per partition, second gets nothing new", () => {
+  test("second live-store open typed-fails on the OS lock; reopen after close works", () => {
     const { dbPath, store } = makeClaimStore("race");
     const db = new Database(dbPath);
     insertSignal(db, "sig_a1", "order.go", "order", canonicalizeJcs({ order_id: "7" }));
     insertSignal(db, "sig_a2", "order.go", "order", canonicalizeJcs({ order_id: "7" }));
     insertSignal(db, "sig_b1", "order.go", "order", canonicalizeJcs({ order_id: "8" }));
     db.close();
-    const second = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
+    let lockCode = "NO_ERROR";
+    try {
+      openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }).close();
+    } catch (err) {
+      lockCode = err instanceof CapcliDomainError ? err.diagnostic.code : "OTHER";
+    }
+    expect(lockCode).toBe(DiagCode.E_TXN_TIMEOUT);
     const firstClaim = claimNextSignals(store, 2_000, 10, 1_500);
-    const secondClaim = claimNextSignals(second, 2_000, 10, 1_500);
     expect(firstClaim.map((s) => s.id).sort()).toEqual(["sig_a1", "sig_b1"]);
     expect(firstClaim.map((s) => s.partition_key).sort()).toEqual(["7", "8"]);
-    expect(secondClaim).toEqual([]);
-    second.close();
     store.close();
+    store.close();
+    const reopened = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
+    expect(claimNextSignals(reopened, 2_000, 10, 1_500)).toEqual([]);
+    reopened.close();
   });
 
   test("registry parse is cached by bundle sha", () => {

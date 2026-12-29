@@ -1,4 +1,4 @@
-import { initRuntimeMeta, openEngineStore, readInstanceConfig, readRuntimeMeta } from "@capcli/engine";
+import { type EngineStore, initRuntimeMeta, openEngineStore, readInstanceConfig, readRuntimeMeta } from "@capcli/engine";
 import { ensureVaultKeyFile } from "@capcli/io-server";
 import {
   DiagCode,
@@ -11,12 +11,11 @@ import {
 } from "@capcli/protocol";
 import { runScenarioBundle } from "./bundler.wire.js";
 import { commitStagedBundleCutover } from "./cutover.wire.js";
-import type { GovernanceStore } from "./engine-store.wire.js";
 import type { ExtractedBundleArtifacts, ScenarioHarnessArtifacts } from "./verify.types.js";
 
 export async function buildScenarioStorePath(
   stagingDir: string,
-  snapStore: GovernanceStore,
+  snapStore: EngineStore,
   staged: StagedBundleArtifact,
   nowMs: number,
 ): Promise<string> {

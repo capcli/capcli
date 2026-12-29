@@ -1,4 +1,5 @@
 import {
+  type EngineStore,
   cellWorkerPath,
   loadExecutionContext,
   readPendingUpcastCells,
@@ -16,7 +17,6 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import type { GovernanceStore } from "./engine-store.wire.js";
 
 async function mapBounded<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<readonly R[]> {
   const out = new Array<R>(items.length);
@@ -35,7 +35,7 @@ async function mapBounded<T, R>(items: readonly T[], limit: number, fn: (item: T
 }
 
 export async function collectPendingUpcasts(
-  store: GovernanceStore,
+  store: EngineStore,
   bundleDir: string,
   registry: RegistryJson,
   timeoutMs: number,

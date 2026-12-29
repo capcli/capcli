@@ -1,5 +1,5 @@
-import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { DiagCode, type TlsLabels, type TlsOptions, createCapcliError, decodeUtf8 } from "@capcli/protocol";
+import type { ReadFileBytesFn } from "./runtime.types.js";
 
 export interface TlsMaterialOptions {
   readonly label?: string | undefined;
@@ -10,42 +10,12 @@ export interface TlsMaterialOptions {
 
 const MAX_TLS_MATERIAL_BYTES = 64 * 1024 * 1024;
 
-function readTlsFileCapped(path: string, noFollow: boolean): string {
-  if (noFollow && lstatSync(path).isSymbolicLink())
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink forbidden: ${path}`, culprit: "caller" });
-  const flags = constants.O_RDONLY | constants.O_NONBLOCK | (noFollow ? constants.O_NOFOLLOW : 0);
-  const fd = openSync(path, flags);
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile())
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `not a regular file: ${path}`, culprit: "caller" });
-    if (st.size > MAX_TLS_MATERIAL_BYTES)
-      throw createCapcliError({
-        code: DiagCode.E_EGRESS_OVERFLOW,
-        remedy: `file ${path} exceeds ${MAX_TLS_MATERIAL_BYTES} bytes`,
-        culprit: "engine",
-        measured: st.size,
-        ceiling: MAX_TLS_MATERIAL_BYTES,
-      });
-    const buf = new Uint8Array(st.size);
-    let read = 0;
-    while (read < st.size) {
-      const n = readSync(fd, buf, read, st.size - read, read);
-      if (n === 0) break;
-      read += n;
-    }
-    return decodeUtf8(read === st.size ? buf : buf.subarray(0, read));
-  } finally {
-    closeSync(fd);
-  }
-}
-
-export function loadTlsMaterial(value: string, opts?: TlsMaterialOptions): string {
+export function loadTlsMaterialWithDeps(readFileBytes: ReadFileBytesFn, value: string, opts?: TlsMaterialOptions): string {
   if (value.includes("-----BEGIN")) return value;
-  if (opts?.label === undefined) return readFileSync(value, "utf8");
+  if (opts?.label === undefined) return decodeUtf8(readFileBytes(value, { noFollow: false, maxBytes: MAX_TLS_MATERIAL_BYTES }));
   let read: string;
   try {
-    read = readTlsFileCapped(value, opts.noFollow === true);
+    read = decodeUtf8(readFileBytes(value, { noFollow: opts.noFollow === true, maxBytes: MAX_TLS_MATERIAL_BYTES }));
   } catch (err) {
     const detail = opts.errorDetail === true ? `: ${err instanceof Error ? err.message : String(err)}` : "";
     throw createCapcliError({
@@ -65,9 +35,9 @@ export interface MaterializeTlsOptions {
   readonly requestCertWhenCa?: boolean | undefined;
 }
 
-export function materializeTlsOptions(tls: TlsOptions, opts?: MaterializeTlsOptions): TlsOptions {
+export function materializeTlsOptionsWithDeps(readFileBytes: ReadFileBytesFn, tls: TlsOptions, opts?: MaterializeTlsOptions): TlsOptions {
   const material = (value: string, label: string | undefined): string =>
-    loadTlsMaterial(value, {
+    loadTlsMaterialWithDeps(readFileBytes, value, {
       ...(label !== undefined ? { label, rejectEmpty: true } : {}),
       ...(opts?.noFollow === true ? { noFollow: true } : {}),
     });

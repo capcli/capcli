@@ -2,13 +2,14 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TRANSPORT_CAPABILITIES, type VerbResult, buildTransportCommands } from "@capcli/protocol";
+import { TRANSPORT_CAPABILITIES, type VerbResult, buildTransportCommands, hasRequestedOutFileCore } from "@capcli/protocol";
+import type { TransportApp, TransportInvocationInput } from "@dyffr/contracts";
 import { normalizeBindAddr, normalizeRpcAddr } from "../src/addr.core.js";
 import { type BinSpec, runBinMain, startBin, startRemoteBin } from "../src/bin-main.wire.js";
 import { buildCliHelpText, buildRemoteCliHelpText } from "../src/cli-help.core.js";
+import { parseShellInvocation } from "../src/cli-parse.core.js";
 import { serveTransportCli } from "../src/cli-serve.wire.js";
 import { emitControlResult, emitHelp, emitVersion, handleShellFailure } from "../src/control-emit.wire.js";
-import { extractCapcliShellArgs } from "../src/flag-values.core.js";
 import {
   formatInspectCell,
   formatInspectCorr,
@@ -25,7 +26,6 @@ import { mcpErrorPayload, prepareMcpToolCall, transformMcpTools } from "../src/m
 import {
   deliverBlobPutResult,
   deliverRemoteResult,
-  hasRequestedOutFile,
   isDryRunInput,
   requestedOutFile,
   writeRequestedOutFile,
@@ -40,7 +40,6 @@ import {
   writeStderrError,
   writeStderrLine,
 } from "../src/stdio.wire.js";
-import type { TransportApp, TransportInvocationInput } from "../src/transport.types.js";
 import { handleRemoteOkResult } from "../src/worktree-sync.wire.js";
 
 const roots: string[] = [];
@@ -479,19 +478,19 @@ describe("shell/bin/control emit", () => {
     expect(failure.stdout.length + failure.stderr.length).toBeGreaterThan(0);
     const failureText = await capture(() => handleShellFailure(null, undefined));
     expect(failureText.stdout.length + failureText.stderr.length).toBeGreaterThan(0);
-    const shell = extractCapcliShellArgs(["status", "--caps", "--format", "json"]);
+    const shell = parseShellInvocation(["status", "--caps", "--format", "json"]);
     const result: VerbResult = { ok: true, verb: "status", stateModified: false, data: { cells: [] }, nextCommand: "capcli status" };
     const emitted = await capture(() => emitControlResult(result, { shell, workspaceDir: dir, effectiveTty: false, suppress: false }));
     expect(emitted.stdout).toContain("cells");
-    const outShell = extractCapcliShellArgs(["status", "--caps", "--out", "caps.json", "--format", "json"]);
+    const outShell = parseShellInvocation(["status", "--caps", "--out", "caps.json", "--format", "json"]);
     await capture(() => emitControlResult(result, { shell: outShell, workspaceDir: dir, effectiveTty: false, suppress: false }));
     expect(existsSync(join(dir, "caps.json"))).toBe(true);
-    const quietShell = extractCapcliShellArgs(["status", "--caps", "--quiet"]);
+    const quietShell = parseShellInvocation(["status", "--caps", "--quiet"]);
     const quiet = await capture(() =>
       emitControlResult(result, { shell: quietShell, workspaceDir: dir, effectiveTty: false, suppress: false }),
     );
     expect(quiet.stdout).toBe("");
-    const pickShell = extractCapcliShellArgs(["status", "--caps", "--pick", "cells", "--format", "json"]);
+    const pickShell = parseShellInvocation(["status", "--caps", "--pick", "cells", "--format", "json"]);
     const picked = await capture(() =>
       emitControlResult(result, { shell: pickShell, workspaceDir: dir, effectiveTty: false, suppress: false }),
     );
@@ -509,7 +508,7 @@ describe("shell/bin/control emit", () => {
     await capture(() => runShellMain(["status", "--caps"], spec));
     const banned = await capture(() => runShellMain(["status", "--nope-flag-xyz"], spec));
     expect(banned.stdout.length + banned.stderr.length).toBeGreaterThan(0);
-    const shell = extractCapcliShellArgs(["status", "--caps", "--session", "sess1"]);
+    const shell = parseShellInvocation(["status", "--caps", "--session", "sess1"]);
     const headers = resolveShellHeaders(shell, true, {});
     expect(Object.values(headers)).toContain("sess1");
     expect(Object.values(headers)).toContain("1");
@@ -521,7 +520,7 @@ describe("shell/bin/control emit", () => {
     const json = await capture(() => serveTransportCli(app, { argv: ["status", "--caps", "--format", "json"], isTty: false }));
     expect(json.stdout).toContain("status");
     const human = await capture(() =>
-      serveTransportCli(app, { argv: extractCapcliShellArgs(["query", "orders", "--format", "human"]).passthroughArgv, isTty: false }),
+      serveTransportCli(app, { argv: parseShellInvocation(["query", "orders", "--format", "human"]).passthroughArgv, isTty: false }),
     );
     expect(human.stdout).toContain("o1");
     const quiet = await capture(() => serveTransportCli(app, { argv: ["status", "--caps", "--quiet"], isTty: false }));
@@ -576,21 +575,21 @@ describe("stdio + inline json + output delivery", () => {
   test("inline json @file params, invalid json, passthrough verbs", () => {
     const dir = tempDir();
     writeFileSync(join(dir, "params.json"), JSON.stringify({ root: "n1" }));
-    const shell = extractCapcliShellArgs(["query", "graph.impact", "@params.json"]);
+    const shell = parseShellInvocation(["query", "graph.impact", "@params.json"]);
     const resolved = resolveInlineJsonArg(shell, dir);
     expect(JSON.stringify(resolved.wireArgs)).toContain("n1");
-    const bad = extractCapcliShellArgs(["emit", "order:o1.open", "{bad"]);
+    const bad = parseShellInvocation(["emit", "order:o1.open", "{bad"]);
     expect(() => resolveInlineJsonArg(bad, dir)).toThrow(/invalid payload JSON/);
-    const status = extractCapcliShellArgs(["status", "--caps"]);
+    const status = parseShellInvocation(["status", "--caps"]);
     expect(resolveInlineJsonArg(status, dir)).toBe(status);
-    const plain = extractCapcliShellArgs(["query", "orders", JSON.stringify({ limit: 1 })]);
+    const plain = parseShellInvocation(["query", "orders", JSON.stringify({ limit: 1 })]);
     expect(resolveInlineJsonArg(plain, dir)).toBe(plain);
   });
 
   test("output delivery out-file, dry-run, remote decode, blob result", async () => {
     const dir = tempDir();
-    expect(hasRequestedOutFile(input({ args: { out: "x.json" } }))).toBe(true);
-    expect(hasRequestedOutFile(input())).toBe(false);
+    expect(hasRequestedOutFileCore(input({ args: { out: "x.json" } }))).toBe(true);
+    expect(hasRequestedOutFileCore(input())).toBe(false);
     expect(isDryRunInput(input({ args: { dry_run: true } }))).toBe(true);
     expect(isDryRunInput(input())).toBe(false);
     expect(requestedOutFile(input({ args: { out: "x.json" } }), dir)).toBe("x.json");

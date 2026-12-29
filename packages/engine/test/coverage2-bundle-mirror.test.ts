@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type MirrorConfig, type MirrorLease, decodeUtf8, utf8Bytes } from "@capcli/protocol";
-import { sha256Bytes, zstdCompressBytes } from "@capcli/runtime";
-import { compressBundleCells, decompressZstBytes, unpackBundleZst } from "../src/bundle-archive.wire.js";
+import { sha256Bytes, zstdCompressBytes, zstdDecompressBytesCapped } from "@capcli/runtime";
+import { compressBundleCells, unpackBundleZst } from "../src/bundle-archive.wire.js";
 import type { S3Deps, S3TransportFn } from "../src/driver.types.js";
 import {
   claimMirrorOnBoot,
@@ -15,7 +15,7 @@ import {
   shipWalChunks,
 } from "../src/mirror.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { disableWalAutocheckpoint, withEngineDb } from "../src/store-txn.core.js";
+import { disableWalAutocheckpoint, withEngineDb } from "../src/store-txn.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 
 const cleanup = (dir: string): void => {
@@ -134,11 +134,11 @@ describe("bundle archive", () => {
     expect(() => unpackBundleZst(packed.subarray(0, packed.byteLength - 3), "/tmp/x")).toThrow("trailing garbage");
   });
 
-  test("decompressZstBytes caps and corruption", () => {
+  test("zstdDecompressBytesCapped caps and corruption", () => {
     const packed = zstdCompressBytes(utf8Bytes("x".repeat(5000)));
-    expect(decodeUtf8(decompressZstBytes(packed, 10_000))).toBe("x".repeat(5000));
-    expect(() => decompressZstBytes(packed, 100)).toThrow("decompressed bytes exceed 100");
-    expect(() => decompressZstBytes(utf8Bytes("garbage bytes not zstd"))).toThrow("corrupt zstd bytes");
+    expect(decodeUtf8(zstdDecompressBytesCapped(packed, 10_000))).toBe("x".repeat(5000));
+    expect(() => zstdDecompressBytesCapped(packed, 100)).toThrow("decompressed bytes exceed 100");
+    expect(() => zstdDecompressBytesCapped(utf8Bytes("garbage bytes not zstd"), 2_147_483_647)).toThrow();
   });
 });
 

@@ -53,6 +53,9 @@ export function formatEntriesTree(data: JcsObject, isTty: boolean, measureWidth:
 
 export const formatLine = (text: string, w: (s: string) => number): string => truncateToWidth(text, FROZEN_LIMITS.TTY_LINE_WIDTH, w);
 
+export const joinWithNext = (lines: readonly string[], w: (s: string) => number, nextCommand: string): string =>
+  [...lines, formatLine(`> next: ${nextCommand}`, w)].join("\n");
+
 const formatCell = (value: JcsObject[string] | undefined): string => {
   if (value === undefined) return "";
   if (typeof value === "string") return value;

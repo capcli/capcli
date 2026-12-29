@@ -1,3 +1,5 @@
+import { readInstanceConfig } from "@capcli/engine";
+import type { EngineStore } from "@capcli/engine";
 import {
   findApprovalGateCandidates,
   grantPermit,
@@ -8,7 +10,8 @@ import {
   readActiveRegistry,
   revokePermit,
 } from "@capcli/engine";
-import { loadStagedBundle, parseRegistryJsonCore } from "@capcli/governance";
+import { loadStagedBundle } from "@capcli/governance";
+import type { PermitCommandOptions, VerbResult } from "@capcli/protocol";
 import {
   type AuthenticatedPermit,
   DiagCode,
@@ -22,17 +25,17 @@ import {
   rankApprovalGateMessage,
 } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
+import { admitOptionsOf, runAdmitVerb } from "./admit-signal.wire.js";
 import { authorizePermitInspect, resolveRequestPermit } from "./auth.wire.js";
 import { readLatestBundleSha } from "./bundle.wire.js";
-import { admitAndMaybeWait, projectAdmitData } from "./emit-admit.wire.js";
 import { projectInspectPermit } from "./inspect-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "./permit-secret.wire.js";
 import { assertGrantableRightsCore } from "./rights.core.js";
-import { type SurfaceStore, readActiveRegistryJson } from "./store.wire.js";
-import type { PermitCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
 
-function runPermitListVerb(store: SurfaceStore, auth: AuthenticatedPermit, opts: PermitCommandOptions): VerbResult {
+import type { SurfaceContext } from "./surface.types.js";
+
+function runPermitListVerb(store: EngineStore, auth: AuthenticatedPermit, opts: PermitCommandOptions): VerbResult {
   let scoped: string | undefined = auth.scope_key;
   if (opts.scopeKey !== undefined) scoped = narrowScopeKey(auth.scope_key, opts.scopeKey);
   else if (auth.scope_key === "*") scoped = undefined;
@@ -46,7 +49,7 @@ function runPermitListVerb(store: SurfaceStore, auth: AuthenticatedPermit, opts:
   };
 }
 
-function runPermitInspectVerb(store: SurfaceStore, auth: AuthenticatedPermit, target: string): VerbResult {
+function runPermitInspectVerb(store: EngineStore, auth: AuthenticatedPermit, target: string): VerbResult {
   const found = authorizePermitInspect(store, auth, target);
   return {
     ok: true,
@@ -58,7 +61,7 @@ function runPermitInspectVerb(store: SurfaceStore, auth: AuthenticatedPermit, ta
 }
 
 async function runPermitRevokeVerb(
-  store: SurfaceStore,
+  store: EngineStore,
   auth: AuthenticatedPermit,
   target: string,
   opts: PermitCommandOptions,
@@ -78,7 +81,7 @@ async function runPermitRevokeVerb(
 }
 
 async function runPermitApproveVerb(input: {
-  readonly store: SurfaceStore;
+  readonly store: EngineStore;
   readonly ctx: SurfaceContext;
   readonly auth: AuthenticatedPermit;
   readonly scopeKey: string;
@@ -98,27 +101,26 @@ async function runPermitApproveVerb(input: {
   if (!matchPermitRightCore(auth.rights, match.requireRight))
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right ${match.requireRight}` });
   const msgSpec = match.messageSpec;
-  const res = await admitAndMaybeWait(store, ctx, opts, {
-    target: match.target,
-    payload: match.payload,
-    schema: msgSpec.schema,
-    permitId: auth.id,
-    taint: auth.taint,
-    requireClean: msgSpec.require_clean,
-    scopeKey: match.scopeKey,
-    expectedEpoch: match.expectedEpoch,
-    dedupKey: opts.dedupKey,
-    note: opts.note,
-    offlineMsg: "daemon offline; start capcli up before permit approve --wait",
-    timeoutMs: reg.limits.timeout_ms,
-  });
-  const base = {
-    verb: "permit" as const,
-    stateModified: res.state_modified,
-    data: projectAdmitData(res, { gate_id: gateId }),
-    nextCommand: res.failure?.nextCommand ?? "capcli status",
-  };
-  return res.failure !== undefined ? { ...base, ok: false, failure: res.failure } : { ...base, ok: true };
+  return runAdmitVerb(
+    store,
+    ctx,
+    admitOptionsOf(opts),
+    {
+      target: match.target,
+      payload: match.payload,
+      schema: msgSpec.schema,
+      permitId: auth.id,
+      taint: auth.taint,
+      requireClean: msgSpec.require_clean,
+      scopeKey: match.scopeKey,
+      expectedEpoch: match.expectedEpoch,
+      dedupKey: opts.dedupKey,
+      note: opts.note,
+      offlineMsg: "daemon offline; start capcli up before permit approve --wait",
+      timeoutMs: reg.limits.timeout_ms,
+    },
+    { verb: "permit", extra: { gate_id: gateId }, nextCommand: "capcli status" },
+  );
 }
 
 function resolveGrantTurnBudget(auth: AuthenticatedPermit, opts: PermitCommandOptions): number {
@@ -141,15 +143,15 @@ function resolveGrantTurnBudget(auth: AuthenticatedPermit, opts: PermitCommandOp
   return turnBudget;
 }
 
-function resolveGrantRegistry(store: SurfaceStore, ctx: SurfaceContext): RegistryJson | null {
-  const active = readActiveRegistryJson(store);
+function resolveGrantRegistry(store: EngineStore, ctx: SurfaceContext): RegistryJson | null {
+  const active = readActiveRegistry(store);
   if (active !== null) return active;
   const bundlesDir = `${ctx.stateDir}/public/bundles`;
   const latestSha = readLatestBundleSha(bundlesDir);
-  return latestSha !== null ? loadStagedBundle(bundlesDir, latestSha, parseRegistryJsonCore).registry : null;
+  return latestSha !== null ? loadStagedBundle(bundlesDir, latestSha, readInstanceConfig(store).env).registry : null;
 }
 
-function runPermitGrantVerb(store: SurfaceStore, ctx: SurfaceContext, auth: AuthenticatedPermit, opts: PermitCommandOptions): VerbResult {
+function runPermitGrantVerb(store: EngineStore, ctx: SurfaceContext, auth: AuthenticatedPermit, opts: PermitCommandOptions): VerbResult {
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const rights = opts.rights ?? [];
   assertGrantableRightsCore(resolveGrantRegistry(store, ctx), auth.rights, rights, matchPermitRightCore);
@@ -203,7 +205,7 @@ function runPermitGrantVerb(store: SurfaceStore, ctx: SurfaceContext, auth: Auth
 }
 
 export async function runPermitVerb(
-  store: SurfaceStore,
+  store: EngineStore,
   ctx: SurfaceContext,
   sub: PermitSubcommand,
   target: string,
@@ -245,11 +247,10 @@ function assertPermitArgShape(sub: PermitSubcommand, target: string, opts: Permi
       remedy: `unexpected positional argument ${JSON.stringify(target)} for permit ${sub}`,
       culprit: "caller",
     });
-  const rules: readonly (readonly [readonly string[], boolean, string])[] = [
+  assertSubcommandFlagRules(sub, [
     [["grant"], grantFlagPresent(opts), `grant flags are invalid for permit ${sub}`],
     [["approve"], opts.note !== undefined || opts.wait === true, `--note/--wait are invalid for permit ${sub}; valid on permit approve`],
     [["grant", "revoke"], opts.dryRun === true, `--dry-run is invalid for permit ${sub}`],
     [["revoke"], opts.confirm === true, `--confirm is invalid for permit ${sub}; valid on permit revoke`],
-  ];
-  assertSubcommandFlagRules(sub, rules);
+  ]);
 }

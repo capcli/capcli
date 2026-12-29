@@ -8,14 +8,14 @@ import {
   type TlsOptions,
   assertHttpBindPolicy,
   createCapcliError,
+  formatJsonHttpError,
   formatRawHttpResponse,
   hostHeaderOk,
   httpRequireBearer,
   parseRawHttpRequest,
 } from "@capcli/protocol";
+import { materializeTlsOptions, startRawHttpServer } from "./compose.wire.js";
 import { classifyBearerAuth } from "./crypto.adapter.js";
-import { startRawHttpServer } from "./http-server.adapter.js";
-import { materializeTlsOptions } from "./tls.adapter.js";
 
 export interface PolicyHttpServerOptions {
   readonly hostname: string;
@@ -46,6 +46,16 @@ export interface PolicyHttpServerHandle {
   readonly port: number;
   readonly requireBearer: boolean;
   readonly stop: () => Promise<void>;
+}
+
+export function formatJsonHttpResponse(body: string, status = 200): RawHttpResponse {
+  return { status, headers: { "content-type": "application/json" }, body };
+}
+
+export function formatTypedHttpError(status: number, message: string, code?: string): RawHttpResponse {
+  const base = formatJsonHttpError(status, message);
+  if (code === undefined) return base;
+  return { ...base, body: JSON.stringify({ error: message, code }) };
 }
 
 const DEFAULT_HTTPS_MESSAGE = "https bind requires TLS cert/key options";

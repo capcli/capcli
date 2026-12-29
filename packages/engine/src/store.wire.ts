@@ -1,23 +1,25 @@
-import type { BundleRow, RuntimeMetaRow } from "@capcli/protocol";
-import type { EngineRegistry } from "./driver.types.js";
-import { parseEngineRegistryCore } from "./registry.core.js";
+import type { BundleRow, InstanceConfig, RegistryJson, RuntimeMetaRow } from "@capcli/protocol";
+import { CapcliDomainError, DiagCode, createCapcliError } from "@capcli/protocol";
+import { parseRuntimeInstanceConfigCore } from "./instance-config.core.js";
+
+import { parseRegistryJsonCore } from "./registry.core.js";
 import { readAppliedBundle, readRuntimeMeta, seedRuntimeMeta } from "./store-meta.wire.js";
 import type { EngineStore } from "./store.types.js";
 
-export function cachedEngineRegistry(store: EngineStore, registryJson: string | null, key?: string | null): EngineRegistry | null {
+export function cachedRegistry(store: EngineStore, registryJson: string | null, key?: string | null): RegistryJson | null {
   if (registryJson === null) return null;
   const cacheKey = key ?? registryJson;
   const hit = store.caches.registry.get(cacheKey);
   if (hit !== undefined) return hit;
-  const parsed = parseEngineRegistryCore(registryJson);
+  const parsed = parseRegistryJsonCore(registryJson);
   if (store.caches.registry.size >= 4) store.caches.registry.clear();
   store.caches.registry.set(cacheKey, parsed);
   return parsed;
 }
 
-export const readActiveRegistry = (store: EngineStore): EngineRegistry | null => {
+export const readActiveRegistry = (store: EngineStore): RegistryJson | null => {
   const { bundle } = readActiveBundle(store);
-  return cachedEngineRegistry(store, bundle?.registry_json ?? null, bundle?.bundle_sha256);
+  return cachedRegistry(store, bundle?.registry_json ?? null, bundle?.bundle_sha256);
 };
 
 export const initRuntimeMeta = (store: EngineStore, instanceId: string, instanceConfigJson: string): void =>
@@ -31,8 +33,37 @@ export function readActiveBundle(store: EngineStore): { readonly meta: RuntimeMe
 export function readActiveState(store: EngineStore): {
   readonly meta: RuntimeMetaRow;
   readonly bundle: BundleRow | null;
-  readonly registry: EngineRegistry | null;
+  readonly registry: RegistryJson | null;
 } {
   const { meta, bundle } = readActiveBundle(store);
   return { meta, bundle, registry: bundle !== null ? readActiveRegistry(store) : null };
+}
+
+export const readInstanceConfig = (store: EngineStore): InstanceConfig =>
+  parseRuntimeInstanceConfigCore(readRuntimeMeta(store).instance_config_json);
+
+export const readStoreCommitSeq = (store: EngineStore): number => readRuntimeMeta(store).commit_seq;
+
+export function parseStagedRegistryJson(rawJson: string, expectedBundleSha: string): RegistryJson {
+  const registry = parseRegistryJsonCore(rawJson);
+  if (registry.bundle_sha256 !== expectedBundleSha)
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `bundle sha mismatch for ${expectedBundleSha}`,
+      culprit: "engine",
+    });
+  return registry;
+}
+
+export function assertMirrorNotFenced(store: EngineStore): void {
+  if (store.caches.mirrorFenced())
+    throw createCapcliError({
+      code: DiagCode.E_MIRROR_FENCED,
+      remedy: "mirror fenced: this holder lost the mirror epoch; restart to re-claim before writing",
+      culprit: "engine",
+    });
+}
+
+export function latchMirrorFenceOnError(store: EngineStore, err: unknown): void {
+  if (err instanceof CapcliDomainError && err.diagnostic.code === DiagCode.E_MIRROR_FENCED) store.caches.markMirrorFenced();
 }

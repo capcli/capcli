@@ -14,9 +14,8 @@ import {
   decodeIpcFrames,
   encodeIpcFrame,
 } from "@capcli/protocol";
-import { encodeBase64, hmacSha256Hex, randomBytes } from "@capcli/runtime";
+import { createIpcSocketTransport, encodeBase64, hmacSha256Hex, randomBytes } from "@capcli/runtime";
 import type { IoHost, WebhookHost } from "../src/driver.types.js";
-import { createSocketWireTransport } from "../src/index.js";
 import { executeIoOutboxItem, reconcileAmbiguousIo, runIoOutboxTick, validateResourceSimMocks } from "../src/io.wire.js";
 import { decodeVaultKey, ensureVaultKeyFile, listVaultFileRefs, readVaultKeyFile } from "../src/vault-files.wire.js";
 import { deriveWebhookDedupKey, handleWebhookIngress, startWebhookServer } from "../src/webhook.wire.js";
@@ -81,6 +80,7 @@ const makeHost = (settled: Settled[], extra?: Partial<IoHost>): IoHost => ({
   settle: (id, result) => {
     settled.push({ id, result });
   },
+  authorizeOutbox: async () => ({ authorized: true }),
   vaultSecrets: () => ({ "vault://probe/key": secret }),
   limits: () => DEFAULT_SYSTEM_LIMITS,
   env: () => "dev",
@@ -231,6 +231,96 @@ describe("io exec real call paths", () => {
     });
     expect(noSecret.status).toBe("failed");
     expect(noSecret.error_code).toBe(DiagCode.E_MISSING_SECRET);
+  });
+});
+
+describe("pre-egress permit authorization", () => {
+  test("revoked, missing, and throwing authorizers fire zero egress", async () => {
+    let hits = 0;
+    const upstream = startUpstream(async (req) => {
+      hits += 1;
+      const body: unknown = JSON.parse(await req.text());
+      return Response.json({ id: typeof body === "object" && body !== null ? Reflect.get(body, "id") : "x" });
+    });
+    const binding = { base_url: `http://127.0.0.1:${upstream.port}`, egress_hosts: ["127.0.0.1"], allow_http: true };
+    try {
+      const authorizedIds: string[] = [];
+      const settledOk: Settled[] = [];
+      const ok = await executeIoOutboxItem({
+        host: makeHost(settledOk, {
+          authorizeOutbox: async (outboxId) => {
+            authorizedIds.push(outboxId);
+            return { authorized: true };
+          },
+        }),
+        record: makeRecord(),
+        binding,
+        spec: makeResource(),
+        simMode: "sandbox",
+        nowMs: 1_000_000,
+      });
+      expect(ok.status).toBe("done");
+      expect(authorizedIds).toEqual(["out1"]);
+      expect(hits).toBe(1);
+      const settledRevoked: Settled[] = [];
+      const revoked = await executeIoOutboxItem({
+        host: makeHost(settledRevoked, { authorizeOutbox: async () => ({ authorized: false, error_code: "E_PERMIT_REVOKED" }) }),
+        record: makeRecord(),
+        binding,
+        spec: makeResource(),
+        simMode: "sandbox",
+        nowMs: 1_000_000,
+      });
+      expect(revoked.status).toBe("failed");
+      expect(revoked.error_code).toBe(DiagCode.E_PERMIT_REVOKED);
+      expect(settledRevoked).toEqual([{ id: "out1", result: revoked }]);
+      expect(hits).toBe(1);
+      const settledMissing: Settled[] = [];
+      await expect(
+        executeIoOutboxItem({
+          host: makeHost(settledMissing, { authorizeOutbox: undefined }),
+          record: makeRecord(),
+          binding,
+          spec: makeResource(),
+          simMode: "sandbox",
+          nowMs: 1_000_000,
+        }),
+      ).rejects.toThrow("authorizeOutbox");
+      expect(settledMissing).toEqual([]);
+      expect(hits).toBe(1);
+      const settledThrowing: Settled[] = [];
+      await expect(
+        executeIoOutboxItem({
+          host: makeHost(settledThrowing, {
+            authorizeOutbox: async () => {
+              throw new Error("authorize transport down");
+            },
+          }),
+          record: makeRecord(),
+          binding,
+          spec: makeResource(),
+          simMode: "sandbox",
+          nowMs: 1_000_000,
+        }),
+      ).rejects.toThrow("authorize transport down");
+      expect(settledThrowing).toEqual([]);
+      expect(hits).toBe(1);
+      const settledPaused: Settled[] = [];
+      await expect(
+        executeIoOutboxItem({
+          host: makeHost(settledPaused, { authorizeOutbox: async () => ({ authorized: false, error_code: "E_THRASH_COOLDOWN" }) }),
+          record: makeRecord(),
+          binding,
+          spec: makeResource(),
+          simMode: "sandbox",
+          nowMs: 1_000_000,
+        }),
+      ).rejects.toThrow("withheld egress");
+      expect(settledPaused).toEqual([]);
+      expect(hits).toBe(1);
+    } finally {
+      await upstream.stop(true);
+    }
   });
 });
 
@@ -445,7 +535,7 @@ describe("socket transport and vault files", () => {
   test("transport request/serve/cursor/quarantine/sleep/token", async () => {
     const dir = makeDir();
     const chanPath = join(dir, "chan.sock");
-    const transport = createSocketWireTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir, token: "tok1" });
+    const transport = createIpcSocketTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir, token: "tok1" });
     expect(transport.token).toBe("tok1");
     expect(await transport.loadCursor()).toBeNull();
     await transport.saveCursorAtomic('{"seq":1}');
@@ -467,7 +557,7 @@ describe("socket transport and vault files", () => {
     } finally {
       await handle.stop();
     }
-    const noChan = createSocketWireTransport({ kernelSocketPath: join(dir, "missing.sock"), dataDir: dir });
+    const noChan = createIpcSocketTransport({ kernelSocketPath: join(dir, "missing.sock"), dataDir: dir });
     await expect(async () => noChan.serve(async (frame) => frame)).toThrow("chanSocketPath required");
     await expect(noChan.request(encodeIpcFrame({ id: "2", method: "health", params: {} }))).rejects.toThrow();
   });

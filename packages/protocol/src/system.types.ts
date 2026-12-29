@@ -66,29 +66,17 @@ interface WaitParkedFields {
   readonly lease_expires_at?: number | undefined;
 }
 
+type WaitNoParkedFields = { readonly [K in keyof WaitParkedFields]?: undefined };
+
 export type WaitOutcome =
-  | {
-      readonly status: "settled";
-      readonly failures: readonly [];
-      readonly next_deliver_at?: undefined;
-      readonly reason?: undefined;
-      readonly retry_after_ms?: undefined;
-      readonly lease_expires_at?: undefined;
-    }
+  | ({ readonly status: "settled"; readonly failures: readonly [] } & WaitNoParkedFields)
   | ({ readonly status: "parked_gate"; readonly failures: readonly [] } & WaitParkedFields)
   | ({ readonly status: "parked_backoff"; readonly failures: readonly []; readonly next_deliver_at: number } & Omit<
       WaitParkedFields,
       "next_deliver_at"
     >)
   | ({ readonly status: "timeout"; readonly failures: readonly WaitFailure[] } & WaitParkedFields)
-  | {
-      readonly status: "dead_lettered" | "rejected";
-      readonly failures: readonly WaitFailure[];
-      readonly next_deliver_at?: undefined;
-      readonly reason?: undefined;
-      readonly retry_after_ms?: undefined;
-      readonly lease_expires_at?: undefined;
-    };
+  | ({ readonly status: "dead_lettered" | "rejected"; readonly failures: readonly WaitFailure[] } & WaitNoParkedFields);
 
 export interface SystemLimits {
   readonly timeout_ms: number;
@@ -183,12 +171,15 @@ export type RegistryColumnType = "string" | "int" | "number" | "boolean" | "json
 
 export type RegistryFieldClass = "key" | "identity" | "semantic" | "volatile" | "secret" | "noise";
 
-export interface RegistryViewColumn {
+export interface ViewColOpts {
+  readonly nullable?: boolean | undefined;
+  readonly values?: readonly (string | number | boolean)[] | undefined;
+}
+
+export interface RegistryViewColumn extends ViewColOpts {
   readonly name: string;
   readonly type: RegistryColumnType;
   readonly field_class: RegistryFieldClass;
-  readonly nullable?: boolean | undefined;
-  readonly values?: readonly (string | number | boolean)[] | undefined;
 }
 
 export interface RegistryViewParam {
@@ -197,15 +188,22 @@ export interface RegistryViewParam {
   readonly optional: boolean;
 }
 
-export interface RegistryViewEntry {
+export interface ViewSpec {
   readonly key_col: string;
   readonly key_cell?: string | undefined;
   readonly priority_col?: string | undefined;
   readonly optional_params: readonly string[];
   readonly params?: readonly RegistryViewParam[] | undefined;
   readonly fence_cols: readonly string[];
-  readonly root_only?: boolean | undefined;
+  readonly volatile_cols: readonly string[];
+  readonly secret_cols: readonly string[];
+  readonly root_only: boolean;
   readonly columns: readonly RegistryViewColumn[];
+}
+
+export interface ResolvedViewSpec extends ViewSpec {
+  readonly id: string;
+  readonly sql: string;
 }
 
 export interface RegistryJson {
@@ -213,7 +211,7 @@ export interface RegistryJson {
   readonly limits: SystemLimits;
   readonly blobs: SystemBlobConfig;
   readonly cells: Readonly<Record<string, RegistryCellEntry>>;
-  readonly views: Readonly<Record<string, RegistryViewEntry>>;
+  readonly views: Readonly<Record<string, ViewSpec>>;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
   readonly external_views?: Readonly<Record<string, ExternalViewSpec>> | undefined;
 }

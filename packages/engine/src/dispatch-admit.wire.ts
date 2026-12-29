@@ -10,7 +10,7 @@ import {
   deriveTurnUuid,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { hmacSha256Hex, readFreeDiskPct } from "@capcli/runtime";
+import { type SqliteSession, hmacSha256Hex, readFreeDiskPct } from "@capcli/runtime";
 import {
   assertAdmissionFenceCore,
   buildAdmissionContextCore,
@@ -19,17 +19,17 @@ import {
 } from "./dispatch-admit.core.js";
 import type { EngineHandleOptions } from "./driver.types.js";
 import { assertVaultScanClean, loadExecutionContext, redactVaultText } from "./execution-context.wire.js";
+import { assertMirrorFreshForWrite, assertMirrorSyncVerifiableSync } from "./mirror.wire.js";
 import { redactSecrets, secretLeakConfidenceOfReasonCore } from "./schema-redact.core.js";
-import { readAdmissionRowsInTxn } from "./signal-lifecycle.wire.js";
-import { insertAdmittedSignalInTxn, insertDeniedJournal, resolveDedupSignalInTxn } from "./signal-lifecycle.wire.js";
+import { insertAdmittedSignalInTxn, insertDeniedJournal, readAdmissionRowsInTxn, resolveDedupSignalInTxn } from "./signal-admit.wire.js";
 import { assertDiskMarginCore } from "./store-policy.core.js";
-import { inImmediateTxn } from "./store-txn.core.js";
-import type { EngineStore, StoreSession } from "./store.types.js";
-import { cachedEngineRegistry } from "./store.wire.js";
+import { inImmediateTxn } from "./store-txn.wire.js";
+import type { EngineStore } from "./store.types.js";
+import { cachedRegistry } from "./store.wire.js";
 
 interface AdmitInTxnInput {
   readonly store: EngineStore;
-  readonly db: StoreSession;
+  readonly db: SqliteSession;
   readonly env: RuntimeEnv;
   readonly input: AdmissionEmitInput;
   readonly rawPayloadJson: string;
@@ -49,7 +49,7 @@ function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
     permit: input.permit_id,
     corrId: input.corr_id,
   });
-  const reg = cachedEngineRegistry(store, rawAdm.registryJson);
+  const reg = cachedRegistry(store, rawAdm.registryJson);
   const adm = buildAdmissionContextCore(env, input.target, input.payload, reg, rawAdm);
   validateAdmissionChecks({ input, adm, reg, preVaultSet });
   const idempotencyKey = input.dedup_key ?? deriveTurnUuid(input.permit_id, input.signal_id, 0, hmacSha256Hex);
@@ -76,7 +76,7 @@ function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
       idempotencyKey,
       dedupGlobal: input.dedup_global ?? false,
       priority: input.priority ?? "WORK",
-      schemaVer: cellType.length > 0 ? (reg?.cells[cellType]?.schemaVer ?? 1) : 1,
+      schemaVer: cellType.length > 0 ? (reg?.cells[cellType]?.schema_ver ?? 1) : 1,
       preconditionJson: input.precondition !== undefined ? canonicalizeJcs(input.precondition) : null,
       taint: input.taint,
       auditMetaJson: input.audit_meta_json ?? null,
@@ -101,7 +101,7 @@ function admitSignalInner(
   const parsed = parseSignalTarget(input.target);
   const cellType = parsed.kind === "cell" ? parsed.cellId : "";
   const partitionKey = parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "";
-  const preVaultRefs = parsed.kind === "io" ? (exec.registry()?.resources[parsed.resourceId]?.vaultRefs ?? []) : [];
+  const preVaultRefs = parsed.kind === "io" ? (exec.registry()?.resources[parsed.resourceId]?.vault_refs ?? []) : [];
   return inImmediateTxn(store, (db) =>
     admitInTxn({
       store,
@@ -174,12 +174,24 @@ const deniedError = (
   );
 };
 
+const throwDeniedOrRethrow = (
+  store: EngineStore,
+  input: AdmissionEmitInput,
+  now: number,
+  err: unknown,
+  fields: RedactedDenialFields,
+): never => {
+  if (err instanceof CapcliDomainError) throw deniedError(store, input, now, err, fields);
+  throw err;
+};
+
 export async function admitSignal(
   store: EngineStore,
   input: AdmissionEmitInput,
   now: number,
   options: EngineHandleOptions = {},
 ): Promise<AdmissionEmitResult> {
+  await assertMirrorFreshForWrite(store, options.mirror);
   const rawPayloadJson = canonicalizeJcs(input.payload);
   const exec = loadExecutionContext(store, options);
   try {
@@ -203,7 +215,7 @@ export async function admitSignal(
         redact(raw.inputJson),
         raw.auditMetaJson !== null ? redact(raw.auditMetaJson) : Promise.resolve(null),
       ]);
-      throw deniedError(store, input, now, err, { target, scopeKey, corrId, signalId, inputJson, auditMetaJson });
+      throwDeniedOrRethrow(store, input, now, err, { target, scopeKey, corrId, signalId, inputJson, auditMetaJson });
     }
     throw err;
   }
@@ -215,18 +227,17 @@ export function admitSignalWithoutVaultScanSync(
   now: number,
   options: EngineHandleOptions = {},
 ): AdmissionEmitResult {
+  assertMirrorSyncVerifiableSync(store);
   const rawPayloadJson = canonicalizeJcs(input.payload);
   try {
     return admitSignalInner(store, input, rawPayloadJson, now, options);
   } catch (err) {
-    if (err instanceof CapcliDomainError)
-      throw deniedError(
-        store,
-        input,
-        now,
-        err,
-        denialFields(input, (text) => text),
-      );
-    throw err;
+    return throwDeniedOrRethrow(
+      store,
+      input,
+      now,
+      err,
+      denialFields(input, (text) => text),
+    );
   }
 }

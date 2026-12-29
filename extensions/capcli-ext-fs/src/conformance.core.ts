@@ -171,6 +171,24 @@ export interface ConformanceOptions {
 
 const errorDetail = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+const caseResult = (name: string, run: () => ConformanceCaseResult): ConformanceCaseResult => {
+  try {
+    return run();
+  } catch (error) {
+    return { name, ok: false, detail: errorDetail(error) };
+  }
+};
+
+const expectCodecReject = (name: string, code: "EPERM" | "EINVAL", run: () => void, acceptedDetail: string): ConformanceCaseResult => {
+  try {
+    run();
+    return { name, ok: false, detail: acceptedDetail };
+  } catch (error) {
+    const ok = error instanceof CodecError && error.code === code;
+    return { name, ok, detail: ok ? undefined : `expected ${code}, got ${errorDetail(error)}` };
+  }
+};
+
 function readOnlyCaseResult<Doc>(
   codec: FsCodec<Doc>,
   schema: SchemaNode,
@@ -178,54 +196,40 @@ function readOnlyCaseResult<Doc>(
   encoded: Uint8Array,
 ): ConformanceCaseResult {
   if (codec.decode === undefined) return { name: testCase.name, ok: true, detail: undefined };
-  try {
-    codec.decode(encoded, schema);
-    return { name: testCase.name, ok: false, detail: "read-only decode did not reject" };
-  } catch (error) {
-    const ok = error instanceof CodecError && error.code === "EPERM";
-    return { name: testCase.name, ok, detail: ok ? undefined : `expected EPERM, got ${errorDetail(error)}` };
-  }
+  return expectCodecReject(testCase.name, "EPERM", () => codec.decode?.(encoded, schema), "read-only decode did not reject");
 }
 
 function conformanceCaseResult<Doc>(codec: FsCodec<Doc>, schema: SchemaNode, testCase: ConformanceCase): ConformanceCaseResult {
-  try {
+  return caseResult(testCase.name, () => {
     const encoded = codec.encode(checkedDoc<Doc>(testCase.doc), schema);
     if (codec.mode === "ro") return readOnlyCaseResult(codec, schema, testCase, encoded);
     if (codec.decode === undefined) return { name: testCase.name, ok: false, detail: "rw codec has no decode" };
     const decoded: unknown = codec.decode(encoded, schema);
     const ok = deepEqualStrict(decoded, testCase.doc);
     return { name: testCase.name, ok, detail: ok ? undefined : "round-trip value differs from input" };
-  } catch (error) {
-    return { name: testCase.name, ok: false, detail: errorDetail(error) };
-  }
+  });
 }
 
 function malformedCaseResult<Doc>(codec: FsCodec<Doc>, schema: SchemaNode, bytes: Uint8Array, index: number): ConformanceCaseResult {
-  try {
-    codec.decode?.(bytes, schema);
-    return { name: `malformed-${index}`, ok: false, detail: "malformed bytes did not reject" };
-  } catch (error) {
-    const ok = error instanceof CodecError && error.code === "EINVAL";
-    return { name: `malformed-${index}`, ok, detail: ok ? undefined : `expected EINVAL, got ${errorDetail(error)}` };
-  }
+  return expectCodecReject(`malformed-${index}`, "EINVAL", () => codec.decode?.(bytes, schema), "malformed bytes did not reject");
 }
 
 function acceptedCaseResult<Doc>(codec: FsCodec<Doc>, schema: SchemaNode, testCase: ConformanceAcceptedCase): ConformanceCaseResult {
-  try {
+  return caseResult(testCase.name, () => {
     const decoded: unknown = codec.decode?.(testCase.bytes, schema);
     const ok = deepEqualStrict(decoded, testCase.doc);
     return { name: testCase.name, ok, detail: ok ? undefined : "accepted bytes decoded to a different value" };
-  } catch (error) {
-    return { name: testCase.name, ok: false, detail: errorDetail(error) };
-  }
+  });
 }
 
-export function runConformance<Doc>(
+type ConformanceFn = <Doc>(
   codec: FsCodec<Doc>,
   schema: SchemaNode,
   docs: readonly ConformanceCase[],
-  options: ConformanceOptions = {},
-): ConformanceReport {
+  options?: ConformanceOptions,
+) => ConformanceReport;
+
+export const runConformance: ConformanceFn = (codec, schema, docs, options = {}) => {
   const docCases = docs.map((testCase) => conformanceCaseResult(codec, schema, testCase));
   const malformedCases =
     codec.mode === "rw" && codec.decode !== undefined
@@ -237,18 +241,13 @@ export function runConformance<Doc>(
       : [];
   const cases = [...docCases, ...malformedCases, ...acceptedCases];
   return { codecId: codec.id, mode: codec.mode, ok: cases.every((entry) => entry.ok), cases };
-}
+};
 
-export function assertConformance<Doc>(
-  codec: FsCodec<Doc>,
-  schema: SchemaNode,
-  docs: readonly ConformanceCase[],
-  options: ConformanceOptions = {},
-): ConformanceReport {
+export const assertConformance: ConformanceFn = (codec, schema, docs, options = {}) => {
   const report = runConformance(codec, schema, docs, options);
   if (!report.ok) {
     const failures = report.cases.filter((entry) => !entry.ok).map((entry) => `${entry.name}: ${entry.detail ?? "failed"}`);
     return invalid(`codec ${codec.id} failed conformance: ${failures.join("; ")}`);
   }
   return report;
-}
+};

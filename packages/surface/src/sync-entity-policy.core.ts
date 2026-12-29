@@ -4,22 +4,22 @@ import {
   type RegistryColumnType,
   type RegistryJson,
   type RegistryViewColumn,
-  type RegistryViewEntry,
   type SchemaNode,
+  type ViewSpec,
   createCapcliError,
   createNoActiveBundleError,
   objectEntries,
 } from "@capcli/protocol";
 import type { EntityPolicyConfig, EntityRecord } from "@dyffr/contracts";
-import { getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core.js";
+import { buildViewSpecCore, getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core.js";
 
-function extractRegistryViewEntryCore(registry: RegistryJson | null, viewId: string): RegistryViewEntry {
+function extractViewSpecCore(registry: RegistryJson | null, viewId: string): ViewSpec {
   if (registry === null) throw createNoActiveBundleError(`view ${viewId}`);
   const entry = registry.views[viewId];
   if (entry === undefined) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown view ${viewId}` });
   return entry;
 }
-export function compileEntityPolicyConfigCore(entry: RegistryViewEntry): EntityPolicyConfig<EntityRecord> {
+export function compileEntityPolicyConfigCore(entry: ViewSpec): EntityPolicyConfig<EntityRecord> {
   const parts = partitionColumns(entry);
   return {
     key: entry.key_col,
@@ -30,7 +30,7 @@ export function compileEntityPolicyConfigCore(entry: RegistryViewEntry): EntityP
     knownPaths: parts.knownPaths,
   };
 }
-function partitionColumns(entry: RegistryViewEntry): {
+function partitionColumns(entry: ViewSpec): {
   readonly identity: readonly string[];
   readonly volatile: readonly string[];
   readonly secret: readonly string[];
@@ -61,19 +61,19 @@ function partitionColumns(entry: RegistryViewEntry): {
   }
   return { identity, volatile, secret, noise, knownPaths };
 }
-export function scalarFenceColsCore(entry: RegistryViewEntry): readonly string[] {
+export function scalarFenceColsCore(entry: ViewSpec): readonly string[] {
   const jsonCols = new Set(entry.columns.filter((col) => col.type === "json").map((col) => col.name));
   return entry.fence_cols.filter((col) => !jsonCols.has(col));
 }
-export function mergeFenceFieldsCore(fields: readonly string[] | undefined, entry: RegistryViewEntry): readonly string[] | undefined {
+export function mergeFenceFieldsCore(fields: readonly string[] | undefined, entry: ViewSpec): readonly string[] | undefined {
   if (fields === undefined) return fields;
   const merged = new Set(fields);
   for (const col of scalarFenceColsCore(entry)) merged.add(col);
   return [...merged];
 }
 
-export function resolveRegisteredViewEntryCore(registry: RegistryJson | null, viewId: string): RegistryViewEntry {
-  return isDefaultViewIdCore(viewId) ? getDefaultViewEntryCore(viewId) : extractRegistryViewEntryCore(registry, viewId);
+export function resolveRegisteredViewEntryCore(registry: RegistryJson | null, viewId: string): ViewSpec {
+  return isDefaultViewIdCore(viewId) ? getDefaultViewEntryCore(viewId) : extractViewSpecCore(registry, viewId);
 }
 
 export function resolveExternalViewSpecCore(registry: RegistryJson | null, target: string): ExternalViewSpec {
@@ -111,7 +111,7 @@ const fieldClassOf = (node: SchemaNode, isKey: boolean): RegistryViewColumn["fie
   return "identity";
 };
 
-export function externalViewEntryCore(spec: ExternalViewSpec): RegistryViewEntry {
+export function externalViewEntryCore(spec: ExternalViewSpec): ViewSpec {
   const rowProps = spec.row.kind === "object" ? spec.row.properties : {};
   const names = Object.keys(rowProps);
   const keyCol = names.includes("id") ? "id" : (names[0] ?? "id");
@@ -123,7 +123,7 @@ export function externalViewEntryCore(spec: ExternalViewSpec): RegistryViewEntry
   }));
   const paramProps = spec.params.kind === "object" ? spec.params.properties : {};
   const required = spec.params.kind === "object" ? spec.params.required : [];
-  return {
+  return buildViewSpecCore({
     key_col: keyCol,
     optional_params: Object.keys(paramProps).filter((name) => !required.includes(name)),
     params: objectEntries(paramProps).map(([name, node]) => ({
@@ -133,5 +133,5 @@ export function externalViewEntryCore(spec: ExternalViewSpec): RegistryViewEntry
     })),
     fence_cols: [],
     columns: columns.length > 0 ? columns : [{ name: keyCol, type: "string", field_class: "key" }],
-  };
+  });
 }

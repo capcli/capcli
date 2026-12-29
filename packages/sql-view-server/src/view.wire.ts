@@ -1,17 +1,16 @@
 import {
   DiagCode,
-  type EngineRegistryView,
   FROZEN_LIMITS,
-  type ResolvedViewEntry,
+  type ResolvedViewSpec,
   type ViewEnvelope,
   type ViewQueryInput,
+  type ViewSpec,
   computeViewResultHashCore,
   createCapcliError,
   stripSqlLiteralsAndComments,
 } from "@capcli/protocol";
-import { sha256Hex } from "@capcli/runtime";
+import { type SqliteSession, sha256Hex } from "@capcli/runtime";
 
-import type { SqliteSession } from "@capcli/runtime";
 import { executeReadonlyViewQuery } from "./view-table.wire.js";
 import {
   assembleViewEnvelopeCore,
@@ -25,14 +24,14 @@ const ROOT_ONLY_TABLE_RE = /\bpending_applies\b/i;
 
 export const viewSqlIsRootOnly = (sql: string): boolean => ROOT_ONLY_TABLE_RE.test(stripSqlLiteralsAndComments(sql));
 
-export function buildViewDefinition(viewId: string, sql: string, entry: EngineRegistryView): ResolvedViewEntry {
+export function buildViewDefinition(viewId: string, sql: string, entry: ViewSpec): ResolvedViewSpec {
   const def = buildViewDefinitionCore(viewId, sql, entry);
-  return { ...def, rootOnly: entry.rootOnly || viewSqlIsRootOnly(sql) };
+  return { ...def, root_only: entry.root_only || viewSqlIsRootOnly(sql) };
 }
 
-const defRootOnly = (def: ResolvedViewEntry): boolean => def.rootOnly || viewSqlIsRootOnly(def.sql);
+const defRootOnly = (def: ResolvedViewSpec): boolean => def.root_only || viewSqlIsRootOnly(def.sql);
 
-export function executeViewQuery(db: SqliteSession, def: ResolvedViewEntry, input: ViewQueryInput): ViewEnvelope {
+export function executeViewQuery(db: SqliteSession, def: ResolvedViewSpec, input: ViewQueryInput): ViewEnvelope {
   if (defRootOnly(def) && input.scope_key !== "*") {
     throw createCapcliError({
       code: DiagCode.E_SCOPE_DENIED,
@@ -40,18 +39,18 @@ export function executeViewQuery(db: SqliteSession, def: ResolvedViewEntry, inpu
       culprit: "caller",
     });
   }
-  const bound = bindViewScopeParamsCore(input.params, input.scope_key, def.optionalParams, def.params, def.id);
+  const bound = bindViewScopeParamsCore(input.params, input.scope_key, def.optional_params, def.params, def.id);
   const limit = input.limit ?? FROZEN_LIMITS.MAX_VIEW_ROWS;
-  const queried = executeReadonlyViewQuery({ db, sql: def.sql, params: bound, limit, afterKey: input.after_key, cutKey: input.cut_key });
-  const paged = buildViewPaginationCore(convertViewRowTypesCore(queried.items, def.columns), limit, def.keyCol, def.priorityCol);
-  const resultSha = computeViewResultHashCore(paged.items, paged.pagination, def.volatileCols, sha256Hex);
+  const queried = executeReadonlyViewQuery({ db, sql: def.sql, params: bound, limit, after_key: input.after_key, cut_key: input.cut_key });
+  const paged = buildViewPaginationCore(convertViewRowTypesCore(queried.items, def.columns), limit, def.key_col, def.priority_col);
+  const resultSha = computeViewResultHashCore(paged.items, paged.pagination, def.volatile_cols, sha256Hex);
   return assembleViewEnvelopeCore({
     def,
     items: paged.items,
     pagination: paged.pagination,
-    resultSha256: resultSha,
-    readEpoch: queried.readEpoch,
-    staleSnapshot: queried.staleSnapshot,
+    result_sha256: resultSha,
+    read_epoch: queried.read_epoch,
+    stale_snapshot: queried.stale_snapshot,
     sha256Hex,
   });
 }
@@ -59,7 +58,7 @@ export function executeViewQuery(db: SqliteSession, def: ResolvedViewEntry, inpu
 export function executeSqlViewQueryInput(
   db: SqliteSession,
   input: {
-    readonly def: ResolvedViewEntry;
+    readonly def: ResolvedViewSpec;
     readonly scope_key: string;
     readonly params: ViewQueryInput["params"];
     readonly after_key?: string | undefined;

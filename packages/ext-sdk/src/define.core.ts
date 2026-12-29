@@ -1,23 +1,33 @@
 import {
-  DiagCode,
   EXTERNAL_VIEW_TAINT_POLICIES,
   type ExternalViewSpec,
+  JOURNAL_OUTCOMES,
   type JcsObject,
   type JournalOutcome,
   type LogMode,
   type SchemaMetaMap,
   type SchemaNode,
   type TaintPolicy,
+  assertClosedKeys,
   assertEntityId,
-  createCapcliError,
+  contractFail,
   fromEntries,
   hasOwn,
   isArrayOf,
   isJcsObject,
+  isPlainRecord,
   objectEntries,
+  optInt,
+  optStr,
+  optStrArr,
   pickOneOf,
+  reqNonEmptyStr,
+  reqObjValue,
+  reqStr,
+  secretPathsCore,
   unwrapSchema,
 } from "@capcli/protocol";
+import { once } from "@capcli/sdk";
 import type {
   BatchArg,
   BundleChangeArg,
@@ -36,106 +46,43 @@ import type {
   ShutdownArg,
   SinkExtensionBuilder,
   SinkExtensionSpec,
-  SourceInput,
+  SinkSourceInput,
   StartFrom,
   ViewExtensionBuilder,
   ViewExtensionSpec,
   ViewLimitsInput,
 } from "./ext.types.js";
 
-const fail = (remedy: string): never => {
-  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy, culprit: "caller" });
-};
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !isArrayOf(value);
-
-const JOURNAL_OUTCOMES: readonly JournalOutcome[] = [
-  "committed",
-  "denied",
-  "cell_fault",
-  "engine_fault",
-  "cancelled",
-  "cancelled_revoked",
-  "dlq",
-  "expired",
-  "ambiguous",
-];
-
 const POISON_MODES: readonly PoisonMode[] = ["retry", "quarantine", "halt"];
 const START_FROM: readonly StartFrom[] = ["beginning", "latest"];
 const LOG_MODES: readonly LogMode[] = ["state", "history"];
 
-const assertClosed = (obj: Readonly<Record<string, unknown>>, keys: readonly string[], label: string): void => {
-  for (const key of Object.keys(obj)) if (!keys.includes(key)) fail(`${label} has unknown key ${key}`);
+const assertNoSecret = (node: SchemaNode, label: string): void => {
+  const paths = secretPathsCore(node, label);
+  if (paths.length > 0) contractFail(`${paths[0]} is secret; extension views must not carry secret fields in params or row`);
 };
 
-const nonEmptyString = (value: unknown, label: string): string =>
-  typeof value === "string" && value.trim().length > 0 ? value : fail(`${label} must be a non-empty string`);
-
-const positiveInt = (value: unknown, label: string): number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fail(`${label} must be a positive integer`);
-
-const optionalPositiveInt = (value: unknown, label: string): number | undefined =>
-  value === undefined ? undefined : positiveInt(value, label);
-
-const stringArray = (value: unknown, label: string): readonly string[] => {
-  if (!isArrayOf(value)) return fail(`${label} must be an array of strings`);
+const strictStringArray = (values: readonly string[], label: string): readonly string[] => {
   const out: string[] = [];
-  for (const item of value) {
-    if (typeof item !== "string" || item.length === 0) return fail(`${label} must be an array of non-empty strings`);
-    if (out.includes(item)) return fail(`${label} must not contain duplicates`);
+  for (const item of values) {
+    if (item.length === 0) return contractFail(`${label} must be an array of non-empty strings`);
+    if (out.includes(item)) return contractFail(`${label} must not contain duplicates`);
     out.push(item);
   }
   return Object.freeze(out);
 };
 
-interface SecretFrame {
-  readonly node: SchemaNode;
-  readonly path: string;
-}
-
-const secretPaths = (node: SchemaNode, path: string): readonly string[] => {
-  const found: string[] = [];
-  const stack: SecretFrame[] = [{ node, path }];
-  while (stack.length > 0) {
-    const frame = stack.pop();
-    if (frame === undefined) break;
-    if (frame.node.meta.secret === true) found.push(frame.path);
-    const unwrapped = unwrapSchema(frame.node);
-    if (unwrapped !== frame.node) {
-      stack.push({ node: unwrapped, path: frame.path });
-      continue;
-    }
-    if (frame.node.kind === "object") {
-      const props = objectEntries(frame.node.properties);
-      for (let index = props.length - 1; index >= 0; index -= 1) {
-        const entry = props[index];
-        if (entry !== undefined) stack.push({ node: entry[1], path: `${frame.path}.${entry[0]}` });
-      }
-    } else if (frame.node.kind === "array") {
-      stack.push({ node: frame.node.items, path: `${frame.path}[]` });
-    }
-  }
-  return found;
-};
-
-const assertNoSecret = (node: SchemaNode, label: string): void => {
-  const paths = secretPaths(node, label);
-  if (paths.length > 0) fail(`${paths[0]} is secret; extension views must not carry secret fields in params or row`);
-};
-
 const isSchemaNode = (value: unknown): value is SchemaNode =>
-  isRecord(value) && typeof value["kind"] === "string" && isRecord(value["meta"]);
+  isPlainRecord(value) && typeof value["kind"] === "string" && isPlainRecord(value["meta"]);
 
 const objectNodeOf = (node: SchemaNode, label: string): SchemaNode => {
-  if (unwrapSchema(node).kind !== "object") return fail(`${label} must be an object schema`);
+  if (unwrapSchema(node).kind !== "object") return contractFail(`${label} must be an object schema`);
   assertNoSecret(node, label);
   return node;
 };
 
 const schemaNodeOfDef = (value: unknown, label: string): SchemaNode => {
-  if (!isRecord(value) || !isSchemaNode(value["node"])) return fail(`${label} requires a SchemaDef from s.object(...)`);
+  if (!isPlainRecord(value) || !isSchemaNode(value["node"])) return contractFail(`${label} requires a SchemaDef from s.object(...)`);
   return objectNodeOf(value["node"], label);
 };
 
@@ -155,7 +102,7 @@ interface BuilderState {
   readonly id: string;
   readonly doc?: string | undefined;
   readonly mode?: LogMode | undefined;
-  readonly source?: SourceInput | undefined;
+  readonly source?: SinkSourceInput | undefined;
   readonly limits?: ViewLimitsInput | undefined;
   readonly lifecycle?: Readonly<Record<string, unknown>> | undefined;
   readonly views?: Readonly<Record<string, unknown>> | undefined;
@@ -164,7 +111,7 @@ interface BuilderState {
 interface BuilderCore {
   readonly doc: (text: string) => BuilderCore;
   readonly mode: (mode: LogMode) => BuilderCore;
-  readonly source: (input: SourceInput) => BuilderCore;
+  readonly source: (input: SinkSourceInput) => BuilderCore;
   readonly limits: (limits: ViewLimitsInput) => BuilderCore;
   readonly lifecycle: (input: Readonly<Record<string, unknown>>) => BuilderCore;
   readonly views: (
@@ -173,97 +120,124 @@ interface BuilderCore {
   readonly build: () => ViewExtensionSpec<string, unknown> | SinkExtensionSpec<string, unknown>;
 }
 
-interface PoisonResolution {
-  readonly poison: PoisonMode;
-  readonly maxRetriesRaw: unknown;
-}
-
-const resolvePoison = (state: BuilderState, raw: Readonly<Record<string, unknown>>): PoisonResolution => {
+const resolvePoison = (state: BuilderState, raw: JcsObject): PoisonMode => {
   const poisonRaw = raw["poison"];
   let poison: PoisonMode | undefined;
   if (poisonRaw === undefined) poison = "quarantine";
   else if (typeof poisonRaw === "string") poison = pickOneOf(POISON_MODES, poisonRaw);
-  if (poison === undefined) return fail(`extension ${state.id} source.poison must be retry, quarantine, or halt`);
+  if (poison === undefined) return contractFail(`extension ${state.id} source.poison must be retry, quarantine, or halt`);
   const maxRetriesRaw = raw["maxRetries"];
-  if (poison === "retry" && maxRetriesRaw === undefined) return fail(`extension ${state.id} source.poison retry requires maxRetries`);
+  if (poison === "retry" && maxRetriesRaw === undefined)
+    return contractFail(`extension ${state.id} source.poison retry requires maxRetries`);
   if (poison !== "retry" && maxRetriesRaw !== undefined)
-    return fail(`extension ${state.id} source.maxRetries is only allowed with poison retry`);
-  return { poison, maxRetriesRaw };
+    return contractFail(`extension ${state.id} source.maxRetries is only allowed with poison retry`);
+  return poison;
 };
 
-const resolveOutcomes = (state: BuilderState, raw: Readonly<Record<string, unknown>>): readonly JournalOutcome[] => {
+const resolveOutcomes = (state: BuilderState, raw: JcsObject): readonly JournalOutcome[] => {
   const outcomesRaw = raw["outcomes"];
   if (outcomesRaw === undefined) return Object.freeze<readonly JournalOutcome[]>(["committed"]);
-  if (!isArrayOf(outcomesRaw) || outcomesRaw.length === 0) return fail(`extension ${state.id} source.outcomes must be a non-empty array`);
+  if (!isArrayOf(outcomesRaw) || outcomesRaw.length === 0)
+    return contractFail(`extension ${state.id} source.outcomes must be a non-empty array`);
   const outcomes: JournalOutcome[] = [];
   for (const item of outcomesRaw) {
     const hit = typeof item === "string" ? pickOneOf(JOURNAL_OUTCOMES, item) : undefined;
-    if (hit === undefined) return fail(`extension ${state.id} source.outcomes contains an unknown outcome`);
-    if (outcomes.includes(hit)) return fail(`extension ${state.id} source.outcomes must not contain duplicates`);
+    if (hit === undefined) return contractFail(`extension ${state.id} source.outcomes contains an unknown outcome`);
+    if (outcomes.includes(hit)) return contractFail(`extension ${state.id} source.outcomes must not contain duplicates`);
     outcomes.push(hit);
   }
   return Object.freeze(outcomes);
 };
 
-const resolveSourceMeta = (state: BuilderState, raw: Readonly<Record<string, unknown>>): SchemaMetaMap | undefined => {
+const resolveSourceMeta = (state: BuilderState, raw: JcsObject): SchemaMetaMap | undefined => {
   const metaRaw = raw["meta"];
   if (metaRaw === undefined) return undefined;
-  if (!isRecord(metaRaw)) return fail(`extension ${state.id} source.meta must be an object`);
+  if (!isPlainRecord(metaRaw)) return contractFail(`extension ${state.id} source.meta must be an object`);
   const entries: (readonly [string, string | number | boolean])[] = [];
   for (const [key, value] of objectEntries(metaRaw)) {
-    if (key.length === 0 || key === "__proto__") return fail(`extension ${state.id} source.meta has an invalid key`);
+    if (key.length === 0 || key === "__proto__") return contractFail(`extension ${state.id} source.meta has an invalid key`);
     if (typeof value !== "string" && typeof value !== "boolean" && !(typeof value === "number" && Number.isFinite(value)))
-      return fail(`extension ${state.id} source.meta.${key} must be a string, finite number, or boolean`);
+      return contractFail(`extension ${state.id} source.meta.${key} must be a string, finite number, or boolean`);
     entries.push([key, value]);
   }
   return Object.freeze(fromEntries(entries));
 };
 
-const resolveStartFrom = (state: BuilderState, raw: Readonly<Record<string, unknown>>): StartFrom => {
+const resolveStartFrom = (state: BuilderState, raw: JcsObject): StartFrom => {
   const startFromRaw = raw["startFrom"];
   if (state.kind === "view" && startFromRaw !== undefined)
-    return fail(`view extension ${state.id} source.startFrom is sink-only; views rebuild from snapshot on bootstrap`);
+    return contractFail(`view extension ${state.id} source.startFrom is sink-only; views rebuild from snapshot on bootstrap`);
   if (startFromRaw === undefined) return state.kind === "sink" ? "latest" : "beginning";
   const startFrom = typeof startFromRaw === "string" ? pickOneOf(START_FROM, startFromRaw) : undefined;
-  if (startFrom === undefined) return fail(`extension ${state.id} source.startFrom must be beginning or latest`);
+  if (startFrom === undefined) return contractFail(`extension ${state.id} source.startFrom must be beginning or latest`);
   return startFrom;
 };
 
 const resolveSource = (state: BuilderState): ResolvedSource => {
-  const raw: unknown = state.source;
-  if (!isRecord(raw)) return fail(`extension ${state.id} missing .source()`);
-  assertClosed(raw, ["outcomes", "cells", "scopes", "meta", "batchSize", "pollMs", "startFrom", "poison", "maxRetries"], "source");
-  const { poison, maxRetriesRaw } = resolvePoison(state, raw);
+  if (state.source === undefined) return contractFail(`extension ${state.id} missing .source()`);
+  const raw = reqObjValue(state.source, "source", { fail: () => contractFail(`extension ${state.id} missing .source()`) });
+  assertClosedKeys(raw, ["outcomes", "cells", "scopes", "meta", "batchSize", "pollMs", "startFrom", "poison", "maxRetries"], "source");
+  const poison = resolvePoison(state, raw);
   const outcomes = resolveOutcomes(state, raw);
+  const cellsRaw = optStrArr(raw, "cells", { label: "source.cells" });
   const cells =
-    raw["cells"] === undefined ? [] : stringArray(raw["cells"], "source.cells").map((cell) => assertEntityId(cell, "source cell"));
-  const scopes = raw["scopes"] === undefined ? [] : stringArray(raw["scopes"], "source.scopes");
+    cellsRaw === undefined ? [] : strictStringArray(cellsRaw, "source.cells").map((cell) => assertEntityId(cell, "source cell"));
+  const scopesRaw = optStrArr(raw, "scopes", { label: "source.scopes" });
+  const scopes = scopesRaw === undefined ? Object.freeze([]) : strictStringArray(scopesRaw, "source.scopes");
   const meta = resolveSourceMeta(state, raw);
   const startFrom = resolveStartFrom(state, raw);
+  const maxRetries = optInt(raw, "maxRetries", {
+    min: 1,
+    label: "source.maxRetries",
+    fail: () => contractFail("source.maxRetries must be a positive integer"),
+  });
   return Object.freeze({
     outcomes,
     cells: Object.freeze(cells),
     scopes,
     ...(meta !== undefined ? { meta } : {}),
-    batchSize: raw["batchSize"] === undefined ? 128 : positiveInt(raw["batchSize"], "source.batchSize"),
-    pollMs: raw["pollMs"] === undefined ? 25 : positiveInt(raw["pollMs"], "source.pollMs"),
+    batchSize:
+      optInt(raw, "batchSize", {
+        min: 1,
+        label: "source.batchSize",
+        fail: () => contractFail("source.batchSize must be a positive integer"),
+      }) ?? 128,
+    pollMs:
+      optInt(raw, "pollMs", { min: 1, label: "source.pollMs", fail: () => contractFail("source.pollMs must be a positive integer") }) ?? 25,
     poison,
-    ...(maxRetriesRaw !== undefined ? { maxRetries: positiveInt(maxRetriesRaw, "source.maxRetries") } : {}),
+    ...(maxRetries !== undefined ? { maxRetries } : {}),
     startFrom,
   });
 };
 
 const resolveLimits = (state: BuilderState): ResolvedLimits => {
-  const raw: unknown = state.limits ?? {};
-  if (!isRecord(raw)) return fail(`extension ${state.id} limits must be an object`);
-  assertClosed(raw, ["maxQueryMs", "maxViewRows", "checkpointEveryOps", "checkpointEveryMs"], "limits");
+  const raw = reqObjValue(state.limits ?? {}, "limits", { fail: () => contractFail(`extension ${state.id} limits must be an object`) });
+  assertClosedKeys(raw, ["maxQueryMs", "maxViewRows", "checkpointEveryOps", "checkpointEveryMs"], "limits");
   if (state.kind === "sink" && (raw["maxQueryMs"] !== undefined || raw["maxViewRows"] !== undefined))
-    return fail(`sink extension ${state.id} must not set maxQueryMs or maxViewRows`);
-  const checkpointEveryOps = optionalPositiveInt(raw["checkpointEveryOps"], "limits.checkpointEveryOps");
-  const checkpointEveryMs = optionalPositiveInt(raw["checkpointEveryMs"], "limits.checkpointEveryMs");
+    return contractFail(`sink extension ${state.id} must not set maxQueryMs or maxViewRows`);
+  const checkpointEveryOps = optInt(raw, "checkpointEveryOps", {
+    min: 1,
+    label: "limits.checkpointEveryOps",
+    fail: () => contractFail("limits.checkpointEveryOps must be a positive integer"),
+  });
+  const checkpointEveryMs = optInt(raw, "checkpointEveryMs", {
+    min: 1,
+    label: "limits.checkpointEveryMs",
+    fail: () => contractFail("limits.checkpointEveryMs must be a positive integer"),
+  });
   return Object.freeze({
-    maxQueryMs: raw["maxQueryMs"] === undefined ? 250 : positiveInt(raw["maxQueryMs"], "limits.maxQueryMs"),
-    maxViewRows: raw["maxViewRows"] === undefined ? 200 : positiveInt(raw["maxViewRows"], "limits.maxViewRows"),
+    maxQueryMs:
+      optInt(raw, "maxQueryMs", {
+        min: 1,
+        label: "limits.maxQueryMs",
+        fail: () => contractFail("limits.maxQueryMs must be a positive integer"),
+      }) ?? 250,
+    maxViewRows:
+      optInt(raw, "maxViewRows", {
+        min: 1,
+        label: "limits.maxViewRows",
+        fail: () => contractFail("limits.maxViewRows must be a positive integer"),
+      }) ?? 200,
     ...(checkpointEveryOps !== undefined ? { checkpointEveryOps } : {}),
     ...(checkpointEveryMs !== undefined ? { checkpointEveryMs } : {}),
   });
@@ -278,9 +252,9 @@ type ErasedShutdown = (arg: ShutdownArg<unknown>) => void | Promise<void>;
 
 const isFn = <T>(value: unknown): value is T => typeof value === "function";
 
-const optionalLifecycleFn = <T>(state: BuilderState, raw: Readonly<Record<string, unknown>>, key: string): T | undefined => {
+const optionalLifecycleFn = <T>(state: BuilderState, raw: JcsObject, key: string): T | undefined => {
   const value = raw[key];
-  if (value !== undefined && !isFn<T>(value)) return fail(`extension ${state.id} lifecycle.${key} must be a function`);
+  if (value !== undefined && !isFn<T>(value)) return contractFail(`extension ${state.id} lifecycle.${key} must be a function`);
   return isFn<T>(value) ? value : undefined;
 };
 
@@ -289,26 +263,26 @@ interface RequiredLifecycle {
   readonly onBatch: ErasedBatch;
 }
 
-const requiredLifecycle = (state: BuilderState, raw: Readonly<Record<string, unknown>>): RequiredLifecycle => {
+const requiredLifecycle = (state: BuilderState, raw: JcsObject): RequiredLifecycle => {
   if (state.kind === "sink" && (raw["onRebuild"] !== undefined || raw["onBundleChange"] !== undefined))
-    return fail(`sink extension ${state.id} must not set onRebuild or onBundleChange`);
+    return contractFail(`sink extension ${state.id} must not set onRebuild or onBundleChange`);
   const open = raw["open"];
   const onBatch = raw["onBatch"];
-  if (!isFn<ErasedOpen>(open)) return fail(`extension ${state.id} lifecycle.open must be a function`);
-  if (!isFn<ErasedBatch>(onBatch)) return fail(`extension ${state.id} lifecycle.onBatch must be a function`);
+  if (!isFn<ErasedOpen>(open)) return contractFail(`extension ${state.id} lifecycle.open must be a function`);
+  if (!isFn<ErasedBatch>(onBatch)) return contractFail(`extension ${state.id} lifecycle.onBatch must be a function`);
   return { open, onBatch };
 };
 
 const assertCheckpointFn = (state: BuilderState, limits: ResolvedLimits, onCheckpoint: ErasedCheckpoint | undefined): void => {
   const checkpointDue = limits.checkpointEveryOps !== undefined || limits.checkpointEveryMs !== undefined;
   if (checkpointDue && onCheckpoint === undefined)
-    fail(`extension ${state.id} sets a checkpoint limit and must provide lifecycle.onCheckpoint`);
+    contractFail(`extension ${state.id} sets a checkpoint limit and must provide lifecycle.onCheckpoint`);
 };
 
 const resolveLifecycle = (state: BuilderState, limits: ResolvedLimits): ErasedLifecycle => {
-  const raw = state.lifecycle;
-  if (raw === undefined) return fail(`extension ${state.id} missing .lifecycle()`);
-  assertClosed(raw, ["open", "onBatch", "onRebuild", "onBundleChange", "onCheckpoint", "shutdown"], "lifecycle");
+  if (state.lifecycle === undefined) return contractFail(`extension ${state.id} missing .lifecycle()`);
+  const raw = reqObjValue(state.lifecycle, "lifecycle", { fail: () => contractFail(`extension ${state.id} missing .lifecycle()`) });
+  assertClosedKeys(raw, ["open", "onBatch", "onRebuild", "onBundleChange", "onCheckpoint", "shutdown"], "lifecycle");
   const { open, onBatch } = requiredLifecycle(state, raw);
   const onRebuild = optionalLifecycleFn<ErasedRebuild>(state, raw, "onRebuild");
   const onBundleChange = optionalLifecycleFn<ErasedBundle>(state, raw, "onBundleChange");
@@ -328,74 +302,76 @@ const resolveLifecycle = (state: BuilderState, limits: ResolvedLimits): ErasedLi
 const taintPolicyOf = (value: unknown): TaintPolicy | undefined =>
   typeof value === "string" ? pickOneOf(EXTERNAL_VIEW_TAINT_POLICIES, value) : undefined;
 
-const contractTaintPolicy = (
-  extensionId: string,
-  name: string,
-  raw: Readonly<Record<string, unknown>>,
-  contractRaw: Readonly<Record<string, unknown>>,
-): TaintPolicy => {
-  const declared = raw["taintPolicy"] === undefined ? contractRaw["taint_policy"] : raw["taintPolicy"];
+const taintPolicyOrFail = (extensionId: string, name: string, declared: unknown): TaintPolicy => {
   const taintPolicy = taintPolicyOf(declared);
-  if (taintPolicy === undefined) return fail(`view ${extensionId}.${name} taintPolicy must be aggregate or clean_only`);
+  if (taintPolicy === undefined) return contractFail(`view ${extensionId}.${name} taintPolicy must be aggregate or clean_only`);
   return taintPolicy;
 };
 
-const resolveContractViewDef = (
-  extensionId: string,
-  name: string,
-  raw: Readonly<Record<string, unknown>>,
-  contractRaw: unknown,
-): ResolvedViewDef => {
-  assertClosed(raw, ["contract", "doc", "taintPolicy", "key", "cursorOf", "query"], `view ${extensionId}.${name}`);
-  if (!isRecord(contractRaw)) return fail(`view ${extensionId}.${name} contract must be an ExternalViewSpec`);
-  assertClosed(
-    contractRaw,
+const viewDocOf = (obj: JcsObject, label: string): string =>
+  reqNonEmptyStr(obj, "doc", { label, fail: () => contractFail(`${label} must be a non-empty string`) });
+
+const contractNameOf = (contractObj: JcsObject, extensionId: string, name: string, key: string): string =>
+  reqStr(contractObj, key, {
+    label: `view ${extensionId}.${name} contract ${key}`,
+    fail: () => contractFail(`view ${extensionId}.${name} contract provider/view must be strings`),
+  });
+
+const resolveContractViewDef = (extensionId: string, name: string, raw: JcsObject, contractRaw: unknown): ResolvedViewDef => {
+  assertClosedKeys(raw, ["contract", "doc", "taintPolicy", "key", "cursorOf", "query"], `view ${extensionId}.${name}`);
+  const contractObj = reqObjValue(contractRaw, `view ${extensionId}.${name} contract`, {
+    fail: () => contractFail(`view ${extensionId}.${name} contract must be an ExternalViewSpec`),
+  });
+  assertClosedKeys(
+    contractObj,
     ["provider", "view", "doc", "taint_policy", "params", "row", "sim_mock"],
     `view ${extensionId}.${name} contract`,
   );
-  const provider = contractRaw["provider"];
-  const view = contractRaw["view"];
-  if (typeof provider !== "string" || typeof view !== "string")
-    return fail(`view ${extensionId}.${name} contract provider/view must be strings`);
+  const provider = contractNameOf(contractObj, extensionId, name, "provider");
+  const view = contractNameOf(contractObj, extensionId, name, "view");
   assertEntityId(provider, "contract provider");
   assertEntityId(view, "contract view");
-  const paramsRaw = contractRaw["params"];
-  const rowRaw = contractRaw["row"];
+  const paramsRaw = contractObj["params"];
+  const rowRaw = contractObj["row"];
   if (!isSchemaNode(paramsRaw) || !isSchemaNode(rowRaw))
-    return fail(`view ${extensionId}.${name} contract params/row must be schema nodes`);
+    return contractFail(`view ${extensionId}.${name} contract params/row must be schema nodes`);
   const params = objectNodeOf(paramsRaw, `view ${extensionId}.${name} params`);
   const row = objectNodeOf(rowRaw, `view ${extensionId}.${name} row`);
-  const taintPolicy = contractTaintPolicy(extensionId, name, raw, contractRaw);
+  const taintPolicy = taintPolicyOrFail(
+    extensionId,
+    name,
+    raw["taintPolicy"] === undefined ? contractObj["taint_policy"] : raw["taintPolicy"],
+  );
+  const contractDoc = viewDocOf(contractObj, `view ${extensionId}.${name} contract doc`);
   const doc =
-    raw["doc"] === undefined
-      ? nonEmptyString(contractRaw["doc"], `view ${extensionId}.${name} doc`)
-      : nonEmptyString(raw["doc"], `view ${extensionId}.${name} doc`);
-  const simMock = contractRaw["sim_mock"];
-  if (!isArrayOf(simMock)) return fail(`view ${extensionId}.${name} contract sim_mock must be an array`);
+    optStr(raw, "doc", {
+      nonEmpty: true,
+      label: `view ${extensionId}.${name} doc`,
+      fail: () => contractFail(`view ${extensionId}.${name} doc must be a non-empty string`),
+    }) ?? contractDoc;
+  const simMock = contractObj["sim_mock"];
+  if (!isArrayOf(simMock)) return contractFail(`view ${extensionId}.${name} contract sim_mock must be an array`);
   const contract: ExternalViewSpec = Object.freeze({
     provider,
     view,
-    doc: nonEmptyString(contractRaw["doc"], `view ${extensionId}.${name} contract doc`),
+    doc: contractDoc,
     taint_policy: taintPolicy,
     params,
     row,
     sim_mock: simMock.map(
-      (item): JcsObject => (isJcsObject(item) ? item : fail(`view ${extensionId}.${name} contract sim_mock entries must be objects`)),
+      (item): JcsObject =>
+        isJcsObject(item) ? item : contractFail(`view ${extensionId}.${name} contract sim_mock entries must be objects`),
     ),
   });
   return finishViewDef(extensionId, name, raw, doc, taintPolicy, params, row, contract);
 };
 
-const plainTaintPolicy = (extensionId: string, name: string, raw: Readonly<Record<string, unknown>>): TaintPolicy => {
-  if (raw["taintPolicy"] === undefined) return "aggregate";
-  const taintPolicy = taintPolicyOf(raw["taintPolicy"]);
-  if (taintPolicy === undefined) return fail(`view ${extensionId}.${name} taintPolicy must be aggregate or clean_only`);
-  return taintPolicy;
-};
+const plainTaintPolicy = (extensionId: string, name: string, raw: JcsObject): TaintPolicy =>
+  raw["taintPolicy"] === undefined ? "aggregate" : taintPolicyOrFail(extensionId, name, raw["taintPolicy"]);
 
-const resolvePlainViewDef = (extensionId: string, name: string, raw: Readonly<Record<string, unknown>>): ResolvedViewDef => {
-  assertClosed(raw, ["doc", "taintPolicy", "key", "cursorOf", "params", "row", "query"], `view ${extensionId}.${name}`);
-  const doc = nonEmptyString(raw["doc"], `view ${extensionId}.${name} doc`);
+const resolvePlainViewDef = (extensionId: string, name: string, raw: JcsObject): ResolvedViewDef => {
+  assertClosedKeys(raw, ["doc", "taintPolicy", "key", "cursorOf", "params", "row", "query"], `view ${extensionId}.${name}`);
+  const doc = viewDocOf(raw, `view ${extensionId}.${name} doc`);
   const taintPolicy = plainTaintPolicy(extensionId, name, raw);
   const params = schemaNodeOfDef(raw["params"], `view ${extensionId}.${name} params`);
   const row = schemaNodeOfDef(raw["row"], `view ${extensionId}.${name} row`);
@@ -404,16 +380,18 @@ const resolvePlainViewDef = (extensionId: string, name: string, raw: Readonly<Re
 
 const resolveViewDef = (extensionId: string, name: string, raw: unknown): ResolvedViewDef => {
   assertEntityId(name, "view name");
-  if (!isRecord(raw)) return fail(`view ${extensionId}.${name} must be an object`);
-  const contractRaw = raw["contract"];
-  if (contractRaw !== undefined) return resolveContractViewDef(extensionId, name, raw, contractRaw);
-  return resolvePlainViewDef(extensionId, name, raw);
+  const obj = reqObjValue(raw, `view ${extensionId}.${name}`, {
+    fail: () => contractFail(`view ${extensionId}.${name} must be an object`),
+  });
+  const contractRaw = obj["contract"];
+  if (contractRaw !== undefined) return resolveContractViewDef(extensionId, name, obj, contractRaw);
+  return resolvePlainViewDef(extensionId, name, obj);
 };
 
 const finishViewDef = (
   extensionId: string,
   name: string,
-  raw: Readonly<Record<string, unknown>>,
+  raw: JcsObject,
   doc: string,
   taintPolicy: TaintPolicy,
   params: SchemaNode,
@@ -423,16 +401,17 @@ const finishViewDef = (
   const keyRaw = raw["key"];
   const cursorOfRaw = raw["cursorOf"];
   const queryRaw = raw["query"];
-  if (!isErasedQuery(queryRaw)) return fail(`view ${extensionId}.${name} query must be a function`);
+  if (!isErasedQuery(queryRaw)) return contractFail(`view ${extensionId}.${name} query must be a function`);
   if (keyRaw === undefined && cursorOfRaw === undefined)
-    return fail(`view ${extensionId}.${name} requires key or cursorOf so pagination always has a next_cursor`);
+    return contractFail(`view ${extensionId}.${name} requires key or cursorOf so pagination always has a next_cursor`);
   let key: string | undefined;
   if (keyRaw !== undefined) {
     if (typeof keyRaw !== "string" || !rowPropertyNames(row).includes(keyRaw))
-      return fail(`view ${extensionId}.${name} key must name a row field`);
+      return contractFail(`view ${extensionId}.${name} key must name a row field`);
     key = keyRaw;
   }
-  if (cursorOfRaw !== undefined && !isErasedCursorOf(cursorOfRaw)) return fail(`view ${extensionId}.${name} cursorOf must be a function`);
+  if (cursorOfRaw !== undefined && !isErasedCursorOf(cursorOfRaw))
+    return contractFail(`view ${extensionId}.${name} cursorOf must be a function`);
   return Object.freeze({
     name,
     doc,
@@ -448,7 +427,10 @@ const finishViewDef = (
 
 const buildSpec = (state: BuilderState): ViewExtensionSpec<string, unknown> | SinkExtensionSpec<string, unknown> => {
   const id = assertEntityId(state.id, "extension id");
-  const doc = nonEmptyString(state.doc, `extension ${id} doc`);
+  const doc = reqNonEmptyStr(reqObjValue(state, `extension ${id}`), "doc", {
+    label: `extension ${id} doc`,
+    fail: () => contractFail(`extension ${id} doc must be a non-empty string`),
+  });
   const source = resolveSource(state);
   const limits = resolveLimits(state);
   const lifecycle = resolveLifecycle(state, limits);
@@ -457,41 +439,42 @@ const buildSpec = (state: BuilderState): ViewExtensionSpec<string, unknown> | Si
   }
   const modeRaw: unknown = state.mode;
   const mode = typeof modeRaw === "string" ? pickOneOf(LOG_MODES, modeRaw) : undefined;
-  if (mode === undefined) return fail(`view extension ${id} missing .mode("state" | "history")`);
-  if (state.views === undefined) return fail(`view extension ${id} missing .views()`);
+  if (mode === undefined) return contractFail(`view extension ${id} missing .mode("state" | "history")`);
+  if (state.views === undefined) return contractFail(`view extension ${id} missing .views()`);
   const names = Object.keys(state.views);
-  if (names.length === 0) return fail(`view extension ${id} views must be non-empty`);
+  if (names.length === 0) return contractFail(`view extension ${id} views must be non-empty`);
   const views = Object.freeze(
     fromEntries(names.map((name): readonly [string, ResolvedViewDef] => [name, resolveViewDef(id, name, state.views?.[name])])),
   );
   return Object.freeze({ id, kind: "view", doc, mode, source, limits, lifecycle, views, viewNames: Object.freeze(names) });
 };
 
-const once = <T>(current: T | undefined, label: string, next: T): T => (current === undefined ? next : fail(`${label} already configured`));
-
 const makeBuilder = (state: BuilderState): BuilderCore => {
   const next = (patch: Partial<BuilderState>): BuilderCore => makeBuilder({ ...state, ...patch });
   return Object.freeze({
     doc: (text: string): BuilderCore => next({ doc: once(state.doc, "doc", text) }),
     mode: (mode: LogMode): BuilderCore =>
-      state.kind === "sink" ? fail(`sink extension ${state.id} has no .mode()`) : next({ mode: once(state.mode, "mode", mode) }),
-    source: (input: SourceInput): BuilderCore => next({ source: once(state.source, "source", input) }),
+      state.kind === "sink" ? contractFail(`sink extension ${state.id} has no .mode()`) : next({ mode: once(state.mode, "mode", mode) }),
+    source: (input: SinkSourceInput): BuilderCore => next({ source: once(state.source, "source", input) }),
     limits: (limits: ViewLimitsInput): BuilderCore =>
       state.lifecycle !== undefined
-        ? fail(`extension ${state.id} limits must be configured before lifecycle so the checkpoint lock can bind`)
+        ? contractFail(`extension ${state.id} limits must be configured before lifecycle so the checkpoint lock can bind`)
         : next({ limits: once(state.limits, "limits", limits) }),
     lifecycle: (input: Readonly<Record<string, unknown>>): BuilderCore => {
-      if (state.source === undefined) return fail(`extension ${state.id} lifecycle requires .source() first`);
-      if (state.kind === "view" && state.mode === undefined) return fail(`view extension ${state.id} lifecycle requires .mode() first`);
+      if (state.source === undefined) return contractFail(`extension ${state.id} lifecycle requires .source() first`);
+      if (state.kind === "view" && state.mode === undefined)
+        return contractFail(`view extension ${state.id} lifecycle requires .mode() first`);
       return next({ lifecycle: once(state.lifecycle, "lifecycle", input) });
     },
     views: (
       views: Readonly<Record<string, unknown>> | ((define: (def: unknown) => unknown) => Readonly<Record<string, unknown>>),
     ): BuilderCore => {
-      if (state.kind === "sink") return fail(`sink extension ${state.id} has no .views()`);
-      if (state.lifecycle === undefined) return fail(`view extension ${state.id} views require .lifecycle() first so THandle is known`);
+      if (state.kind === "sink") return contractFail(`sink extension ${state.id} has no .views()`);
+      if (state.lifecycle === undefined)
+        return contractFail(`view extension ${state.id} views require .lifecycle() first so THandle is known`);
       const resolved = typeof views === "function" ? views((def: unknown): unknown => def) : views;
-      if (!isRecord(resolved)) return fail(`view extension ${state.id} views must be an object or a define callback returning an object`);
+      if (!isPlainRecord(resolved))
+        return contractFail(`view extension ${state.id} views must be an object or a define callback returning an object`);
       return next({ views: once(state.views, "views", resolved) });
     },
     build: (): ViewExtensionSpec<string, unknown> | SinkExtensionSpec<string, unknown> => buildSpec(state),
@@ -512,12 +495,12 @@ const isSinkBuilder = <TId extends string>(
 
 export function viewExtension<TId extends string>(id: TId): ViewExtensionBuilder<TId, unknown, InitialViewPhase> {
   const builder = makeBuilder({ kind: "view", id });
-  return isViewBuilder<TId>(builder) ? builder : fail("viewExtension builder shape corrupt");
+  return isViewBuilder<TId>(builder) ? builder : contractFail("viewExtension builder shape corrupt");
 }
 
 export function sinkExtension<TId extends string>(id: TId): SinkExtensionBuilder<TId, unknown, InitialSinkPhase> {
   const builder = makeBuilder({ kind: "sink", id });
-  return isSinkBuilder<TId>(builder) ? builder : fail("sinkExtension builder shape corrupt");
+  return isSinkBuilder<TId>(builder) ? builder : contractFail("sinkExtension builder shape corrupt");
 }
 
 interface ContractOptions {
@@ -526,33 +509,37 @@ interface ContractOptions {
   readonly cursorOfRaw: unknown;
 }
 
-const contractOptionsOf = (raw: Readonly<Record<string, unknown>>): ContractOptions => {
-  if (hasOwn(raw, "contract")) return fail("fromContract options must not carry contract");
+const contractOptionsOf = (raw: JcsObject): ContractOptions => {
+  if (hasOwn(raw, "contract")) return contractFail("fromContract options must not carry contract");
   const queryRaw = raw["query"];
-  if (!isErasedQuery(queryRaw)) return fail("fromContract options.query must be a function");
+  if (!isErasedQuery(queryRaw)) return contractFail("fromContract options.query must be a function");
   const keyRaw = raw["key"];
   const cursorOfRaw = raw["cursorOf"];
-  if (keyRaw === undefined && cursorOfRaw === undefined) return fail("fromContract requires key or cursorOf");
+  if (keyRaw === undefined && cursorOfRaw === undefined) return contractFail("fromContract requires key or cursorOf");
   return { query: queryRaw, keyRaw, cursorOfRaw };
 };
 
-const fromContractTaint = (raw: Readonly<Record<string, unknown>>): TaintPolicy | undefined => {
+const fromContractTaint = (raw: JcsObject): TaintPolicy | undefined => {
   const taintRaw = raw["taintPolicy"];
   if (taintRaw === undefined) return undefined;
   const taintPolicy = taintPolicyOf(taintRaw);
-  if (taintPolicy === undefined) return fail("fromContract taintPolicy must be aggregate or clean_only");
+  if (taintPolicy === undefined) return contractFail("fromContract taintPolicy must be aggregate or clean_only");
   return taintPolicy;
 };
 
 export function fromContract<THandle>(spec: ExternalViewSpec, options: FromContractOptions<THandle>): ContractViewDef<THandle> {
-  if (!isRecord(spec) || !isRecord(options)) return fail("fromContract requires an ExternalViewSpec and options");
-  const raw: Readonly<Record<string, unknown>> = options;
+  if (!isPlainRecord(spec) || !isPlainRecord(options)) return contractFail("fromContract requires an ExternalViewSpec and options");
+  const raw = reqObjValue(options, "fromContract options");
   const { query, keyRaw, cursorOfRaw } = contractOptionsOf(raw);
-  const docRaw = raw["doc"];
+  const doc = optStr(raw, "doc", {
+    nonEmpty: true,
+    label: "fromContract doc",
+    fail: () => contractFail("fromContract doc must be a non-empty string"),
+  });
   const taintPolicy = fromContractTaint(raw);
   const base = {
     contract: spec,
-    ...(docRaw !== undefined ? { doc: nonEmptyString(docRaw, "fromContract doc") } : {}),
+    ...(doc !== undefined ? { doc } : {}),
     ...(taintPolicy !== undefined ? { taintPolicy } : {}),
     query,
   };
@@ -564,5 +551,5 @@ export function fromContract<THandle>(spec: ExternalViewSpec, options: FromContr
     });
   }
   if (isErasedCursorOf(cursorOfRaw)) return Object.freeze({ ...base, cursorOf: cursorOfRaw });
-  return fail("fromContract requires key or cursorOf");
+  return contractFail("fromContract requires key or cursorOf");
 }

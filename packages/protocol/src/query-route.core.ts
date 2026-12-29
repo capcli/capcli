@@ -1,22 +1,15 @@
-import { optStr, reqStr } from "./decode.core.js";
+import { optEnum, optNum, optStr, reqObj, reqStr } from "./decode.core.js";
 import { DiagCode, createCapcliError } from "./diagnostics.core.js";
 import type { ViewEnvelope } from "./engine.types.js";
 import type { QueryRouteRequest, QueryRouteResult } from "./ipc.types.js";
 import { isJcsObject } from "./object.core.js";
-import { resolvedViewEntryOfJcsCore } from "./view-def.core.js";
+import { resolvedViewSpecOfJcsCore } from "./view-def.core.js";
 import type { JcsObject } from "./wire.types.js";
 
 const optNumParam = (params: JcsObject, key: string, strict = false): number | undefined => {
+  if (strict) return optNum(params, key, { label: `query.route ${key}` });
   const value = params[key];
-  if (value === undefined) return undefined;
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (strict)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `query.route ${key} must be a finite number`,
-      culprit: "caller",
-    });
-  return undefined;
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 };
 
 const queryStrParam = (params: JcsObject, key: string, strict: boolean): string => {
@@ -30,13 +23,8 @@ const queryCursorParam = (params: JcsObject, strict: boolean): string | undefine
 };
 
 const queryMaxTaintParam = (params: JcsObject, strict: boolean): "clean" | "untrusted" | undefined => {
-  const raw = strict ? optStr(params, "max_taint") : params["max_taint"];
-  if (strict && raw !== undefined && raw !== "clean" && raw !== "untrusted")
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: "query.route max_taint must be clean or untrusted",
-      culprit: "caller",
-    });
+  if (strict) return optEnum(params, "max_taint", ["clean", "untrusted"] as const, { label: "query.route max_taint" });
+  const raw = params["max_taint"];
   return raw === "clean" || raw === "untrusted" ? raw : undefined;
 };
 
@@ -56,7 +44,7 @@ const queryRouteOptionals = (params: JcsObject, strict: boolean): Partial<QueryR
   const cursor = queryCursorParam(params, strict);
   const afterKey = optKeyParam(params, "after_key", strict);
   const cutKey = optKeyParam(params, "cut_key", strict);
-  const def = resolvedViewEntryOfJcsCore(defRaw);
+  const def = resolvedViewSpecOfJcsCore(defRaw);
   return {
     ...(maxTaint !== undefined ? { max_taint: maxTaint } : {}),
     ...(minCommitSeq !== undefined ? { min_commit_seq: minCommitSeq } : {}),
@@ -69,9 +57,7 @@ const queryRouteOptionals = (params: JcsObject, strict: boolean): Partial<QueryR
 };
 
 export const queryRouteRequestOfParamsCore = (params: JcsObject, strict: boolean): QueryRouteRequest => {
-  const queryParams = params["params"];
-  if (strict && !isJcsObject(queryParams))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "query.route params must be an object", culprit: "caller" });
+  const queryParams = strict ? reqObj(params, "params", { label: "query.route params" }) : params["params"];
   return {
     provider: queryStrParam(params, "provider", strict),
     view: queryStrParam(params, "view", strict),

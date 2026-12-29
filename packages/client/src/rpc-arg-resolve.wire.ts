@@ -16,10 +16,10 @@ import {
   resolveBlobRefsAsync,
   resolveClientPayloadInput,
 } from "@capcli/runtime";
+import type { TransportInvocationInput } from "@dyffr/contracts";
 import { isDryRunInput } from "./output-delivery.wire.js";
 import { mimeFromPath } from "./rpc-blob.wire.js";
 import { uploadBlob } from "./rpc-client.wire.js";
-import type { TransportInvocationInput } from "./transport.types.js";
 
 async function resolveClientJsonArg(
   rawArg: string,

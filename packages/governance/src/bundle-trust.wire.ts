@@ -1,18 +1,16 @@
 import {
+  type BundleFilesInput,
   type BundleSigFile,
-  type BundleFilesInput as EngineBundleFilesInput,
   assertBundleManifestMatchesCore,
   buildBundleManifestFromFilesCore,
   parseBundleSigFileCore,
   sigContractFailCore,
   sigFailCore,
 } from "@capcli/engine";
-import { type RuntimeEnv, canonicalizeJcs, utf8Bytes } from "@capcli/protocol";
+import { type RuntimeEnv, canonicalizeJcs } from "@capcli/protocol";
 import {
   assertPrivateKeyFileMode,
   deriveEd25519PublicKeySync,
-  dirname,
-  ensureDir,
   generateEd25519KeyPairSync,
   normalizeEd25519PublicKeySync,
   readOptionalTextFile,
@@ -20,9 +18,9 @@ import {
   signEd25519Sync,
   stderrLog,
   verifyEd25519Sync,
-  writeAtomicBytes,
+  writePrivateKeyFileAtomic,
 } from "@capcli/runtime";
-import { localBundleSigningKeyPath, readBundleTrustEnv, readInstanceEnv } from "./bundle-fs.wire.js";
+import { localBundleSigningKeyPath, readBundleTrustEnv } from "./bundle-env.wire.js";
 
 export type BundleTrustPolicy =
   | { readonly mode: "pinned"; readonly publicKey: string }
@@ -43,12 +41,12 @@ export interface BundleTrustResolution {
   readonly context: UnsignedBundleContext;
 }
 
-export interface TrustBundleFilesInput extends EngineBundleFilesInput {
+export interface TrustBundleFilesInput extends BundleFilesInput {
   readonly expectedRegistrySha256?: string | undefined;
   readonly expectedContractsSha256?: string | undefined;
 }
 
-function unsignedBundleRejection(runtimeEnv: string | undefined, allowUnsigned: boolean, context: UnsignedBundleContext): string {
+function unsignedBundleRejection(runtimeEnv: RuntimeEnv, allowUnsigned: boolean, context: UnsignedBundleContext): string {
   if (runtimeEnv === "prod") {
     return context === "hydrate"
       ? "unsigned bundle rejected on hydrate in prod; CAPCLI_ALLOW_UNSIGNED_BUNDLE is not honored in prod"
@@ -72,9 +70,12 @@ export function assertUnsignedBundleAllowed(
   return { mode: "allow_unsigned", env: runtimeEnv === "sim" ? "sim" : "dev", context };
 }
 
-export function resolveBundleTrust(stateDir: string | null, context: UnsignedBundleContext): BundleTrustResolution {
+export function assertUnsignedBundleAllowedFromEnv(runtimeEnv: RuntimeEnv, context: UnsignedBundleContext): UnsignedBundlePolicy {
+  return assertUnsignedBundleAllowed(runtimeEnv, readBundleTrustEnv().allowUnsigned, context);
+}
+
+export function resolveBundleTrust(stateDir: string | null, context: UnsignedBundleContext, runtimeEnv: RuntimeEnv): BundleTrustResolution {
   const env = readBundleTrustEnv();
-  const runtimeEnv = readInstanceEnv(stateDir);
   let localKey: LocalKeyPolicy | null = null;
   if (env.signingKeyPath !== undefined) {
     localKey = { mode: "local_key", keyPath: env.signingKeyPath, custody: "explicit" };
@@ -94,11 +95,14 @@ export function resolveBundleTrust(stateDir: string | null, context: UnsignedBun
   };
 }
 
-export function writeBundleSigningKeyAtomic(keyPath: string, privateKeyPem: string): string {
-  ensureDir(dirname(keyPath), { mode: 0o700 });
-  writeAtomicBytes(keyPath, utf8Bytes(privateKeyPem), { mode: 0o600, dirMode: 0o700 });
+export function resolveBundlePublicKeyPin(stateDir: string): string | undefined {
+  const env = readBundleTrustEnv();
+  if (env.pinnedPublicKey !== undefined) return normalizeEd25519PublicKeySync(env.pinnedPublicKey);
+  const keyPath = env.signingKeyPath ?? localBundleSigningKeyPath(stateDir);
+  const privateKeyPem = readOptionalTextFile(keyPath);
+  if (privateKeyPem === null) return undefined;
   assertPrivateKeyFileMode(keyPath, "bundle signing key");
-  return readOptionalTextFile(keyPath) ?? privateKeyPem;
+  return deriveEd25519PublicKeySync(privateKeyPem).publicKeyBase64;
 }
 
 const loadOrCreateSigningKey = (policy: LocalKeyPolicy): string => {
@@ -113,7 +117,8 @@ const loadOrCreateSigningKey = (policy: LocalKeyPolicy): string => {
     );
   }
   const pair = generateEd25519KeyPairSync();
-  return writeBundleSigningKeyAtomic(policy.keyPath, pair.privateKeyPem);
+  writePrivateKeyFileAtomic(policy.keyPath, pair.privateKeyPem);
+  return readOptionalTextFile(policy.keyPath) ?? pair.privateKeyPem;
 };
 
 export function signBundleFiles(input: TrustBundleFilesInput, trust: BundleTrustResolution): string {

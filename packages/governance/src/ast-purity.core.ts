@@ -45,19 +45,16 @@ const checkModuleSpec = (ctx: PurityCtx, node: ts.Node, spec: string): readonly 
 
 const checkTopLevel = (ctx: PurityCtx): readonly Diagnostic[] => {
   if (!ctx.isCell) return [];
-  const out: Diagnostic[] = [];
-  for (const stmt of ctx.sf.statements) {
-    if (!ts.isVariableStatement(stmt)) continue;
-    if ((stmt.declarationList.flags & ts.NodeFlags.Const) === 0) {
-      out.push(astDiagAt(ctx.sf, stmt, "mutable top-level binding forbidden in module"));
-      continue;
-    }
-    for (const decl of stmt.declarationList.declarations) {
-      if (decl.initializer !== undefined && hasMutableContainer(decl.initializer))
-        out.push(astDiagAt(ctx.sf, stmt, "mutable top-level container forbidden in module"));
-    }
-  }
-  return out;
+  return ctx.sf.statements.flatMap((stmt) => {
+    if (!ts.isVariableStatement(stmt)) return [];
+    if ((stmt.declarationList.flags & ts.NodeFlags.Const) === 0)
+      return [astDiagAt(ctx.sf, stmt, "mutable top-level binding forbidden in module")];
+    return stmt.declarationList.declarations.flatMap((decl) =>
+      decl.initializer !== undefined && hasMutableContainer(decl.initializer)
+        ? [astDiagAt(ctx.sf, stmt, "mutable top-level container forbidden in module")]
+        : [],
+    );
+  });
 };
 
 const forbiddenCallDiags = (ctx: PurityCtx, node: ts.CallExpression): readonly Diagnostic[] => {
@@ -118,13 +115,14 @@ const checkProtoKey = (sf: ts.SourceFile, node: ts.ObjectLiteralExpression): rea
 
 const checkCellStmtSyntax = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
   if (!ctx.isCell) return [];
-  const out: Diagnostic[] = [];
-  if (ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.Const) === 0 && (node.flags & ts.NodeFlags.Let) === 0)
-    out.push(astDiagAt(ctx.sf, node, "var forbidden in cell"));
-  if (ts.isWithStatement(node)) out.push(astDiagAt(ctx.sf, node, "with statement forbidden"));
-  if (ts.isDebuggerStatement(node)) out.push(astDiagAt(ctx.sf, node, "debugger forbidden"));
-  if (ts.isDeleteExpression(node)) out.push(astDiagAt(ctx.sf, node, "delete forbidden in cell"));
-  return out;
+  return [
+    ...(ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.Const) === 0 && (node.flags & ts.NodeFlags.Let) === 0
+      ? [astDiagAt(ctx.sf, node, "var forbidden in cell")]
+      : []),
+    ...(ts.isWithStatement(node) ? [astDiagAt(ctx.sf, node, "with statement forbidden")] : []),
+    ...(ts.isDebuggerStatement(node) ? [astDiagAt(ctx.sf, node, "debugger forbidden")] : []),
+    ...(ts.isDeleteExpression(node) ? [astDiagAt(ctx.sf, node, "delete forbidden in cell")] : []),
+  ];
 };
 
 const checkCellSyntax = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
@@ -139,14 +137,19 @@ const checkCellSyntax = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] =
   return out;
 };
 
+const externalViewElementDiags = (
+  ctx: PurityCtx,
+  elements: readonly (ts.ImportSpecifier | ts.ExportSpecifier)[],
+  remedy: string,
+): readonly Diagnostic[] =>
+  elements.filter((el) => (el.propertyName?.text ?? el.name.text) === "externalView").map((el) => astDiagAt(ctx.sf, el, remedy));
+
 const sdkImportDiags = (ctx: PurityCtx, node: ts.Node, remedy: string): readonly Diagnostic[] | null => {
   if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier) || node.moduleSpecifier.text !== "@capcli/sdk")
     return null;
   const clause = node.importClause;
   if (clause?.namedBindings === undefined || !ts.isNamedImports(clause.namedBindings)) return [];
-  return clause.namedBindings.elements
-    .filter((el) => (el.propertyName?.text ?? el.name.text) === "externalView")
-    .map((el) => astDiagAt(ctx.sf, el, remedy));
+  return externalViewElementDiags(ctx, clause.namedBindings.elements, remedy);
 };
 
 const externalViewImportDiags = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
@@ -155,9 +158,7 @@ const externalViewImportDiags = (ctx: PurityCtx, node: ts.Node): readonly Diagno
   const sdkDiags = sdkImportDiags(ctx, node, remedy);
   if (sdkDiags !== null) return sdkDiags;
   if (ts.isExportDeclaration(node) && node.exportClause !== undefined && ts.isNamedExports(node.exportClause)) {
-    return node.exportClause.elements
-      .filter((el) => (el.propertyName?.text ?? el.name.text) === "externalView")
-      .map((el) => astDiagAt(ctx.sf, el, remedy));
+    return externalViewElementDiags(ctx, node.exportClause.elements, remedy);
   }
   if (
     ts.isPropertyAccessExpression(node) &&

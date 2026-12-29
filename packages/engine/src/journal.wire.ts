@@ -1,16 +1,8 @@
 import { DAY_MS, type SqlScalar, messageOfTarget } from "@capcli/protocol";
-import { BUNDLE_CHANGED_TARGET } from "./log.core.js";
-import { whereSqlOf, withScopeClauseCore } from "./query-scope.core.js";
+import type { SqliteSession } from "@capcli/runtime";
+import { inFilterClauseCore, mergeClauseSetsCore, whereSqlOf, withScopeClauseCore } from "./query-scope.core.js";
 import { decodeJournalRow } from "./row-decode.core.js";
-import { withEngineDb } from "./store-txn.core.js";
-import type {
-  EngineStore,
-  JournalInsert,
-  JournalSqlRow,
-  StoreSession,
-  TransitionCountRecord,
-  TransitionGroupSqlRow,
-} from "./store.types.js";
+import type { EngineStore, JournalInsert, JournalSqlRow, TransitionCountRecord, TransitionGroupSqlRow } from "./store.types.js";
 import type { JournalRow } from "./store.types.js";
 
 const queryJournalRows = (
@@ -19,7 +11,7 @@ const queryJournalRows = (
   tailSql: string,
   params: readonly SqlScalar[],
 ): readonly JournalRow[] =>
-  withEngineDb(store, "ro", (db) =>
+  store.txn.withDb("ro", (db) =>
     db.all<JournalSqlRow>(`SELECT * FROM journal ${whereSqlOf(clauses)} ${tailSql}`, params).map(decodeJournalRow),
   );
 export function readCommittedCellJournalRows(store: EngineStore, cellType: string, scopeKey: string): readonly JournalRow[] {
@@ -47,7 +39,7 @@ export function readLastJournalRow(store: EngineStore, scopeKey: string): Journa
 export function readCommittedTransitionCounts(store: EngineStore, cellType: string, scopeKey: string): readonly TransitionCountRecord[] {
   const scoped = scopeKey !== "*";
   const sql = `SELECT target, json_extract(state_diff_json, '$.before.status') AS from_status, json_extract(state_diff_json, '$.after.status') AS to_status, COUNT(*) AS cnt FROM journal WHERE cell_type = ? AND outcome = 'committed'${scoped ? " AND scope_key = ?" : ""} AND state_diff_json IS NOT NULL GROUP BY target, from_status, to_status`;
-  return withEngineDb(store, "ro", (db) =>
+  return store.txn.withDb("ro", (db) =>
     db
       .all<TransitionGroupSqlRow>(sql, scoped ? [cellType, scopeKey] : [cellType])
       .filter((r): r is TransitionGroupSqlRow & { readonly to_status: string } => r.to_status !== null)
@@ -64,7 +56,7 @@ export function readCommittedTransitionCounts(store: EngineStore, cellType: stri
 }
 
 export function readColdJournalRows(store: EngineStore, cutoffTs: number, maxJournalHotDays: number): readonly JournalRow[] {
-  return withEngineDb(store, "ro", (db) =>
+  return store.txn.withDb("ro", (db) =>
     db
       .all<JournalSqlRow>("SELECT * FROM journal WHERE ingest_ts < ? ORDER BY seq ASC LIMIT 1000", [cutoffTs - maxJournalHotDays * DAY_MS])
       .map(decodeJournalRow),
@@ -72,7 +64,7 @@ export function readColdJournalRows(store: EngineStore, cutoffTs: number, maxJou
 }
 export function deleteArchivedJournalRows(store: EngineStore, seqs: readonly number[]): number {
   if (seqs.length === 0) return 0;
-  return withEngineDb(store, "immediate", (db) => {
+  return store.txn.withDb("immediate", (db) => {
     let total = 0;
     for (let i = 0; i < seqs.length; i += 500) {
       const chunk = seqs.slice(i, i + 500);
@@ -82,7 +74,7 @@ export function deleteArchivedJournalRows(store: EngineStore, seqs: readonly num
   });
 }
 
-export function insertJournalInTxn(db: StoreSession, row: JournalInsert): void {
+export function insertJournalInTxn(db: SqliteSession, row: JournalInsert): void {
   db.run(
     "INSERT OR IGNORE INTO journal (turn_id, signal_id, corr_id, target, cell_type, partition_key, scope_key, permit_id, audit_meta_json, input_json, pre_state_json, prefetched_json, ctx_ts, outcome, duration_ms, attempts, budget_spent, error_code, state_diff_json, effects_json, logs_json, ingest_ts, commit_seq, state_epoch, schema_ver, taint, deleted_at, post_state_zst) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
@@ -127,78 +119,23 @@ export interface JournalTailFilter {
 }
 
 export function readJournalTailRows(store: EngineStore, filter: JournalTailFilter): readonly JournalRow[] {
-  const clauses: string[] = ["commit_seq IS NOT NULL", "commit_seq > ?"];
-  const params: SqlScalar[] = [filter.afterSeq];
-  if (filter.cellTypes !== undefined && filter.cellTypes.length > 0) {
-    clauses.push(`(cell_type IN (${filter.cellTypes.map(() => "?").join(", ")}) OR cell_type = '')`);
-    params.push(...filter.cellTypes);
-  }
-  if (filter.scopeKeys !== undefined && filter.scopeKeys.length > 0) {
-    clauses.push(`(scope_key IN (${filter.scopeKeys.map(() => "?").join(", ")}) OR scope_key = '')`);
-    params.push(...filter.scopeKeys);
-  }
-  if (filter.outcomes !== undefined && filter.outcomes.length > 0) {
-    clauses.push(`outcome IN (${filter.outcomes.map(() => "?").join(", ")})`);
-    params.push(...filter.outcomes);
-  }
-  params.push(filter.limit);
-  return withEngineDb(store, "ro", (db) =>
+  const { clauses, params } = mergeClauseSetsCore(
+    { clauses: ["commit_seq IS NOT NULL", "commit_seq > ?"], params: [filter.afterSeq] },
+    inFilterClauseCore("cell_type", filter.cellTypes, true),
+    inFilterClauseCore("scope_key", filter.scopeKeys, true),
+    inFilterClauseCore("outcome", filter.outcomes),
+  );
+  return store.txn.withDb("ro", (db) =>
     db
-      .all<JournalSqlRow>(`SELECT * FROM journal WHERE ${clauses.join(" AND ")} ORDER BY commit_seq ASC LIMIT ?`, params)
+      .all<JournalSqlRow>(`SELECT * FROM journal WHERE ${clauses.join(" AND ")} ORDER BY commit_seq ASC LIMIT ?`, [...params, filter.limit])
       .map(decodeJournalRow),
   );
 }
 
 export function readMinRetainedCommitSeq(store: EngineStore): number | null {
-  return withEngineDb(
-    store,
+  return store.txn.withDb(
     "ro",
     (db) =>
       db.get<{ min_seq: number | null }>("SELECT MIN(commit_seq) AS min_seq FROM journal WHERE commit_seq IS NOT NULL")?.min_seq ?? null,
   );
-}
-
-export interface BundleChangedFact {
-  readonly fromSha: string | null;
-  readonly toSha: string;
-  readonly direction: "forward" | "rollback";
-  readonly schemaHash: string;
-}
-
-export function insertBundleChangedInTxn(db: StoreSession, commitSeq: number, fact: BundleChangedFact, nowMs: number): void {
-  insertJournalInTxn(db, {
-    turn_id: `bundle_changed_${commitSeq}`,
-    signal_id: "",
-    corr_id: "",
-    target: BUNDLE_CHANGED_TARGET,
-    cell_type: "",
-    partition_key: "",
-    scope_key: "",
-    permit_id: "",
-    audit_meta_json: null,
-    input_json: "{}",
-    pre_state_json: null,
-    prefetched_json: null,
-    ctx_ts: nowMs,
-    outcome: "committed",
-    duration_ms: 0,
-    attempts: 0,
-    budget_spent: 0,
-    error_code: null,
-    state_diff_json: JSON.stringify({
-      from_sha: fact.fromSha,
-      to_sha: fact.toSha,
-      direction: fact.direction,
-      schema_hash: fact.schemaHash,
-    }),
-    effects_json: "[]",
-    logs_json: "[]",
-    ingest_ts: nowMs,
-    commit_seq: commitSeq,
-    state_epoch: 0,
-    schema_ver: 1,
-    taint: "clean",
-    deleted_at: null,
-    post_state_zst: null,
-  });
 }

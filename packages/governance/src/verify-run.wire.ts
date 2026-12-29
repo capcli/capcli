@@ -1,10 +1,9 @@
-import { decodeResourceSpecCore, syncInstanceConfigForStore } from "@capcli/engine";
+import { type EngineStore, assertInstanceConfigNoDrift, decodeResourceSpecCore, deriveStateDirFromDbPathCore } from "@capcli/engine";
 import { fromEntries, objectEntries, objectValues, utf8Bytes } from "@capcli/protocol";
 import type { SourceArchive, StagedBundleArtifact, VerifyOptions, VerifyReport } from "@capcli/protocol";
 import { join, nowMs } from "@capcli/runtime";
 import { materializeBundleDir, writeContractsDts } from "./bundle-fs.wire.js";
 import { buildBundleMetadata, loadAndBundleArtifacts, stageArchiveToDir } from "./bundle.wire.js";
-import type { GovernanceStore } from "./engine-store.wire.js";
 import type { ProvenViewEntry } from "./sql-ast.types.js";
 import { cleanupStagingDir, readStagedSourceTexts } from "./staging.wire.js";
 import { mergedCompileStageOf, runAstPurityStage, runCompileStage } from "./verify-compile.wire.js";
@@ -55,8 +54,8 @@ export async function materializeContractsDtsFromArchive(archive: SourceArchive)
   }
 }
 
-export async function verifySystemArchive(store: GovernanceStore, archive: SourceArchive, options: VerifyOptions): Promise<VerifyReport> {
-  syncInstanceConfigForStore(store);
+export async function verifySystemArchive(store: EngineStore, archive: SourceArchive, options: VerifyOptions): Promise<VerifyReport> {
+  assertInstanceConfigNoDrift(store, deriveStateDirFromDbPathCore(store.dbPath));
   const stagingDir = stageArchiveToDir(archive);
   try {
     const sources = readStagedSourceTexts(stagingDir, options.sliceCell);

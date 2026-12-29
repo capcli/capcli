@@ -1,10 +1,11 @@
 import { type BundleRow, DiagCode, type RuntimeEnv, createCapcliError } from "@capcli/protocol";
 import { writeAtomicBytes } from "@capcli/runtime";
 import { unpackBundleZst } from "./bundle-archive.wire.js";
-import { readInstanceConfig, readInstanceFileConfig } from "./instance-sync.wire.js";
+import { readInstanceFileConfig } from "./instance-sync.wire.js";
 import { readAppliedBundle } from "./store-meta.wire.js";
 import { deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 import type { EngineStore } from "./store.types.js";
+import { readInstanceConfig } from "./store.wire.js";
 
 export interface HydratedBundleVerificationInput {
   readonly bundle: BundleRow;

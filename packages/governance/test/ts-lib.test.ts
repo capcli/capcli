@@ -9,7 +9,7 @@ import { verifyAnchoredDirectory } from "@capcli/runtime";
 import ts from "typescript";
 import { resolveInstalledPkgRoot } from "../src/staging.wire.js";
 import { TS_LIB_MANIFEST_SHA256 } from "../src/ts-lib-anchor.core.js";
-import { bundledTsLibDir, readTsLibBundle, resolveTsLibDir } from "../src/ts-lib-cache.wire.js";
+import { readTsLibBundle, resolveTsLibDir } from "../src/ts-lib-cache.wire.js";
 
 const tmpRoots: string[] = [];
 const makeDir = (label: string): string => {
@@ -18,9 +18,9 @@ const makeDir = (label: string): string => {
   return dir;
 };
 beforeAll(() => {
-  if (!existsSync(join(bundledTsLibDir(), "manifest.json")))
+  if (!existsSync(join(resolveTsLibDir(), "manifest.json")))
     throw new Error(
-      `bundled ts-lib assets missing at ${bundledTsLibDir()}; run \`bun run build\` from the repo root, then re-run the tests`,
+      `bundled ts-lib assets missing at ${resolveTsLibDir()}; run \`bun run build\` from the repo root, then re-run the tests`,
     );
 });
 
@@ -40,7 +40,7 @@ const errorCodeOf = (fn: () => void): string => {
 
 const copyBundled = (label: string): string => {
   const dest = join(makeDir(label), "ts-lib");
-  cpSync(bundledTsLibDir(), dest, { recursive: true });
+  cpSync(resolveTsLibDir(), dest, { recursive: true });
   return dest;
 };
 
@@ -52,14 +52,14 @@ describe("ts-lib resolution and manifest verification", () => {
     const originalCwd = process.cwd();
     process.chdir(planted);
     try {
-      expect(resolveTsLibDir()).toBe(bundledTsLibDir());
+      expect(resolveTsLibDir()).toContain(join("assets", "ts-lib"));
     } finally {
       process.chdir(originalCwd);
     }
   });
 
   test("bundled manifest verifies against ts.version and file hashes", () => {
-    const bundle = readTsLibBundle(bundledTsLibDir());
+    const bundle = readTsLibBundle(resolveTsLibDir());
     expect(bundle.manifestText === null).toBe(false);
     const manifest = parseManifestAnchorCore(bundle.manifestText ?? "", { label: "ts-lib", filePattern: /^lib.*\.d\.ts$/ });
     expect(manifest.version).toBe(ts.version);
@@ -139,6 +139,6 @@ describe("ts-lib resolution and manifest verification", () => {
   });
 
   test("bundled manifest matches the embedded anchor", () => {
-    expect(Object.keys(verifyAnchoredDirectory(bundledTsLibDir(), TS_LIB_MANIFEST_SHA256, ts.version)).length).toBeGreaterThan(0);
+    expect(Object.keys(verifyAnchoredDirectory(resolveTsLibDir(), TS_LIB_MANIFEST_SHA256, ts.version)).length).toBeGreaterThan(0);
   });
 });

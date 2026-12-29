@@ -1,3 +1,4 @@
+import type { RegistryJson } from "@capcli/protocol";
 import {
   type AdmissionEmitInput,
   CapcliDomainError,
@@ -15,23 +16,15 @@ import {
   deriveTurnUuid,
   objectValues,
   parseSignalTarget,
-  resolveTargetPartition,
+  resolveAdmissionPartition,
   safeTargetCellParts,
   validateSchemaNode,
 } from "@capcli/protocol";
-import { ioResResolverOf, resolveRegistry, resourceVaultRefsOf } from "./dispatch-shared.core.js";
-import type {
-  AdmissionContext,
-  EngineRegistry,
-  PreTurnDenial,
-  PreTurnPolicyInput,
-  PreTurnPolicyStage,
-  RawAdmissionRows,
-} from "./driver.types.js";
+import { ioResResolverOf, resourceVaultRefsOf } from "./dispatch-shared.core.js";
+import type { AdmissionContext, PreTurnDenial, PreTurnPolicyInput, PreTurnPolicyStage, RawAdmissionRows } from "./driver.types.js";
 import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKey, parseRightsJsonCore } from "./permit.core.js";
+import { resolveRegistry } from "./registry.core.js";
 import type { JournalInsert } from "./store.types.js";
-
-export type { PreTurnPolicyInput } from "./driver.types.js";
 
 const denial = (code: DiagnosticCode, remedy: string, measured?: number, ceiling?: number): PreTurnDenial => ({
   code,
@@ -67,13 +60,13 @@ function evaluateAdmissionFenceCore(
   }
 }
 
-const collectCellFenceCols = (reg: EngineRegistry | null, parsed: ParsedSignalTarget): readonly string[] => {
+const collectCellFenceCols = (reg: RegistryJson | null, parsed: ParsedSignalTarget): readonly string[] => {
   if (parsed.kind !== "cell") return [];
   return [
     ...new Set(
       objectValues(reg?.views ?? {})
-        .filter((v) => v.keyCell === parsed.cellId)
-        .flatMap((v) => v.fenceCols),
+        .filter((v) => v.key_cell === parsed.cellId)
+        .flatMap((v) => v.fence_cols),
     ),
   ];
 };
@@ -91,7 +84,7 @@ export function buildAdmissionContextCore(
   instanceEnv: RuntimeEnv,
   target: string,
   payload: JcsValue,
-  registry: EngineRegistry | null,
+  registry: RegistryJson | null,
   raw: RawAdmissionRows,
 ): AdmissionContext {
   const permit = assertAdmissionPermit(raw);
@@ -99,7 +92,7 @@ export function buildAdmissionContextCore(
   const parsed = parseSignalTarget(target);
   const cell = parsed.kind === "cell" ? reg?.cells[parsed.cellId] : undefined;
   const msgSpec = parsed.kind === "cell" ? cell?.messages[parsed.msgName] : undefined;
-  const partitionKey = resolveTargetPartition({ policy: "admission", parsed, concurrency: cell?.concurrency, payload }).partitionKey ?? "";
+  const partitionKey = resolveAdmissionPartition({ parsed, concurrency: cell?.concurrency, payload }).partitionKey ?? "";
   if (parsed.kind === "cell" && cell?.concurrency.mode === "partitioned" && partitionKey.length === 0) {
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
@@ -121,7 +114,7 @@ export function buildAdmissionContextCore(
     requiredRight: msgSpec?.require_right ?? deriveRequiredRightCore(resolvedTarget),
     rootId: permit.root_id,
     corrTurnCount: raw.corrTurnCount,
-    turnBudgetCeiling: cell?.turnBudgetCeiling ?? null,
+    turnBudgetCeiling: cell?.turn_budget_ceiling ?? null,
     queueFull: raw.queueFull,
     vaultRefs: resourceVaultRefsOf(reg, target),
   };
@@ -259,7 +252,7 @@ export function assertAdmissionFenceCore(input: AdmissionEmitInput, adm: Admissi
 export function validateAdmissionChecks(args: {
   readonly input: AdmissionEmitInput;
   readonly adm: AdmissionContext;
-  readonly reg: EngineRegistry | null;
+  readonly reg: RegistryJson | null;
   readonly preVaultSet: ReadonlySet<string>;
 }): void {
   const { input, adm, reg, preVaultSet } = args;

@@ -3,17 +3,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiagCode, type SqlScalar, utf8Bytes } from "@capcli/protocol";
-import { sha256Bytes, zstdCompressBytes } from "@capcli/runtime";
+import { sha256Bytes, zstdCompressBytes, zstdDecompressBytesCapped } from "@capcli/runtime";
 import { assertBlobScopeAccessCore, assertBlobUploadPolicyCore } from "../src/blob-policy.core.js";
 import { attachBlobRefRow, detachBlobRefsRow, getBlobRow, putBlobRow } from "../src/blob.wire.js";
-import { compressBundleCells, decompressZstBytes, unpackBundleZst } from "../src/bundle-archive.wire.js";
+import { compressBundleCells, unpackBundleZst } from "../src/bundle-archive.wire.js";
 import { repairQuarantinedCell } from "../src/cell-repair.wire.js";
 import { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState } from "../src/cell.wire.js";
 import { commitCutoverAtomic, expireStaleSignals, readPendingUpcastCells, readPendingUpcastSignals } from "../src/cutover-commit.wire.js";
 import { runLifecycleSweep } from "../src/journal-archive.wire.js";
 import {
   deleteArchivedJournalRows,
-  insertBundleChangedInTxn,
   insertJournalInTxn,
   readColdJournalRows,
   readCommittedCellJournalRows,
@@ -60,7 +59,7 @@ import {
   readReplySourceInTxn,
   readSignalsByCorrScoped,
   replayDlqSignal,
-} from "../src/signal.wire.js";
+} from "../src/signal-store.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import {
   applyBootPragmas,
@@ -77,7 +76,7 @@ import {
   setCutoverLocked,
   touchHeartbeat,
 } from "../src/store-meta.wire.js";
-import { bumpCommitSeq, inImmediateTxn, withEngineDb } from "../src/store-txn.core.js";
+import { bumpMutationSeq, inImmediateTxn, withEngineDb } from "../src/store-txn.wire.js";
 import type { EngineStore, JournalInsert } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { markIoOutboxResult, reconcileAmbiguousIoRow, settleScenarioOutboxItem } from "../src/turn-commit.wire.js";
@@ -292,7 +291,7 @@ describe("journal, metrics, signal repos", () => {
     const store = makeStore();
     try {
       inImmediateTxn(store, (db) => {
-        const seq = bumpCommitSeq(db);
+        const seq = bumpMutationSeq(db, "state");
         insertJournalInTxn(db, {
           ...journalRow({ turn_id: "t1" }),
           commit_seq: seq,
@@ -300,17 +299,32 @@ describe("journal, metrics, signal repos", () => {
         });
       });
       inImmediateTxn(store, (db) => {
-        const seq = bumpCommitSeq(db);
+        const seq = bumpMutationSeq(db, "state");
         insertJournalInTxn(db, {
           ...journalRow({ turn_id: "t2", outcome: "cell_fault", error_code: DiagCode.E_WORKER_CRASH }),
           commit_seq: seq,
         });
-        insertBundleChangedInTxn(
-          db,
-          seq + 100,
-          { fromSha: "a".repeat(64), toSha: "b".repeat(64), direction: "forward", schemaHash: "c".repeat(64) },
-          2000,
-        );
+        insertJournalInTxn(db, {
+          ...journalRow({}),
+          turn_id: `bundle_changed_${seq + 100}`,
+          signal_id: "",
+          corr_id: "",
+          target: "bundle.swap",
+          cell_type: "",
+          partition_key: "",
+          scope_key: "",
+          permit_id: "",
+          ctx_ts: 2000,
+          ingest_ts: 2000,
+          state_diff_json: JSON.stringify({
+            from_sha: "a".repeat(64),
+            to_sha: "b".repeat(64),
+            direction: "forward",
+            schema_hash: "c".repeat(64),
+          }),
+          commit_seq: seq + 100,
+          state_epoch: 0,
+        });
       });
       expect(readCommittedCellJournalRows(store, "order", "tenant").length).toBe(1);
       expect(readJournalTurnById(store, "t1", "tenant")?.turn_id).toBe("t1");
@@ -443,8 +457,8 @@ describe("store meta, bundle archive, cutover, lifecycle", () => {
     const packed = compressBundleCells(files);
     const unpacked = unpackBundleZst(packed, join(dir, "out"));
     expect(unpacked.files.length).toBe(2);
-    expect(decompressZstBytes(zstdCompressBytes(utf8Bytes("hello")))).toEqual(utf8Bytes("hello"));
-    expect(() => decompressZstBytes(utf8Bytes("not zstd"))).toThrow();
+    expect(zstdDecompressBytesCapped(zstdCompressBytes(utf8Bytes("hello")), 2_147_483_647)).toEqual(utf8Bytes("hello"));
+    expect(() => zstdDecompressBytesCapped(utf8Bytes("not zstd"), 2_147_483_647)).toThrow();
     expect(() => unpackBundleZst(utf8Bytes("not zstd"), join(dir, "bad"))).toThrow();
   });
   test("cutover pending reads, expire stale, lifecycle sweep", async () => {

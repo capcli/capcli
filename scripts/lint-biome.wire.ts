@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { ROOT_DIR, runSync } from "./shared.wire.js";
 
-const rootDir = resolve(import.meta.dir, "..");
+const rootDir = ROOT_DIR;
 const exeName = process.platform === "win32" ? "biome.exe" : "biome";
 const candidates = [
   join(rootDir, "node_modules", "@biomejs", `cli-${process.platform}-${process.arch}`, exeName),
@@ -14,19 +15,13 @@ if (!biome) {
 }
 
 const args = process.argv.slice(2);
-const proc = Bun.spawnSync([biome, ...(args.length > 0 ? args : ["check", "."])], {
-  cwd: rootDir,
-  stdout: "pipe",
-  stderr: "pipe",
-  stdin: "inherit",
-});
-const stdout = proc.stdout.toString();
-const stderr = proc.stderr.toString();
+const proc = runSync([biome, ...(args.length > 0 ? args : ["check", "."])], rootDir, undefined, true);
+const { stdout, stderr } = proc;
 if (stdout) process.stdout.write(stdout);
 if (stderr) process.stderr.write(stderr);
 
-if (proc.exitCode !== 0 && stdout.trim() === "" && stderr.trim() === "") {
-  console.error(`lint:biome: biome exited ${proc.exitCode} with no output; the native executable died before printing.`);
+if (proc.code !== 0 && stdout.trim() === "" && stderr.trim() === "") {
+  console.error(`lint:biome: biome exited ${proc.code} with no output; the native executable died before printing.`);
   if (process.platform === "win32") {
     console.error("lint:biome: biome.exe imports VCRUNTIME140.dll. Check for it:");
     console.error("  Test-Path C:\\Windows\\System32\\VCRUNTIME140.dll");
@@ -40,4 +35,4 @@ if (proc.exitCode !== 0 && stdout.trim() === "" && stderr.trim() === "") {
     console.error("lint:biome: run bun install --force and retry; if it persists the native binary is corrupt or quarantined.");
   }
 }
-process.exit(proc.exitCode);
+process.exit(proc.code);

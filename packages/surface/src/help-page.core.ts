@@ -1,32 +1,11 @@
-import {
-  CLI_COMMAND_SPECS,
-  CLI_FLAG_SPECS,
-  type CapcliVerb,
-  DiagCode,
-  TOKEN_CAGE,
-  createCapcliError,
-  specAppliesToVerb,
-  utf8Bytes,
-} from "@capcli/protocol";
+import type { VerbResult } from "@capcli/protocol";
+import { type CapcliVerb, DiagCode, TOKEN_CAGE, createCapcliError, renderHelpTextCore, utf8Bytes } from "@capcli/protocol";
 import type { AxisFlags } from "@dyffr/contracts";
-import type { VerbResult } from "./surface.types.js";
 
 const byteLength = (text: string): number => utf8Bytes(text).byteLength;
 
 export function buildHelpText(verb: CapcliVerb): string {
-  const spec = CLI_COMMAND_SPECS.find((entry) => entry.verb === verb);
-  const lines: string[] = [`capcli ${verb} — ${spec?.description ?? verb}`];
-  const positionals = spec?.positionalKeys ?? [];
-  if (positionals.length > 0) lines.push(`usage: capcli ${verb} ${positionals.map((key) => `<${key}>`).join(" ")} [flags]`);
-  else lines.push(`usage: capcli ${verb} [flags]`);
-  if ((spec?.requiredWireKeys.length ?? 0) > 0) lines.push(`required: ${(spec?.requiredWireKeys ?? []).join(", ")}`);
-  lines.push("flags:");
-  for (const flag of CLI_FLAG_SPECS) {
-    if (flag.wireOnly === true || !specAppliesToVerb(flag, verb)) continue;
-    const value = flag.kind === "boolean" ? "" : ` <${flag.enumValues !== undefined ? flag.enumValues.join("|") : flag.kind}>`;
-    lines.push(`  ${flag.cliFlag}${value} — ${flag.description}`);
-  }
-  return lines.join("\n");
+  return renderHelpTextCore({ verb });
 }
 
 export function buildPagedHelpResult(verb: CapcliVerb, sync: AxisFlags): VerbResult {

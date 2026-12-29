@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import {
@@ -6,19 +6,29 @@ import {
   DiagCode,
   type IsolationLevel,
   type IsolationProfile,
+  bunExecutableNotFoundError,
   createCapcliError,
   extractErrCode,
   utf8Bytes,
 } from "@capcli/protocol";
+import type { AfterMsFn, RemoveTreeFn } from "./runtime.types.js";
 
 export type WorkerSandboxMode = "required" | "cooperative";
 
-export interface WorkerSpawnPlan {
+interface SpawnCore {
   readonly cmd: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
+}
+
+export interface WorkerSpawnPlan extends SpawnCore {
   readonly sandboxed: boolean;
   readonly cleanup: () => void;
+}
+
+export interface SandboxDeps {
+  readonly afterMs: AfterMsFn;
+  readonly removeTree: RemoveTreeFn;
 }
 
 export function detectStoreIsolation(dbPath: string): IsolationLevel {
@@ -60,17 +70,8 @@ const resolveBunExecutable = (): string | null => {
 
 const bunExecutableOrThrow = (): string => {
   const bun = resolveBunExecutable();
-  if (bun === null)
-    throw createCapcliError({
-      code: DiagCode.E_IO_UPSTREAM,
-      remedy: `bun executable not found (process.execPath=${process.execPath}); reinstall bun or put bun on PATH`,
-      culprit: "engine",
-    });
+  if (bun === null) throw bunExecutableNotFoundError(process.execPath);
   return bun;
-};
-
-const removeTreeRetry = (path: string): void => {
-  rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 };
 
 const makeTempCwd = (): string => {
@@ -112,6 +113,20 @@ type ProcMode = SandboxProcMode;
 const procArgs = (procMode: ProcMode): readonly string[] =>
   existsSync("/proc") ? (procMode === "fresh" ? ["--proc", "/proc"] : ["--ro-bind", "/proc", "/proc"]) : [];
 
+const linuxLibBinds = (): readonly string[] =>
+  ["/usr/lib", "/usr/lib64", "/lib", "/lib64"].flatMap((path) =>
+    existsSync(path) && !lstatSync(path).isSymbolicLink() ? ["--ro-bind", path, path] : [],
+  );
+
+const linuxLibLinks = (): readonly string[] =>
+  (
+    [
+      ["/lib", "usr/lib"],
+      ["/lib64", "usr/lib64"],
+      ["/bin", "usr/bin"],
+    ] as const
+  ).flatMap(([path, target]) => (existsSync(path) && lstatSync(path).isSymbolicLink() ? ["--symlink", target, path] : []));
+
 const linuxSandboxCmd = (
   workerFile: string,
   mode: "turn" | "upcast",
@@ -132,16 +147,8 @@ const linuxSandboxCmd = (
     "/cell.js",
     ...(mode === "upcast" ? ["--upcast"] : []),
   ];
-  const libBinds = ["/usr/lib", "/usr/lib64", "/lib", "/lib64"].flatMap((path) =>
-    existsSync(path) && !lstatSync(path).isSymbolicLink() ? ["--ro-bind", path, path] : [],
-  );
-  const libLinks = [
-    ["/lib", "usr/lib"],
-    ["/lib64", "usr/lib64"],
-    ["/bin", "usr/bin"],
-  ].flatMap(([path, target]) =>
-    path !== undefined && target !== undefined && existsSync(path) && lstatSync(path).isSymbolicLink() ? ["--symlink", target, path] : [],
-  );
+  const libBinds = linuxLibBinds();
+  const libLinks = linuxLibLinks();
   return [
     bwrap,
     "--unshare-all",
@@ -220,15 +227,15 @@ const probeScript = (sentinelPath: string): string =>
     "console.log(JSON.stringify({ ok: true, read, net }));",
   ].join("\n");
 
-const runSandboxProbe = async (): Promise<ProcMode | null> => {
-  if (await runSandboxProbeOnce("fresh")) return "fresh";
-  if (process.platform === "linux" && (await runSandboxProbeOnce("bind"))) return "bind";
+const runSandboxProbe = async (deps: SandboxDeps): Promise<ProcMode | null> => {
+  if (await runSandboxProbeOnce(deps, "fresh")) return "fresh";
+  if (process.platform === "linux" && (await runSandboxProbeOnce(deps, "bind"))) return "bind";
   return null;
 };
 
 const PROBE_CACHE = new Map<string, Promise<ProcMode | null>>();
 
-const runSandboxProbeOnce = async (procMode: ProcMode): Promise<boolean> => {
+const runSandboxProbeOnce = async (deps: SandboxDeps, procMode: ProcMode): Promise<boolean> => {
   const root = makeTempCwd();
   const cwd = makeTempCwd();
   try {
@@ -244,7 +251,7 @@ const runSandboxProbeOnce = async (procMode: ProcMode): Promise<boolean> => {
       cwd,
       env: workerEnv(cwd),
     });
-    const timer = setTimeout(() => proc.kill(9), 5_000);
+    const timer = deps.afterMs(5_000, () => proc.kill(9));
     try {
       const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
       if (code !== 0) return false;
@@ -253,38 +260,39 @@ const runSandboxProbeOnce = async (procMode: ProcMode): Promise<boolean> => {
     } catch {
       return false;
     } finally {
-      clearTimeout(timer);
+      timer.cancel();
     }
   } catch {
     return false;
   } finally {
-    removeTreeRetry(root);
-    removeTreeRetry(cwd);
+    deps.removeTree(root);
+    deps.removeTree(cwd);
   }
 };
 
-const probeSandboxProcMode = (): Promise<ProcMode | null> => {
+const probeSandboxProcMode = (deps: SandboxDeps): Promise<ProcMode | null> => {
   const cached = PROBE_CACHE.get("probe");
   if (cached !== undefined) return cached;
-  const started = runSandboxProbe();
+  const started = runSandboxProbe(deps);
   PROBE_CACHE.set("probe", started);
   return started;
 };
 
-export async function probeWorkerSandbox(): Promise<boolean> {
-  return (await probeSandboxProcMode()) !== null;
+export async function probeWorkerSandboxWithDeps(deps: SandboxDeps): Promise<boolean> {
+  return (await probeSandboxProcMode(deps)) !== null;
 }
 
-export async function prepareWorkerSpawn(
+export async function prepareWorkerSpawnWithDeps(
+  deps: SandboxDeps,
   workerFile: string,
   mode: "turn" | "upcast",
   timeoutMs: number,
   sandboxMode: WorkerSandboxMode,
 ): Promise<WorkerSpawnPlan> {
   const cwd = makeTempCwd();
-  const cleanup = (): void => removeTreeRetry(cwd);
+  const cleanup = (): void => deps.removeTree(cwd);
   try {
-    const procMode = sandboxMode === "required" ? await probeSandboxProcMode() : null;
+    const procMode = sandboxMode === "required" ? await probeSandboxProcMode(deps) : null;
     if (sandboxMode === "required" && procMode === null) {
       throw sandboxUnavailable("canary probe failed: sandbox could not prove filesystem and network denial");
     }
@@ -323,20 +331,17 @@ interface ResolvedServerSpawnDeps {
   readonly warn: (line: string) => void;
 }
 
-const resolveServerSpawnDeps = (deps: ServerSpawnDeps | undefined): ResolvedServerSpawnDeps => ({
+const resolveServerSpawnDeps = (sandboxDeps: SandboxDeps, deps: ServerSpawnDeps | undefined): ResolvedServerSpawnDeps => ({
   platform: deps?.platform ?? process.platform,
   which: deps?.which ?? ((name: string) => Bun.which(name)),
   exists: deps?.exists ?? ((path: string) => existsSync(path)),
-  probe: deps?.probe ?? probeSandboxProcMode,
+  probe: deps?.probe ?? (() => probeSandboxProcMode(sandboxDeps)),
   warn: deps?.warn ?? ((line: string) => process.stderr.write(`${line}\n`)),
 });
 
-export interface ServerSpawnInput {
+export interface ServerSpawnInput extends SpawnCore {
   readonly profile: IsolationProfile;
   readonly serverId: string;
-  readonly cmd: readonly string[];
-  readonly cwd: string;
-  readonly env: Readonly<Record<string, string>>;
   readonly dataDir: string;
   readonly readOnlyPaths?: readonly string[] | undefined;
   readonly writePaths?: readonly string[] | undefined;
@@ -348,10 +353,7 @@ export interface ServerSpawnInput {
   readonly deps?: ServerSpawnDeps | undefined;
 }
 
-export interface ServerSpawnPlan {
-  readonly cmd: readonly string[];
-  readonly cwd: string;
-  readonly env: Readonly<Record<string, string>>;
+export interface ServerSpawnPlan extends SpawnCore {
   readonly profile: IsolationProfile;
   readonly sandboxed: boolean;
   readonly cleanup: () => void;
@@ -417,20 +419,6 @@ const assertServerSpawnInput = (input: ServerSpawnInput): void => {
 
 const serverEnv = (input: ServerSpawnInput): Readonly<Record<string, string>> =>
   Object.freeze({ HOME: input.dataDir, TMPDIR: input.dataDir, ...input.env });
-
-const linuxLibBinds = (): readonly string[] =>
-  ["/usr/lib", "/usr/lib64", "/lib", "/lib64"].flatMap((path) =>
-    existsSync(path) && !lstatSync(path).isSymbolicLink() ? ["--ro-bind", path, path] : [],
-  );
-
-const linuxLibLinks = (): readonly string[] =>
-  (
-    [
-      ["/lib", "usr/lib"],
-      ["/lib64", "usr/lib64"],
-      ["/bin", "usr/bin"],
-    ] as const
-  ).flatMap(([path, target]) => (existsSync(path) && lstatSync(path).isSymbolicLink() ? ["--symlink", target, path] : []));
 
 const assertLinuxUidMappable = (input: ServerSpawnInput): void => {
   const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
@@ -614,10 +602,24 @@ const macServerCmd = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): r
   return [sandboxExec, "-p", profile, ...input.cmd];
 };
 
-export async function prepareServerSpawn(input: ServerSpawnInput): Promise<ServerSpawnPlan> {
+const serverPlan = (
+  input: ServerSpawnInput,
+  env: Readonly<Record<string, string>>,
+  cmd: readonly string[],
+  sandboxed: boolean,
+): ServerSpawnPlan => ({
+  cmd: Object.freeze([...cmd]),
+  cwd: input.cwd,
+  env,
+  profile: input.profile,
+  sandboxed,
+  cleanup: () => undefined,
+});
+
+export async function prepareServerSpawnWithDeps(sandboxDeps: SandboxDeps, input: ServerSpawnInput): Promise<ServerSpawnPlan> {
   assertServerSpawnInput(input);
   const env = serverEnv(input);
-  const deps = resolveServerSpawnDeps(input.deps);
+  const deps = resolveServerSpawnDeps(sandboxDeps, input.deps);
   if (input.profile === "embedded") {
     const capBytes = memCapBytes(input);
     let cmd: readonly string[] = [...input.cmd];
@@ -628,36 +630,20 @@ export async function prepareServerSpawn(input: ServerSpawnInput): Promise<Serve
     } else if (capBytes !== undefined) {
       warnMemCapUnenforced(input, deps);
     }
-    return { cmd: Object.freeze(cmd), cwd: input.cwd, env, profile: input.profile, sandboxed: false, cleanup: () => undefined };
+    return serverPlan(input, env, cmd, false);
   }
   if (deps.platform === "linux") {
     const procMode = await deps.probe();
     if (procMode !== null) {
-      return {
-        cmd: Object.freeze(linuxServerCmd(input, procMode, deps)),
-        cwd: input.cwd,
-        env,
-        profile: input.profile,
-        sandboxed: true,
-        cleanup: () => undefined,
-      };
+      return serverPlan(input, env, linuxServerCmd(input, procMode, deps), true);
     }
     const setprivCmd = linuxSetprivCmd(input, deps);
-    if (setprivCmd !== null) {
-      return { cmd: Object.freeze(setprivCmd), cwd: input.cwd, env, profile: input.profile, sandboxed: true, cleanup: () => undefined };
-    }
+    if (setprivCmd !== null) return serverPlan(input, env, setprivCmd, true);
     throw sandboxUnavailable("bwrap canary probe failed and no separate-uid setpriv path is available");
   }
   if (deps.platform === "darwin") {
     warnMemCapUnenforced(input, deps);
-    return {
-      cmd: Object.freeze(macServerCmd(input, deps)),
-      cwd: input.cwd,
-      env,
-      profile: input.profile,
-      sandboxed: true,
-      cleanup: () => undefined,
-    };
+    return serverPlan(input, env, macServerCmd(input, deps), true);
   }
   throw sandboxUnavailable(
     deps.platform === "win32"

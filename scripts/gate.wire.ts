@@ -19,6 +19,7 @@ import { formatBulkReport } from "./gate/report.core.js";
 import {
   type PackageMetadata,
   checkCycles,
+  checkDeclaredDepsMatchAst,
   checkPkgCyclesAndTiers,
   collectPackageMetadata,
   getJsonProp,
@@ -27,7 +28,7 @@ import {
 import { checkSchemaSsot, collectSsotDefinitions } from "./gate/schema-ssot.core.js";
 import { checkTestsInSourceFile } from "./gate/test-checks.core.js";
 import { type TypeSafetyCache, checkTypesAndPromises } from "./gate/type-checks.core.js";
-import type { GateIssue } from "./gate/types.core.js";
+import { type GateIssue, relPosix } from "./gate/types.core.js";
 import { binCommand, loadBaseTsConfig } from "./shared.wire.js";
 
 const SKIP_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git", "dist", "coverage", ".turbo", ".capcli"]);
@@ -145,29 +146,19 @@ function runProgramChecks(rootDir: string, allFiles: readonly string[], meta: Pa
   const parsed = loadBaseTsConfig(rootDir);
   const kvIndexExample = join(rootDir, "packages", "ext-sdk", "examples", "kv-index.ext.ts");
   if (existsSync(join(rootDir, "packages", "ext-sdk", "package.json"))) {
-    if (!existsSync(kvIndexExample))
-      issues.push({
-        file: "packages/ext-sdk/examples/kv-index.ext.ts",
-        line: 1,
-        col: 1,
-        rule: "ext-sdk-example",
-        message: "canonical kv-index.ext.ts example is missing",
-      });
+    const extSdkIssue = (message: string): void => {
+      issues.push({ file: "packages/ext-sdk/examples/kv-index.ext.ts", line: 1, col: 1, rule: "ext-sdk-example", message });
+    };
+    if (!existsSync(kvIndexExample)) extSdkIssue("canonical kv-index.ext.ts example is missing");
     else if (!parsed.fileNames.some((fileName) => resolve(fileName) === resolve(kvIndexExample)))
-      issues.push({
-        file: "packages/ext-sdk/examples/kv-index.ext.ts",
-        line: 1,
-        col: 1,
-        rule: "ext-sdk-example",
-        message: "kv-index.ext.ts is outside the gate type-check program; keep it covered by tsconfig.base include",
-      });
+      extSdkIssue("kv-index.ext.ts is outside the gate type-check program; keep it covered by tsconfig.base include");
   }
   const program = ts.createProgram(parsed.fileNames, parsed.options);
   runPreEmitDiagnostics(rootDir, program, issues);
   const checker = program.getTypeChecker();
   const activeSfs: { rel: string; sf: ts.SourceFile }[] = [];
   for (const sf of program.getSourceFiles()) {
-    const rel = relative(rootDir, sf.fileName).replaceAll("\\", "/");
+    const rel = relPosix(rootDir, sf.fileName);
     if (!isVendoredSourceFile(sf) && !isSkippedRelDir(rel)) activeSfs.push({ rel, sf });
   }
   const ssot = collectSsotDefinitions(activeSfs);
@@ -175,7 +166,7 @@ function runProgramChecks(rootDir: string, allFiles: readonly string[], meta: Pa
     binTargets: collectDeclaredBinTargets(rootDir, allFiles),
     checker,
     typeCache: new Map<ts.Type, "any" | "clean">(),
-    boundary: { rootDir, edges: new Map(), pkgEdges: meta.pkgEdges, pkgExports: meta.pkgExports },
+    boundary: { rootDir, edges: new Map(), pkgEdges: meta.pkgEdges, pkgExports: meta.pkgExports, astPkgEdges: new Map() },
     pure: { rootDir, checker, unionSwitches: new Map(), bagMutations: new Map() },
     quality: { scaffoldDirs: meta.scaffoldDirs, ssotCodes: ssot.codes, ssotConstants: ssot.constants },
   };
@@ -190,6 +181,7 @@ function runProgramChecks(rootDir: string, allFiles: readonly string[], meta: Pa
   checkDuplicateCode(activeSfs, issues);
   checkSchemaSsot(activeSfs, issues);
   checkOwnersAndRequiredEdges(activeSfs, ctx.boundary.edges, issues);
+  checkDeclaredDepsMatchAst(meta, ctx.boundary.astPkgEdges, issues);
   return parsed.fileNames.length;
 }
 

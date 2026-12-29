@@ -6,20 +6,24 @@ import {
   stripBearerPrefix,
 } from "@capcli/protocol";
 import { newTraceId } from "@capcli/runtime";
+import type { TransportApp, TransportInvocationInput } from "@dyffr/contracts";
 import { deliverBlobPutResult, deliverRemoteResult } from "./output-delivery.wire.js";
 import { buildTransportRpcLine } from "./rpc-arg-resolve.wire.js";
 import { handleRemoteBlobPut } from "./rpc-blob.wire.js";
 import { invokeRpcControlVerb, invokeRpcSocket, uploadBlob } from "./rpc-client.wire.js";
 import { READ_ONLY_COMMANDS, mapSurfaceFailure, reconcileTransportFailure, withClientCorrId } from "./rpc-corr.wire.js";
 import { RPC_WAIT_TIMEOUT_MS } from "./rpc-socket-client.wire.js";
-import type { TransportApp, TransportInvocationInput } from "./transport.types.js";
 import { handleRemoteOkResult } from "./worktree-sync.wire.js";
+
+const REMOTE_APP_SHELL = {
+  name: "capcli",
+  version: FROZEN_LIMITS.PROTOCOL_VERSION,
+  capabilities: TRANSPORT_CAPABILITIES,
+} as const;
 
 export function createRemoteTransportApp(endpoint: string, permitToken: string | undefined, workspaceDir: string): TransportApp {
   return {
-    name: "capcli",
-    version: FROZEN_LIMITS.PROTOCOL_VERSION,
-    capabilities: TRANSPORT_CAPABILITIES,
+    ...REMOTE_APP_SHELL,
     commands: buildTransportCommands(),
     invoke: async (rawInput: TransportInvocationInput): Promise<TransportInvocationResult> => {
       const input = withClientCorrId(rawInput);

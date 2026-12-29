@@ -76,6 +76,8 @@ export interface Diagnostic {
   readonly retryable?: boolean | undefined;
 }
 
+export type SecretLeakConfidence = "high" | "low";
+
 export type Taint = "clean" | "untrusted";
 
 export type Principal = "human" | "agent" | "service";

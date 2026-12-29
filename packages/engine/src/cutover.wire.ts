@@ -1,15 +1,17 @@
 import { DiagCode, FROZEN_LIMITS, type FullCutoverCommitInput, type HashFn, createCapcliError } from "@capcli/protocol";
 import { nowMs, stderrLog } from "@capcli/runtime";
-import { type CutoverCommitResult, type CutoverSwapFact, commitCutoverAtomic } from "./cutover-commit.wire.js";
+import { type CutoverCommitResult, type CutoverSwapFact, FORWARD_CUTOVER_SWAP, commitCutoverAtomic } from "./cutover-commit.wire.js";
+import type { MirrorBinding } from "./driver.types.js";
 import { readRuntimeMeta, reconcileCellIndexes } from "./store-meta.wire.js";
 import type { EngineStore } from "./store.types.js";
 
-export function commitCutoverFullAtomic(
+export async function commitCutoverFullAtomic(
   store: EngineStore,
   input: FullCutoverCommitInput,
   sha256: HashFn,
-  swap: CutoverSwapFact = { direction: "forward", schemaHash: "" },
-): CutoverCommitResult {
+  swap: CutoverSwapFact = FORWARD_CUTOVER_SWAP,
+  mirror?: MirrorBinding,
+): Promise<CutoverCommitResult> {
   const activeSha = readRuntimeMeta(store).active_bundle_sha;
   if (activeSha !== input.expected_base_sha) {
     throw createCapcliError({
@@ -24,10 +26,15 @@ export function commitCutoverFullAtomic(
   }
   const start = nowMs();
   try {
-    return commitCutoverAtomic(store, input, {
-      direction: swap.direction,
-      schemaHash: swap.schemaHash.length > 0 ? swap.schemaHash : sha256(input.bundle.registry_json),
-    });
+    return await commitCutoverAtomic(
+      store,
+      input,
+      {
+        direction: swap.direction,
+        schemaHash: swap.schemaHash.length > 0 ? swap.schemaHash : sha256(input.bundle.registry_json),
+      },
+      mirror,
+    );
   } finally {
     const elapsed = nowMs() - start;
     if (elapsed > FROZEN_LIMITS.TXN_CEILING_MS) {

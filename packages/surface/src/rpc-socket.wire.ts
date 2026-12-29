@@ -110,7 +110,7 @@ async function unlinkSocketFile(rawPath: string): Promise<void> {
       unlinkFile(rawPath);
       return;
     } catch (err) {
-      const code = extractErrCode(err instanceof Error ? err : null);
+      const code = extractErrCode(err);
       if (code === "ENOENT") return;
       if ((code !== "EBUSY" && code !== "EPERM") || attempt >= 4)
         throw createCapcliError({
@@ -138,7 +138,7 @@ async function assertSocketUnbound(rawPath: string): Promise<void> {
   try {
     stat = lstat(rawPath);
   } catch (err) {
-    if (extractErrCode(err instanceof Error ? err : null) === "ENOENT") return;
+    if (extractErrCode(err) === "ENOENT") return;
     throw err;
   }
   if (await probeUnixSocket(rawPath))
@@ -219,6 +219,12 @@ function enqueueLines(input: {
   }
 }
 
+function markSocketClosed(state: SocketState | undefined): void {
+  if (state === undefined) return;
+  state.closed = true;
+  state.deadlineTimer?.cancel();
+}
+
 export async function startRpcSocketServer(
   socketPath: string,
   onLine: RpcLineHandler,
@@ -279,18 +285,10 @@ export async function startRpcSocketServer(
         if (st !== undefined) st.writer.flush();
       },
       error(sock) {
-        const st = stateMap.get(sock);
-        if (st !== undefined) {
-          st.closed = true;
-          st.deadlineTimer?.cancel();
-        }
+        markSocketClosed(stateMap.get(sock));
       },
       close(sock) {
-        const st = stateMap.get(sock);
-        if (st !== undefined) {
-          st.closed = true;
-          st.deadlineTimer?.cancel();
-        }
+        markSocketClosed(stateMap.get(sock));
         stateMap.delete(sock);
       },
     },
@@ -305,7 +303,7 @@ export async function startRpcSocketServer(
       try {
         isSocket = lstat(rawPath).isSocket;
       } catch (err) {
-        if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
+        if (extractErrCode(err) !== "ENOENT") throw err;
       }
       if (isSocket) await unlinkSocketFile(rawPath);
     },

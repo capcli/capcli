@@ -7,8 +7,12 @@ import {
   parseBindAddr,
   parseRootConfig,
   parseSystemManifest,
+  resolveAdmissionPartition,
   resolveCellPartitionKey,
-  resolveTargetPartition,
+  resolveDryRunPartition,
+  resolveFencePartition,
+  resolveFixturePartition,
+  resolveTurnPartition,
   safeTargetCellParts,
 } from "../src/index.js";
 import type { CellConcurrency, ParsedSignalTarget } from "../src/index.js";
@@ -26,19 +30,19 @@ const limits = {
   max_journal_hot_days: 7,
 };
 const blobs = { max_upload_bytes: 8192, allowed_mime: ["text/plain"], strict_blob_isolation: true };
-const manifest = (over: Record<string, unknown> = {}) => JSON.stringify({ capcli_version: "1", limits, blobs, ...over });
+const manifest = (over: Record<string, unknown> = {}) => JSON.stringify({ capcli_version: "1.0.0", limits, blobs, ...over });
 
 describe("parseSystemManifest error paths", () => {
   test("valid and null defaults", () => {
-    expect(parseSystemManifest(manifest()).capcli_version).toBe("1");
-    expect(parseSystemManifest(null).capcli_version).toBe("1");
+    expect(parseSystemManifest(manifest()).capcli_version).toBe("1.0.0");
+    expect(parseSystemManifest(null).capcli_version).toBe("1.0.0");
   });
   test("size, shape, version, missing sections", () => {
     expect(() => parseSystemManifest("")).toThrow("must be 1..");
     expect(() => parseSystemManifest("[1]")).toThrow("must be a JSON object");
     expect(() => parseSystemManifest(manifest({ capcli_version: "" }))).toThrow("non-empty string");
     expect(() => parseSystemManifest(manifest({ capcli_version: 5 }))).toThrow("non-empty string");
-    expect(() => parseSystemManifest(JSON.stringify({ capcli_version: "1" }))).toThrow("requires limits and blobs");
+    expect(() => parseSystemManifest(JSON.stringify({ capcli_version: "1.0.0" }))).toThrow("requires limits and blobs");
   });
   test("limits validation", () => {
     expect(() => parseSystemManifest(manifest({ limits: 5 }))).toThrow("limits must be an object");
@@ -95,87 +99,82 @@ describe("partition resolution policies", () => {
     expect(admittedTarget(cell("k1"), "orders:k1.place", "tenant1")).toBe("orders:k1.place");
   });
   test("admission policy branches", () => {
-    expect(resolveTargetPartition({ policy: "admission", parsed: cell(), concurrency: stateless })).toEqual({
+    expect(resolveAdmissionPartition({ parsed: cell(), concurrency: stateless })).toEqual({
       cellId: "orders",
       partitionKey: "",
     });
-    expect(resolveTargetPartition({ policy: "admission", parsed: cell(), concurrency: partitioned, payload: { tenant: "t1" } })).toEqual({
+    expect(resolveAdmissionPartition({ parsed: cell(), concurrency: partitioned, payload: { tenant: "t1" } })).toEqual({
       cellId: "orders",
       partitionKey: "t1",
     });
-    expect(resolveTargetPartition({ policy: "admission", parsed: cell("explicit") })).toEqual({
+    expect(resolveAdmissionPartition({ parsed: cell("explicit") })).toEqual({
       cellId: "orders",
       partitionKey: "explicit",
     });
   });
   test("turn policy partitioned from payload", () => {
-    expect(resolveTargetPartition({ policy: "turn", parsed: cell(), concurrency: partitioned, payload: { tenant: "t2" } })).toEqual({
+    expect(resolveTurnPartition({ parsed: cell(), concurrency: partitioned, payload: { tenant: "t2" } })).toEqual({
       cellId: "orders",
       partitionKey: "t2",
     });
-    expect(resolveTargetPartition({ policy: "turn", parsed: cell(), concurrency: partitioned, payload: {} })).toEqual({
+    expect(resolveTurnPartition({ parsed: cell(), concurrency: partitioned, payload: {} })).toEqual({
       cellId: "orders",
       partitionKey: "",
     });
   });
   test("dry-run policy branches", () => {
-    expect(resolveTargetPartition({ policy: "dry-run", parsed: { kind: "topic", topic: "news" } })).toEqual({
+    expect(resolveDryRunPartition({ parsed: { kind: "topic", topic: "news" } })).toEqual({
       cellId: "",
       partitionKey: "",
     });
-    expect(resolveTargetPartition({ policy: "dry-run", parsed: cell("k9") })).toEqual({ cellId: "orders", partitionKey: "k9" });
-    expect(resolveTargetPartition({ policy: "dry-run", parsed: cell(), concurrency: partitioned, payload: { tenant: "t3" } })).toEqual({
+    expect(resolveDryRunPartition({ parsed: cell("k9") })).toEqual({ cellId: "orders", partitionKey: "k9" });
+    expect(resolveDryRunPartition({ parsed: cell(), concurrency: partitioned, payload: { tenant: "t3" } })).toEqual({
       cellId: "orders",
       partitionKey: "t3",
     });
-    expect(resolveTargetPartition({ policy: "dry-run", parsed: cell(), concurrency: singleton })).toEqual({
+    expect(resolveDryRunPartition({ parsed: cell(), concurrency: singleton })).toEqual({
       cellId: "orders",
       partitionKey: "_singleton",
     });
   });
   test("fixture policy branches", () => {
     expect(
-      resolveTargetPartition({
-        policy: "fixture",
+      resolveFixturePartition({
         parsed: cell(),
         concurrency: partitioned,
         payload: { tenant: "tp" },
         state: { tenant: "ts" },
       }),
     ).toEqual({ cellId: "orders", partitionKey: "tp" });
-    expect(
-      resolveTargetPartition({ policy: "fixture", parsed: cell(), concurrency: partitioned, payload: {}, state: { tenant: "ts" } }),
-    ).toEqual({
+    expect(resolveFixturePartition({ parsed: cell(), concurrency: partitioned, payload: {}, state: { tenant: "ts" } })).toEqual({
       cellId: "orders",
       partitionKey: "ts",
     });
-    expect(resolveTargetPartition({ policy: "fixture", parsed: cell(), fallbackName: "fb" })).toEqual({
+    expect(resolveFixturePartition({ parsed: cell(), fallbackName: "fb" })).toEqual({
       cellId: "orders",
       partitionKey: "fb",
     });
-    expect(resolveTargetPartition({ policy: "fixture", parsed: cell() })).toEqual({ cellId: "orders", partitionKey: null });
-    expect(
-      resolveTargetPartition({ policy: "fixture", parsed: cell(), concurrency: partitioned, payload: {}, fallbackName: "fb2" }),
-    ).toEqual({
+    expect(resolveFixturePartition({ parsed: cell() })).toEqual({ cellId: "orders", partitionKey: null });
+    expect(resolveFixturePartition({ parsed: cell(), concurrency: partitioned, payload: {}, fallbackName: "fb2" })).toEqual({
       cellId: "orders",
       partitionKey: "fb2",
     });
-    expect(resolveTargetPartition({ policy: "fixture", parsed: cell(), concurrency: singleton })).toEqual({
+    expect(resolveFixturePartition({ parsed: cell(), concurrency: singleton })).toEqual({
       cellId: "orders",
       partitionKey: "_singleton",
     });
-    expect(resolveTargetPartition({ policy: "fixture", parsed: cell(), concurrency: stateless })).toEqual({
+    expect(resolveFixturePartition({ parsed: cell(), concurrency: stateless })).toEqual({
       cellId: "orders",
       partitionKey: "_stateless",
     });
   });
   test("fence policy branches", () => {
-    expect(resolveTargetPartition({ policy: "fence", parsed: cell("explicit") })).toEqual({ cellId: "orders", partitionKey: "explicit" });
-    expect(resolveTargetPartition({ policy: "fence", parsed: cell(), concurrency: partitioned, payload: { tenant: "tf" } })).toEqual({
+    expect(resolveFencePartition({ parsed: cell("explicit") })).toEqual({ cellId: "orders", partitionKey: "explicit" });
+    expect(resolveFencePartition({ parsed: cell(), concurrency: partitioned, payload: { tenant: "tf" } })).toEqual({
       cellId: "orders",
       partitionKey: "tf",
     });
-    expect(resolveTargetPartition({ policy: "fence", parsed: cell(), concurrency: partitioned, payload: {} })).toEqual({
+    expect(resolveFencePartition({ parsed: cell(), concurrency: partitioned, payload: {} })).toEqual({
       cellId: "orders",
       partitionKey: null,
     });

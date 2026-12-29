@@ -1,7 +1,6 @@
-import { assertClosedKeys } from "./decode.core.js";
+import { assertClosedKeys, reqNonEmptyStr } from "./decode.core.js";
 import { assertEntityId } from "./ids.core.js";
 import { isArrayOf, isJcsObject, objectEntries, pickOneOf } from "./object.core.js";
-import { reqStringParamCore } from "./param-decode.core.js";
 import type { SchemaLiteral, SchemaMeta, SchemaMetaMap, SchemaNode, SchemaPrimitiveKind } from "./schema.types.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
@@ -149,8 +148,8 @@ const decodeIoReply: KindDecoder = ({ raw, label, meta, fail }) => {
   assertClosedKeys(raw, ["kind", "resource", "op", "meta"], label);
   return {
     kind: "io_reply",
-    resource: assertEntityId(reqStringParamCore(raw, "resource", label, fail), `${label} io_reply resource`),
-    op: assertEntityId(reqStringParamCore(raw, "op", label, fail), `${label} io_reply op`),
+    resource: assertEntityId(reqNonEmptyStr(raw, "resource", { label: `${label} resource`, fail }), `${label} io_reply resource`),
+    op: assertEntityId(reqNonEmptyStr(raw, "op", { label: `${label} op`, fail }), `${label} io_reply op`),
     meta,
   };
 };

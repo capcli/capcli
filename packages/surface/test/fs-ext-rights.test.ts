@@ -2,12 +2,14 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { EngineStore } from "@capcli/engine";
 import { authenticatePermit, grantPermit, initRuntimeMeta, matchPermitRightCore } from "@capcli/engine";
+import { openEngineStore } from "@capcli/engine";
+import type { VerbResult } from "@capcli/protocol";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
 import { runPermitVerb } from "../src/permit.wire.js";
 import { assertGrantableRightsCore } from "../src/rights.core.js";
-import { type SurfaceStore, openSurfaceStore } from "../src/store.wire.js";
-import type { SurfaceContext, VerbResult } from "../src/surface.types.js";
+import type { SurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -28,7 +30,7 @@ const CONFIG = JSON.stringify({
 });
 
 interface Harness {
-  readonly store: SurfaceStore;
+  readonly store: EngineStore;
   readonly ctx: SurfaceContext;
 }
 
@@ -37,7 +39,7 @@ const makeHarness = (): Harness => {
   roots.push(dir);
   const stateDir = join(dir, ".capcli");
   const storePath = join(stateDir, "private", "capcli.db");
-  const store = openSurfaceStore({ dbPath: storePath, policy: "bootstrap" });
+  const store = openEngineStore({ dbPath: storePath, policy: { kind: "bootstrap" } });
   initRuntimeMeta(store, "inst_fs_ext_rights", CONFIG);
   return {
     store,
@@ -45,7 +47,7 @@ const makeHarness = (): Harness => {
   };
 };
 
-const seedHuman = (store: SurfaceStore, scopeKey: string, rights: readonly string[]): string =>
+const seedHuman = (store: EngineStore, scopeKey: string, rights: readonly string[]): string =>
   grantPermit(store, {
     root_id: "root_fs_ext",
     principal: "human",

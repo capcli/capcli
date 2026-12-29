@@ -5,12 +5,13 @@ import { join } from "node:path";
 import {
   DEFAULT_SYSTEM_BLOBS,
   DEFAULT_SYSTEM_LIMITS,
-  type ResolvedViewEntry,
+  type ResolvedViewSpec,
   type TurnInputEnvelope,
   type TurnViewData,
   type ViewEnvelope,
   canonicalizeJcs,
 } from "@capcli/protocol";
+import type { RegistryJson } from "@capcli/protocol";
 import {
   claimDispatchBatch,
   executeTurnPrefetches,
@@ -20,9 +21,8 @@ import {
 } from "../src/dispatch-claim.wire.js";
 import type { EngineHandleOptions, SqlViewQueryInput } from "../src/driver.types.js";
 import { grantPermit } from "../src/permit.wire.js";
-import type { EngineRegistry } from "../src/registry.types.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { withEngineDb } from "../src/store-txn.core.js";
+import { withEngineDb } from "../src/store-txn.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { cellWorkerPath, runColdCellWorker, spawnPreparedWorker, upcastFixtureInput } from "../src/worker.wire.js";
 
@@ -31,16 +31,16 @@ const cleanup = (dir: string): void => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 };
 
-const viewEntry = (id: string, over: Partial<ResolvedViewEntry> = {}): ResolvedViewEntry => ({
+const viewEntry = (id: string, over: Partial<ResolvedViewSpec> = {}): ResolvedViewSpec => ({
   id,
   sql: "SELECT id FROM cells",
-  keyCol: "id",
-  optionalParams: [],
+  key_col: "id",
+  optional_params: [],
   columns: [],
-  fenceCols: [],
-  volatileCols: [],
-  secretCols: [],
-  rootOnly: false,
+  fence_cols: [],
+  volatile_cols: [],
+  secret_cols: [],
+  root_only: false,
   ...over,
 });
 
@@ -53,14 +53,14 @@ const envelope = (items: ViewEnvelope["items"]): ViewEnvelope => ({
   taint: "clean",
 });
 
-const registryWithViews = (views: EngineRegistry["views"]): EngineRegistry => ({
+const registryWithViews = (views: RegistryJson["views"]): RegistryJson => ({
   limits: DEFAULT_SYSTEM_LIMITS,
   blobs: DEFAULT_SYSTEM_BLOBS,
-  bundleSha256: "a".repeat(64),
+  bundle_sha256: "a".repeat(64),
   cells: {},
   views,
   resources: {},
-  externalViews: {},
+  external_views: {},
 });
 
 describe("dispatch claim prefetches", () => {
@@ -112,13 +112,13 @@ describe("dispatch claim prefetches", () => {
     };
     const registry = registryWithViews({
       orders: {
-        keyCol: "id",
-        optionalParams: [],
+        key_col: "id",
+        optional_params: [],
         columns: [],
-        fenceCols: [],
-        volatileCols: [],
-        secretCols: ["secret_note"],
-        rootOnly: false,
+        fence_cols: [],
+        volatile_cols: [],
+        secret_cols: ["secret_note"],
+        root_only: false,
       },
     });
     const redacted = redactPrefetchedViews(prefetched, registry);
@@ -143,7 +143,15 @@ describe("fence view resolution", () => {
     try {
       const bundleDir = bundleWithView(dir);
       const registry = registryWithViews({
-        orders: { keyCol: "id", optionalParams: [], columns: [], fenceCols: [], volatileCols: ["ts"], secretCols: [], rootOnly: false },
+        orders: {
+          key_col: "id",
+          optional_params: [],
+          columns: [],
+          fence_cols: [],
+          volatile_cols: ["ts"],
+          secret_cols: [],
+          root_only: false,
+        },
       });
       const seen: SqlViewQueryInput[] = [];
       const options: EngineHandleOptions = {
@@ -208,7 +216,7 @@ describe("fence view resolution", () => {
     try {
       const bundleDir = bundleWithView(dir);
       const registry = registryWithViews({
-        orders: { keyCol: "id", optionalParams: [], columns: [], fenceCols: [], volatileCols: [], secretCols: [], rootOnly: false },
+        orders: { key_col: "id", optional_params: [], columns: [], fence_cols: [], volatile_cols: [], secret_cols: [], root_only: false },
       });
       const resolve = resolveViewDefFromBundle(bundleDir, registry);
       expect(resolve("orders")?.id).toBe("orders");

@@ -26,7 +26,7 @@ import { checkExternalViewProvidersCore, checkRefReachabilityCore } from "../src
 import { parseLoadedExternalViewsCore } from "../src/loaded-cells.core.js";
 import { toRegistryCell } from "../src/registry-mapper.core.js";
 import { createScenarioHarness } from "../src/scenario-run.wire.js";
-import { parseAndProveViewSqlCore } from "../src/sql-proof.core.js";
+import { proveViewEntryCore } from "../src/sql-proof.core.js";
 import { readStagedSourceTexts } from "../src/staging.wire.js";
 import type { ScenarioHarnessArtifacts } from "../src/verify.types.js";
 
@@ -166,6 +166,9 @@ describe("contracts.d.ts ExternalViews separation", () => {
             key_col: "account_id",
             optional_params: [],
             fence_cols: [],
+            volatile_cols: [],
+            secret_cols: [],
+            root_only: false,
             columns: [{ name: "account_id", type: "string", field_class: "key" }],
           },
         },
@@ -252,19 +255,15 @@ describe("sql proof opaque ban", () => {
     `-- @cell order\n-- @key account_id\nSELECT partition_key AS account_id, ${select} FROM cells WHERE cell_type = 'order' AND (:scope_key = '*' OR scope_key = :scope_key) AND (:cursor IS NULL OR partition_key > :cursor) ORDER BY account_id ASC LIMIT :limit`;
 
   test("projection/json_extract touching s.opaque() hard-fails E_VERIFY_VIEW", () => {
-    expect(() => parseAndProveViewSqlCore("v_blob", sql("json_extract(json_state, '$.blob') AS blob"), stateSchemas)).toThrow(
+    expect(() => proveViewEntryCore("v_blob", sql("json_extract(json_state, '$.blob') AS blob"), stateSchemas)).toThrow(/s\.opaque\(\)/);
+    expect(() => proveViewEntryCore("v_nested", sql("json_extract(json_state, '$.nested') AS nested"), stateSchemas)).toThrow(
       /s\.opaque\(\)/,
     );
-    expect(() => parseAndProveViewSqlCore("v_nested", sql("json_extract(json_state, '$.nested') AS nested"), stateSchemas)).toThrow(
-      /s\.opaque\(\)/,
-    );
-    expect(() =>
-      parseAndProveViewSqlCore("v_inner", sql("json_extract(json_state, '$.nested.inner') AS nested_inner"), stateSchemas),
-    ).toThrow();
+    expect(() => proveViewEntryCore("v_inner", sql("json_extract(json_state, '$.nested.inner') AS nested_inner"), stateSchemas)).toThrow();
   });
 
   test("non-opaque projection still proves", () => {
-    const entry = parseAndProveViewSqlCore("v_tier", sql("json_extract(json_state, '$.tier') AS tier"), stateSchemas);
+    const entry = proveViewEntryCore("v_tier", sql("json_extract(json_state, '$.tier') AS tier"), stateSchemas);
     expect(entry.columns.map((c) => c.name)).toEqual(["account_id", "tier"]);
   });
 });
@@ -438,11 +437,11 @@ describe("bundle.swap cutover seam", () => {
       let seq = 0;
       const bundleSwap = async (input: {
         readonly request: { readonly bundle_sha256: string; readonly direction: "forward" | "rollback"; readonly schema_hash: string };
-        readonly commitLocal: () => void;
+        readonly commitLocal: () => Promise<void>;
       }) => {
         events.push(`quiesce:${input.request.direction}`);
         const before = activeSha();
-        input.commitLocal();
+        await input.commitLocal();
         events.push(`committed:${before ?? "none"}->${activeSha() ?? "none"}`);
         events.push("resume");
         seq += 1;
@@ -510,8 +509,8 @@ describe("bundle.swap cutover seam", () => {
           signalUpgrades: [],
           nowMs: 1_700_000_000_003,
           bundleSwap: async (input) => {
-            input.commitLocal();
-            input.commitLocal();
+            await input.commitLocal();
+            await input.commitLocal();
             return {
               commit_seq: 99,
               from_sha: shaA,
@@ -539,6 +538,24 @@ describe("bundle.swap cutover seam", () => {
           }),
         }),
       ).rejects.toThrow(/does not echo/);
+      await expect(
+        commitStagedBundleCutover({
+          store,
+          staged: stagedFor(shaB),
+          expectedBaseSha: shaA,
+          cellUpgrades: [],
+          signalUpgrades: [],
+          nowMs: 1_700_000_000_005,
+          bundleSwap: async (input) => ({
+            commit_seq: 101,
+            from_sha: shaA,
+            to_sha: input.request.bundle_sha256,
+            direction: input.request.direction,
+            schema_hash: input.request.schema_hash,
+          }),
+        }),
+      ).rejects.toThrow(/without calling commitLocal/);
+      expect(activeSha()).toBe(shaB);
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

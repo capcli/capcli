@@ -36,48 +36,40 @@ export const assertCursorLiveCore = (afterSeq: number, minRetainedSeq: number | 
 export const highWaterCore = (kernelCommitSeq: number, lastScannedSeq: number | null, exhausted: boolean): number =>
   exhausted || lastScannedSeq === null ? kernelCommitSeq : lastScannedSeq;
 
-export const matchesMetaTagsCore = (meta: SchemaMetaMap | undefined, tags: SchemaMetaMap | undefined): boolean => {
-  if (tags === undefined) return true;
-  if (meta === undefined) return false;
-  return Object.entries(tags).every(([key, value]) => meta[key] === value);
-};
+type RowEntrySource = Pick<CellRow, "state_epoch" | "schema_ver" | "cell_type" | "partition_key" | "scope_key" | "taint" | "deleted_at">;
 
-export const rowEntryCore = (row: JournalRow, postState: JcsValue | null, meta: SchemaMetaMap | undefined): ChangefeedRowEntry => ({
+const buildRowEntryCore = (
+  commitSeq: number,
+  seq: number,
+  source: RowEntrySource,
+  ctxTs: number,
+  postState: JcsValue | null,
+  meta: SchemaMetaMap | undefined,
+): ChangefeedRowEntry => ({
   kind: "row",
-  commit_seq: row.commit_seq ?? 0,
-  seq: row.seq,
-  state_epoch: row.state_epoch,
-  schema_ver: row.schema_ver,
-  cell_type: row.cell_type,
-  partition_key: row.partition_key,
-  scope_key: row.scope_key,
-  taint: row.taint,
-  deleted_at: row.deleted_at,
-  ctx_ts: row.ctx_ts,
-  post_state: row.deleted_at !== null ? null : postState,
+  commit_seq: commitSeq,
+  seq,
+  state_epoch: source.state_epoch,
+  schema_ver: source.schema_ver,
+  cell_type: source.cell_type,
+  partition_key: source.partition_key,
+  scope_key: source.scope_key,
+  taint: source.taint,
+  deleted_at: source.deleted_at,
+  ctx_ts: ctxTs,
+  post_state: source.deleted_at !== null ? null : postState,
   ...(meta !== undefined ? { meta } : {}),
 });
+
+export const rowEntryCore = (row: JournalRow, postState: JcsValue | null, meta: SchemaMetaMap | undefined): ChangefeedRowEntry =>
+  buildRowEntryCore(row.commit_seq ?? 0, row.seq, row, row.ctx_ts, postState, meta);
 
 export const cellSnapshotEntryCore = (
   cell: CellRow,
   snapshotCommitSeq: number,
   postState: JcsValue | null,
   meta: SchemaMetaMap | undefined,
-): ChangefeedRowEntry => ({
-  kind: "row",
-  commit_seq: snapshotCommitSeq,
-  seq: snapshotCommitSeq,
-  state_epoch: cell.state_epoch,
-  schema_ver: cell.schema_ver,
-  cell_type: cell.cell_type,
-  partition_key: cell.partition_key,
-  scope_key: cell.scope_key,
-  taint: cell.taint,
-  deleted_at: cell.deleted_at,
-  ctx_ts: cell.last_ts,
-  post_state: cell.deleted_at !== null ? null : postState,
-  ...(meta !== undefined ? { meta } : {}),
-});
+): ChangefeedRowEntry => buildRowEntryCore(snapshotCommitSeq, snapshotCommitSeq, cell, cell.last_ts, postState, meta);
 
 export const bundleChangedEntryCore = (row: JournalRow): ChangefeedBundleChangedEntry => {
   const fact = row.state_diff_json !== null ? parseJcs(row.state_diff_json) : null;

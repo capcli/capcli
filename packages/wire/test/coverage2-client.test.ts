@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type JcsValue, decodeIpcFrame, encodeIpcFrame, isJcsObject } from "@capcli/protocol";
+import type { WireTransport } from "@capcli/protocol";
 import { createWireClient } from "../src/client.wire.js";
-import type { WireTransport } from "../src/index.js";
 
 interface Captured {
   readonly method: string;
@@ -60,7 +60,7 @@ describe("wire client decoders", () => {
       makeTransport(
         {
           "log.snapshot": {
-            entries: [rowEntry, { kind: "row" }, "junk", 7],
+            entries: [rowEntry, { kind: "row" }],
             snapshot_commit_seq: 11,
             bundle_sha: "a".repeat(64),
           },
@@ -85,6 +85,32 @@ describe("wire client decoders", () => {
     expect(captured[0]?.method).toBe("log.snapshot");
     expect(captured[0]?.token).toBe("boot-token");
     expect(captured[0]?.params).toEqual({ mode: "state", cell_types: ["order"] });
+  });
+  test("logSnapshot rejects non-object entries instead of filtering them", async () => {
+    const captured: Captured[] = [];
+    const state = { cursor: null, quarantine: [], slept: [] };
+    const client = createWireClient(
+      makeTransport({ "log.snapshot": { entries: [rowEntry, "junk", 7], snapshot_commit_seq: 11, bundle_sha: null } }, captured, state),
+    );
+    await expect(client.logSnapshot({ mode: "state" })).rejects.toThrow("entries must be object[]");
+  });
+  test("outboxAuthorize frames io_id and strictly decodes authorized/error_code", async () => {
+    const captured: Captured[] = [];
+    const state = { cursor: null, quarantine: [], slept: [] };
+    const okClient = createWireClient(makeTransport({ "outbox.authorize": { authorized: true } }, captured, state));
+    expect(await okClient.outboxAuthorize({ io_id: "io1" })).toEqual({ authorized: true });
+    expect(captured[0]?.method).toBe("outbox.authorize");
+    expect(captured[0]?.params).toEqual({ io_id: "io1" });
+    const deniedClient = createWireClient(
+      makeTransport({ "outbox.authorize": { authorized: false, error_code: "E_PERMIT_REVOKED" } }, captured, state),
+    );
+    expect(await deniedClient.outboxAuthorize({ io_id: "io2" })).toEqual({ authorized: false, error_code: "E_PERMIT_REVOKED" });
+    const missingClient = createWireClient(makeTransport({ "outbox.authorize": {} }, captured, state));
+    await expect(missingClient.outboxAuthorize({ io_id: "io3" })).rejects.toThrow("authorized must be a boolean");
+    const bogusClient = createWireClient(
+      makeTransport({ "outbox.authorize": { authorized: false, error_code: "E_BOGUS" } }, captured, state),
+    );
+    await expect(bogusClient.outboxAuthorize({ io_id: "io4" })).rejects.toThrow("is not a diagnostic code");
   });
   test("logTail decodes bundle_changed and row entries", async () => {
     const captured: Captured[] = [];

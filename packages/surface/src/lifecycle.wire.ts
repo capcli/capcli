@@ -1,17 +1,20 @@
+import type { EngineStore } from "@capcli/engine";
 import {
   assertEnvMatch,
+  assertInstanceConfigNoDrift,
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
   authenticatePermit,
-  syncInstanceConfigForStore,
 } from "@capcli/engine";
+import { openEngineStore } from "@capcli/engine";
+import type { ParsedCommand, VerbResult } from "@capcli/protocol";
 import { DiagCode, createCapcliError } from "@capcli/protocol";
 import { detectStoreIsolation, fileExists, nowMs } from "@capcli/runtime";
+import { dispatchControlVerb } from "./dispatch-control.wire.js";
 import { runInitVerb } from "./init.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
-import { type SurfaceStore, openSurfaceStore } from "./store.wire.js";
-import type { ParsedCommand, RemoteControlRpc, SurfaceContext, VerbResult } from "./surface.types.js";
-import { dispatchControlVerb } from "./verbs.wire.js";
+import { openExistingSurfaceStore } from "./store.wire.js";
+import type { RemoteControlRpc, SurfaceContext } from "./surface.types.js";
 
 export function assertCliEnvReady(): void {
   assertRuntimeEnvConfig();
@@ -65,10 +68,10 @@ async function routeRemoteLifecycleVerb(
 
 const isRestoreVerb = (parsed: ParsedCommand): boolean => parsed.verb === "data" && parsed.positional[0] === "restore";
 
-function assertExistingStoreDispatch(ctx: SurfaceContext, parsed: ParsedCommand, store: SurfaceStore): void {
+function assertExistingStoreDispatch(ctx: SurfaceContext, parsed: ParsedCommand, store: EngineStore): void {
   if (!isRestoreVerb(parsed)) {
     assertRuntimeEnvConfig();
-    syncInstanceConfigForStore(store);
+    assertInstanceConfigNoDrift(store, ctx.stateDir);
     assertWorkspaceSystemManifest(ctx.workspaceDir);
   }
   if (isRestoreVerb(parsed) && !parsed.options.dryRun && !parsed.options.confirm)
@@ -77,9 +80,9 @@ function assertExistingStoreDispatch(ctx: SurfaceContext, parsed: ParsedCommand,
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "stop daemon with capcli down before restore" });
 }
 
-function syncLocalStoreConfig(ctx: SurfaceContext, parsed: ParsedCommand, store: SurfaceStore): void {
+function assertLocalStoreConfig(ctx: SurfaceContext, parsed: ParsedCommand, store: EngineStore): void {
   assertRuntimeEnvConfig();
-  syncInstanceConfigForStore(store);
+  assertInstanceConfigNoDrift(store, ctx.stateDir);
   assertWorkspaceSystemManifest(ctx.workspaceDir);
   assertEnvMatch(store, parsed.options.env);
 }
@@ -88,7 +91,7 @@ export async function dispatchVerb(
   ctx: SurfaceContext,
   parsed: ParsedCommand,
   rpc: RemoteControlRpc,
-  existingStore?: SurfaceStore,
+  existingStore?: EngineStore,
 ): Promise<VerbResult> {
   const permitToken = ctx.permitToken ?? parsed.options.permit;
   const routed = await routeRemoteLifecycleVerb(ctx, parsed, permitToken, rpc);
@@ -98,14 +101,9 @@ export async function dispatchVerb(
     return dispatchControlVerb(existingStore, { ...ctx, permitToken }, parsed);
   }
   const restore = isRestoreVerb(parsed);
-  const store = openSurfaceStore({
-    dbPath: ctx.storePath,
-    mustExist: true,
-    policy: restore ? "bootstrap" : "existing",
-    workspaceDir: ctx.workspaceDir,
-    stateDir: ctx.stateDir,
-    requestedEnv: parsed.options.env,
-  });
+  const store = restore
+    ? openEngineStore({ dbPath: ctx.storePath, mustExist: true, policy: { kind: "bootstrap" } })
+    : openExistingSurfaceStore({ ...ctx, mustExist: true, requestedEnv: parsed.options.env });
   let storeOpen = true;
   let preAuth = ctx.preAuth;
   try {
@@ -114,7 +112,7 @@ export async function dispatchVerb(
       storeOpen = false;
       store.close();
     } else if (fileExists(ctx.storePath)) {
-      syncLocalStoreConfig(ctx, parsed, store);
+      assertLocalStoreConfig(ctx, parsed, store);
     }
     return await dispatchControlVerb(store, { ...ctx, permitToken, preAuth }, parsed);
   } finally {

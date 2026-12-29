@@ -5,19 +5,14 @@ import {
   type DiagnosticCode,
   classifyErrorInstance,
   createCapcliError,
+  isPlainRecord,
 } from "@capcli/protocol";
-import { DyffrDomainError, ViewSigError } from "@dyffr/contracts";
+import { DyffrDomainError, type DyffrErrorDetails, ViewSigError } from "@dyffr/contracts";
 
 export interface DyffrErrorShape {
   readonly code: string;
   readonly retryable: boolean;
-  readonly details: {
-    readonly retryAfterMs?: number | undefined;
-    readonly hint?: string | undefined;
-    readonly expected?: string | undefined;
-    readonly actual?: string | undefined;
-    readonly opId?: string | undefined;
-  };
+  readonly details: DyffrErrorDetails;
 }
 
 export function mapViewSigCode(code: string): DiagnosticCode {
@@ -50,9 +45,6 @@ function mapSyncErrorCode(code: string, isViewSig: boolean): DiagnosticCode {
   }
 }
 
-const isUnknownRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
 function dyffrDetailsOf(d: Readonly<Record<string, unknown>>): DyffrErrorShape["details"] {
   return {
     ...(typeof d["retryAfterMs"] === "number" ? { retryAfterMs: d["retryAfterMs"] } : {}),
@@ -67,11 +59,11 @@ export function dyffrErrorShapeOf(error: unknown): DyffrErrorShape | null {
   if (error instanceof DyffrDomainError) {
     return { code: error.code, retryable: error.retryable, details: error.details };
   }
-  if (!isUnknownRecord(error)) return null;
+  if (!isPlainRecord(error)) return null;
   const code = error["code"];
   const retryable = error["retryable"];
   const details = error["details"];
-  if (typeof code !== "string" || typeof retryable !== "boolean" || !isUnknownRecord(details)) return null;
+  if (typeof code !== "string" || typeof retryable !== "boolean" || !isPlainRecord(details)) return null;
   return { code, retryable, details: dyffrDetailsOf(details) };
 }
 

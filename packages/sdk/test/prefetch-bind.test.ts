@@ -40,7 +40,7 @@ describe("prefetch bind descriptors", () => {
     expect(() => bind.payload("buyer..account_id")).toThrow();
     expect(() => bind.payload("")).toThrow();
     expect(() => normalizePrefetchParams({ a: { source: "payload", path: "x", fallback: { nested: true } } }, "l")).toThrow("scalar");
-    expect(() => normalizePrefetchParams({ a: { source: "const", value: "x", path: "y" } }, "l")).toThrow("unknown key");
+    expect(() => normalizePrefetchParams({ a: { source: "const", value: "x", path: "y" } }, "l")).toThrow("descriptor key");
     expect(() => normalizePrefetchParams({ a: { source: "env", path: "x" } }, "l")).toThrow("bind.payload");
   });
 });

@@ -7,11 +7,14 @@ import {
   objectEntries,
   safeTargetCellParts,
 } from "@capcli/protocol";
-import type { PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types.js";
-import { insertBundleChangedInTxn } from "./journal.wire.js";
+import type { SqliteSession } from "@capcli/runtime";
+import type { MirrorBinding, PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types.js";
+import { insertJournalInTxn } from "./journal.wire.js";
+import { BUNDLE_CHANGED_TARGET } from "./log.core.js";
+import { assertMirrorFreshForWrite } from "./mirror.wire.js";
 import { decodeCellRow } from "./row-decode.core.js";
-import { bumpCommitSeq, bumpWriteSeq, inImmediateTxn, withEngineDb } from "./store-txn.core.js";
-import type { CellSqlRow, EngineStore, SignalIdTargetSqlRow, StaleSignalSqlRow, StoreSession } from "./store.types.js";
+import { bumpMutationSeq, inImmediateTxn, withEngineDb } from "./store-txn.wire.js";
+import type { CellSqlRow, EngineStore, SignalIdTargetSqlRow, StaleSignalSqlRow } from "./store.types.js";
 
 export function readPendingUpcastCells(store: EngineStore): readonly PendingCellUpcastRow[] {
   return withEngineDb(store, "ro", (db) =>
@@ -40,7 +43,7 @@ export function readPendingUpcastSignals(store: EngineStore): readonly PendingSi
       })),
   );
 }
-function upcastCellsInTxn(db: StoreSession, upgrades: readonly CellStateUpgrade[]): void {
+function upcastCellsInTxn(db: SqliteSession, upgrades: readonly CellStateUpgrade[]): void {
   for (const u of upgrades) {
     const res = db.run(
       "UPDATE cells SET schema_ver = ?, json_state = ?, state_epoch = state_epoch + 1 WHERE cell_type = ? AND scope_key = ? AND partition_key = ? AND state_epoch = ? AND deleted_at IS NULL",
@@ -54,7 +57,7 @@ function upcastCellsInTxn(db: StoreSession, upgrades: readonly CellStateUpgrade[
       });
   }
 }
-function upcastSignalsInTxn(db: StoreSession, upgrades: readonly SignalPayloadUpgrade[]): void {
+function upcastSignalsInTxn(db: SqliteSession, upgrades: readonly SignalPayloadUpgrade[]): void {
   for (const s of upgrades) {
     const res = db.run(
       "UPDATE signals SET schema_ver = ?, payload_ref = ? WHERE id = ? AND schema_ver < ? AND status IN ('queued','leased')",
@@ -64,7 +67,7 @@ function upcastSignalsInTxn(db: StoreSession, upgrades: readonly SignalPayloadUp
       throw createCapcliError({ code: DiagCode.E_CAS_DRIFT, remedy: `signal upcast drift ${s.signal_id}`, culprit: "caller" });
   }
 }
-function expireStaleQueuedSignalsInTxn(db: StoreSession, targetSchemaVers?: Readonly<Record<string, number>>): number {
+function expireStaleQueuedSignalsInTxn(db: SqliteSession, targetSchemaVers?: Readonly<Record<string, number>>): number {
   const queued = db.all<StaleSignalSqlRow>("SELECT id, target, schema_ver FROM signals WHERE status = 'queued'");
   const cellVer = new Map<string, number>(
     targetSchemaVers !== undefined
@@ -90,17 +93,21 @@ export interface CutoverSwapFact {
   readonly schemaHash: string;
 }
 
+export const FORWARD_CUTOVER_SWAP: CutoverSwapFact = { direction: "forward", schemaHash: "" };
+
 export interface CutoverCommitResult {
   readonly commitSeq: number;
   readonly fromSha: string | null;
   readonly toSha: string;
 }
 
-export function commitCutoverAtomic(
+export async function commitCutoverAtomic(
   store: EngineStore,
   input: FullCutoverCommitInput,
-  swap: CutoverSwapFact = { direction: "forward", schemaHash: "" },
-): CutoverCommitResult {
+  swap: CutoverSwapFact = FORWARD_CUTOVER_SWAP,
+  mirror?: MirrorBinding,
+): Promise<CutoverCommitResult> {
+  await assertMirrorFreshForWrite(store, mirror);
   return inImmediateTxn(store, (db) => {
     const base =
       db.get<{ active_bundle_sha: string | null }>("SELECT active_bundle_sha FROM runtime_meta WHERE id = 1")?.active_bundle_sha ?? null;
@@ -126,21 +133,50 @@ export function commitCutoverAtomic(
           culprit: "caller",
         });
     }
-    db.run("UPDATE runtime_meta SET active_bundle_sha = ?, write_seq = write_seq + 1 WHERE id = 1", [input.bundle.bundle_sha256]);
-    const commitSeq = bumpCommitSeq(db);
-    insertBundleChangedInTxn(
-      db,
-      commitSeq,
-      { fromSha: base, toSha: input.bundle.bundle_sha256, direction: swap.direction, schemaHash: swap.schemaHash },
-      input.now_ms,
-    );
+    db.run("UPDATE runtime_meta SET active_bundle_sha = ? WHERE id = 1", [input.bundle.bundle_sha256]);
+    const commitSeq = bumpMutationSeq(db, "state");
+    insertJournalInTxn(db, {
+      turn_id: `bundle_changed_${commitSeq}`,
+      signal_id: "",
+      corr_id: "",
+      target: BUNDLE_CHANGED_TARGET,
+      cell_type: "",
+      partition_key: "",
+      scope_key: "",
+      permit_id: "",
+      audit_meta_json: null,
+      input_json: "{}",
+      pre_state_json: null,
+      prefetched_json: null,
+      ctx_ts: input.now_ms,
+      outcome: "committed",
+      duration_ms: 0,
+      attempts: 0,
+      budget_spent: 0,
+      error_code: null,
+      state_diff_json: JSON.stringify({
+        from_sha: base,
+        to_sha: input.bundle.bundle_sha256,
+        direction: swap.direction,
+        schema_hash: swap.schemaHash,
+      }),
+      effects_json: "[]",
+      logs_json: "[]",
+      ingest_ts: input.now_ms,
+      commit_seq: commitSeq,
+      state_epoch: 0,
+      schema_ver: 1,
+      taint: "clean",
+      deleted_at: null,
+      post_state_zst: null,
+    });
     return { commitSeq, fromSha: base, toSha: input.bundle.bundle_sha256 };
   });
 }
 export function expireStaleSignals(store: EngineStore): number {
   return inImmediateTxn(store, (db) => {
     const expired = expireStaleQueuedSignalsInTxn(db);
-    if (expired > 0) bumpWriteSeq(db);
+    if (expired > 0) bumpMutationSeq(db, "meta");
     return expired;
   });
 }

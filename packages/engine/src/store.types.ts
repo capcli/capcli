@@ -1,9 +1,9 @@
 import type {
   CellStatus,
+  InspectTurnResult,
   InstanceConfig,
   IoOutboxRowLike,
   IoOutboxStatus,
-  IpcOutboxLease,
   JournalOutcome,
   PermitSummary,
   RuntimeEnv,
@@ -14,15 +14,13 @@ import type {
   SignalStatus,
   Taint,
 } from "@capcli/protocol";
+import type { RegistryJson, SqlScalar } from "@capcli/protocol";
 import type { SqlitePair, SqliteSession } from "@capcli/runtime";
-import type { EngineRegistry } from "./registry.types.js";
-
-export type StoreSession = SqliteSession;
 
 export type StoreSessionMode = "ro" | "rw" | "immediate";
 
 export interface EngineCaches {
-  readonly registry: Map<string, EngineRegistry>;
+  readonly registry: Map<string, RegistryJson>;
   readonly readConfig: () => InstanceConfig | null;
   readonly writeConfig: (config: InstanceConfig) => void;
   readonly subscribeCommit: (listener: () => void) => () => void;
@@ -30,22 +28,33 @@ export interface EngineCaches {
   readonly beginInFlightTurn: () => void;
   readonly endInFlightTurn: () => void;
   readonly readInFlightTurns: () => number;
+  readonly mirrorFenced: () => boolean;
+  readonly markMirrorFenced: () => void;
+}
+
+export interface EngineTxn {
+  readonly withDb: <T>(mode: StoreSessionMode, fn: (db: SqliteSession) => T) => T;
+  readonly inImmediate: <T>(fn: (db: SqliteSession) => T) => T;
+  readonly countRows: (db: SqliteSession, sql: string, params?: readonly SqlScalar[]) => number;
+  readonly bumpSeq: (db: SqliteSession, kind: "meta" | "state") => number;
 }
 
 export interface EngineStore {
   readonly dbPath: string;
   readonly caches: EngineCaches;
   readonly session: SqlitePair;
+  readonly txn: EngineTxn;
   readonly close: () => void;
 }
 
 export type StoreBootPolicy =
   | { readonly kind: "bootstrap" }
   | {
-      readonly kind: "existing";
+      readonly kind: "existing" | "readonly";
       readonly requestedEnv?: RuntimeEnv | undefined;
       readonly workspaceDir?: string | undefined;
       readonly stateDir?: string | undefined;
+      readonly allowDrift?: boolean | undefined;
     };
 
 export interface OpenEngineStoreInput {
@@ -149,16 +158,10 @@ export type PermitRow = Omit<PermitSummary, "rights"> & {
   readonly rights_json: string;
 };
 
-export interface JournalRow {
+export interface JournalRow
+  extends Pick<InspectTurnResult, "turn_id" | "signal_id" | "corr_id" | "target" | "cell_type" | "scope_key" | "permit_id"> {
   readonly seq: number;
-  readonly turn_id: string;
-  readonly signal_id: string;
-  readonly corr_id: string;
-  readonly target: string;
-  readonly cell_type: string;
   readonly partition_key: string;
-  readonly scope_key: string;
-  readonly permit_id: string;
   readonly audit_meta_json: string | null;
   readonly input_json: string;
   readonly pre_state_json: string | null;
@@ -192,8 +195,6 @@ export type JournalInsert = Omit<
   readonly deleted_at?: number | null | undefined;
   readonly post_state_zst?: Uint8Array | null | undefined;
 };
-
-export type OutboxLease = IpcOutboxLease;
 
 export interface ServerEntry {
   readonly config: ServerConfig;

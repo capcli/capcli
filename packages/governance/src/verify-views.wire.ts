@@ -1,13 +1,23 @@
-import { engineRegistryViewOf, withEngineDb } from "@capcli/engine";
+import { type EngineStore, withEngineDb } from "@capcli/engine";
 import { DiagCode, type Diagnostic, type SchemaNode, type VerifyStageResult, fromEntries, objectEntries } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
 import { buildViewDefinition, executeViewQuery } from "@capcli/sql-view-server";
-import type { GovernanceStore } from "./engine-store.wire.js";
 import type { ProvenViewEntry } from "./sql-ast.types.js";
-import { parseAndProveViewSqlCore } from "./sql-proof.core.js";
+import { proveViewEntryCore } from "./sql-proof.core.js";
 import { toStageDiagnosticCore } from "./verify-report.core.js";
 import type { ExtractedBundleArtifacts } from "./verify.types.js";
 import { assertViewTenantIsolationCore, buildViewTestParamsCore } from "./view-isolation.core.js";
+
+const viewStageResult = (stage: VerifyStageResult["stage"], durationMs: number, diagnostics: readonly Diagnostic[]): VerifyStageResult => ({
+  stage,
+  ok: diagnostics.length === 0,
+  duration_ms: durationMs,
+  diagnostics,
+});
+
+const pushViewDiagnostic = (diagnostics: Diagnostic[], err: unknown): void => {
+  diagnostics.push(toStageDiagnosticCore(err instanceof Error ? err : String(err), DiagCode.E_VERIFY_VIEW));
+};
 
 function buildStateSchemas(artifacts: ExtractedBundleArtifacts): Record<string, SchemaNode> {
   return fromEntries(
@@ -27,19 +37,16 @@ export function proveWorkspaceViews(
   const diagnostics: Diagnostic[] = [];
   for (const [viewId, viewSpec] of objectEntries(artifacts.views)) {
     try {
-      provenViews[viewId] = parseAndProveViewSqlCore(viewId, viewSpec.sql, stateSchemas);
+      provenViews[viewId] = proveViewEntryCore(viewId, viewSpec.sql, stateSchemas);
     } catch (err) {
-      diagnostics.push(toStageDiagnosticCore(err instanceof Error ? err : String(err), DiagCode.E_VERIFY_VIEW));
+      pushViewDiagnostic(diagnostics, err);
     }
   }
-  return {
-    provenViews,
-    stage: { stage: "view_proof", ok: diagnostics.length === 0, duration_ms: nowMs() - startMs, diagnostics },
-  };
+  return { provenViews, stage: viewStageResult("view_proof", nowMs() - startMs, diagnostics) };
 }
 
 export function runViewsIsolationStage(
-  snapStore: GovernanceStore,
+  snapStore: EngineStore,
   provenViews: Readonly<Record<string, ProvenViewEntry>>,
   viewProofStage: VerifyStageResult,
   artifacts: ExtractedBundleArtifacts,
@@ -50,20 +57,15 @@ export function runViewsIsolationStage(
     const viewSpec = artifacts.views[viewId];
     if (viewSpec === undefined) continue;
     try {
-      const def = buildViewDefinition(viewId, entry.canonical_sql, engineRegistryViewOf(entry));
+      const def = buildViewDefinition(viewId, entry.canonical_sql, entry);
       const params = buildViewTestParamsCore(entry);
       const scopeKey = entry.root_only ? "*" : null;
       const resA = withEngineDb(snapStore, "ro", (db) => executeViewQuery(db, def, { scope_key: scopeKey ?? "tenant_a", params }));
       const resB = withEngineDb(snapStore, "ro", (db) => executeViewQuery(db, def, { scope_key: scopeKey ?? "tenant_b", params }));
       diagnostics.push(...assertViewTenantIsolationCore(viewId, resA.items, resB.items));
     } catch (err) {
-      diagnostics.push(toStageDiagnosticCore(err instanceof Error ? err : String(err), DiagCode.E_VERIFY_VIEW));
+      pushViewDiagnostic(diagnostics, err);
     }
   }
-  return {
-    stage: "view_isolation",
-    ok: diagnostics.length === 0,
-    duration_ms: viewProofStage.duration_ms + (nowMs() - startMs),
-    diagnostics,
-  };
+  return viewStageResult("view_isolation", viewProofStage.duration_ms + (nowMs() - startMs), diagnostics);
 }

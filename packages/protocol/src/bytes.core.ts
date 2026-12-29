@@ -1,5 +1,3 @@
-import { DiagCode, createCapcliError } from "./diagnostics.core.js";
-
 export function concatBytes(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
   const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
   const out = new Uint8Array(total);
@@ -34,39 +32,31 @@ export function encodeBase64Pure(bytes: Uint8Array): string {
   return out;
 }
 
-export interface CappedByteReader {
-  readonly read: () => Promise<{ readonly done: boolean; readonly value?: Uint8Array | undefined }>;
-  readonly cancel: () => Promise<unknown>;
+export function hexOfBytesCore(bytes: Uint8Array, upper = false): string {
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return upper ? hex.toUpperCase() : hex;
 }
 
-export async function collectCappedBytes(
-  reader: CappedByteReader,
-  maxBytes: number,
-  overflowMessage: string,
-  onOverflow?: () => void,
-): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value === undefined) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        onOverflow?.();
-        throw createCapcliError({
-          code: DiagCode.E_EGRESS_OVERFLOW,
-          remedy: overflowMessage,
-          culprit: "engine",
-          measured: total,
-          ceiling: maxBytes,
-        });
-      }
-      chunks.push(value);
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-  }
-  return concatBytes(chunks);
+export function readU32BeCore(bytes: Uint8Array, offset: number): number {
+  return (
+    (((bytes[offset] ?? 0) << 24) | ((bytes[offset + 1] ?? 0) << 16) | ((bytes[offset + 2] ?? 0) << 8) | (bytes[offset + 3] ?? 0)) >>> 0
+  );
+}
+
+export function writeU32BeCore(value: number): Uint8Array {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, value >>> 0, false);
+  return out;
+}
+
+export function readU32LeCore(bytes: Uint8Array, offset: number): number {
+  return (
+    ((bytes[offset] ?? 0) | ((bytes[offset + 1] ?? 0) << 8) | ((bytes[offset + 2] ?? 0) << 16) | ((bytes[offset + 3] ?? 0) << 24)) >>> 0
+  );
+}
+
+export function writeU32LeCore(value: number): Uint8Array {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, value >>> 0, true);
+  return out;
 }

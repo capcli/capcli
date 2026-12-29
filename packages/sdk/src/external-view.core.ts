@@ -5,6 +5,7 @@ import {
   type SchemaNode,
   type TaintPolicy,
   assertStrictJcs,
+  contractFail,
   isArrayOf,
   isJcsObject,
   pickOneOf,
@@ -12,7 +13,7 @@ import {
   validateSchemaNode,
 } from "@capcli/protocol";
 import type { ExternalViewBuilder, InitialExternalViewPhase } from "./external-view.types.js";
-import { assertNonEmptyCore, assertSafeEntityIdCore, fail } from "./fail.core.js";
+import { assertNonEmptyCore, assertSafeEntityIdCore } from "./fail.core.js";
 import { isSchemaNodeCarrier, once } from "./schema.core.js";
 
 interface ExternalViewState {
@@ -35,17 +36,17 @@ interface ExternalViewBuilderCore {
 }
 
 const objectSchemaOf = (schema: unknown, label: string): SchemaNode => {
-  if (!isSchemaNodeCarrier(schema)) return fail(`${label} requires SchemaDef`);
-  if (unwrapSchema(schema.node).kind !== "object") return fail(`${label} requires an object schema`);
+  if (!isSchemaNodeCarrier(schema)) return contractFail(`${label} requires SchemaDef`);
+  if (unwrapSchema(schema.node).kind !== "object") return contractFail(`${label} requires an object schema`);
   return schema.node;
 };
 
 const normalizeSimMock = (rows: unknown, label: string): readonly JcsObject[] => {
-  if (!isArrayOf(rows)) return fail(`${label} simMock must be an array of row objects`);
+  if (!isArrayOf(rows)) return contractFail(`${label} simMock must be an array of row objects`);
   return Object.freeze(
     rows.map((row, index) => {
       const value = assertStrictJcs(row);
-      if (!isJcsObject(value)) return fail(`${label} simMock[${index}] must be an object`);
+      if (!isJcsObject(value)) return contractFail(`${label} simMock[${index}] must be an object`);
       return Object.freeze(value);
     }),
   );
@@ -53,13 +54,13 @@ const normalizeSimMock = (rows: unknown, label: string): readonly JcsObject[] =>
 
 const buildSpec = (state: ExternalViewState): ExternalViewSpec => {
   const label = `externalView ${state.provider}.${state.view}`;
-  if (state.doc === undefined) return fail(`${label} missing .doc()`);
-  if (state.params === undefined) return fail(`${label} missing .params()`);
-  if (state.row === undefined) return fail(`${label} missing .row()`);
-  if (state.simMock === undefined) return fail(`${label} missing .simMock()`);
+  if (state.doc === undefined) return contractFail(`${label} missing .doc()`);
+  if (state.params === undefined) return contractFail(`${label} missing .params()`);
+  if (state.row === undefined) return contractFail(`${label} missing .row()`);
+  if (state.simMock === undefined) return contractFail(`${label} missing .simMock()`);
   for (const [index, row] of state.simMock.entries()) {
     const errs = validateSchemaNode(state.row, row);
-    if (errs.length > 0) return fail(`${label} simMock[${index}] does not match row schema: ${errs.join("; ")}`);
+    if (errs.length > 0) return contractFail(`${label} simMock[${index}] does not match row schema: ${errs.join("; ")}`);
   }
   return Object.freeze({
     provider: state.provider,
@@ -79,7 +80,7 @@ const makeBuilder = (state: ExternalViewState): ExternalViewBuilderCore => {
     doc: (text: string) => next({ doc: once(state.doc, "doc", assertNonEmptyCore(text, `${label} doc`)) }),
     taintPolicy: (policy: unknown) => {
       const hit = typeof policy === "string" ? pickOneOf(EXTERNAL_VIEW_TAINT_POLICIES, policy) : undefined;
-      return hit !== undefined ? next({ taintPolicy: hit }) : fail(`${label} taintPolicy must be aggregate or clean_only`);
+      return hit !== undefined ? next({ taintPolicy: hit }) : contractFail(`${label} taintPolicy must be aggregate or clean_only`);
     },
     params: (schema: unknown) => next({ params: once(state.params, "params", objectSchemaOf(schema, `${label} params`)) }),
     row: (schema: unknown) => next({ row: once(state.row, "row", objectSchemaOf(schema, `${label} row`)) }),
@@ -99,5 +100,5 @@ export const externalView = (provider: string, view: string): ExternalViewBuilde
     view: assertSafeEntityIdCore(view, "externalView view"),
     taintPolicy: "aggregate",
   });
-  return isPhasedExternalViewBuilder(builder) ? builder : fail("externalView builder shape corrupt");
+  return isPhasedExternalViewBuilder(builder) ? builder : contractFail("externalView builder shape corrupt");
 };

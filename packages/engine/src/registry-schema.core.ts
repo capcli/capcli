@@ -8,27 +8,12 @@ import {
   type VaultRef,
   createCapcliError,
   decodeSchemaNodeCore,
-  isArrayOf,
   isEndpointRef,
   isJcsObject,
   isVaultRef,
   objectEntries,
-  reqPlainObj,
   reqStr,
 } from "@capcli/protocol";
-
-export const reqRecordOf = (rec: JcsObject, key: string): readonly (readonly [string, JcsObject])[] =>
-  objectEntries(reqPlainObj(rec, key)).map(([k, v]) => {
-    if (!isJcsObject(v)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${key}.${k} must be a plain object` });
-    return [k, v];
-  });
-
-export const reqObjArr = (rec: JcsObject, key: string): readonly JcsObject[] => {
-  const v = rec[key];
-  if (!isArrayOf(v) || !v.every(isJcsObject))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${key} must be object[]` });
-  return v;
-};
 
 export const toVaultRef = (raw: string, label: string): VaultRef => {
   if (!isVaultRef(raw)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${label} must be vault:// ref` });

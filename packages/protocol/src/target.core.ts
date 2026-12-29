@@ -49,3 +49,39 @@ export function parseTargetPrefix(target: string, knownMessages?: ReadonlySet<st
   const dot = target.lastIndexOf(".");
   return dot > 0 && dot < target.length - 1 ? parseSignalTarget(target) : { kind: "cell", ...parseCellRef(target), msgName: "" };
 }
+
+export interface ExternalViewTarget {
+  readonly provider: string;
+  readonly view: string;
+}
+
+export function parseExternalViewTargetCore(target: string): ExternalViewTarget | undefined {
+  const dot = target.indexOf(".");
+  if (dot === -1) return undefined;
+  const provider = target.slice(0, dot);
+  const view = target.slice(dot + 1);
+  return ENTITY_ID_RE.test(provider) && ENTITY_ID_RE.test(view) ? { provider, view } : undefined;
+}
+
+export function isQueryTargetCore(target: string): boolean {
+  return ENTITY_ID_RE.test(target) || parseExternalViewTargetCore(target) !== undefined;
+}
+
+export function isDataRepairTargetCore(target: string): boolean {
+  const colon = target.indexOf(":");
+  if (colon === -1) return ENTITY_ID_RE.test(target);
+  return ENTITY_ID_RE.test(target.slice(0, colon)) && target.length > colon + 1 && !target.slice(colon + 1).includes(":");
+}
+
+export function messageOfTarget(target: string): string {
+  const parsed = parseSignalTarget(target);
+  if (parsed.kind === "cell") return parsed.msgName;
+  if (parsed.kind === "topic") return target;
+  return parsed.op;
+}
+
+export function deriveRequiredRightCore(target: string): string {
+  const parsed = parseSignalTarget(target);
+  if (parsed.kind === "io") return `io:${parsed.resourceId}.${parsed.op}`;
+  return parsed.kind === "topic" ? `emit:${target}` : `emit:${parsed.cellId}.${parsed.msgName}`;
+}

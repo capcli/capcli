@@ -13,12 +13,12 @@ import { buildTurnInputCore } from "../src/dispatch-exec.core.js";
 import { readJournalByCorrScoped } from "../src/journal.wire.js";
 import { readCellCountByType, readCellCounts } from "../src/metrics-table.wire.js";
 import { readIoOutboxItem } from "../src/outbox.wire.js";
-import { claimNextSignals } from "../src/signal-lifecycle.wire.js";
-import { reclaimExpiredLeases } from "../src/signal-lifecycle.wire.js";
-import { insertDeniedJournal, insertSignalInTxn } from "../src/signal-lifecycle.wire.js";
+import { insertDeniedJournal } from "../src/signal-admit.wire.js";
+import { claimNextSignals, reclaimExpiredLeases } from "../src/signal-claim.wire.js";
+import { insertSignalInTxn } from "../src/signal-store.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
-import { inImmediateTxn, withEngineDb } from "../src/store-txn.core.js";
+import { inImmediateTxn, withEngineDb } from "../src/store-txn.wire.js";
 import type { EngineStore, JournalInsert, SignalRow } from "../src/store.types.js";
 import { commitTurnFaultPlan } from "../src/turn-commit.wire.js";
 

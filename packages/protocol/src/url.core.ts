@@ -1,11 +1,11 @@
 import { DiagCode, createCapcliError } from "./diagnostics.core.js";
 import { hasCtrlChar } from "./ids.core.js";
-import type { UrlParts } from "./url.types.js";
+import type { UrlLike } from "./url.types.js";
 import { utf8Bytes } from "./utf8.core.js";
 
-declare const URL: { new (url: string, base?: string): UrlParts };
+declare const URL: { new (url: string, base?: string): UrlLike };
 
-export function parseUrl(raw: string, base?: string): UrlParts {
+export function parseUrl(raw: string, base?: string): UrlLike {
   return base === undefined ? new URL(raw) : new URL(raw, base);
 }
 
@@ -26,7 +26,7 @@ const bindUrlWithScheme = (rawAddr: string): string => {
   return `http://${rawAddr}`;
 };
 
-const parseBindUrl = (rawAddr: string): UrlParts => {
+const parseBindUrl = (rawAddr: string): UrlLike => {
   try {
     return parseUrl(bindUrlWithScheme(rawAddr));
   } catch {
@@ -34,7 +34,7 @@ const parseBindUrl = (rawAddr: string): UrlParts => {
   }
 };
 
-function assertBindProtocolAndCredentials(url: UrlParts, allowHttps: boolean): void {
+function assertBindProtocolAndCredentials(url: UrlLike, allowHttps: boolean): void {
   if (url.protocol !== "http:" && !(allowHttps && url.protocol === "https:"))
     throw createCapcliError({
       code: "E_CONTRACT_VIOLATION",
@@ -51,7 +51,7 @@ function assertBindProtocolAndCredentials(url: UrlParts, allowHttps: boolean): v
     });
 }
 
-const parseBindPort = (url: UrlParts, rawAddr: string, allowZeroPort: boolean): number => {
+const parseBindPort = (url: UrlLike, rawAddr: string, allowZeroPort: boolean): number => {
   const port = Number(url.port);
   if (!Number.isInteger(port) || port < 0 || port > 65_535 || Object.is(port, -0))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `invalid rpc port in ${rawAddr}`, culprit: "caller" });

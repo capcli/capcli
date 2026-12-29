@@ -1,4 +1,4 @@
-import { CLI_COMMAND_SPECS, CLI_FLAG_SPECS, specAppliesToVerb } from "./command-contract.core.js";
+import { CLI_COMMAND_SPECS, CLI_FLAG_SPECS, specAppliesToVerb } from "./cli-flags.core.js";
 import type { CliFlagSpec, JsonSchemaObject, JsonSchemaProperty, TransportCapabilities, TransportCommandSpec } from "./protocol.types.js";
 
 export const TRANSPORT_CAPABILITIES: TransportCapabilities = { baseline: true, merkle: true, wal: false, gate: false };

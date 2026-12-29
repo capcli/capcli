@@ -1,8 +1,13 @@
-import { matchPermitRightCore, readActiveBundle } from "@capcli/engine";
-import { applyBundleCutover, loadStagedBundle, parseRegistryJsonCore, resolveQueuedApply } from "@capcli/governance";
+import type { MirrorBinding } from "@capcli/engine";
+import { readActiveRegistry, readInstanceConfig } from "@capcli/engine";
+import type { EngineStore } from "@capcli/engine";
+import { matchPermitRightCore } from "@capcli/engine";
+import { applyBundleCutover, loadStagedBundle, resolveQueuedApply } from "@capcli/governance";
+import type { ApplyCommandOptions, VerbResult } from "@capcli/protocol";
 import {
   DiagCode,
   type Principal,
+  type RuntimeEnv,
   SHA256_HEX_RE,
   type StagedBundleArtifact,
   type VaultRef,
@@ -15,11 +20,11 @@ import { resolveRequestPermit } from "./auth.wire.js";
 import { readExportedBundleDir, readLatestBundleSha } from "./bundle.wire.js";
 import { createBusVaultCheck } from "./bus-client.wire.js";
 import { syncSkillMd } from "./skill.wire.js";
-import type { SurfaceStore } from "./store.wire.js";
-import type { ApplyCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
+
+import type { SurfaceContext } from "./surface.types.js";
 
 async function resolvePendingApplyVerb(input: {
-  readonly store: SurfaceStore;
+  readonly store: EngineStore;
   readonly opts: ApplyCommandOptions;
   readonly principal: Principal;
   readonly stateDir: string;
@@ -27,8 +32,9 @@ async function resolvePendingApplyVerb(input: {
   readonly snapshotDir: string;
   readonly workspaceDir: string;
   readonly vaultCheck: (refs: readonly VaultRef[]) => Promise<void>;
+  readonly mirror?: MirrorBinding | undefined;
 }): Promise<VerbResult | undefined> {
-  const { store, opts, principal, stateDir, bundlesDir, snapshotDir, workspaceDir, vaultCheck } = input;
+  const { store, opts, principal, stateDir, bundlesDir, snapshotDir, workspaceDir, vaultCheck, mirror } = input;
   if (opts.approveId !== undefined) {
     const resolved = await resolveQueuedApply({
       store,
@@ -39,11 +45,10 @@ async function resolvePendingApplyVerb(input: {
       bundlesDir,
       snapshotDir,
       vaultCheck,
+      mirror,
     });
     if (resolved.outcome === "applied") {
-      const { bundle: activeBundle } = readActiveBundle(store);
-      const registry = activeBundle !== null ? parseRegistryJsonCore(activeBundle.registry_json) : null;
-      syncSkillMd(workspaceDir, registry);
+      syncSkillMd(workspaceDir, readActiveRegistry(store));
     }
     return { ok: true, verb: "apply", stateModified: true, data: { outcome: resolved.outcome }, nextCommand: "capcli status" };
   }
@@ -72,18 +77,24 @@ async function resolvePendingApplyVerb(input: {
   return undefined;
 }
 
-function resolveApplyTargetBundle(target: string, bundlesDir: string, remote: boolean, stateDir: string): StagedBundleArtifact {
+function resolveApplyTargetBundle(
+  target: string,
+  bundlesDir: string,
+  remote: boolean,
+  stateDir: string,
+  runtimeEnv: RuntimeEnv,
+): StagedBundleArtifact {
   if (target.length > 0 && !SHA256_HEX_RE.test(target)) {
     if (!remote && fileExists(`${target}/registry.json`))
-      return readExportedBundleDir(target, (name) => BUNDLE_ENTRY_RE.test(name), { stateDir });
+      return readExportedBundleDir(target, (name) => BUNDLE_ENTRY_RE.test(name), { stateDir, runtimeEnv });
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid bundle sha or missing bundle_dir ${target}` });
   }
   const bundleSha = target.length > 0 ? target : readLatestBundleSha(bundlesDir);
   if (bundleSha === null) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "run capcli verify before capcli apply" });
-  return loadStagedBundle(bundlesDir, bundleSha, parseRegistryJsonCore);
+  return loadStagedBundle(bundlesDir, bundleSha, runtimeEnv);
 }
 
-export async function runApplyVerb(store: SurfaceStore, ctx: SurfaceContext, opts: ApplyCommandOptions, target = ""): Promise<VerbResult> {
+export async function runApplyVerb(store: EngineStore, ctx: SurfaceContext, opts: ApplyCommandOptions, target = ""): Promise<VerbResult> {
   const auth = resolveRequestPermit(store, ctx, opts);
   if (!matchPermitRightCore(auth.rights, "apply")) {
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right apply" });
@@ -101,11 +112,11 @@ export async function runApplyVerb(store: SurfaceStore, ctx: SurfaceContext, opt
     snapshotDir,
     workspaceDir: ctx.workspaceDir,
     vaultCheck,
+    mirror: ctx.mirror,
   });
   if (pending !== undefined) return pending;
-  const stagedBundle = resolveApplyTargetBundle(target, bundlesDir, ctx.mode === "remote", ctx.stateDir);
-  const { bundle: activeBundle } = readActiveBundle(store);
-  const prevRegistry = activeBundle !== null ? parseRegistryJsonCore(activeBundle.registry_json) : null;
+  const stagedBundle = resolveApplyTargetBundle(target, bundlesDir, ctx.mode === "remote", ctx.stateDir, readInstanceConfig(store).env);
+  const prevRegistry = readActiveRegistry(store);
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
   const res = await applyBundleCutover(
     store,
@@ -125,7 +136,7 @@ export async function runApplyVerb(store: SurfaceStore, ctx: SurfaceContext, opt
       worktreeDir: fileExists(worktreeDir) ? worktreeDir : undefined,
     },
     undefined,
-    { vaultCheck },
+    { vaultCheck, mirror: ctx.mirror },
   );
   if (res.outcome === "pending_approval") throw buildApprovalRequiredError(res.pending_id);
   if (res.outcome === "applied") {

@@ -9,9 +9,6 @@ export {
   positionalizeViewSqlCore,
   sanitizeViewRowCore,
 } from "./view.core.js";
-export { createSqlViewKernelClient, openSqlViewHandle, startSqlViewServer, validateViewDefParam } from "./server.wire.js";
+export { openSqlViewHandle, startSqlViewServer, validateViewDefParam } from "./server.wire.js";
 export type { SqlViewHandle, SqlViewServerHandle, StartSqlViewServerOptions } from "./server.wire.js";
-export { createIpcSocketTransport as createSocketWireTransport } from "@capcli/runtime";
-export type { IpcSocketTransportOptions as SocketTransportOptions } from "@capcli/runtime";
-export type { EngineRegistryView, ReadonlyViewRows, ResolvedViewEntry } from "@capcli/protocol";
-export { computeViewResultHashCore } from "@capcli/protocol";
+export type { ReadonlyViewRows, ResolvedViewSpec, ViewSpec } from "@capcli/protocol";

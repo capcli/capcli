@@ -6,7 +6,6 @@ import {
   DELIVERY_MODES,
   DiagCode,
   EFFECT_KINDS,
-  type EngineRegistryView,
   type ExpectedEffectSpec,
   type ExternalViewSpec,
   HTTP_METHODS,
@@ -19,7 +18,6 @@ import {
   type RegistryJson,
   type RegistryRefEdge,
   type RegistryViewColumn,
-  type RegistryViewEntry,
   type RegistryViewParam,
   type ResourceOpSpec,
   type ResourceSpec,
@@ -27,41 +25,37 @@ import {
   TAINT_VALUES,
   type TransitionPair,
   type VaultRef,
+  type ViewSpec,
   WEBHOOK_SCHEMES,
   type WebhookSpec,
   assertBundleSha64,
   canonicalizeJcs,
   createCapcliError,
   decodeExternalViewSpecCore,
-  externalViewKeyCore,
   fromEntries,
   isArrayOf,
   isJcsObject,
   objectEntries,
+  optBool,
   optEnum,
   optNum,
   optStr,
+  optStrArr,
   parseJcs,
   parseSystemManifest,
+  registeredViewKeyCore,
   reqBool,
   reqEnum,
+  reqInt,
   reqNonNegInt,
-  reqPlainObj,
-  reqPosInt,
+  reqObj,
+  reqObjArr,
+  reqRecordOf,
   reqStr,
   reqStrArr,
   validateResourceSpec,
 } from "@capcli/protocol";
-import {
-  decodeSchemaMetaMapCore,
-  optSchema,
-  reqEndpointRef,
-  reqObjArr,
-  reqRecordOf,
-  reqSchema,
-  toVaultRef,
-} from "./registry-schema.core.js";
-import type { EngineRegistry, EngineRegistryCell, EngineRegistryResource } from "./registry.types.js";
+import { decodeSchemaMetaMapCore, optSchema, reqEndpointRef, reqSchema, toVaultRef } from "./registry-schema.core.js";
 
 const VIEW_COLUMN_TYPES: readonly RegistryViewColumn["type"][] = ["string", "int", "number", "boolean", "json"];
 const VIEW_FIELD_CLASSES: readonly RegistryViewColumn["field_class"][] = ["key", "identity", "semantic", "volatile", "secret", "noise"];
@@ -74,8 +68,8 @@ export function parseRegistryJsonCore(rawJson: string): RegistryJson {
   const sys = parseSystemManifest(
     canonicalizeJcs({
       capcli_version: SYSTEM_MANIFEST_VERSION,
-      limits: reqPlainObj(parsed, "limits"),
-      blobs: reqPlainObj(parsed, "blobs"),
+      limits: reqObj(parsed, "limits"),
+      blobs: reqObj(parsed, "blobs"),
     }),
   );
   return {
@@ -99,17 +93,17 @@ const decodeRegistryExternalView = (id: string, raw: JcsObject): ExternalViewSpe
   const spec = decodeExternalViewSpecCore(raw, (remedy) => {
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy, culprit: "engine" });
   });
-  if (id !== externalViewKeyCore(spec))
+  if (id !== registeredViewKeyCore(spec.provider, spec.view))
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `external_views key ${id} != ${externalViewKeyCore(spec)}`,
+      remedy: `external_views key ${id} != ${registeredViewKeyCore(spec.provider, spec.view)}`,
       culprit: "engine",
     });
   return spec;
 };
 
 const decodeConcurrency = (rec: JcsObject): CellConcurrency => {
-  const raw = reqPlainObj(rec, "concurrency");
+  const raw = reqObj(rec, "concurrency");
   const mode = reqStr(raw, "mode");
   if (mode === "stateless" || mode === "singleton") return { mode };
   if (mode === "partitioned") return { mode, partition_by: reqStr(raw, "partition_by") };
@@ -173,16 +167,18 @@ const decodeIndexes = (rec: JcsObject): readonly (string | readonly string[])[] 
   });
 };
 
-const decodeFixturePrefetch = (raw: JcsValue | undefined): RegistryFixtureEntry["prefetched"] => {
-  if (!isJcsObject(raw)) return undefined;
-  return fromEntries(
-    objectEntries(raw).map(([k, v]) => {
-      if (!isJcsObject(v) || !isArrayOf(v["items"]) || !v["items"].every(isJcsObject))
-        throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetched.${k}.items must be object[]` });
-      return [k, { items: v["items"] }];
-    }),
-  );
-};
+const decodeRecordMapCore = <T>(
+  raw: JcsValue | undefined,
+  decode: (key: string, value: JcsValue) => T,
+): Readonly<Record<string, T>> | undefined =>
+  isJcsObject(raw) ? fromEntries(objectEntries(raw).map(([k, v]) => [k, decode(k, v)])) : undefined;
+
+const decodeFixturePrefetch = (raw: JcsValue | undefined): RegistryFixtureEntry["prefetched"] =>
+  decodeRecordMapCore(raw, (k, v) => {
+    if (!isJcsObject(v) || !isArrayOf(v["items"]) || !v["items"].every(isJcsObject))
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetched.${k}.items must be object[]` });
+    return { items: v["items"] };
+  });
 
 const decodeFixture = (raw: JcsObject): RegistryFixtureEntry => {
   const schemaVer = optNum(raw, "schema_ver");
@@ -230,7 +226,7 @@ const decodeSubscribe = (raw: JcsObject): CellSubscribeManifest => ({
 const decodeRegistryCell = (raw: JcsObject): RegistryCellEntry => {
   const summary = optStr(raw, "summary");
   const supersedes = optStr(raw, "supersedes");
-  const turnBudgetCeiling = raw["turn_budget_ceiling"] !== undefined ? reqPosInt(raw, "turn_budget_ceiling") : undefined;
+  const turnBudgetCeiling = raw["turn_budget_ceiling"] !== undefined ? reqInt(raw, "turn_budget_ceiling", { min: 1 }) : undefined;
   const prefetchRaw = raw["prefetch"];
   return {
     doc: optStr(raw, "doc") ?? "",
@@ -250,7 +246,7 @@ const decodeRegistryCell = (raw: JcsObject): RegistryCellEntry => {
         : reqObjArr(raw, "refs").map((r): RegistryRefEdge => ({ path: reqStr(r, "path"), target_cell: reqStr(r, "target_cell") })),
     outbound_edges: raw["outbound_edges"] === undefined ? [] : reqStrArr(raw, "outbound_edges"),
     transitions: fromEntries(
-      objectEntries(reqPlainObj(raw, "transitions")).map(([msg, pairs]) => [msg, decodeTransitions(pairs, `transitions.${msg}`)]),
+      objectEntries(reqObj(raw, "transitions")).map(([msg, pairs]) => [msg, decodeTransitions(pairs, `transitions.${msg}`)]),
     ),
     state_schema: optSchema(raw, "state_schema"),
     messages: fromEntries(reqRecordOf(raw, "messages").map(([msg, spec]) => [msg, decodeMessage(spec)])),
@@ -259,11 +255,20 @@ const decodeRegistryCell = (raw: JcsObject): RegistryCellEntry => {
   };
 };
 
-export const decodeRegistryView = (raw: JcsObject): RegistryViewEntry => {
+export const decodeRegistryView = (raw: JcsObject): ViewSpec => {
   const keyCell = optStr(raw, "key_cell");
   const priorityCol = optStr(raw, "priority_col");
-  if (raw["root_only"] !== undefined && typeof raw["root_only"] !== "boolean")
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "view root_only must be boolean" });
+  const columns = reqObjArr(raw, "columns").map(
+    (c): RegistryViewColumn => ({
+      name: reqStr(c, "name"),
+      type: reqEnum(c, "type", VIEW_COLUMN_TYPES),
+      field_class: reqEnum(c, "field_class", VIEW_FIELD_CLASSES),
+      ...(typeof c["nullable"] === "boolean" ? { nullable: c["nullable"] } : {}),
+      ...(isArrayOf(c["values"]) && c["values"].every((v) => typeof v === "string" || typeof v === "number" || typeof v === "boolean")
+        ? { values: c["values"] }
+        : {}),
+    }),
+  );
   return {
     key_col: reqStr(raw, "key_col"),
     ...(keyCell !== undefined ? { key_cell: keyCell } : {}),
@@ -272,27 +277,19 @@ export const decodeRegistryView = (raw: JcsObject): RegistryViewEntry => {
     ...(raw["params"] !== undefined
       ? {
           params: reqObjArr(raw, "params").map(
-            (p): RegistryViewParam => ({
-              name: reqStr(p, "name"),
-              type: reqEnum(p, "type", VIEW_COLUMN_TYPES),
-              optional: reqBool(p, "optional"),
+            (param): RegistryViewParam => ({
+              name: reqStr(param, "name"),
+              type: reqEnum(param, "type", VIEW_COLUMN_TYPES),
+              optional: reqBool(param, "optional"),
             }),
           ),
         }
       : {}),
     fence_cols: reqStrArr(raw, "fence_cols"),
-    ...(typeof raw["root_only"] === "boolean" ? { root_only: raw["root_only"] } : {}),
-    columns: reqObjArr(raw, "columns").map(
-      (c): RegistryViewColumn => ({
-        name: reqStr(c, "name"),
-        type: reqEnum(c, "type", VIEW_COLUMN_TYPES),
-        field_class: reqEnum(c, "field_class", VIEW_FIELD_CLASSES),
-        ...(typeof c["nullable"] === "boolean" ? { nullable: c["nullable"] } : {}),
-        ...(isArrayOf(c["values"]) && c["values"].every((v) => typeof v === "string" || typeof v === "number" || typeof v === "boolean")
-          ? { values: c["values"] }
-          : {}),
-      }),
-    ),
+    volatile_cols: optStrArr(raw, "volatile_cols") ?? columns.filter((col) => col.field_class === "volatile").map((col) => col.name),
+    secret_cols: optStrArr(raw, "secret_cols") ?? columns.filter((col) => col.field_class === "secret").map((col) => col.name),
+    root_only: optBool(raw, "root_only") ?? false,
+    columns,
   };
 };
 
@@ -302,16 +299,11 @@ const decodeWebhookVaultRef = (raw: JcsValue | undefined): VaultRef | readonly V
   throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "webhook.vault_ref must be vault:// string or string[]" });
 };
 
-const decodePayloadMap = (raw: JcsValue | undefined): Readonly<Record<string, string>> | undefined => {
-  if (!isJcsObject(raw)) return undefined;
-  return fromEntries(
-    objectEntries(raw).map(([k, v]) => {
-      if (typeof v !== "string")
-        throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `payload_map.${k} must be string` });
-      return [k, v];
-    }),
-  );
-};
+const decodePayloadMap = (raw: JcsValue | undefined): Readonly<Record<string, string>> | undefined =>
+  decodeRecordMapCore(raw, (k, v) => {
+    if (typeof v !== "string") throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `payload_map.${k} must be string` });
+    return v;
+  });
 
 const decodeWebhook = (raw: JcsObject): WebhookSpec => {
   const scope_key = optStr(raw, "scope_key");
@@ -333,9 +325,9 @@ const decodeWebhook = (raw: JcsObject): WebhookSpec => {
 };
 
 const decodeRegistryResource = (raw: JcsObject): ResourceSpec => {
-  const http = reqPlainObj(raw, "http");
-  const auth = reqPlainObj(http, "auth");
-  const rate_limit = reqPlainObj(http, "rate_limit");
+  const http = reqObj(raw, "http");
+  const auth = reqObj(http, "auth");
+  const rate_limit = reqObj(http, "rate_limit");
   const lockRaw = raw["openapi_lock"];
   const webhookRaw = raw["webhook"];
   return {
@@ -379,54 +371,5 @@ export function decodeResourceSpecCore(raw: unknown): ResourceSpec {
   return spec;
 }
 
-export const engineRegistryViewOf = (v: RegistryViewEntry): EngineRegistryView => ({
-  keyCol: v.key_col,
-  keyCell: v.key_cell,
-  priorityCol: v.priority_col,
-  optionalParams: v.optional_params,
-  ...(v.params !== undefined ? { params: v.params } : {}),
-  columns: v.columns,
-  fenceCols: v.fence_cols,
-  volatileCols: v.columns.filter((col) => col.field_class === "volatile").map((col) => col.name),
-  secretCols: v.columns.filter((col) => col.field_class === "secret").map((col) => col.name),
-  rootOnly: v.root_only === true,
-});
-
-function toEngineRegistryCore(reg: RegistryJson): EngineRegistry {
-  const cells: Record<string, EngineRegistryCell> = {};
-  for (const [cid, c] of objectEntries(reg.cells)) {
-    cells[cid] = {
-      schemaVer: c.schema_ver,
-      concurrency: c.concurrency,
-      requiredRights: c.required_rights,
-      stateSchema: c.state_schema,
-      transitions: c.transitions,
-      prefetch: c.prefetch ?? {},
-      turnBudgetCeiling: c.turn_budget_ceiling ?? null,
-      messages: c.messages,
-      subscribes: c.subscribes,
-      ...(c.meta !== undefined ? { meta: c.meta } : {}),
-    };
-  }
-  const views: Record<string, EngineRegistryView> = {};
-  for (const [vid, v] of objectEntries(reg.views)) views[vid] = engineRegistryViewOf(v);
-  const resources: Record<string, EngineRegistryResource> = {};
-  for (const [rid, r] of objectEntries(reg.resources)) {
-    resources[rid] = {
-      vaultRefs: r.vault_refs,
-      operations: r.operations,
-      rateLimit: { callsPerMin: r.http.rate_limit.calls_per_min, callsPerMonth: r.http.rate_limit.calls_per_month },
-    };
-  }
-  return {
-    bundleSha256: reg.bundle_sha256,
-    limits: reg.limits,
-    blobs: reg.blobs,
-    cells,
-    views,
-    resources,
-    externalViews: reg.external_views ?? {},
-  };
-}
-
-export const parseEngineRegistryCore = (rawJson: string): EngineRegistry => toEngineRegistryCore(parseRegistryJsonCore(rawJson));
+export const resolveRegistry = (registry: RegistryJson | null, rawJson: string | null): RegistryJson | null =>
+  registry ?? (rawJson !== null ? parseRegistryJsonCore(rawJson) : null);

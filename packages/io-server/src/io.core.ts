@@ -10,18 +10,18 @@ import {
   type JcsObject,
   type ResourceSpec,
   type SimMode,
-  type UrlParts,
+  type UrlLike,
   assertSafeEgressUrl,
   createCapcliError,
   encodeBase64Pure,
   isJcsObject,
   isLoopbackHost,
   normalizeIoReplyCore,
+  parseHttpDateMsCore,
   parseJcs,
   parseUrl,
   utf8Bytes,
 } from "@capcli/protocol";
-import { parseHttpDateMsCore } from "./civil-date.core.js";
 
 const hostMatchesAllowlist = (host: string, allow: readonly string[]): boolean =>
   allow.some((entry) => {
@@ -39,9 +39,9 @@ const parseRetryAfterMs = (header: string | null, nowMs: number, parseHttpDate: 
 const parseEgressBaseUrl = (
   baseUrl: string,
   opts: { readonly httpsOnly?: boolean | undefined; readonly allowLoopback?: boolean | undefined },
-): UrlParts => {
+): UrlLike => {
   if (opts.allowLoopback === true) {
-    let url: UrlParts | null = null;
+    let url: UrlLike | null = null;
     try {
       url = parseUrl(baseUrl);
     } catch {
@@ -85,8 +85,6 @@ export function resolveIoTargetUrlCore(
     throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "resolved URL escaped base origin", culprit: "caller" });
   return resolved.href;
 }
-
-export { normalizeIoReplyCore };
 
 export function parseIoReqParamsCore(reqJson: string): JcsObject {
   const parsed = parseJcs(reqJson);

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { join } from "node:path";
 import ts from "typescript";
 import { resolvePackageContext } from "./resolve.wire.js";
 import {
@@ -9,6 +9,7 @@ import {
   PACKAGE_TIER_RANK,
   ZERO_EXT_DEP_PKGS,
   isForbiddenPkgDep,
+  relPosix,
 } from "./types.core.js";
 
 export function parseJsonObject(filePath: string): ts.ObjectLiteralExpression | null {
@@ -42,6 +43,49 @@ export interface PackageMetadata {
   scaffoldDirs: Set<string>;
   pkgExports: Map<string, Set<string>>;
   pkgEdges: Map<string, Set<string>>;
+  declaredDeps: Map<string, Set<string>>;
+  pkgJsonRel: Map<string, string>;
+}
+
+const DECLARED_DEP_ASSET_ALLOWLIST: ReadonlySet<string> = new Set(["@capcli/surface\u0000@capcli/sdk"]);
+
+export function checkDeclaredDepsMatchAst(
+  meta: PackageMetadata,
+  astPkgEdges: ReadonlyMap<string, ReadonlySet<string>>,
+  issues: GateIssue[],
+): void {
+  for (const [pkgKey, declared] of meta.declaredDeps) {
+    const imported = astPkgEdges.get(pkgKey) ?? new Set<string>();
+    const file = meta.pkgJsonRel.get(pkgKey) ?? "package.json";
+    const mismatch = (message: string): void => {
+      issues.push({ file, line: 1, col: 1, rule: "pkg-deps-ast-mismatch", message });
+    };
+    for (const dep of imported) {
+      if (!declared.has(dep))
+        mismatch(`${pkgKey} src imports '${dep}' but package.json does not declare it; declared deps must match AST edges 1:1`);
+    }
+    for (const dep of declared) {
+      if (!imported.has(dep) && !DECLARED_DEP_ASSET_ALLOWLIST.has(`${pkgKey}\u0000${dep}`))
+        mismatch(
+          `${pkgKey} declares '${dep}' but src never imports it; declared deps must match AST edges 1:1 (sole asset allowlist: @capcli/surface -> @capcli/sdk)`,
+        );
+    }
+  }
+}
+
+function checkCliTsconfigDyffr(rootDir: string, rel: string, issues: GateIssue[]): void {
+  if (rel !== "packages/cli/tsconfig.json") return;
+  const lines = readFileSync(join(rootDir, rel), "utf8").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if ((lines[i] ?? "").includes("@dyffr"))
+      issues.push({
+        file: rel,
+        line: i + 1,
+        col: 1,
+        rule: "cli-dyffr-tsconfig",
+        message: "'@dyffr' forbidden in packages/cli/tsconfig.json; cli is @dyffr-free, delete the paths override",
+      });
+  }
 }
 
 function collectPkgExports(obj: ts.ObjectLiteralExpression): Set<string> {
@@ -93,6 +137,7 @@ function checkPkgDeps(
   pkgKey: string,
   obj: ts.ObjectLiteralExpression,
   pkgEdges: Map<string, Set<string>>,
+  declaredDeps: Map<string, Set<string>>,
   issues: GateIssue[],
 ): void {
   const allowed = ALLOWED_WORKSPACE_DEPS[pkgKey];
@@ -101,7 +146,10 @@ function checkPkgDeps(
   }
   const edges = pkgEdges.get(pkgKey) ?? new Set<string>();
   pkgEdges.set(pkgKey, edges);
+  const declared = declaredDeps.get(pkgKey) ?? new Set<string>();
+  declaredDeps.set(pkgKey, declared);
   for (const dep of readDepsInSections(obj, ["dependencies", "peerDependencies", "optionalDependencies"])) {
+    declared.add(dep);
     if (isWorkspaceSpecifier(dep)) edges.add(dep);
     checkRuntimeDep(rel, pkgKey, dep, allowed, issues);
   }
@@ -112,8 +160,11 @@ export function collectPackageMetadata(rootDir: string, files: readonly string[]
   const scaffoldDirs = new Set<string>();
   const pkgExports = new Map<string, Set<string>>();
   const pkgEdges = new Map<string, Set<string>>();
+  const declaredDeps = new Map<string, Set<string>>();
+  const pkgJsonRel = new Map<string, string>();
   for (const filePath of files) {
-    const rel = relative(rootDir, filePath).replaceAll("\\", "/");
+    const rel = relPosix(rootDir, filePath);
+    checkCliTsconfigDyffr(rootDir, rel, issues);
     if (!/^(?:packages|extensions)\/[^/]+\/package\.json$/.test(rel)) continue;
     const pkg = resolvePackageContext(rootDir, filePath);
     const obj = parseJsonObject(filePath);
@@ -131,9 +182,10 @@ export function collectPackageMetadata(rootDir: string, files: readonly string[]
       scaffoldDirs.add(pkg.dirPrefix);
     }
     pkgExports.set(pkg.key, collectPkgExports(obj));
-    checkPkgDeps(rel, pkg.key, obj, pkgEdges, issues);
+    pkgJsonRel.set(pkg.key, rel);
+    checkPkgDeps(rel, pkg.key, obj, pkgEdges, declaredDeps, issues);
   }
-  return { scaffoldDirs, pkgExports, pkgEdges };
+  return { scaffoldDirs, pkgExports, pkgEdges, declaredDeps, pkgJsonRel };
 }
 
 function visitCycle(

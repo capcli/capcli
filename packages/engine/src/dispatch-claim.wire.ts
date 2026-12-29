@@ -1,9 +1,10 @@
+import type { RegistryJson } from "@capcli/protocol";
 import {
   DiagCode,
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
-  type ResolvedViewEntry,
+  type ResolvedViewSpec,
   type SystemLimits,
   type TurnViewData,
   type ViewFenceSpec,
@@ -15,11 +16,15 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import { readFreeDiskPct, readOptionalTextFile, sha256Hex } from "@capcli/runtime";
-import { buildFenceViewDefCore, computeLeaseExpiryCore, computeWorkerBatchSizeCore } from "./dispatch-shared.core.js";
-import type { ClaimedPrefetchRequest, EngineHandleOptions, EngineRegistry } from "./driver.types.js";
+import {
+  buildFenceViewDefCore,
+  computeLeaseExpiryCore,
+  computeWorkerBatchSizeCore,
+  requireResolvedSqlCore,
+} from "./dispatch-shared.core.js";
+import type { ClaimedPrefetchRequest, EngineHandleOptions } from "./driver.types.js";
 import { loadExecutionContext } from "./execution-context.wire.js";
-import { claimNextSignals } from "./signal-lifecycle.wire.js";
-import { reclaimExpiredLeases } from "./signal-lifecycle.wire.js";
+import { claimNextSignals, reclaimExpiredLeases } from "./signal-claim.wire.js";
 import { assertDiskMarginCore } from "./store-policy.core.js";
 import type { EngineStore, SignalRow } from "./store.types.js";
 
@@ -67,8 +72,8 @@ export async function executeTurnPrefetches(
   return out;
 }
 
-export const redactPrefetchedViews = (prefetched: Readonly<Record<string, TurnViewData>>, registry: EngineRegistry | null): string => {
-  const secretColsByView = new Map<string, readonly string[]>(objectEntries(registry?.views ?? {}).map(([id, v]) => [id, v.secretCols]));
+export const redactPrefetchedViews = (prefetched: Readonly<Record<string, TurnViewData>>, registry: RegistryJson | null): string => {
+  const secretColsByView = new Map<string, readonly string[]>(objectEntries(registry?.views ?? {}).map(([id, v]) => [id, v.secret_cols]));
   const redacted: Record<string, TurnViewData> = {};
   for (const [slot, view] of objectEntries(prefetched)) {
     const secretCols = new Set(secretColsByView.get(view.view_id) ?? []);
@@ -85,16 +90,13 @@ export async function resolveFenceViewSha(
   bundleDir: string,
   viewFence: ViewFenceSpec,
   scopeKey: string,
-  registry: EngineRegistry | null,
+  registry: RegistryJson | null,
 ): Promise<string> {
   const viewId = viewFence.view_id;
-  const sql = readOptionalTextFile(`${bundleDir}/views/${viewId}.sql`) ?? null;
-  if (sql === null || sql.length === 0)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `no sql resolvable for fence view ${viewId}`,
-      culprit: "caller",
-    });
+  const sql = requireResolvedSqlCore(
+    readOptionalTextFile(`${bundleDir}/views/${viewId}.sql`) ?? null,
+    `no sql resolvable for fence view ${viewId}`,
+  );
   const def = buildFenceViewDefCore(viewId, sql, registry);
   const win = viewFence.window;
   const envelope = await sqlViewQueryOf(options)({
@@ -111,11 +113,11 @@ export async function resolveFenceViewSha(
     for (const [k, v] of objectEntries(row)) if (wanted.has(k)) out[k] = v;
     return out;
   });
-  return computeViewResultHashCore(projected, envelope.pagination, def.volatileCols, sha256Hex);
+  return computeViewResultHashCore(projected, envelope.pagination, def.volatile_cols, sha256Hex);
 }
 
 export const resolveViewDefFromBundle =
-  (bundleDir: string, registry: EngineRegistry | null): ((viewId: string) => ResolvedViewEntry | null) =>
+  (bundleDir: string, registry: RegistryJson | null): ((viewId: string) => ResolvedViewSpec | null) =>
   (viewId: string) => {
     const sql = readOptionalTextFile(`${bundleDir}/views/${viewId}.sql`);
     return sql === null || sql.length === 0 || registry?.views[viewId] === undefined ? null : buildFenceViewDefCore(viewId, sql, registry);

@@ -1,24 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type JcsObject, type JcsValue, canonicalizeJcs } from "@capcli/protocol";
+import { findApprovalGateCandidatesCore } from "../src/approval-gate.core.js";
 import {
   assertActivePermitCore,
   assertAgentIntentCore,
   assertPermitRowActiveCore,
   buildNewPermitRecordCore,
   canSatisfyTaintCore,
-  findApprovalGateCandidatesCore,
   isKernelRightCore,
   matchPermitRightCore,
   narrowScopeKey,
   parseRightsJsonCore,
 } from "../src/permit.core.js";
-import {
-  decodeRegistryView,
-  decodeResourceSpecCore,
-  engineRegistryViewOf,
-  parseEngineRegistryCore,
-  parseRegistryJsonCore,
-} from "../src/registry.core.js";
+import { decodeRegistryView, decodeResourceSpecCore, parseRegistryJsonCore } from "../src/registry.core.js";
 
 const objSchema = { kind: "object", properties: {}, required: [], additionalProperties: true, meta: {} };
 const strSchema = { kind: "primitive", primitive: "string", meta: {} };
@@ -148,16 +142,17 @@ const richRegistry = (): JcsObject => ({
 });
 
 describe("registry decode", () => {
-  test("rich registry round trip and engine view", () => {
+  test("rich registry round trip", () => {
     const text = canonicalizeJcs(richRegistry());
     const parsed = parseRegistryJsonCore(text);
     expect(parsed.cells["order"]?.schema_ver).toBe(2);
     expect(parsed.external_views?.["billing.report"]?.provider).toBe("billing");
-    const engine = parseEngineRegistryCore(text);
-    expect(engine.cells["order"]?.schemaVer).toBe(2);
+    const engine = parseRegistryJsonCore(text);
+    expect(engine.cells["order"]?.schema_ver).toBe(2);
     const summaryView = parsed.views["order.summary"];
     if (summaryView === undefined) throw new Error("order.summary view missing");
-    expect(engineRegistryViewOf(summaryView).keyCol).toBe("id");
+    expect(summaryView.key_col).toBe("id");
+    expect(summaryView.root_only).toBe(false);
     expect(decodeRegistryView({ key_col: "id", optional_params: [], fence_cols: [], columns: [], sql: "SELECT 1" }).key_col).toBe("id");
     expect(() =>
       decodeRegistryView({ key_col: "id", optional_params: [], fence_cols: [], columns: [], sql: "SELECT 1", root_only: "yes" }),

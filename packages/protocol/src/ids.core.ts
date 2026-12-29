@@ -1,4 +1,4 @@
-import { createCapcliError } from "./diagnostics.core.js";
+import { contractFail, createCapcliError } from "./diagnostics.core.js";
 import type { EndpointRef, VaultRef } from "./resource.types.js";
 import type { Culprit } from "./wire.types.js";
 
@@ -22,16 +22,15 @@ export function isPartitionKeyCore(value: string): boolean {
   return value.length <= 128 && /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/.test(value);
 }
 
+const assertPattern = (value: string, pattern: RegExp, label: string): string =>
+  pattern.test(value) ? value : contractFail(`invalid ${label} ${JSON.stringify(value)}`);
+
 export function assertEntityId(value: string, label: string): string {
-  if (!ENTITY_ID_RE.test(value))
-    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `invalid ${label} ${JSON.stringify(value)}` });
-  return value;
+  return assertPattern(value, ENTITY_ID_RE, label);
 }
 
 export function assertFieldPath(value: string, label: string): string {
-  if (!FIELD_PATH_RE.test(value))
-    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `invalid ${label} ${JSON.stringify(value)}` });
-  return value;
+  return assertPattern(value, FIELD_PATH_RE, label);
 }
 
 export function assertSha256Hex(digest: string, culprit: Culprit = "caller"): string {

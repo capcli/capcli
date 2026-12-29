@@ -9,10 +9,10 @@ import {
   decodeUtf8Lossy,
   httpRequireBearer,
 } from "@capcli/protocol";
-import { readEnvMap, readEnvVar, readTlsEnvValues, startPolicyHttpServer } from "@capcli/runtime";
+import { formatJsonHttpResponse, readEnvMap, readEnvVar, readTlsEnvValues, startPolicyHttpServer } from "@capcli/runtime";
+import type { TransportApp } from "@dyffr/contracts";
 import { handleMcpLine } from "./mcp-jsonrpc.wire.js";
 import type { McpHttpOptions, McpHttpServerHandle } from "./mcp.types.js";
-import type { TransportApp } from "./transport.types.js";
 
 export interface McpHttpServeOptions extends McpHttpOptions {
   readonly permitToken?: string | undefined;
@@ -31,11 +31,10 @@ interface McpBind {
 
 const TLS_LABELS: TlsLabels = { cert: "CAPCLI_MCP_TLS_CERT", key: "CAPCLI_MCP_TLS_KEY", ca: "CAPCLI_MCP_TLS_CA" };
 
-const jsonError = (status: number, message: string): RawHttpResponse => ({
-  status,
-  headers: { "content-type": "application/json", ...(status === 401 ? { "www-authenticate": "Bearer" } : {}) },
-  body: JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message } }),
-});
+const mcpJsonRpcError = (status: number, message: string): RawHttpResponse => {
+  const base = formatJsonHttpResponse(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message } }), status);
+  return status === 401 ? { ...base, headers: { ...base.headers, "www-authenticate": "Bearer" } } : base;
+};
 
 function envTls(): TlsOptions | undefined {
   const values = readTlsEnvValues(readEnvMap(), TLS_LABELS, {
@@ -75,11 +74,11 @@ async function handleMcpHttpRequest(
   bearerToken: string | null,
   onLine: (line: string, authHeader: string | undefined) => Promise<string | null>,
 ): Promise<RawHttpResponse> {
-  if (req.path !== bind.path) return jsonError(404, "unknown mcp path");
-  if (req.headers["origin"] !== undefined) return jsonError(403, "browser origin rejected");
-  if (req.method !== "POST") return jsonError(405, "mcp requires POST");
+  if (req.path !== bind.path) return mcpJsonRpcError(404, "unknown mcp path");
+  if (req.headers["origin"] !== undefined) return mcpJsonRpcError(403, "browser origin rejected");
+  if (req.method !== "POST") return mcpJsonRpcError(405, "mcp requires POST");
   if (req.headers["content-type"]?.toLowerCase().split(";", 1)[0]?.trim() !== "application/json") {
-    return jsonError(415, "mcp requires application/json");
+    return mcpJsonRpcError(415, "mcp requires application/json");
   }
   const body = decodeUtf8Lossy(req.body);
   let parseable = true;
@@ -111,7 +110,7 @@ export async function serveMcpHttp(app: TransportApp, options: McpHttpServeOptio
       handleMcpHttpRequest(ctx.req, bind, ctx.bearerToken, (line, authHeader) =>
         handleMcpLine(app, authHeader !== undefined ? { authHeader } : undefined, line),
       ),
-    jsonError,
+    mcpJsonRpcError,
   );
   const hostFmt = bind.hostname.includes(":") ? `[${bind.hostname}]` : bind.hostname;
   return {

@@ -4,16 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type JcsObject, type ServerConfig, utf8Bytes } from "@capcli/protocol";
 import { zstdCompressBytes } from "@capcli/runtime";
-import { assertServerDataDirCore } from "../src/bus.core.js";
 import { createKernelBus } from "../src/bus.wire.js";
 import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
-import { insertBundleChangedInTxn, insertJournalInTxn } from "../src/journal.wire.js";
+import { insertJournalInTxn } from "../src/journal.wire.js";
 import { handleLogSnapshot, handleLogTail } from "../src/log.wire.js";
 import { claimOutboxLeases, settleOutboxFromServer } from "../src/outbox.wire.js";
 import { isKernelRightCore, matchPermitRightCore } from "../src/permit.core.js";
 import { grantPermit } from "../src/permit.wire.js";
+import { assertServerDataDirCore } from "../src/server-policy.core.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { bumpCommitSeq, inImmediateTxn, withEngineDb } from "../src/store-txn.core.js";
+import { bumpMutationSeq, inImmediateTxn, withEngineDb } from "../src/store-txn.wire.js";
 import type { EngineStore, JournalInsert } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 
@@ -79,7 +79,7 @@ const journalRow = (over: Partial<JournalInsert>): JournalInsert => ({
 });
 const commitCell = (store: EngineStore, over: Partial<JournalInsert>, postState: string | null): number =>
   inImmediateTxn(store, (db) => {
-    const seq = bumpCommitSeq(db);
+    const seq = bumpMutationSeq(db, "state");
     const row = journalRow(over);
     insertJournalInTxn(db, {
       ...row,
@@ -111,13 +111,28 @@ describe("log snapshot/tail changefeed", () => {
       const s1 = commitCell(store, { turn_id: "t1" }, JSON.stringify({ total: 1 }));
       const s2 = commitCell(store, { turn_id: "t2" }, JSON.stringify({ total: 2 }));
       const s3 = inImmediateTxn(store, (db) => {
-        const seq = bumpCommitSeq(db);
-        insertBundleChangedInTxn(
-          db,
-          seq,
-          { fromSha: "a".repeat(64), toSha: "b".repeat(64), direction: "forward", schemaHash: "c".repeat(64) },
-          2_000,
-        );
+        const seq = bumpMutationSeq(db, "state");
+        insertJournalInTxn(db, {
+          ...journalRow({}),
+          turn_id: `bundle_changed_${seq}`,
+          signal_id: "",
+          corr_id: "",
+          target: "bundle.swap",
+          cell_type: "",
+          partition_key: "",
+          scope_key: "",
+          permit_id: "",
+          ctx_ts: 2_000,
+          ingest_ts: 2_000,
+          state_diff_json: JSON.stringify({
+            from_sha: "a".repeat(64),
+            to_sha: "b".repeat(64),
+            direction: "forward",
+            schema_hash: "c".repeat(64),
+          }),
+          commit_seq: seq,
+          state_epoch: 0,
+        });
         return seq;
       });
       expect([s1, s2, s3]).toEqual([1, 2, 3]);
@@ -228,7 +243,7 @@ describe("outbox claim/settle kernel side", () => {
       const now = 1_700_000_000_000;
       seedOutbox(store, grant(store), now);
       const quotaSkipped = await claimOutboxLeases(store, ["probe"], 10, now, {
-        rateLimitOf: () => ({ callsPerMin: 1, callsPerMonth: 100 }),
+        rateLimitOf: () => ({ calls_per_min: 1, calls_per_month: 100 }),
       });
       expect(quotaSkipped).toEqual([]);
       let statusDuringFlush: string | undefined;

@@ -11,11 +11,11 @@ import {
   decodeIpcFrames,
   encodeIpcFrame,
 } from "@capcli/protocol";
-import { serverBinCmdCore } from "../src/bus.core.js";
 import { type KernelBusOptions, createKernelBus } from "../src/bus.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
+import { serverBinCmdCore } from "../src/server-policy.core.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { withEngineDb } from "../src/store-txn.core.js";
+import { withEngineDb } from "../src/store-txn.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 
 const roots: string[] = [];

@@ -32,7 +32,7 @@ export function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { readonl
     getBaseline: (scope: string, stateDigest: string): CachedBaselineRecord | null => {
       const row = resolveBaselinePrefixHitCore(readBaselineCandidates(raw().connection, scope, stateDigest), scope, stateDigest);
       if (row === null) return null;
-      const entitiesJson = readBaselineEntities(raw().connection, row.scope, row.stateDigest);
+      const entitiesJson = readBaselineEntities(raw().connection, row.scope, row.state_digest);
       if (entitiesJson === null) return null;
       const parsed = parseJcs(entitiesJson);
       if (!isArrayOf(parsed) || !parsed.every(isJcsObject)) {

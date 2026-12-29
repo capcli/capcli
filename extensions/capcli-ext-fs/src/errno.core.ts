@@ -1,17 +1,24 @@
 import { DiagCode, findDiagnosticCode, getDiagnosticExitCode } from "@capcli/protocol";
 
+export const NFS3_OK = 0;
 export const NFS3ERR_PERM = 1;
 export const NFS3ERR_NOENT = 2;
 export const NFS3ERR_IO = 5;
-const NFS3ERR_ACCES = 13;
+export const NFS3ERR_ACCES = 13;
 export const NFS3ERR_EXIST = 17;
 export const NFS3ERR_NOTDIR = 20;
+export const NFS3ERR_ISDIR = 21;
 export const NFS3ERR_INVAL = 22;
 export const NFS3ERR_FBIG = 27;
 export const NFS3ERR_ROFS = 30;
+export const NFS3ERR_NAMETOOLONG = 63;
 export const NFS3ERR_NOTEMPTY = 66;
 export const NFS3ERR_DQUOT = 69;
 export const NFS3ERR_STALE = 70;
+export const NFS3ERR_BADHANDLE = 10001;
+export const NFS3ERR_BAD_COOKIE = 10003;
+export const NFS3ERR_NOTSUPP = 10004;
+export const NFS3ERR_TOOSMALL = 10005;
 export const NFS3ERR_JUKEBOX = 10008;
 
 const CODE_TO_NFS: Readonly<Record<string, number>> = {

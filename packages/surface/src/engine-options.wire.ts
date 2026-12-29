@@ -1,15 +1,20 @@
-import { type EngineHandleOptions, type ServerSupervisor, readInstanceConfig, readInstanceFileConfig } from "@capcli/engine";
+import type { EngineStore } from "@capcli/engine";
+import { type EngineHandleOptions, type MirrorBinding, type ServerSupervisor, readInstanceConfig } from "@capcli/engine";
 import { executeSqlViewQueryInput } from "@capcli/sql-view-server";
-import { createKernelBusClient, readBusToken, sqlViewQueryViaBus } from "./bus-client.wire.js";
-import type { SurfaceStore } from "./store.wire.js";
+import { createSurfaceBusClient, sqlViewQueryViaBus } from "./bus-client.wire.js";
 
-export function engineOptionsFor(store: SurfaceStore, stateDir: string, supervisor?: ServerSupervisor): EngineHandleOptions {
-  const profile = supervisor?.profile ?? readInstanceFileConfig(stateDir)?.profile ?? readInstanceConfig(store).profile;
+export function engineOptionsFor(
+  store: EngineStore,
+  stateDir: string,
+  supervisor?: ServerSupervisor,
+  mirror?: MirrorBinding,
+): EngineHandleOptions {
+  const profile = supervisor?.profile ?? readInstanceConfig(store).profile;
   return {
+    ...(mirror !== undefined ? { mirror } : {}),
     vaultScan: async (text) => {
       if (supervisor !== undefined) return supervisor.vaultScan(text);
-      const token = readBusToken(stateDir);
-      return createKernelBusClient(stateDir, token).vaultScan({ text });
+      return createSurfaceBusClient(stateDir).vaultScan({ text });
     },
     sqlViewQuery: async (input) => {
       if (profile === "isolated") {

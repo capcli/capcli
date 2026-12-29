@@ -9,6 +9,7 @@ import {
   type SchemaMetaMap,
   type SchemaNode,
   decodeUtf8,
+  matchesMetaTagsCore,
   parseJcs,
 } from "@capcli/protocol";
 import { zstdDecompressBytesCapped } from "@capcli/runtime";
@@ -24,7 +25,6 @@ import {
   evictUntrustedEntryCore,
   highWaterCore,
   isBundleChangedRowCore,
-  matchesMetaTagsCore,
   paginateSnapshotEntriesCore,
 } from "./log.core.js";
 import { redactSecrets } from "./schema-redact.core.js";
@@ -68,19 +68,28 @@ const stateSnapshotEntries = (store: EngineStore, req: LogSnapshotRequest, snaps
     const registryCell = registry?.cells[cell.cell_type];
     const cellMeta = registryCell?.meta;
     if (!matchesMetaTagsCore(cellMeta, req.meta_tags)) continue;
-    const postState = snapshotPostState(cell.deleted_at, cell.json_state, registryCell?.stateSchema, registry === null);
+    const postState = snapshotPostState(cell.deleted_at, cell.json_state, registryCell?.state_schema, registry === null);
     entries.push(cellSnapshotEntryCore(cell, snapshotCommitSeq, postState, cellMeta));
   }
   return entries;
 };
 
+const journalTailFilterOf = (
+  req: Pick<LogTailRequest, "cell_types" | "scope_keys" | "outcomes">,
+  afterSeq: number,
+  limit: number,
+): JournalTailFilter => ({
+  afterSeq,
+  limit,
+  ...(req.cell_types !== undefined ? { cellTypes: req.cell_types } : {}),
+  ...(req.scope_keys !== undefined ? { scopeKeys: req.scope_keys } : {}),
+  ...(req.outcomes !== undefined ? { outcomes: req.outcomes } : {}),
+});
+
 const historySnapshotEntries = (store: EngineStore, req: LogSnapshotRequest, snapshotCommitSeq: number): ChangefeedRowEntry[] => {
-  const rows = readJournalTailRows(store, {
-    afterSeq: 0,
-    limit: SNAPSHOT_HISTORY_LIMIT,
-    ...(req.cell_types !== undefined ? { cellTypes: req.cell_types } : {}),
-    ...(req.scope_keys !== undefined ? { scopeKeys: req.scope_keys } : {}),
-  }).filter((row) => !isBundleChangedRowCore(row));
+  const rows = readJournalTailRows(store, journalTailFilterOf(req, 0, SNAPSHOT_HISTORY_LIMIT)).filter(
+    (row) => !isBundleChangedRowCore(row),
+  );
   const entries: ChangefeedRowEntry[] = [];
   for (const row of rows) {
     if ((row.commit_seq ?? 0) > snapshotCommitSeq) continue;
@@ -144,13 +153,7 @@ export function handleLogTail(store: EngineStore, req: LogTailRequest): LogTailR
   let exhausted = false;
   while (entries.length < limit) {
     const batchLimit = req.meta_tags === undefined ? limit - entries.length : Math.max(limit, 100);
-    const filter: JournalTailFilter = {
-      afterSeq,
-      limit: batchLimit,
-      ...(req.cell_types !== undefined ? { cellTypes: req.cell_types } : {}),
-      ...(req.scope_keys !== undefined ? { scopeKeys: req.scope_keys } : {}),
-      ...(req.outcomes !== undefined ? { outcomes: req.outcomes } : {}),
-    };
+    const filter = journalTailFilterOf(req, afterSeq, batchLimit);
     const rows = readJournalTailRows(store, filter);
     if (rows.length === 0) {
       exhausted = true;

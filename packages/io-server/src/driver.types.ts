@@ -1,8 +1,13 @@
 import type {
   AdmissionEmitInput,
   AdmissionEmitResult,
+  EndpointBinding,
   IoExecutionResult,
+  IoOutboxQuotaRecord,
+  OutboxAuthorizeResponse,
+  ResourceSpec,
   RuntimeEnv,
+  SimMode,
   SystemLimits,
   VaultBackend,
   VaultRef,
@@ -49,6 +54,7 @@ export type RedirectState = Pick<PinnedHttpRequest, "url" | "method"> & {
 
 export interface IoHost {
   readonly settle: (outboxId: string, result: IoExecutionResult, nowMs: number) => void | Promise<void>;
+  readonly authorizeOutbox?: ((outboxId: string) => Promise<OutboxAuthorizeResponse>) | undefined;
   readonly revokePermit?: ((permitId: string, nowMs: number) => void | Promise<void>) | undefined;
   readonly flushAtMostOnce?: (() => Promise<void>) | undefined;
   readonly vaultSecrets: (refs: readonly VaultRef[]) => Readonly<Record<string, string>>;
@@ -61,4 +67,13 @@ export interface WebhookHost {
   readonly admit: (input: AdmissionEmitInput, nowMs: number) => Promise<AdmissionEmitResult>;
   readonly vaultSecrets: (refs: readonly VaultRef[]) => Readonly<Record<string, string>>;
   readonly maxWebhookBytes: () => number;
+}
+
+export interface IoOutboxRecordInput {
+  readonly host: IoHost;
+  readonly record: IoOutboxQuotaRecord;
+  readonly binding: EndpointBinding;
+  readonly spec: ResourceSpec;
+  readonly simMode: SimMode;
+  readonly nowMs: number;
 }

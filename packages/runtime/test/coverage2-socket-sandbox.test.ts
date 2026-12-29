@@ -15,15 +15,8 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { detectStoreIsolation, prepareServerSpawn, prepareWorkerSpawn, probeWorkerSandbox } from "../src/sandbox.adapter.js";
-import {
-  type RuntimeSocket,
-  connectSocket,
-  ensurePrivateSocketDir,
-  listenSocket,
-  namedPipePath,
-  probeUnixSocket,
-} from "../src/socket.adapter.js";
+import { detectStoreIsolation, prepareServerSpawn, prepareWorkerSpawn, probeUnixSocket, probeWorkerSandbox } from "../src/index.js";
+import { type RuntimeSocket, connectSocket, ensurePrivateSocketDir, listenSocket, namedPipePath } from "../src/socket.adapter.js";
 import { fdIsOpen, readCappedStream, readFdText, writeFdText } from "../src/stream.adapter.js";
 
 const makeDir = (): string => mkdtempSync(join(tmpdir(), "capcli-rt2-"));
@@ -49,7 +42,7 @@ describe("unix socket handlers and peer uid", () => {
     let serverPeerUid: number | null = null;
     let serverSocket: RuntimeSocket | undefined;
     const listener = listenSocket({
-      unix: `unix://${path}`,
+      unix: path,
       socket: {
         open: (sock) => {
           serverSocket = sock;
@@ -162,7 +155,7 @@ describe("probe and path validation", () => {
     const path = join(dir, "probe.sock");
     expect(await probeUnixSocket(path)).toBe(false);
     const listener = listenSocket({ unix: path, socket: { data: () => undefined } });
-    expect(await probeUnixSocket(`unix://${path}`)).toBe(true);
+    expect(await probeUnixSocket(path)).toBe(true);
     await listener.stop();
     expect(existsSync(path)).toBe(false);
     expect(await probeUnixSocket(path)).toBe(false);

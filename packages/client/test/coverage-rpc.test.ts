@@ -4,6 +4,7 @@ import { type Server, type Socket, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "@capcli/protocol";
+import type { TransportApp, TransportInvocationInput } from "@dyffr/contracts";
 import { serveMcpHttp } from "../src/mcp-http.wire.js";
 import { serveMcpStdio } from "../src/mcp-stdio.wire.js";
 import { createRemoteTransportApp } from "../src/remote-app.wire.js";
@@ -12,7 +13,6 @@ import { buildTransportRpcLine } from "../src/rpc-arg-resolve.wire.js";
 import { invokeRpcControlVerb, invokeRpcSocket, uploadBlob } from "../src/rpc-client.wire.js";
 import { invokeHttpRpc } from "../src/rpc-http-client.wire.js";
 import { invokeRpcUnixSocket } from "../src/rpc-socket-client.wire.js";
-import type { TransportApp, TransportInvocationInput } from "../src/transport.types.js";
 
 const roots: string[] = [];
 const servers: Server[] = [];

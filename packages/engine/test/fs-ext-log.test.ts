@@ -3,15 +3,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs, utf8Bytes } from "@capcli/protocol";
+import { matchesMetaTagsCore } from "@capcli/protocol";
 import { hmacSha256Hex, zstdCompressBytes } from "@capcli/runtime";
 import { planTurnCommitCore } from "../src/dispatch-commit.core.js";
 import type { ClaimedTurnContext } from "../src/driver.types.js";
-import { insertBundleChangedInTxn, insertJournalInTxn } from "../src/journal.wire.js";
-import { bundleChangedEntryCore, matchesMetaTagsCore } from "../src/log.core.js";
+import { insertJournalInTxn } from "../src/journal.wire.js";
+import { bundleChangedEntryCore } from "../src/log.core.js";
 import { handleLogSnapshot, handleLogTail } from "../src/log.wire.js";
-import { insertSignalInTxn } from "../src/signal-lifecycle.wire.js";
+import { insertSignalInTxn } from "../src/signal-store.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { bumpCommitSeq, inImmediateTxn, withEngineDb } from "../src/store-txn.core.js";
+import { bumpMutationSeq, inImmediateTxn, withEngineDb } from "../src/store-txn.wire.js";
 import type { EngineStore, JournalInsert, JournalRow, SignalRow } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { commitTurnPlan } from "../src/turn-commit.wire.js";
@@ -78,7 +79,7 @@ const journalRow = (over: Partial<JournalInsert>): JournalInsert => ({
 });
 const commitCell = (store: EngineStore, over: Partial<JournalInsert>, journalPostState: string | null, cellJsonState?: string): number =>
   inImmediateTxn(store, (db) => {
-    const seq = bumpCommitSeq(db);
+    const seq = bumpMutationSeq(db, "state");
     const row = journalRow(over);
     insertJournalInTxn(db, {
       ...row,
@@ -263,13 +264,28 @@ describe("fs-ext taint wall", () => {
         JSON.stringify({ poison: "POISON_BYTES" }),
       );
       inImmediateTxn(store, (db) => {
-        const seq = bumpCommitSeq(db);
-        insertBundleChangedInTxn(
-          db,
-          seq,
-          { fromSha: "a".repeat(64), toSha: "b".repeat(64), direction: "forward", schemaHash: "c".repeat(64) },
-          2_000,
-        );
+        const seq = bumpMutationSeq(db, "state");
+        insertJournalInTxn(db, {
+          ...journalRow({}),
+          turn_id: `bundle_changed_${seq}`,
+          signal_id: "",
+          corr_id: "",
+          target: "bundle.swap",
+          cell_type: "",
+          partition_key: "",
+          scope_key: "",
+          permit_id: "",
+          ctx_ts: 2_000,
+          ingest_ts: 2_000,
+          state_diff_json: JSON.stringify({
+            from_sha: "a".repeat(64),
+            to_sha: "b".repeat(64),
+            direction: "forward",
+            schema_hash: "c".repeat(64),
+          }),
+          commit_seq: seq,
+          state_epoch: 0,
+        });
       });
 
       const clean = handleLogTail(store, { after_seq: 0, limit: 10, mode: "state", scope_keys: ["tenant_a"], max_taint: "clean" });
@@ -374,13 +390,28 @@ describe("fs-ext secret masking, tombstones, isolation, cursor expiry", () => {
       commitCell(store, { turn_id: "t2", scope_key: "tenant_b", partition_key: "ord_9" }, JSON.stringify({ n: 9 }));
       commitCell(store, { turn_id: "t3", partition_key: "ord_1", deleted_at: 5_000, state_epoch: 2 }, null);
       inImmediateTxn(store, (db) => {
-        const seq = bumpCommitSeq(db);
-        insertBundleChangedInTxn(
-          db,
-          seq,
-          { fromSha: "a".repeat(64), toSha: "b".repeat(64), direction: "forward", schemaHash: "c".repeat(64) },
-          6_000,
-        );
+        const seq = bumpMutationSeq(db, "state");
+        insertJournalInTxn(db, {
+          ...journalRow({}),
+          turn_id: `bundle_changed_${seq}`,
+          signal_id: "",
+          corr_id: "",
+          target: "bundle.swap",
+          cell_type: "",
+          partition_key: "",
+          scope_key: "",
+          permit_id: "",
+          ctx_ts: 6_000,
+          ingest_ts: 6_000,
+          state_diff_json: JSON.stringify({
+            from_sha: "a".repeat(64),
+            to_sha: "b".repeat(64),
+            direction: "forward",
+            schema_hash: "c".repeat(64),
+          }),
+          commit_seq: seq,
+          state_epoch: 0,
+        });
       });
 
       const snapshot = handleLogSnapshot(store, { mode: "state", scope_keys: ["tenant_a"] });
@@ -565,8 +596,10 @@ describe("fs-ext real delete turn tombstone", () => {
       const deleteEntry = tail.entries[1];
       if (setEntry?.kind !== "row" || deleteEntry?.kind !== "row") throw new Error("expected row entries");
       expect(setEntry.deleted_at).toBeNull();
+      expect(setEntry.state_epoch).toBe(1);
       expect(setEntry.post_state).toEqual({ n: 1 });
       expect(deleteEntry.deleted_at).toBe(2_000);
+      expect(deleteEntry.state_epoch).toBe(2);
       expect(deleteEntry.post_state).toBeNull();
 
       const snapshot = handleLogSnapshot(store, { mode: "state", scope_keys: ["tenant_a"] });

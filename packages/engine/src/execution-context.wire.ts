@@ -1,14 +1,16 @@
+import type { RegistryJson } from "@capcli/protocol";
 import { DiagCode, type InstanceConfig, createCapcliError, objectValues } from "@capcli/protocol";
-import type { EngineHandleOptions, EngineRegistry, VaultScanResult, WorkerRunOptions } from "./driver.types.js";
-import { readInstanceConfig } from "./instance-sync.wire.js";
+import type { EngineHandleOptions, VaultScanResult, WorkerRunOptions } from "./driver.types.js";
+
+import { errMessageCore, secretLeakErrorCore } from "./fault.core.js";
 import { deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 import type { EngineStore } from "./store.types.js";
-import { readActiveRegistry } from "./store.wire.js";
+import { readActiveRegistry, readInstanceConfig } from "./store.wire.js";
 
 export interface ExecutionContext {
   readonly stateDir: string;
   readonly config: () => InstanceConfig;
-  readonly registry: () => EngineRegistry | null;
+  readonly registry: () => RegistryJson | null;
   readonly workerOpts: () => WorkerRunOptions;
   readonly options: EngineHandleOptions;
   readonly vaultScanRequired: () => boolean;
@@ -32,7 +34,7 @@ export function loadExecutionContext(store: EngineStore, options: EngineHandleOp
     options,
     vaultScanRequired: () =>
       options.requireVaultScan === true ||
-      objectValues(readActiveRegistry(store)?.resources ?? {}).some((resource) => resource.vaultRefs.length > 0),
+      objectValues(readActiveRegistry(store)?.resources ?? {}).some((resource) => resource.vault_refs.length > 0),
   };
 }
 
@@ -48,7 +50,7 @@ const scanFault = (exec: ExecutionContext, err: unknown): VaultScanResult => {
   if (exec.vaultScanRequired())
     throw createCapcliError({
       code: DiagCode.E_SECRET_LEAK,
-      remedy: `vault secret scan failed (confidence=high kind=scan_unavailable): ${err instanceof Error ? err.message : String(err)}`,
+      remedy: `vault secret scan failed (confidence=high kind=scan_unavailable): ${errMessageCore(err)}`,
       culprit: "engine",
     });
   return { leaked: false };
@@ -56,11 +58,7 @@ const scanFault = (exec: ExecutionContext, err: unknown): VaultScanResult => {
 
 const assertLeakFree = (result: VaultScanResult): void => {
   if (result.leaked) {
-    throw createCapcliError({
-      code: DiagCode.E_SECRET_LEAK,
-      remedy: `vault secret detected in payload (confidence=${result.confidence ?? "high"} kind=${result.kind ?? "raw"})`,
-      culprit: "cell",
-    });
+    throw secretLeakErrorCore(result);
   }
 };
 

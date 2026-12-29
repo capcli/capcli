@@ -3,12 +3,13 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, w
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { ResolvedViewEntry } from "@capcli/protocol";
-import { createKernelBusClient, readBusToken } from "../src/bus-client.wire.js";
+import { busSocketPath, openEngineStore, readBusToken, syncInstanceConfigFromFile } from "@capcli/engine";
+import type { ResolvedViewSpec } from "@capcli/protocol";
+import { kernelSocketTransport } from "@capcli/runtime";
+import { createWireClient } from "@capcli/wire";
 import { runUpDaemon } from "../src/daemon-boot.wire.js";
 import { engineOptionsFor } from "../src/engine-options.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
-import { openSurfaceStore } from "../src/store.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];
@@ -58,6 +59,12 @@ const initWorkspace = async (profile: "embedded" | "isolated"): Promise<{ readon
   if (typeof parsed !== "object" || parsed === null) throw new Error("instance config must be an object");
   const config: Record<string, unknown> = { ...parsed, profile, servers: [] };
   writeFileSync(instancePath, `${JSON.stringify(config, null, 2)}\n`);
+  const syncStore = openEngineStore({ dbPath: ctx.storePath, mustExist: true, policy: { kind: "bootstrap" } });
+  try {
+    syncInstanceConfigFromFile(syncStore, ctx.stateDir);
+  } finally {
+    syncStore.close();
+  }
   return { ws, ctx };
 };
 
@@ -72,17 +79,17 @@ const freePort = async (): Promise<number> =>
     });
   });
 
-const PROBE_DEF: ResolvedViewEntry = {
+const PROBE_DEF: ResolvedViewSpec = {
   id: "probe",
   sql: "SELECT 'a' AS partition_key WHERE (:scope_key = '*' OR :scope_key = 'tenant_a') AND (:cursor IS NULL OR 'a' > :cursor) ORDER BY partition_key ASC LIMIT :limit",
-  keyCol: "partition_key",
-  optionalParams: [],
+  key_col: "partition_key",
+  optional_params: [],
   params: [],
   columns: [{ name: "partition_key", type: "string", field_class: "key" as const }],
-  fenceCols: [],
-  volatileCols: [],
-  secretCols: [],
-  rootOnly: false,
+  fence_cols: [],
+  volatile_cols: [],
+  secret_cols: [],
+  root_only: false,
 };
 
 const codeOf = (err: unknown): string | undefined => {
@@ -96,13 +103,10 @@ describe("isolated profile daemon", () => {
     const { ws, ctx } = await initWorkspace("isolated");
     const port = await freePort();
     const webhookAddr = `127.0.0.1:${port}`;
-    const store = openSurfaceStore({
+    const store = openEngineStore({
       dbPath: ctx.storePath,
       mustExist: true,
-      policy: "existing",
-      workspaceDir: ws,
-      stateDir: ctx.stateDir,
-      requestedEnv: "sim",
+      policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir, requestedEnv: "sim" },
     });
     const handle = await runUpDaemon(store, {
       env: "sim",
@@ -120,7 +124,13 @@ describe("isolated profile daemon", () => {
       expect(webhook.status).toBe(400);
       expect(existsSync(join(ctx.stateDir, "private", "servers", "io", "chan.sock"))).toBe(true);
       expect(existsSync(join(ctx.stateDir, "private", "servers", "sql_view", "chan.sock"))).toBe(true);
-      const bus = createKernelBusClient(ctx.stateDir, readBusToken(ctx.stateDir));
+      const bus = createWireClient(
+        kernelSocketTransport({
+          kernelSocketPath: busSocketPath(ctx.stateDir),
+          dataDir: join(ctx.stateDir, "private", "servers", "surface"),
+          ...(readBusToken(ctx.stateDir) !== undefined ? { token: readBusToken(ctx.stateDir) } : {}),
+        }),
+      );
       expect((await bus.health({ server_id: "io" })).ok).toBe(true);
       expect((await bus.health({ server_id: "sql_view" })).ok).toBe(true);
       await bus.vaultCheck({ vault_refs: [] });
@@ -146,13 +156,10 @@ describe("isolated profile daemon", () => {
 
   test("embedded boot still serves webhook and metrics in-process", async () => {
     const { ws, ctx } = await initWorkspace("embedded");
-    const store = openSurfaceStore({
+    const store = openEngineStore({
       dbPath: ctx.storePath,
       mustExist: true,
-      policy: "existing",
-      workspaceDir: ws,
-      stateDir: ctx.stateDir,
-      requestedEnv: "sim",
+      policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir, requestedEnv: "sim" },
     });
     const handle = await runUpDaemon(store, {
       env: "sim",
@@ -177,17 +184,14 @@ describe("isolated profile daemon", () => {
     }
   }, 60_000);
 
-  test("up with missing vault.key fails typed naming capcli init and creates nothing", async () => {
+  test("up with missing vault.key fails typed naming vault.key and creates nothing", async () => {
     const { ws, ctx } = await initWorkspace("isolated");
     const keyPath = join(ctx.stateDir, "private", "keys", "vault.key");
     unlinkSync(keyPath);
-    const store = openSurfaceStore({
+    const store = openEngineStore({
       dbPath: ctx.storePath,
       mustExist: true,
-      policy: "existing",
-      workspaceDir: ws,
-      stateDir: ctx.stateDir,
-      requestedEnv: "sim",
+      policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir, requestedEnv: "sim" },
     });
     const err = await runUpDaemon(store, {
       env: "sim",
@@ -197,7 +201,7 @@ describe("isolated profile daemon", () => {
       selfExe,
     }).catch((e: unknown) => e);
     expect(codeOf(err)).toBe("E_MISSING_SECRET");
-    expect(err instanceof Error ? err.message : "").toContain("capcli init");
+    expect(err instanceof Error ? err.message : "").toContain("vault.key");
     expect(existsSync(keyPath)).toBe(false);
     expect(existsSync(join(ctx.stateDir, "public", "daemon.json"))).toBe(false);
     store.close();
@@ -205,13 +209,10 @@ describe("isolated profile daemon", () => {
 
   test("engine-options isolated without daemon fails typed naming capcli up, never local SQL", async () => {
     const { ctx } = await initWorkspace("isolated");
-    const store = openSurfaceStore({
+    const store = openEngineStore({
       dbPath: ctx.storePath,
       mustExist: true,
-      policy: "existing",
-      workspaceDir: ctx.workspaceDir,
-      stateDir: ctx.stateDir,
-      requestedEnv: "sim",
+      policy: { kind: "existing", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir, requestedEnv: "sim" },
     });
     const err = await engineOptionsFor(store, ctx.stateDir)
       .sqlViewQuery?.({ def: PROBE_DEF, scope_key: "*", params: {} })

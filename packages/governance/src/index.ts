@@ -1,8 +1,8 @@
 export { applyBundleCutover, assertBundleVaultSecretsResolvable, resolveQueuedApply } from "./apply.wire.js";
 export type { ApplyBundleSwapSeam, QueuedApplyAction, ResolveQueuedApplyInput, VaultCheckCallback } from "./apply.wire.js";
-export type { BundleMetadataInput, RegistryParser } from "./bundle.wire.js";
 export {
   buildBundleMetadata,
+  bundleArtifactsWithSig,
   loadStagedBundle,
   materializeStagedBundle,
   signStagedBundle,
@@ -11,6 +11,7 @@ export {
   verifyReproveAndSignBundle,
   verifyStagedBundleSignature,
 } from "./bundle.wire.js";
+export type { BundleMetadataInput } from "./bundle.wire.js";
 export type { BundleManifestFile, BundleManifestV2, BundleSigFile } from "@capcli/engine";
 export type {
   BundleAnchorPolicy,
@@ -21,15 +22,19 @@ export type {
   UnsignedBundleContext,
   UnsignedBundlePolicy,
 } from "./bundle-trust.wire.js";
-export { assertUnsignedBundleAllowed, resolveBundleTrust, signBundleFiles, verifyBundleFiles } from "./bundle-trust.wire.js";
+export {
+  assertUnsignedBundleAllowed,
+  resolveBundlePublicKeyPin,
+  resolveBundleTrust,
+  signBundleFiles,
+  verifyBundleFiles,
+} from "./bundle-trust.wire.js";
 export { bundleSchemaHashCore, commitStagedBundleCutover } from "./cutover.wire.js";
 export type {
   BundleSwapCallback,
   BundleSwapSeamInput,
   CommitStagedBundleCutoverInput,
 } from "./cutover.wire.js";
-export type { GovernanceStore } from "./engine-store.wire.js";
-export { withEngineDb as withStoreDb } from "@capcli/engine";
 export { fetchAndSyncOpenApiResource, syncOpenApiResource } from "./openapi.wire.js";
 export {
   countPendingAppliesForRoot,
@@ -54,4 +59,3 @@ export type {
   ThrashCheckResult,
 } from "./verify.types.js";
 export { materializeContractsDtsFromArchive, verifySystemArchive } from "./verify-run.wire.js";
-export { parseRegistryJsonCore } from "@capcli/engine";

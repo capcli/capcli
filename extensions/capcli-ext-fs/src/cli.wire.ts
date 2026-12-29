@@ -10,7 +10,7 @@ import {
   writeStderrText,
   writeStdoutText,
 } from "@capcli/runtime";
-import { FsStateIndex } from "./index-state.core.js";
+import { FsStateIndex } from "./index-state.wire.js";
 import type { CellMountConfig, MountConfig } from "./mount-config.core.js";
 import { FsNfsServer } from "./nfs-server.wire.js";
 import { createRpcInvoker } from "./rpc-client.wire.js";
@@ -86,26 +86,31 @@ function fail(detail: string): never {
   throw new FsTransportError(DiagCode.E_CONTRACT_VIOLATION, detail);
 }
 
-const optString = (record: JcsObject, key: string): string | undefined => {
+const optField = <Value extends JcsValue>(
+  record: JcsObject,
+  key: string,
+  check: (value: JcsValue) => value is Value,
+  detail: string,
+): Value | undefined => {
   const value = record[key];
   if (value === undefined) return undefined;
-  if (typeof value !== "string" || value.length === 0) fail(`config ${key} must be a non-empty string`);
+  if (!check(value)) fail(`config ${key} ${detail}`);
   return value;
 };
 
-const optInt = (record: JcsObject, key: string, max: number): number | undefined => {
-  const value = record[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max) fail(`config ${key} must be an integer 0..${max}`);
-  return value;
-};
+const optString = (record: JcsObject, key: string): string | undefined =>
+  optField(record, key, (value): value is string => typeof value === "string" && value.length > 0, "must be a non-empty string");
 
-const optBool = (record: JcsObject, key: string): boolean | undefined => {
-  const value = record[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "boolean") fail(`config ${key} must be a boolean`);
-  return value;
-};
+const optInt = (record: JcsObject, key: string, max: number): number | undefined =>
+  optField(
+    record,
+    key,
+    (value): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max,
+    `must be an integer 0..${max}`,
+  );
+
+const optBool = (record: JcsObject, key: string): boolean | undefined =>
+  optField(record, key, (value): value is boolean => typeof value === "boolean", "must be a boolean");
 
 function rejectUnknownKeys(record: JcsObject, allowed: readonly string[], where: string): void {
   for (const key of Object.keys(record)) if (!allowed.includes(key)) fail(`${where} has unknown key ${JSON.stringify(key)}`);

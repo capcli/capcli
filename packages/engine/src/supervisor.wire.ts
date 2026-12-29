@@ -12,29 +12,16 @@ import {
   type VaultRef,
   type ViewEnvelope,
   WEBHOOK_ALLOW_PLAINTEXT_ENV,
+  contractError,
   createCapcliError,
+  isExtensionBinPathCore,
   isJcsObject,
-  utf8Bytes,
   viewEnvelopeOfQueryResultCore,
 } from "@capcli/protocol";
-import {
-  currentExecPath,
-  currentPlatform,
-  ensureDir,
-  isAbsolutePath,
-  join,
-  lstat,
-  newTraceId,
-  nowMs,
-  readEnvMap,
-  readEnvVar,
-  readOptionalTextFile,
-  writeAtomicBytes,
-} from "@capcli/runtime";
-import { assertServerDataDirCore, serverBinCmdCore } from "./bus.core.js";
-import { createKernelBus } from "./bus.wire.js";
+import { currentExecPath, ensureDir, isAbsolutePath, join, lstat, newTraceId, nowMs, readEnvMap } from "@capcli/runtime";
+import { createKernelBus, readBusToken, resolveServerBinCmd, writeBusToken } from "./bus.wire.js";
 import type { SqlViewQueryInput } from "./driver.types.js";
-import { isExtensionBinPathCore } from "./instance-config.core.js";
+import { assertServerDataDirCore } from "./server-policy.core.js";
 import { openEngineStore } from "./store-boot.wire.js";
 import { seedRuntimeMeta } from "./store-meta.wire.js";
 import type { EngineStore } from "./store.types.js";
@@ -57,6 +44,7 @@ export interface SupervisorInput {
   readonly webhook?: SupervisorWebhookInput | undefined;
   readonly store?: EngineStore | undefined;
   readonly vaultHandler?: KernelBusHandler | undefined;
+  readonly bundlePublicKey?: string | undefined;
   readonly commitSeq: () => number;
   readonly selfExe?: string | undefined;
 }
@@ -89,8 +77,6 @@ const SVC_BY_KIND: Readonly<Record<ServerConfig["kind"], string | undefined>> = 
   view: undefined,
   sink: undefined,
 };
-
-const contractError = (remedy: string): Error => createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy, culprit: "caller" });
 
 function assertExactDataDir(config: ServerConfig): void {
   if (config.data_dir !== `private/servers/${config.id}`)
@@ -141,12 +127,7 @@ function resolveBinCmd(input: SupervisorInput, config: ServerConfig, bin: string
       `server ${config.id} bin ${JSON.stringify(bin)} must be an absolute path or strictly inside private/extensions/${config.id}/; bare package specifiers are rejected`,
     );
   }
-  return serverBinCmdCore({
-    binPath,
-    selfExe: input.selfExe ?? currentExecPath(),
-    platform: currentPlatform(),
-    comspec: readEnvVar("COMSPEC"),
-  });
+  return resolveServerBinCmd(binPath, input.selfExe);
 }
 
 function resolveServerCmd(input: SupervisorInput, config: ServerConfig): readonly string[] {
@@ -154,32 +135,24 @@ function resolveServerCmd(input: SupervisorInput, config: ServerConfig): readonl
   const svc = SVC_BY_KIND[config.kind];
   if (svc === undefined) throw contractError(`server ${config.id} kind ${config.kind} requires an external bin`);
   const selfExe = input.selfExe ?? currentExecPath();
-  const cmd = serverBinCmdCore({
-    binPath: selfExe,
-    selfExe: currentExecPath(),
-    platform: currentPlatform(),
-    comspec: readEnvVar("COMSPEC"),
-  });
+  const cmd = resolveServerBinCmd(selfExe, currentExecPath());
   return [...cmd, "__svc", svc];
 }
 
-const passthroughEnv = (webhook: SupervisorWebhookInput | undefined): Record<string, string> => {
+const PASSTHROUGH_ENV_KEYS: readonly string[] = ["PATH", "CAPCLI_WEBHOOK_ADDR", "CAPCLI_METRICS_TOKEN"];
+const passthroughEnvKeyCore = (upper: string): boolean =>
+  upper.startsWith("CAPCLI_VAULT_") || upper.startsWith("CAPCLI_SECRET_") || PASSTHROUGH_ENV_KEYS.includes(upper);
+
+const passthroughEnv = (webhook: SupervisorWebhookInput | undefined, bundlePublicKey: string | undefined): Record<string, string> => {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(readEnvMap())) {
     const upper = key.toUpperCase();
-    if (
-      value !== undefined &&
-      (upper.startsWith("CAPCLI_VAULT_") ||
-        upper.startsWith("CAPCLI_SECRET_") ||
-        upper === "PATH" ||
-        upper === "CAPCLI_WEBHOOK_ADDR" ||
-        upper === "CAPCLI_METRICS_TOKEN")
-    )
-      out[upper] = value;
+    if (value !== undefined && passthroughEnvKeyCore(upper)) out[upper] = value;
   }
   out["CAPCLI_WEBHOOK_ADDR"] = webhook?.addr ?? out["CAPCLI_WEBHOOK_ADDR"] ?? "127.0.0.1:0";
   if (webhook?.metricsToken !== undefined) out["CAPCLI_METRICS_TOKEN"] = webhook.metricsToken;
   if (webhook?.allowPlaintextNonLoopback === true) out[WEBHOOK_ALLOW_PLAINTEXT_ENV] = "1";
+  if (bundlePublicKey !== undefined) out["CAPCLI_BUNDLE_PUBKEY"] = bundlePublicKey;
   return out;
 };
 
@@ -208,13 +181,6 @@ const validateConfigs = (input: SupervisorInput, configs: readonly ServerConfig[
   return byId;
 };
 
-const busTokenPath = (stateDir: string): string => join(stateDir, "private", "bus.token");
-
-const readBusTokenFile = (stateDir: string): string | undefined => {
-  const raw = readOptionalTextFile(busTokenPath(stateDir))?.trim();
-  return raw !== undefined && raw.length > 0 ? raw : undefined;
-};
-
 const openSupervisorStore = (input: SupervisorInput): { store: EngineStore; scratchStore: EngineStore | undefined } => {
   const scratchStore =
     input.store === undefined
@@ -222,7 +188,12 @@ const openSupervisorStore = (input: SupervisorInput): { store: EngineStore; scra
       : undefined;
   const store = input.store ?? scratchStore;
   if (store === undefined) throw contractError("supervisor requires an engine store");
-  if (scratchStore !== undefined) seedRuntimeMeta(scratchStore, "supervisor-scratch", "{}", nowMs());
+  try {
+    if (scratchStore !== undefined) seedRuntimeMeta(scratchStore, "supervisor-scratch", "{}", nowMs());
+  } catch (err) {
+    scratchStore?.close();
+    throw err;
+  }
   return { store, scratchStore };
 };
 
@@ -232,7 +203,7 @@ const createSupervisorBus = (input: SupervisorInput, store: EngineStore, configs
     profile: input.profile,
     servers: configs,
     busToken: token,
-    extraEnv: passthroughEnv(input.webhook),
+    extraEnv: passthroughEnv(input.webhook, input.bundlePublicKey),
     ...(input.selfExe !== undefined ? { selfExe: input.selfExe } : {}),
     defaultServerCmd: (server) => resolveServerCmd(input, server),
     ...(input.profile === "embedded" && input.vaultHandler !== undefined ? { vaultHandler: input.vaultHandler } : {}),
@@ -250,10 +221,16 @@ export async function startServerSupervisor(input: SupervisorInput): Promise<Ser
   const configs = mergeServerConfigs(input);
   const byId = validateConfigs(input, configs);
   ensureDir(join(input.stateDir, "private"), { mode: 0o700 });
-  const token = readBusTokenFile(input.stateDir) ?? `${newTraceId().replaceAll("-", "")}${newTraceId().replaceAll("-", "")}`;
-  writeAtomicBytes(busTokenPath(input.stateDir), utf8Bytes(`${token}\n`), { mode: 0o600, dirMode: 0o700 });
+  const token = readBusToken(input.stateDir) ?? `${newTraceId().replaceAll("-", "")}${newTraceId().replaceAll("-", "")}`;
+  writeBusToken(input.stateDir, token);
   const { store, scratchStore } = openSupervisorStore(input);
-  const kernelBus = createSupervisorBus(input, store, configs, token);
+  let kernelBus: ReturnType<typeof createSupervisorBus>;
+  try {
+    kernelBus = createSupervisorBus(input, store, configs, token);
+  } catch (err) {
+    scratchStore?.close();
+    throw err;
+  }
   try {
     await kernelBus.start();
   } catch (err) {
@@ -346,8 +323,11 @@ export async function startServerSupervisor(input: SupervisorInput): Promise<Ser
       await vaultVia("vault.check", { vault_refs: [...vaultRefs] });
     },
     stop: async () => {
-      await kernelBus.stop();
-      scratchStore?.close();
+      try {
+        await kernelBus.stop();
+      } finally {
+        scratchStore?.close();
+      }
     },
   };
 }

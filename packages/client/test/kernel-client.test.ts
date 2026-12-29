@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CapsResult, VerbResult } from "@capcli/protocol";
 import { buildCliHelpText } from "../src/cli-help.core.js";
-import { parseCommand } from "../src/cli-parse.core.js";
+import { parseShellInvocation } from "../src/cli-parse.core.js";
 import { formatCapsResult, formatSurfaceResult } from "../src/format.core.js";
 
 const width = (text: string): number => text.length;
@@ -51,8 +51,8 @@ describe("provider.view + provider repair surface", () => {
   });
 
   test("parser accepts provider.view query and provider data repair; __svc is not a verb", () => {
-    expect(JSON.stringify(parseCommand(["query", "graph.impact", '{"root":"n1"}']))).toContain("graph.impact");
-    expect(JSON.stringify(parseCommand(["data", "repair", "graph", "--confirm"]))).toContain("graph");
-    expect(() => parseCommand(["__svc", "io"])).toThrow();
+    expect(JSON.stringify(parseShellInvocation(["query", "graph.impact", '{"root":"n1"}']))).toContain("graph.impact");
+    expect(JSON.stringify(parseShellInvocation(["data", "repair", "graph", "--confirm"]))).toContain("graph");
+    expect(() => parseShellInvocation(["__svc", "io"])).toThrow();
   });
 });

@@ -18,7 +18,7 @@ import { createKernelBus } from "../src/bus.wire.js";
 import { admitSignal } from "../src/dispatch-admit.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { withEngineDb } from "../src/store-txn.core.js";
+import { withEngineDb } from "../src/store-txn.wire.js";
 import type { EngineStore } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 

@@ -40,24 +40,6 @@ export function skipCommentSql(sql: string, start: number): number | null {
   return null;
 }
 
-export function stripSqlLiteralsAndComments(sql: string): string {
-  let out = "";
-  let i = 0;
-  while (i < sql.length) {
-    const commentEnd = skipCommentSql(sql, i);
-    if (sql[i] === "'") {
-      out += "''";
-      i = skipQuotedSql(sql, i);
-    } else if (commentEnd !== null) {
-      i = commentEnd;
-    } else {
-      out += sql[i] ?? "";
-      i += 1;
-    }
-  }
-  return out;
-}
-
 export interface SqlParamMatch {
   readonly name: string;
   readonly next: number;
@@ -70,51 +52,52 @@ export function matchSqlParamAt(sql: string, start: number): SqlParamMatch | nul
   return { name: sql.slice(start + 1, j), next: j };
 }
 
-export function sqlParamNames(sql: string): readonly string[] {
-  const names = new Set<string>();
+interface SqlSegment {
+  readonly kind: "literal" | "comment" | "param" | "char";
+  readonly text: string;
+  readonly name: string;
+}
+
+const scanSql = (sql: string): readonly SqlSegment[] => {
+  const segments: SqlSegment[] = [];
   let i = 0;
   while (i < sql.length) {
     const commentEnd = skipCommentSql(sql, i);
+    const param = matchSqlParamAt(sql, i);
     if (sql[i] === "'") {
-      i = skipQuotedSql(sql, i);
+      const end = skipQuotedSql(sql, i);
+      segments.push({ kind: "literal", text: sql.slice(i, end), name: "" });
+      i = end;
     } else if (commentEnd !== null) {
+      segments.push({ kind: "comment", text: sql.slice(i, commentEnd), name: "" });
       i = commentEnd;
+    } else if (param !== null) {
+      segments.push({ kind: "param", text: sql.slice(i, param.next), name: param.name });
+      i = param.next;
     } else {
-      const match = matchSqlParamAt(sql, i);
-      if (match !== null) {
-        names.add(match.name.toLowerCase());
-        i = match.next;
-      } else {
-        i += 1;
-      }
+      segments.push({ kind: "char", text: sql[i] ?? "", name: "" });
+      i += 1;
     }
   }
-  return [...names];
+  return segments;
+};
+
+const strippedSegmentText = (segment: SqlSegment): string => {
+  if (segment.kind === "literal") return "''";
+  if (segment.kind === "comment") return "";
+  return segment.text;
+};
+
+export function stripSqlLiteralsAndComments(sql: string): string {
+  return scanSql(sql).map(strippedSegmentText).join("");
+}
+
+export function sqlParamNames(sql: string): readonly string[] {
+  return [...new Set(scanSql(sql).flatMap((segment) => (segment.kind === "param" ? [segment.name.toLowerCase()] : [])))];
 }
 
 export function rewriteSqlParams(sql: string, replace: (lowerName: string) => string): string {
-  let out = "";
-  let i = 0;
-  while (i < sql.length) {
-    const ch = sql[i] ?? "";
-    const commentEnd = skipCommentSql(sql, i);
-    if (ch === "'") {
-      const end = skipQuotedSql(sql, i);
-      out += sql.slice(i, end);
-      i = end;
-    } else if (commentEnd !== null) {
-      out += sql.slice(i, commentEnd);
-      i = commentEnd;
-    } else {
-      const match = matchSqlParamAt(sql, i);
-      if (match === null) {
-        out += ch;
-        i += 1;
-      } else {
-        out += replace(match.name.toLowerCase());
-        i = match.next;
-      }
-    }
-  }
-  return out;
+  return scanSql(sql)
+    .map((segment) => (segment.kind === "param" ? replace(segment.name.toLowerCase()) : segment.text))
+    .join("");
 }

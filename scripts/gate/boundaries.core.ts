@@ -1,5 +1,6 @@
-import { dirname, relative, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import ts from "typescript";
+import { findAncestor } from "./ast-shared.core.js";
 import { resolveLocalTarget, resolvePackageContext } from "./resolve.wire.js";
 import { isPropertyOrDeclName } from "./type-core.core.js";
 import {
@@ -20,6 +21,7 @@ import {
   isPackageAsset,
   isProductSrc,
   isRuntimeAdapterPath,
+  relPosix,
 } from "./types.core.js";
 
 const IO_GLOBAL_ALLOW: Readonly<Record<string, ReadonlySet<string>>> = {
@@ -33,17 +35,14 @@ export interface BoundaryGraph {
   edges: Map<string, Set<string>>;
   pkgEdges: Map<string, Set<string>>;
   pkgExports: ReadonlyMap<string, ReadonlySet<string>>;
+  astPkgEdges: Map<string, Set<string>>;
 }
 
-interface BoundaryCtx {
+interface BoundaryCtx extends BoundaryGraph {
   sf: ts.SourceFile;
-  rootDir: string;
   relPath: string;
   pkg: PackageContext | null;
   inSrc: boolean;
-  edges: Map<string, Set<string>>;
-  pkgEdges: Map<string, Set<string>>;
-  pkgExports: ReadonlyMap<string, ReadonlySet<string>>;
   issues: GateIssue[];
 }
 
@@ -52,12 +51,7 @@ function ioViolationRule(relPath: string): string {
 }
 
 function isTypeOnlyPosition(node: ts.Node): boolean {
-  let curr: ts.Node | undefined = node.parent;
-  while (curr !== undefined) {
-    if (ts.isTypeNode(curr)) return true;
-    curr = curr.parent;
-  }
-  return false;
+  return findAncestor(node, (ancestor) => ts.isTypeNode(ancestor)) !== null;
 }
 
 function addEdge(graph: Map<string, Set<string>>, from: string, to: string): void {
@@ -79,12 +73,7 @@ function validateLocalImport(ctx: BoundaryCtx, specNode: ts.Node, specifier: str
       addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", `forbidden import target '${target}'`, ctx.issues);
     }
   }
-  if (
-    ctx.pkg !== null &&
-    relative(ctx.pkg.root, resolve(dirname(ctx.sf.fileName), specifier))
-      .replaceAll("\\", "/")
-      .startsWith("..")
-  ) {
+  if (ctx.pkg !== null && relPosix(ctx.pkg.root, resolve(dirname(ctx.sf.fileName), specifier)).startsWith("..")) {
     addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", `cross-package relative import '${specifier}' forbidden`, ctx.issues);
   }
 }
@@ -185,7 +174,16 @@ function validatePackageImport(ctx: BoundaryCtx, specNode: ts.Node, specifier: s
   checkNativeFirst(ctx, specNode, specifier);
 }
 
+function recordAstPkgEdge(ctx: BoundaryCtx, specifier: string): void {
+  if (!ctx.inSrc || ctx.pkg === null || specifier.startsWith(".") || isBuiltinSpecifier(specifier)) return;
+  const parts = specifier.split("/");
+  const pkgRoot = specifier.startsWith("@") ? `${parts[0] ?? ""}/${parts[1] ?? ""}` : (parts[0] ?? specifier);
+  if (pkgRoot.length === 0 || pkgRoot === ctx.pkg.key) return;
+  addEdge(ctx.astPkgEdges, ctx.pkg.key, pkgRoot);
+}
+
 function validateSpecifier(ctx: BoundaryCtx, specNode: ts.Node, specifier: string): void {
+  recordAstPkgEdge(ctx, specifier);
   if (specifier.startsWith(".")) validateLocalImport(ctx, specNode, specifier);
   else if (specifier.startsWith("@capcli/") || specifier.startsWith("@dyffr/")) validateWorkspaceImport(ctx, specNode, specifier);
   else validatePackageImport(ctx, specNode, specifier);
@@ -202,7 +200,7 @@ function isLocalDeclaration(ctx: BoundaryCtx, node: ts.Identifier, checker: ts.T
   const pkg = ctx.pkg;
   if (pkg === null) return false;
   const decls = checker.getSymbolAtLocation(node)?.getDeclarations() ?? [];
-  return decls.some((d) => !relative(pkg.root, d.getSourceFile().fileName).replaceAll("\\", "/").startsWith(".."));
+  return decls.some((d) => !relPosix(pkg.root, d.getSourceFile().fileName).startsWith(".."));
 }
 
 function checkGlobalIdentifier(ctx: BoundaryCtx, node: ts.Identifier, checker: ts.TypeChecker): void {
@@ -253,7 +251,7 @@ function checkSingleOwnerSink(ctx: BoundaryCtx, node: ts.Node): void {
 function isLocalBunShadow(ctx: BoundaryCtx, node: ts.Identifier, checker: ts.TypeChecker): boolean {
   const decls = checker.getSymbolAtLocation(node)?.getDeclarations() ?? [];
   return decls.some((d) => {
-    const file = relative(ctx.rootDir, d.getSourceFile().fileName).replaceAll("\\", "/");
+    const file = relPosix(ctx.rootDir, d.getSourceFile().fileName);
     return !file.startsWith("..") && !file.includes("node_modules");
   });
 }
@@ -302,14 +300,9 @@ function checkMathRandomInPure(ctx: BoundaryCtx, node: ts.Node): boolean {
   return true;
 }
 
-function checkImportDeclaration(ctx: BoundaryCtx, node: ts.ImportDeclaration): void {
-  if (!ts.isStringLiteral(node.moduleSpecifier)) return;
-  validateSpecifier(ctx, node.moduleSpecifier, node.moduleSpecifier.text);
-}
-
-function checkExportDeclaration(ctx: BoundaryCtx, node: ts.ExportDeclaration): void {
-  if (node.moduleSpecifier === undefined || !ts.isStringLiteral(node.moduleSpecifier)) return;
-  validateSpecifier(ctx, node.moduleSpecifier, node.moduleSpecifier.text);
+function checkModuleSpecifier(ctx: BoundaryCtx, specifier: ts.Expression | undefined): void {
+  if (specifier === undefined || !ts.isStringLiteral(specifier)) return;
+  validateSpecifier(ctx, specifier, specifier.text);
 }
 
 export function checkBoundariesInSourceFile(
@@ -320,7 +313,7 @@ export function checkBoundariesInSourceFile(
   issues: GateIssue[],
 ): void {
   const pkg = resolvePackageContext(graph.rootDir, sf.fileName);
-  const relPkg = pkg !== null ? relative(pkg.root, sf.fileName).replaceAll("\\", "/") : "";
+  const relPkg = pkg !== null ? relPosix(pkg.root, sf.fileName) : "";
   const inSrc = pkg !== null && (relPkg === "src" || relPkg.startsWith("src/"));
   const ctx: BoundaryCtx = {
     sf,
@@ -331,13 +324,14 @@ export function checkBoundariesInSourceFile(
     edges: graph.edges,
     pkgEdges: graph.pkgEdges,
     pkgExports: graph.pkgExports,
+    astPkgEdges: graph.astPkgEdges,
     issues,
   };
   const visit = (node: ts.Node): void => {
     checkSingleOwnerSink(ctx, node);
     checkBunGlobal(ctx, node, checker);
-    if (ts.isImportDeclaration(node)) checkImportDeclaration(ctx, node);
-    else if (ts.isExportDeclaration(node)) checkExportDeclaration(ctx, node);
+    if (ts.isImportDeclaration(node)) checkModuleSpecifier(ctx, node.moduleSpecifier);
+    else if (ts.isExportDeclaration(node)) checkModuleSpecifier(ctx, node.moduleSpecifier);
     else if (ts.isCallExpression(node)) checkDynamicLoad(ctx, node);
     else if (ctx.inSrc && ts.isImportTypeNode(node))
       addNodeIssue(ctx.sf, ctx.relPath, node, "no-reexport", "inline import() type forbidden", ctx.issues);

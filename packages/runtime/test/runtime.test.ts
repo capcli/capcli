@@ -217,7 +217,7 @@ describe("socket peerUid honesty", () => {
       },
     });
     try {
-      const client = await connectSocket({ unix: `unix://${sockPath}`, socket: { data: () => undefined } });
+      const client = await connectSocket({ unix: sockPath, socket: { data: () => undefined } });
       const uid = await peerSeen;
       if (IS_WIN32) expect(uid).toBeNull();
       if (uid !== null) {

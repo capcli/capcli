@@ -9,8 +9,9 @@ import {
   pickJsonField,
   utf8Bytes,
 } from "@capcli/protocol";
+import { wireStr } from "@capcli/protocol";
 import { newTraceId, stringWidth, writeConfinedClientFile } from "@capcli/runtime";
-import { type ShellInvocation, wireStr } from "./cli-parse.core.js";
+import type { ShellInvocation } from "./cli-parse.core.js";
 import { formatControlResult } from "./format.core.js";
 import { mapSurfaceFailure } from "./rpc-corr.wire.js";
 import { writePrimaryFrame, writeStderrError } from "./stdio.wire.js";
@@ -40,6 +41,13 @@ export function handleShellFailure(error: Error | null, format: OutputFormat | u
   if (mapped.error !== undefined) writeStderrError(mapped.error);
   return mapped.exitCode;
 }
+
+export const okVerbResult = (
+  verb: VerbResult["verb"],
+  data: VerbResult["data"],
+  stateModified: boolean,
+  nextCommand: string,
+): VerbResult => ({ ok: true, verb, stateModified, data, nextCommand });
 
 export interface ControlEmitSpec {
   readonly shell: ShellInvocation;

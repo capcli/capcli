@@ -15,7 +15,7 @@ import {
   formatInspectSession,
   formatInspectTurn,
 } from "./format-inspect.core.js";
-import { formatEntriesTree, formatLine, formatTreeLines, truncateToWidth } from "./format-line.core.js";
+import { formatEntriesTree, formatLine, formatTreeLines, joinWithNext, truncateToWidth } from "./format-line.core.js";
 
 export function formatControlResult(result: VerbResult, isTty: boolean, measureWidth: (text: string) => number): string {
   const body = formatEntriesTree(result.data, isTty, measureWidth);
@@ -68,16 +68,15 @@ export function formatCapsResult(caps: CapsResult, w: (s: string) => number, nex
         w,
       ),
     );
-  out.push(formatLine(`> next: ${nextCommand}`, w));
-  return out.join("\n");
+  return joinWithNext(out, w, nextCommand);
 }
 
 export function formatDrift(entries: readonly DriftEntry[], w: (s: string) => number, nextCommand: string): string {
-  if (entries.length === 0) return [formatLine("drift: none", w), formatLine(`> next: ${nextCommand}`, w)].join("\n");
-  return [
-    ...entries.map((e) => formatLine(`${e.kind} ${e.id}  ${e.change} (${e.detail})`, w)),
-    formatLine(`> next: ${nextCommand}`, w),
-  ].join("\n");
+  const lines =
+    entries.length === 0
+      ? [formatLine("drift: none", w)]
+      : entries.map((e) => formatLine(`${e.kind} ${e.id}  ${e.change} (${e.detail})`, w));
+  return joinWithNext(lines, w, nextCommand);
 }
 
 export function formatDryRun(res: SimulateTurnResult | FixtureDryRunResult, w: (s: string) => number, nextCommand: string): string {
@@ -98,8 +97,7 @@ export function formatDryRun(res: SimulateTurnResult | FixtureDryRunResult, w: (
   if (res.would_deny.length > 0) out.push(formatLine(`would_deny: ${res.would_deny.join(", ")}`, w));
   if (res.logs.length > 0) out.push(formatLine(`logs: ${res.logs.join(" | ")}`, w));
   out.push(formatLine("state_modified: false", w));
-  out.push(formatLine(`> next: ${nextCommand}`, w));
-  return out.join("\n");
+  return joinWithNext(out, w, nextCommand);
 }
 
 export function formatVerify(v: VerifyPresentation, w: (s: string) => number, nextCommand: string): string {
@@ -111,8 +109,7 @@ export function formatVerify(v: VerifyPresentation, w: (s: string) => number, ne
     ),
   ];
   if (v.inferred_rights !== undefined) out.push(formatLine(`inferred_rights: ${JSON.stringify(v.inferred_rights)}`, w));
-  out.push(formatLine(`> next: ${nextCommand}`, w));
-  return out.join("\n");
+  return joinWithNext(out, w, nextCommand);
 }
 
 export const formatSurfaceResult = (result: VerbResult, isTty: boolean, w: (s: string) => number): string => {

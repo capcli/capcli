@@ -1,3 +1,5 @@
+import { assertInstanceConfigNoDrift, readActiveRegistry, readInstanceConfig } from "@capcli/engine";
+import type { EngineStore } from "@capcli/engine";
 import {
   assertEnvMatch,
   claimMirrorOnBoot,
@@ -5,40 +7,21 @@ import {
   disableWalAutocheckpoint,
   readActiveBundle,
   readRuntimeMeta,
-  syncInstanceConfigForStore,
-  syncInstanceConfigFromFile,
 } from "@capcli/engine";
-import { parseRegistryJsonCore } from "@capcli/governance";
-import {
-  DiagCode,
-  type MirrorLease,
-  type ResourceSpec,
-  type WebhookServerHandle,
-  createCapcliError,
-  objectValues,
-  parseRootConfig,
-  parseSignalTarget,
-} from "@capcli/protocol";
+import { DiagCode, type MirrorLease, type WebhookServerHandle, createCapcliError, parseRootConfig } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
 import { readOptionalTextFile, resolveCanonicalPath, writeTextFile } from "@capcli/runtime";
 import { materializeEmbeddedSdk } from "./materialize.wire.js";
 import { createS3Deps } from "./mirror-controller.wire.js";
 import type { MirrorController } from "./mirror-controller.wire.js";
 import { flushMirrorOnStop } from "./mirror-sync.wire.js";
-import { type SurfaceStore, hydrateBundleDir, openSurfaceStore } from "./store.wire.js";
-import type { DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
+import { hydrateBundleDir, openExistingSurfaceStore } from "./store.wire.js";
+import type { DaemonHandle, DaemonRuntimeSnapshot, DaemonStartOptions, MirrorLock } from "./surface.types.js";
+import { collectWebhookEntriesCore } from "./webhook-entries.core.js";
 
-export function loadDaemonRuntime(
-  store: SurfaceStore,
-  stateDir: string,
-): {
-  readonly activeBundleSha: string | null;
-  readonly journalArchiveDir: string | null;
-  readonly resources: Readonly<Record<string, ResourceSpec>>;
-  readonly webhooks: readonly WebhookEntry[];
-} {
+export function loadDaemonRuntime(store: EngineStore, stateDir: string): DaemonRuntimeSnapshot {
   const bundlesDir = `${stateDir}/public/bundles`;
-  const config = syncInstanceConfigFromFile(store, stateDir);
+  const config = readInstanceConfig(store);
   const journalArchiveDir = config.journal_archive_mode === "archive" ? `${stateDir}/private/archive` : null;
   const { meta, bundle } = readActiveBundle(store);
   void config;
@@ -46,21 +29,20 @@ export function loadDaemonRuntime(
     return { activeBundleSha: null, journalArchiveDir, resources: {}, webhooks: [] };
   }
   hydrateBundleDir(store, meta.active_bundle_sha, `${bundlesDir}/${meta.active_bundle_sha}`);
-  const registry = parseRegistryJsonCore(bundle.registry_json);
-  const webhooks: WebhookEntry[] = [];
-  for (const res of objectValues(registry.resources)) {
-    if (res.webhook === undefined) continue;
-    const parsed = parseSignalTarget(res.webhook.target);
-    const msgSpec = parsed.kind === "cell" ? registry.cells[parsed.cellId]?.messages[parsed.msgName] : undefined;
-    if (msgSpec !== undefined) webhooks.push({ resource: res, targetSchema: msgSpec.schema, requireClean: msgSpec.require_clean });
-  }
-  return { activeBundleSha: meta.active_bundle_sha, journalArchiveDir, resources: registry.resources, webhooks };
+  const registry = readActiveRegistry(store);
+  if (registry === null) return { activeBundleSha: null, journalArchiveDir, resources: {}, webhooks: [] };
+  return {
+    activeBundleSha: meta.active_bundle_sha,
+    journalArchiveDir,
+    resources: registry.resources,
+    webhooks: collectWebhookEntriesCore(registry),
+  };
 }
 
 export async function bootDaemonStore(
-  store: SurfaceStore,
+  store: EngineStore,
   opts: DaemonStartOptions,
-): Promise<{ readonly activeStore: SurfaceStore; readonly mirrorLease: MirrorLease | undefined }> {
+): Promise<{ readonly activeStore: EngineStore; readonly mirrorLease: MirrorLease | undefined }> {
   assertEnvMatch(store, opts.env);
   let mirrorLease: MirrorLease | undefined;
   let activeStore = store;
@@ -69,28 +51,34 @@ export async function bootDaemonStore(
     const expectedInstanceId = root !== null ? root.instance_id : readRuntimeMeta(store).instance_id;
     store.close();
     mirrorLease = await claimMirrorOnBoot({ uri: opts.mirrorUri, sync: false }, store.dbPath, expectedInstanceId, nowMs(), createS3Deps());
-    activeStore = openSurfaceStore({
-      dbPath: store.dbPath,
-      policy: "existing",
-      workspaceDir: opts.workspaceDir,
-      stateDir: opts.stateDir,
-      requestedEnv: opts.env,
-    });
-    disableWalAutocheckpoint(activeStore);
-  } else if (opts.mirrorUri !== undefined) {
-    disableWalAutocheckpoint(activeStore);
+    activeStore = openExistingSurfaceStore({ storePath: store.dbPath, ...opts, requestedEnv: opts.env });
   }
-  if (resolveCanonicalPath(opts.stateDir) !== resolveCanonicalPath(`${opts.workspaceDir}/.capcli`)) {
-    materializeEmbeddedSdk(`${opts.workspaceDir}/.capcli/worktree`);
-    const dts = readActiveBundle(activeStore).bundle?.contracts_dts ?? "";
-    if (dts.length > 0) writeTextFile(`${opts.workspaceDir}/.capcli/worktree/contracts.d.ts`, dts);
+  try {
+    if (opts.mirrorUri !== undefined) disableWalAutocheckpoint(activeStore);
+    if (resolveCanonicalPath(opts.stateDir) !== resolveCanonicalPath(`${opts.workspaceDir}/.capcli`)) {
+      materializeEmbeddedSdk(`${opts.workspaceDir}/.capcli/worktree`);
+      const dts = readActiveBundle(activeStore).bundle?.contracts_dts ?? "";
+      if (dts.length > 0) writeTextFile(`${opts.workspaceDir}/.capcli/worktree/contracts.d.ts`, dts);
+    }
+  } catch (err) {
+    if (activeStore !== store) activeStore.close();
+    throw err;
   }
   return { activeStore, mirrorLease };
 }
 
+export function closeDaemonStoreQuietly(store: EngineStore, activeStore: EngineStore): void {
+  try {
+    clearHeartbeat(activeStore);
+  } catch {
+    void 0;
+  }
+  if (activeStore !== store) activeStore.close();
+}
+
 interface DaemonHandleInput {
-  readonly store: SurfaceStore;
-  readonly activeStore: SurfaceStore;
+  readonly store: EngineStore;
+  readonly activeStore: EngineStore;
   readonly rpcEndpoint: string;
   readonly webhookAddr: string;
   readonly rpcStop: () => Promise<void>;
@@ -124,14 +112,12 @@ export function createDaemonHandle(input: DaemonHandleInput): DaemonHandle {
         }
         await flushMirrorOnStop(activeStore, mirrorUri, mirror, withMirrorLock);
       } finally {
-        await webhookRef.current?.stop();
         try {
-          clearHeartbeat(activeStore);
-        } catch {
-          void 0;
+          await webhookRef.current?.stop();
+        } finally {
+          closeDaemonStoreQuietly(store, activeStore);
+          resolveStopped();
         }
-        if (activeStore !== store) activeStore.close();
-        resolveStopped();
       }
       const failure = mirror.failure();
       if (failure !== undefined) {
@@ -149,11 +135,11 @@ export function createDaemonHandle(input: DaemonHandleInput): DaemonHandle {
 }
 
 export function prepareDaemonBoot(
-  store: SurfaceStore,
+  store: EngineStore,
   opts: DaemonStartOptions,
   mirrorUri: string | undefined,
 ): { readonly prevHeartbeatTs: number; readonly mirrorUri: string | undefined; readonly effectiveOpts: DaemonStartOptions } {
   const prevHeartbeatTs = readRuntimeMeta(store).heartbeat_ts;
-  syncInstanceConfigForStore(store);
+  assertInstanceConfigNoDrift(store, opts.stateDir);
   return { prevHeartbeatTs, mirrorUri, effectiveOpts: { ...opts, mirrorUri } };
 }

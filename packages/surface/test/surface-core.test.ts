@@ -9,7 +9,7 @@ import {
   mapTransportFailure,
   mapWaitFailure,
 } from "@capcli/protocol";
-import { DiagCode, TOKEN_CAGE, TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
+import { DiagCode, TOKEN_CAGE, TRANSPORT_HEADERS, createCapcliError, hasRequestedOutFileCore } from "@capcli/protocol";
 import { BANNED_FLAGS, CLI_FLAG_SPECS, EXIT_CODES } from "@capcli/protocol";
 import { pickJsonField, resolveStateDir } from "@capcli/protocol";
 import { assertBudgetCore, assertFieldsKnownCore } from "../src/args.core.js";
@@ -18,7 +18,6 @@ import { isFatalMirrorFailure } from "../src/mirror-controller.wire.js";
 import { assertGrantableRightsCore } from "../src/rights.core.js";
 import { checkSkillDriftCore, renderSkillMd } from "../src/skill.core.js";
 import { openSyncCacheDb } from "../src/sync-cache.wire.js";
-import { hasRequestedOutFile } from "../src/sync-entity.wire.js";
 import { classifySyncError, mapViewSigCode } from "../src/sync-error.core.js";
 import { buildSyncDbConfig, decodeTransportInput, enforceHeadlessBudget } from "../src/sync-options.core.js";
 
@@ -94,7 +93,7 @@ describe("sync-options transport parsing", () => {
   });
   test("invalid sync format and non-string headers fail closed", () => {
     expect(() => decodeTransportInput({ command: "status", sync: { format: "xml" } })).toThrow(/compact\|json\|human/);
-    expect(() => decodeTransportInput({ command: "status", headers: { "x-capcli-scope": 5 } })).toThrow(/must be string/);
+    expect(() => decodeTransportInput({ command: "status", headers: { "x-capcli-scope": 5 } })).toThrow(/must be a string/);
     expect(() => decodeTransportInput({ command: "status", headers: { bogus: "x" } })).toThrow(/unknown header/);
     expect(() => decodeTransportInput(null)).toThrow();
   });
@@ -147,7 +146,7 @@ describe("skill.md and CLI flags stay aligned", () => {
     try {
       db.putState(
         { scope: "sc1", command: "inbox", canonical_filters: {}, authz_identity: "human:*", schema_hash: "h1" },
-        { scope: "sc1", stateDigest: "st1", cas: "1", entities: [{ id: "row1" }], readEpoch: 1, bundleSha: "b1" },
+        { scope: "sc1", state_digest: "st1", cas: "1", entities: [{ id: "row1" }], read_epoch: 1, bundle_sha: "b1" },
       );
       expect(db.getBaseline("sc1", "st1")?.entities).toEqual([{ id: "row1" }]);
     } finally {
@@ -157,10 +156,8 @@ describe("skill.md and CLI flags stay aligned", () => {
   });
 
   test("hasRequestedOutFileCore honors TRANSPORT_HEADERS.OUT", () => {
-    expect(
-      hasRequestedOutFile({ command: "query", args: {}, headers: { [TRANSPORT_HEADERS.OUT]: "out.json" }, traceId: "t", sync: {} }),
-    ).toBe(true);
-    expect(hasRequestedOutFile({ command: "query", args: {}, headers: {}, traceId: "t", sync: {} })).toBe(false);
+    expect(hasRequestedOutFileCore({ args: {}, headers: { [TRANSPORT_HEADERS.OUT]: "out.json" } })).toBe(true);
+    expect(hasRequestedOutFileCore({ args: {}, headers: {} })).toBe(false);
   });
 
   test("isFatalMirrorFailure ignores transient engine timeouts", () => {

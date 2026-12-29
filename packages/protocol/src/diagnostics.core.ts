@@ -1,4 +1,5 @@
 import type { DiagnosticInput } from "./diagnostics.types.js";
+import { frozen } from "./object.core.js";
 import type { Diagnostic, DiagnosticCode, DiagnosticDomain, ExitCode } from "./wire.types.js";
 
 export class CapcliDomainError extends Error {
@@ -24,8 +25,6 @@ export class UnimplementedError extends Error {
     this.feature = feature;
   }
 }
-
-const frozen = <const T extends Record<string, unknown>>(value: T): Readonly<T> => Object.freeze(value);
 
 export const EXIT_CODES: { readonly OK: 0; readonly ERROR: 1; readonly CONFLICT: 4; readonly GATE_OR_LEAK: 5; readonly PARKED: 6 } = frozen(
   {
@@ -222,4 +221,46 @@ export function contractError(message: string, usage?: string): CapcliDomainErro
     culprit: "caller",
     ...(usage !== undefined ? { nextCommand: usage } : {}),
   });
+}
+
+export function contractFail(message: string): never {
+  throw contractError(message);
+}
+
+export function ignoreEnoentCore<T>(fn: () => T): T | undefined {
+  try {
+    return fn();
+  } catch (err) {
+    if (isEnoent(err)) return undefined;
+    throw err;
+  }
+}
+
+export function ioUpstreamError(prefix: string, err: unknown): CapcliDomainError {
+  const code = extractErrCode(err);
+  return createCapcliError({
+    code: "E_IO_UPSTREAM",
+    remedy: `${prefix}${code !== undefined ? ` (${code})` : ""}: ${err instanceof Error ? err.message : String(err)}`,
+    culprit: "engine",
+  });
+}
+
+export function bunExecutableNotFoundError(execPath: string): CapcliDomainError {
+  return createCapcliError({
+    code: "E_IO_UPSTREAM",
+    remedy: `bun executable not found (process.execPath=${execPath}); reinstall bun or put bun on PATH`,
+    culprit: "engine",
+  });
+}
+
+export function retryOnWindowsBusyCore<T>(fn: () => T, sleep: (ms: number) => void, isWindows: boolean): T {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return fn();
+    } catch (err) {
+      const code = extractErrCode(err);
+      if (!isWindows || attempt >= 10 || (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES")) throw err;
+      sleep(25);
+    }
+  }
 }

@@ -1,15 +1,21 @@
-import { type IoOutboxRow, claimPendingScenarioOutbox, markIoOutboxResult, settleScenarioOutboxItem } from "@capcli/engine";
+import {
+  type EngineStore,
+  type IoOutboxRow,
+  claimPendingScenarioOutbox,
+  markIoOutboxResult,
+  settleScenarioOutboxItem,
+} from "@capcli/engine";
 import { classifyIoResponse } from "@capcli/io-server";
 import {
   DiagCode,
   type IoDeliveryMode,
+  type IoExecutionResult,
   type IoReply,
   type JcsValue,
   type ScenarioIoFault,
   type ScenarioIoSequenceStep,
   createCapcliError,
 } from "@capcli/protocol";
-import type { GovernanceStore } from "./engine-store.wire.js";
 import type { ScenarioHarnessArtifacts } from "./verify.types.js";
 
 export const ioKey = (resourceId: string, op: string): string => `${resourceId}.${op}`;
@@ -20,7 +26,14 @@ export interface ScenarioMockState {
   readonly faults: Map<string, ScenarioIoFault>;
 }
 
-const settleFaultRow = (store: GovernanceStore, row: IoOutboxRow, fault: ScenarioIoFault, clock: number): void => {
+const ioFailureReply = (errorCode: string, httpStatus: number | undefined, ioId: string): IoReply => ({
+  ok: false,
+  error_code: errorCode,
+  ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
+  io_id: ioId,
+});
+
+const settleFaultRow = (store: EngineStore, row: IoOutboxRow, fault: ScenarioIoFault, clock: number): void => {
   const ambiguous = fault.kind === "timeout_post_egress" || (fault.kind === "upstream_status" && (fault.status ?? 500) >= 500);
   if (ambiguous) {
     settleScenarioOutboxItem(store, row.id, "ambiguous", null, clock);
@@ -33,12 +46,7 @@ const settleFaultRow = (store: GovernanceStore, row: IoOutboxRow, fault: Scenari
       status: "failed",
       error_code: DiagCode.E_IO_UPSTREAM,
       ...(fault.status !== undefined ? { http_status: fault.status } : {}),
-      reply_payload: {
-        ok: false,
-        error_code: DiagCode.E_IO_UPSTREAM,
-        ...(fault.status !== undefined ? { http_status: fault.status } : {}),
-        io_id: row.id,
-      },
+      reply_payload: ioFailureReply(DiagCode.E_IO_UPSTREAM, fault.status, row.id),
     },
     clock,
   );
@@ -65,26 +73,16 @@ const mockDelivery = (row: IoOutboxRow, artifacts: ScenarioHarnessArtifacts): Io
 const mockRetryAfter = (queued: ScenarioIoSequenceStep | undefined): string | null =>
   queued?.headers?.["retry-after"] ?? queued?.headers?.["Retry-After"] ?? null;
 
-const mockReplyPayload = (
-  base: ReturnType<typeof classifyIoResponse>,
-  body: JcsValue | undefined,
-  status: number,
-  rowId: string,
-): IoReply | undefined => {
+const mockReplyPayload = (base: IoExecutionResult, body: JcsValue | undefined, status: number, rowId: string): IoReply | undefined => {
   if (base.status === "done") {
     return { ok: true, data: body === undefined ? null : body, http_status: status, io_id: rowId };
   }
   if (base.status === "retry" || base.status === "ambiguous") return undefined;
-  return {
-    ok: false,
-    error_code: base.error_code ?? DiagCode.E_IO_UPSTREAM,
-    http_status: status,
-    io_id: rowId,
-  };
+  return ioFailureReply(base.error_code ?? DiagCode.E_IO_UPSTREAM, status, rowId);
 };
 
 const settleMockRow = (
-  store: GovernanceStore,
+  store: EngineStore,
   row: IoOutboxRow,
   artifacts: ScenarioHarnessArtifacts,
   mocks: ScenarioMockState,
@@ -106,7 +104,7 @@ const settleMockRow = (
 };
 
 export function processScenarioOutbox(
-  store: GovernanceStore,
+  store: EngineStore,
   hold: ReadonlySet<string>,
   artifacts: ScenarioHarnessArtifacts,
   mocks: ScenarioMockState,

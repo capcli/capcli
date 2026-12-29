@@ -1,11 +1,11 @@
 import {
+  type AdmissionEmitResult,
   type BundleSwapRequest,
   type BundleSwapResponse,
   type ChangefeedEntry,
   type ChangefeedRowEntry,
   DiagCode,
   type HealthRequest,
-  type HealthResponse,
   type IpcMethod,
   type IpcOutboxLease,
   type JcsObject,
@@ -13,6 +13,8 @@ import {
   type LogSnapshotResponse,
   type LogTailRequest,
   type LogTailResponse,
+  type OutboxAuthorizeRequest,
+  type OutboxAuthorizeResponse,
   type OutboxClaimRequest,
   type OutboxClaimResponse,
   type OutboxCompleteRequest,
@@ -21,6 +23,7 @@ import {
   type QueryRouteResult,
   type RepairRequest,
   type RepairResponse,
+  type ServerHealth,
   type ServerRegisterRequest,
   type ServerRegisterResponse,
   type VaultCheckRequest,
@@ -32,63 +35,62 @@ import {
   type VaultSecretSetRequest,
   type VaultSecretSetResponse,
   type WebhookAdmitRequest,
-  type WebhookAdmitResponse,
   assertStrictJcs,
-  boolParamOfCore,
   createCapcliError,
   decodeIpcFrame,
   decodeIpcResponseFrame,
   encodeIpcFrame,
+  findDiagnosticCode,
   isJcsObject,
-  numParamOfCore,
-  strArrayParamOfCore,
-  strParamOfCore,
+  optBool,
+  optEnum,
+  optNum,
+  optObj,
+  optStr,
+  optStrArr,
+  reqBool,
+  reqObjArr,
   stripUndefined,
   toJcsValue,
-  unknownArrayOf,
 } from "@capcli/protocol";
-import type { WireServerHandle, WireTransport } from "@capcli/protocol";
+import type { WireQuarantineSleep, WireServerHandle, WireTransport } from "@capcli/protocol";
 import { encodeCursor, encodeQuarantineEntry, parseCursor } from "./cursor.core.js";
-import { WireRpcError, handleWireFrame } from "./frame.core.js";
+import { WireRpcError, handleWireFrame } from "./frame.wire.js";
 import type { CursorState, QuarantineEntry, WireHandler } from "./wire.types.js";
 
-export interface WireClient {
+export interface WireClient extends WireQuarantineSleep<QuarantineEntry> {
   readonly logSnapshot: (req: LogSnapshotRequest) => Promise<LogSnapshotResponse>;
   readonly logTail: (req: LogTailRequest) => Promise<LogTailResponse>;
   readonly outboxClaim: (req: OutboxClaimRequest) => Promise<OutboxClaimResponse>;
   readonly outboxComplete: (req: OutboxCompleteRequest) => Promise<OutboxCompleteResponse>;
+  readonly outboxAuthorize: (req: OutboxAuthorizeRequest) => Promise<OutboxAuthorizeResponse>;
   readonly bundleSwap: (req: BundleSwapRequest) => Promise<BundleSwapResponse>;
   readonly serverRegister: (req: ServerRegisterRequest) => Promise<ServerRegisterResponse>;
   readonly queryRoute: (req: QueryRouteRequest) => Promise<QueryRouteResult>;
-  readonly health: (req?: HealthRequest) => Promise<HealthResponse>;
+  readonly health: (req?: HealthRequest) => Promise<ServerHealth>;
   readonly repair: (req: RepairRequest) => Promise<RepairResponse>;
   readonly vaultScan: (req: VaultScanRequest) => Promise<VaultScanResponse>;
   readonly vaultSecretSet: (req: VaultSecretSetRequest) => Promise<VaultSecretSetResponse>;
   readonly vaultReload: (req: VaultReloadRequest) => Promise<VaultReloadResponse>;
   readonly vaultCheck: (req: VaultCheckRequest) => Promise<VaultCheckResponse>;
-  readonly webhookAdmit: (req: WebhookAdmitRequest) => Promise<WebhookAdmitResponse>;
+  readonly webhookAdmit: (req: WebhookAdmitRequest) => Promise<AdmissionEmitResult>;
   readonly loadCursor: () => Promise<CursorState | null>;
   readonly saveCursorAtomic: (state: CursorState) => Promise<void>;
-  readonly appendQuarantine: (entry: QuarantineEntry) => Promise<void>;
-  readonly countQuarantine: () => Promise<number>;
-  readonly sleep: (ms: number) => Promise<void>;
 }
-
-const objArrayOf = (obj: JcsObject, key: string): readonly JcsObject[] => unknownArrayOf(obj[key]).filter(isJcsObject);
 
 const decodeRowEntry = (entry: JcsObject): ChangefeedRowEntry => ({
   ...entry,
   kind: "row",
-  commit_seq: numParamOfCore(entry, "commit_seq", 0),
-  seq: numParamOfCore(entry, "seq", 0),
-  state_epoch: numParamOfCore(entry, "state_epoch", 0),
-  schema_ver: numParamOfCore(entry, "schema_ver", 0),
-  cell_type: strParamOfCore(entry, "cell_type"),
-  partition_key: strParamOfCore(entry, "partition_key"),
-  scope_key: strParamOfCore(entry, "scope_key"),
-  taint: entry["taint"] === "untrusted" ? "untrusted" : "clean",
+  commit_seq: optNum(entry, "commit_seq") ?? 0,
+  seq: optNum(entry, "seq") ?? 0,
+  state_epoch: optNum(entry, "state_epoch") ?? 0,
+  schema_ver: optNum(entry, "schema_ver") ?? 0,
+  cell_type: optStr(entry, "cell_type") ?? "",
+  partition_key: optStr(entry, "partition_key") ?? "",
+  scope_key: optStr(entry, "scope_key") ?? "",
+  taint: optEnum(entry, "taint", ["clean", "untrusted"] as const) ?? "clean",
   deleted_at: typeof entry["deleted_at"] === "number" ? entry["deleted_at"] : null,
-  ctx_ts: numParamOfCore(entry, "ctx_ts", 0),
+  ctx_ts: optNum(entry, "ctx_ts") ?? 0,
   post_state: entry["post_state"] ?? null,
 });
 
@@ -97,26 +99,29 @@ const decodeChangefeedEntry = (entry: JcsObject): ChangefeedEntry =>
     ? {
         ...entry,
         kind: "bundle_changed",
-        commit_seq: numParamOfCore(entry, "commit_seq", 0),
-        from_sha: typeof entry["from_sha"] === "string" ? entry["from_sha"] : null,
-        to_sha: strParamOfCore(entry, "to_sha"),
-        direction: entry["direction"] === "rollback" ? "rollback" : "forward",
-        schema_hash: strParamOfCore(entry, "schema_hash"),
+        commit_seq: optNum(entry, "commit_seq") ?? 0,
+        from_sha: optStr(entry, "from_sha", { nullable: true }) ?? null,
+        to_sha: optStr(entry, "to_sha") ?? "",
+        direction: optEnum(entry, "direction", ["forward", "rollback"] as const) ?? "forward",
+        schema_hash: optStr(entry, "schema_hash") ?? "",
       }
     : decodeRowEntry(entry);
 
+const decodeEntries = <T>(raw: JcsObject, decode: (entry: JcsObject) => T): readonly T[] =>
+  (raw["entries"] === undefined ? [] : reqObjArr(raw, "entries")).map(decode);
+
 const decodeLease = (lease: JcsObject): IpcOutboxLease => ({
   ...lease,
-  io_id: strParamOfCore(lease, "io_id"),
-  signal_id: strParamOfCore(lease, "signal_id"),
-  resource_id: strParamOfCore(lease, "resource_id"),
-  op: strParamOfCore(lease, "op"),
-  scope_key: strParamOfCore(lease, "scope_key"),
+  io_id: optStr(lease, "io_id") ?? "",
+  signal_id: optStr(lease, "signal_id") ?? "",
+  resource_id: optStr(lease, "resource_id") ?? "",
+  op: optStr(lease, "op") ?? "",
+  scope_key: optStr(lease, "scope_key") ?? "",
   request: lease["request"] ?? null,
-  reply_to: strParamOfCore(lease, "reply_to"),
-  idempotency_key: strParamOfCore(lease, "idempotency_key"),
-  attempts: numParamOfCore(lease, "attempts", 0),
-  leased_until: numParamOfCore(lease, "leased_until", 0),
+  reply_to: optStr(lease, "reply_to") ?? "",
+  idempotency_key: optStr(lease, "idempotency_key") ?? "",
+  attempts: optNum(lease, "attempts") ?? 0,
+  leased_until: optNum(lease, "leased_until") ?? 0,
 });
 
 export function createWireClient(transport: WireTransport): WireClient {
@@ -156,75 +161,92 @@ export function createWireClient(transport: WireTransport): WireClient {
       const raw = await call("log.snapshot", { ...req });
       return {
         ...raw,
-        entries: objArrayOf(raw, "entries").map(decodeRowEntry),
-        snapshot_commit_seq: numParamOfCore(raw, "snapshot_commit_seq", 0),
-        bundle_sha: typeof raw["bundle_sha"] === "string" ? raw["bundle_sha"] : null,
+        entries: decodeEntries(raw, decodeRowEntry),
+        snapshot_commit_seq: optNum(raw, "snapshot_commit_seq") ?? 0,
+        bundle_sha: optStr(raw, "bundle_sha", { nullable: true }) ?? null,
       };
     },
     logTail: async (req: LogTailRequest): Promise<LogTailResponse> => {
       const raw = await call("log.tail", { ...req });
       return {
         ...raw,
-        entries: objArrayOf(raw, "entries").map(decodeChangefeedEntry),
-        high_water_commit_seq: numParamOfCore(raw, "high_water_commit_seq", 0),
+        entries: decodeEntries(raw, decodeChangefeedEntry),
+        high_water_commit_seq: optNum(raw, "high_water_commit_seq") ?? 0,
       };
     },
     outboxClaim: async (req: OutboxClaimRequest): Promise<OutboxClaimResponse> => {
       const raw = await call("outbox.claim", { ...req });
-      return { ...raw, leases: objArrayOf(raw, "leases").map(decodeLease) };
+      return { ...raw, leases: (raw["leases"] === undefined ? [] : reqObjArr(raw, "leases")).map(decodeLease) };
     },
     outboxComplete: async (req: OutboxCompleteRequest): Promise<OutboxCompleteResponse> => {
       const raw = await call("outbox.complete", { ...req });
-      return { ...raw, settled: boolParamOfCore(raw, "settled") };
+      return { ...raw, settled: optBool(raw, "settled") ?? false };
+    },
+    outboxAuthorize: async (req: OutboxAuthorizeRequest): Promise<OutboxAuthorizeResponse> => {
+      const raw = await call("outbox.authorize", { ...req });
+      const errorCode = optStr(raw, "error_code");
+      const diagnosticCode = errorCode === undefined ? undefined : findDiagnosticCode(errorCode);
+      if (errorCode !== undefined && diagnosticCode === undefined)
+        throw createCapcliError({
+          code: DiagCode.E_IO_UPSTREAM,
+          remedy: `ipc outbox.authorize error_code ${errorCode} is not a diagnostic code`,
+          culprit: "engine",
+        });
+      return {
+        ...raw,
+        authorized: reqBool(raw, "authorized"),
+        ...(diagnosticCode !== undefined ? { error_code: diagnosticCode } : {}),
+      };
     },
     bundleSwap: async (req: BundleSwapRequest): Promise<BundleSwapResponse> => {
       const raw = await call("bundle.swap", { ...req });
       return {
         ...raw,
-        commit_seq: numParamOfCore(raw, "commit_seq", 0),
-        from_sha: typeof raw["from_sha"] === "string" ? raw["from_sha"] : null,
-        to_sha: strParamOfCore(raw, "to_sha"),
-        direction: raw["direction"] === "rollback" ? "rollback" : "forward",
-        schema_hash: strParamOfCore(raw, "schema_hash"),
+        commit_seq: optNum(raw, "commit_seq") ?? 0,
+        from_sha: optStr(raw, "from_sha", { nullable: true }) ?? null,
+        to_sha: optStr(raw, "to_sha") ?? "",
+        direction: optEnum(raw, "direction", ["forward", "rollback"] as const) ?? "forward",
+        schema_hash: optStr(raw, "schema_hash") ?? "",
       };
     },
     serverRegister: async (req: ServerRegisterRequest): Promise<ServerRegisterResponse> => {
       const raw = await call("server.register", { ...req });
-      return { ...raw, registered: true, commit_seq: numParamOfCore(raw, "commit_seq", 0) };
+      return { ...raw, registered: true, commit_seq: optNum(raw, "commit_seq") ?? 0 };
     },
     queryRoute: async (req: QueryRouteRequest): Promise<QueryRouteResult> => {
       const raw = await call("query.route", { ...req });
-      const pagination = isJcsObject(raw["pagination"]) ? raw["pagination"] : {};
+      const pagination = optObj(raw, "pagination") ?? {};
       return {
         ...raw,
-        items: objArrayOf(raw, "items"),
+        items: raw["items"] === undefined ? [] : reqObjArr(raw, "items"),
         pagination: {
-          has_more: boolParamOfCore(pagination, "has_more"),
-          next_cursor: typeof pagination["next_cursor"] === "string" ? pagination["next_cursor"] : null,
+          has_more: optBool(pagination, "has_more") ?? false,
+          next_cursor: optStr(pagination, "next_cursor", { nullable: true }) ?? null,
         },
-        read_epoch: numParamOfCore(raw, "read_epoch", 0),
-        taint: raw["taint"] === "untrusted" ? "untrusted" : "clean",
+        read_epoch: optNum(raw, "read_epoch") ?? 0,
+        taint: optEnum(raw, "taint", ["clean", "untrusted"] as const) ?? "clean",
       };
     },
-    health: async (req: HealthRequest = {}): Promise<HealthResponse> => {
+    health: async (req: HealthRequest = {}): Promise<ServerHealth> => {
       const raw = await call("health", { ...req });
-      return { ...raw, ok: boolParamOfCore(raw, "ok"), high_water_commit_seq: numParamOfCore(raw, "high_water_commit_seq", 0) };
+      return { ...raw, ok: optBool(raw, "ok") ?? false, high_water_commit_seq: optNum(raw, "high_water_commit_seq") ?? 0 };
     },
     repair: async (req: RepairRequest): Promise<RepairResponse> => {
       const raw = await call("repair", { ...req });
       return {
         ...raw,
-        rebuilt: boolParamOfCore(raw, "rebuilt"),
-        high_water_commit_seq: numParamOfCore(raw, "high_water_commit_seq", 0),
-        quarantined_count: numParamOfCore(raw, "quarantined_count", 0),
+        rebuilt: optBool(raw, "rebuilt") ?? false,
+        high_water_commit_seq: optNum(raw, "high_water_commit_seq") ?? 0,
+        quarantined_count: optNum(raw, "quarantined_count") ?? 0,
       };
     },
     vaultScan: async (req: VaultScanRequest): Promise<VaultScanResponse> => {
       const raw = await call("vault.scan", { ...req });
+      const redacted = optStr(raw, "redacted");
       return {
         ...raw,
-        leaked: boolParamOfCore(raw, "leaked"),
-        ...(typeof raw["redacted"] === "string" ? { redacted: raw["redacted"] } : {}),
+        leaked: optBool(raw, "leaked") ?? false,
+        ...(redacted !== undefined ? { redacted } : {}),
       };
     },
     vaultSecretSet: async (req: VaultSecretSetRequest): Promise<VaultSecretSetResponse> => {
@@ -233,7 +255,7 @@ export function createWireClient(transport: WireTransport): WireClient {
         ...raw,
         vault_ref: req.vault_ref,
         set: true,
-        vault_backend: raw["vault_backend"] === "plaintext" ? "plaintext" : "aes256gcm",
+        vault_backend: optEnum(raw, "vault_backend", ["plaintext", "aes256gcm"] as const) ?? "aes256gcm",
         source: "vault_file",
       };
     },
@@ -241,23 +263,23 @@ export function createWireClient(transport: WireTransport): WireClient {
       const raw = await call("vault.reload", { ...req });
       return {
         ...raw,
-        reloaded_count: numParamOfCore(raw, "reloaded_count", 0),
-        vault_backend: raw["vault_backend"] === "plaintext" ? "plaintext" : "aes256gcm",
-        env_sourced_refs: strArrayParamOfCore(raw, "env_sourced_refs") ?? [],
+        reloaded_count: optNum(raw, "reloaded_count") ?? 0,
+        vault_backend: optEnum(raw, "vault_backend", ["plaintext", "aes256gcm"] as const) ?? "aes256gcm",
+        env_sourced_refs: optStrArr(raw, "env_sourced_refs") ?? [],
       };
     },
     vaultCheck: async (req: VaultCheckRequest): Promise<VaultCheckResponse> => {
       const raw = await call("vault.check", { ...req });
-      return { ...raw, ok: true, checked_count: numParamOfCore(raw, "checked_count", 0) };
+      return { ...raw, ok: true, checked_count: optNum(raw, "checked_count") ?? 0 };
     },
-    webhookAdmit: async (req: WebhookAdmitRequest): Promise<WebhookAdmitResponse> => {
+    webhookAdmit: async (req: WebhookAdmitRequest): Promise<AdmissionEmitResult> => {
       const raw = await call("webhook.admit", { ...req, payload: toJcsValue(req.payload) });
       return {
         ...raw,
-        signal_id: strParamOfCore(raw, "signal_id"),
-        corr_id: strParamOfCore(raw, "corr_id"),
-        state_modified: boolParamOfCore(raw, "state_modified"),
-        deduplicated: boolParamOfCore(raw, "deduplicated"),
+        signal_id: optStr(raw, "signal_id") ?? "",
+        corr_id: optStr(raw, "corr_id") ?? "",
+        state_modified: optBool(raw, "state_modified") ?? false,
+        deduplicated: optBool(raw, "deduplicated") ?? false,
       };
     },
     loadCursor: async (): Promise<CursorState | null> => parseCursor(await transport.loadCursor()),

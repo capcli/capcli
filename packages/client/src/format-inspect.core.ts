@@ -8,7 +8,7 @@ import type {
   InspectSessionResult,
   InspectTurnResult,
 } from "@capcli/protocol";
-import { formatLine, formatTreeLines } from "./format-line.core.js";
+import { formatLine, formatTreeLines, joinWithNext } from "./format-line.core.js";
 
 function formatInspectHandleLine(h: InspectHandleEntry, transitionsApplicable: boolean, w: (s: string) => number): string {
   const tr = transitionsApplicable ? h.transitions.map((t) => `${t.from}→${t.to}[${t.observed}]`).join(" ") || "none" : "-";
@@ -64,8 +64,7 @@ export function formatInspectCell(cell: InspectCellResult, w: (s: string) => num
       w,
     ),
   );
-  out.push(formatLine(`> next: ${nextCommand}`, w));
-  return out.join("\n");
+  return joinWithNext(out, w, nextCommand);
 }
 
 export function formatInspectTurn(turn: InspectTurnResult, w: (s: string) => number): string {
@@ -90,8 +89,7 @@ export function formatInspectSession(res: InspectSessionResult, w: (s: string) =
   const out = [formatLine(`session ${res.session_id}  ${res.turns} turns  ${summary}`, w)];
   if (res.last_error !== null) out.push(formatLine(`last error: ${res.last_error}${res.last_turn_id ? ` (${res.last_turn_id})` : ""}`, w));
   if (res.last_remedy !== null) out.push(formatLine(`last remedy: ${res.last_remedy}`, w));
-  out.push(formatLine(`> next: ${nextCommand}`, w));
-  return out.join("\n");
+  return joinWithNext(out, w, nextCommand);
 }
 
 export function formatInspectCorr(corr: InspectCorrResult, w: (s: string) => number, nextCommand: string): string {
@@ -106,17 +104,19 @@ export function formatInspectCorr(corr: InspectCorrResult, w: (s: string) => num
       w,
     ),
   ];
-  out.push(formatLine(`> next: ${nextCommand}`, w));
-  return out.join("\n");
+  return joinWithNext(out, w, nextCommand);
 }
 
 export function formatInspectResource(res: InspectResourceResult, w: (s: string) => number, nextCommand: string): string {
-  return [
-    formatLine(`resource: ${res.resource_id}  ops=${res.static.ops.join(",")}`, w),
-    formatLine(
-      `ambiguous: ${res.live.ambiguous}  webhook=${res.static.has_webhook}  openapi_lock=${res.static.openapi_lock_sha ?? "none"}  vault_refs=${res.static.vault_refs.join(",") || "none"}`,
-      w,
-    ),
-    formatLine(`> next: ${nextCommand}`, w),
-  ].join("\n");
+  return joinWithNext(
+    [
+      formatLine(`resource: ${res.resource_id}  ops=${res.static.ops.join(",")}`, w),
+      formatLine(
+        `ambiguous: ${res.live.ambiguous}  webhook=${res.static.has_webhook}  openapi_lock=${res.static.openapi_lock_sha ?? "none"}  vault_refs=${res.static.vault_refs.join(",") || "none"}`,
+        w,
+      ),
+    ],
+    w,
+    nextCommand,
+  );
 }

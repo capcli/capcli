@@ -1,4 +1,4 @@
-import { DiagCode, type DiagnosticCode, type RegistryViewEntry, type ViewFenceSpec } from "@capcli/protocol";
+import { DiagCode, type DiagnosticCode, type ViewFenceSpec, type ViewSpec } from "@capcli/protocol";
 import type { ViewOptions } from "@dyffr/codec";
 import {
   type CompiledEntityPolicy,
@@ -9,12 +9,11 @@ import {
   type ScopeMetadata,
   ViewSigError,
 } from "@dyffr/contracts";
-import { assertScopeCompatible, assertVisible, createFieldsRegistry, decodeFieldsTag } from "@dyffr/viewsig";
+import { assertVisible, createFieldsRegistry, decodeFieldsTag } from "@dyffr/viewsig";
 import { isDefaultViewIdCore } from "./default-views.core.js";
 import { mergeFenceFieldsCore } from "./sync-entity-policy.core.js";
 import { mapViewSigCode } from "./sync-error.core.js";
-import { buildAuthzIdentityKeyCore, buildQueryFiltersCore } from "./sync-scope-meta.core.js";
-import { buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "./sync-scope.wire.js";
+import { assertSyncScopeCompatible, buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "./sync-scope.wire.js";
 import type { CachedBaselineRecord, EmitPreFlightResult, SyncScopeMeta, SyncSession, SyncSnapshotPayload } from "./transport.types.js";
 
 function resolveWindowVisible(
@@ -52,23 +51,23 @@ interface DivergenceInput {
   readonly meta: SyncScopeMeta;
   readonly tok: ParsedToken;
   readonly scopeMeta: ScopeMetadata;
-  readonly entry: RegistryViewEntry;
+  readonly entry: ViewSpec;
   readonly fieldsRegistry: FieldsRegistry;
   readonly prevRecord: CachedBaselineRecord | null;
   readonly currItems: readonly JsonObject[];
   readonly currState: string;
   readonly currentCas: string;
-  readonly readEpoch: number;
+  readonly read_epoch: number;
   readonly session: SyncSession;
   readonly code: DiagnosticCode;
   readonly message: string;
 }
 
 function buildDivergenceResult(input: DivergenceInput): EmitPreFlightResult {
-  const { meta, tok, scopeMeta, entry, fieldsRegistry, prevRecord, currItems, currState, currentCas, readEpoch, session, code, message } =
+  const { meta, tok, scopeMeta, entry, fieldsRegistry, prevRecord, currItems, currState, currentCas, read_epoch, session, code, message } =
     input;
   const prev =
-    prevRecord !== null && !isStaleBaseline(prevRecord, session.activeBundleSha) && tok.viewSig !== null
+    prevRecord !== null && !isStaleBaseline(prevRecord, session.active_bundle_sha) && tok.viewSig !== null
       ? { state: tok.state, cas: tok.cas, entities: prevRecord.entities, viewSig: tok.viewSig, fieldsRegistry }
       : null;
   const view: ViewOptions = {
@@ -93,17 +92,17 @@ function buildDivergenceResult(input: DivergenceInput): EmitPreFlightResult {
     session,
     scopeMeta,
     fieldsEntry: divFrame.fieldsEntry,
-    stateDigest: currState,
+    state_digest: currState,
     cas: currentCas,
     entities: currItems,
-    readEpoch,
+    read_epoch,
   });
   return { ok: false, code, message, divergenceText: divFrame.text, nextToken: divFrame.token };
 }
 
 function buildEmitWindow(
   tok: ParsedToken,
-  entry: RegistryViewEntry,
+  entry: ViewSpec,
 ): { readonly key_cell?: string; readonly after_key?: string; readonly cut_key?: string } | undefined {
   if (tok.viewSig?.afterKey === undefined && tok.viewSig?.cutKey === undefined) return undefined;
   return {
@@ -116,7 +115,7 @@ function buildEmitWindow(
 function buildEmitViewFence(
   tok: ParsedToken,
   scopeMeta: ScopeMetadata,
-  entry: RegistryViewEntry,
+  entry: ViewSpec,
   params: JsonObject,
   resultSha256: string | undefined,
 ): ViewFenceSpec | undefined {
@@ -148,7 +147,7 @@ interface CheckEmitIfStateInput {
   readonly session: SyncSession;
   readonly tok: ParsedToken;
   readonly scopeMeta: ScopeMetadata;
-  readonly entry: RegistryViewEntry;
+  readonly entry: ViewSpec;
   readonly params: JsonObject;
   readonly targetKey: string;
   readonly requiredFields: readonly string[];
@@ -158,15 +157,15 @@ interface CheckEmitIfStateInput {
 
 export async function checkEmitIfState(input: CheckEmitIfStateInput): Promise<EmitPreFlightResult> {
   const { session, tok, scopeMeta, entry, params, targetKey, requiredFields, currentCas, loadSnapshot } = input;
-  const { protocolVer, principal, scopeKey, syncDb } = session;
+  const { protocolVer, scopeKey, syncDb } = session;
   const meta = buildSyncScopeMeta({ session, entry, viewId: scopeMeta.command, params });
-  await assertScopeCompatible({
+  await assertSyncScopeCompatible({
+    session,
     tokenScope: tok.scope,
     defaultReadScope: meta.scope,
-    expectedWriteScopeFilters: buildQueryFiltersCore(scopeMeta.command, scopeKey, params),
-    expectedAuthzIdentity: buildAuthzIdentityKeyCore(principal, scopeKey),
-    expectedSchemaHash: meta.codec.schemaHash,
-    resolveScopeMeta: (s: string) => syncDb.getScopeMeta(s),
+    viewId: scopeMeta.command,
+    params,
+    schemaHash: meta.codec.schemaHash,
   });
   const fieldsRegistry = createFieldsRegistry(scopeMeta.known_fields);
   const prevRecord = syncDb.getBaseline(scopeMeta.scope, tok.state);
@@ -176,7 +175,7 @@ export async function checkEmitIfState(input: CheckEmitIfStateInput): Promise<Em
   const visErr = tryAssertVisible(meta.policy, tok.viewSig, { targetKey, requiredFields, fieldsRegistry, inWindow });
   const targetVisible = snap.items.some((item) => String(item[entry.key_col] ?? "") === targetKey);
   if (currState.startsWith(tok.state) && visErr === null && targetVisible) {
-    const viewFence = buildEmitViewFence(tok, scopeMeta, entry, params, snap.resultSha256);
+    const viewFence = buildEmitViewFence(tok, scopeMeta, entry, params, snap.result_sha256);
     return { ok: true, scopeKey, scopeMeta, ...(viewFence !== undefined ? { viewFence } : {}) };
   }
   const { code, message } = resolveDivergenceCodeMessage({ visErr, targetVisible, tok, currentCas, targetKey, command: scopeMeta.command });
@@ -190,7 +189,7 @@ export async function checkEmitIfState(input: CheckEmitIfStateInput): Promise<Em
     currItems: snap.items,
     currState,
     currentCas,
-    readEpoch: snap.readEpoch,
+    read_epoch: snap.read_epoch,
     session,
     code,
     message,

@@ -11,7 +11,7 @@ export const BUNDLE_FILE_RE: RegExp =
 
 const assertArchiveEntryPath = (entry: SourceArchiveEntry, seen: ReadonlySet<string>): string => {
   const path = assertSafeRelativePath(entry.path);
-  if (path.split("/").some((seg) => ARCHIVE_LIMITS.SKIP_DIRS.has(seg))) {
+  if (path.split("/").some((seg) => ARCHIVE_LIMITS.SKIP_DIRS.includes(seg))) {
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `forbidden archive path ${path}`, culprit: "caller" });
   }
   if (seen.has(path))

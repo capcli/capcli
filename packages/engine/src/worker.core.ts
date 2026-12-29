@@ -13,6 +13,7 @@ import {
   optStr,
   reqNonEmptyStr,
 } from "@capcli/protocol";
+import { errMessageCore } from "./fault.core.js";
 
 const failEffect = (msg: string): never => {
   throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: msg, culprit: "cell" });
@@ -88,7 +89,7 @@ export function decodeTurnOutputCore(parsed: JcsValue): TurnOutputEnvelope {
     try {
       return decoder(item);
     } catch (err) {
-      return failEffect(err instanceof Error ? err.message : String(err));
+      return failEffect(errMessageCore(err));
     }
   });
   return { effects, logs: parsed["logs"] };

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DiagCode, isJcsObject, parseJcs } from "@capcli/protocol";
 import type { JcsObject } from "@capcli/protocol";
-import { FsStateIndex } from "../src/index-state.core.js";
+import { FsStateIndex } from "../src/index-state.wire.js";
 import type { MountConfig } from "../src/mount-config.core.js";
 import { FsNfsServer } from "../src/nfs-server.wire.js";
 import { createRpcInvoker } from "../src/rpc-client.wire.js";
@@ -135,11 +135,7 @@ class Client {
 }
 
 const skipFattr = (reader: XdrReader): void => {
-  reader.uint32();
-  reader.uint32();
-  reader.uint32();
-  reader.uint32();
-  reader.uint32();
+  for (let index = 0; index < 5; index += 1) reader.uint32();
   reader.uint64();
   reader.uint64();
   reader.uint32();
@@ -430,14 +426,18 @@ async function seedAndBootstrap(tokens: LiveTokens): Promise<LiveCtx> {
   return { ...tokens, emits, invoker, mounts, index, noJournalInvoker };
 }
 
-async function lookupHandle(client: Client, dir: Uint8Array, name: string): Promise<{ status: number; handle: Uint8Array }> {
-  const reader = await client.nfs(3, new XdrWriter().opaqueVariable(dir).string(name));
-  const status = reader.uint32();
+const handleResult = (reader: XdrReader, status: number, postHandleBool = false): { status: number; handle: Uint8Array } => {
   if (status !== 0) return { status, handle: new Uint8Array(0) };
+  if (postHandleBool) reader.bool();
   const handle = reader.opaqueVariable();
   skipPostOp(reader);
   skipPostOp(reader);
   return { status, handle };
+};
+
+async function lookupHandle(client: Client, dir: Uint8Array, name: string): Promise<{ status: number; handle: Uint8Array }> {
+  const reader = await client.nfs(3, new XdrWriter().opaqueVariable(dir).string(name));
+  return handleResult(reader, reader.uint32());
 }
 
 function makeHelpers(client: Client, server: FsNfsServer): NfsHelpers {
@@ -471,13 +471,7 @@ function makeHelpers(client: Client, server: FsNfsServer): NfsHelpers {
   };
   const createFile = async (dir: Uint8Array, name: string): Promise<{ status: number; handle: Uint8Array }> => {
     const reader = await client.nfs(8, new XdrWriter().opaqueVariable(dir).string(name).uint32(0).raw(sattr(0).build()));
-    const status = reader.uint32();
-    if (status !== 0) return { status, handle: new Uint8Array(0) };
-    reader.bool();
-    const handle = reader.opaqueVariable();
-    skipPostOp(reader);
-    skipPostOp(reader);
-    return { status, handle };
+    return handleResult(reader, reader.uint32(), true);
   };
   const writeRaw = async (handle: Uint8Array, text: string, stableHow: number): Promise<XdrReader> => {
     const data = new TextEncoder().encode(text);
@@ -743,32 +737,23 @@ async function flowYaml(ctx: LiveCtx, h: NfsHelpers): Promise<void> {
 
 async function flowTaint(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Array): Promise<void> {
   const untrustedInvoker = createRpcInvoker({ endpoint: sock, permitToken: ctx.untrustedToken });
+  const taintEmit = (dedupKey: string, intent: string) => ({
+    target: "note:taint1.create",
+    payload: { id: "taint1", title: "Clean", body: "clean body", api_key: "sk-taint" },
+    expected_epoch: 0,
+    dedup_key: dedupKey,
+    intent,
+    wait: true,
+  });
   let taintCode = "";
   try {
-    await untrustedInvoker.invoke("emit", {
-      target: "note:taint1.create",
-      payload: { id: "taint1", title: "Clean", body: "clean body", api_key: "sk-taint" },
-      expected_epoch: 0,
-      dedup_key: "live-taint-reject-1",
-      intent: "fs:live-taint-reject",
-      wait: true,
-    });
+    await untrustedInvoker.invoke("emit", taintEmit("live-taint-reject-1", "fs:live-taint-reject"));
   } catch (error) {
     taintCode = error instanceof FsTransportError ? error.code : "";
   }
   check("13 untrusted emit to requireClean target E_TAINT_REJECTED", taintCode === "E_TAINT_REJECTED", taintCode);
   check("13 rejected emit created nothing", ctx.index.get("note", "taint1") === undefined);
-  const clean = mustObject(
-    await ctx.invoker.invoke("emit", {
-      target: "note:taint1.create",
-      payload: { id: "taint1", title: "Clean", body: "clean body", api_key: "sk-taint" },
-      expected_epoch: 0,
-      dedup_key: "live-taint-clean-1",
-      intent: "fs:live-taint-clean",
-      wait: true,
-    }),
-    "emit",
-  );
+  const clean = mustObject(await ctx.invoker.invoke("emit", taintEmit("live-taint-clean-1", "fs:live-taint-clean")), "emit");
   check("14 clean create settled epoch 1", clean["state_epoch"] === 1, `commit_seq=${clean["commit_seq"]}`);
   await ctx.index.syncOnce();
   check(

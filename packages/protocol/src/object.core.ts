@@ -4,6 +4,13 @@ export function hasOwn(obj: unknown, key: PropertyKey): boolean {
   return (typeof obj === "object" && obj !== null) || typeof obj === "function" ? Object.prototype.hasOwnProperty.call(obj, key) : false;
 }
 
+const reflectGet: <T extends Exclude<WeakKey, symbol>>(target: T, key: string) => unknown = Reflect.get;
+
+export function propertyValueCore(value: unknown, key: string): unknown {
+  if ((typeof value === "object" && value !== null) || typeof value === "function") return reflectGet(value, key);
+  return undefined;
+}
+
 export function cmpLex(a: string, b: string): number {
   if (a < b) return -1;
   return a > b ? 1 : 0;
@@ -13,11 +20,21 @@ export function pickOneOf<T extends string>(values: readonly T[], raw: string): 
   return values.find((value) => value === raw);
 }
 
-export function isJcsObject(value: unknown): value is JcsObject {
+export function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto: unknown = Reflect.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
 }
+
+export function isJcsObject(value: unknown): value is JcsObject {
+  return isPlainRecord(value);
+}
+
+export const frozen = <const T extends Record<string, unknown>>(value: T): Readonly<T> => Object.freeze(value);
+
+export type PatchPhase<TPhase, TPatch extends Partial<Record<keyof TPhase, unknown>>> = {
+  readonly [K in keyof TPhase]: K extends keyof TPatch ? TPatch[K] : TPhase[K];
+};
 
 const MAX_JCS_DEPTH = 64;
 
@@ -62,10 +79,6 @@ export function objectValues(obj: Readonly<Record<string, unknown>>): unknown[] 
 
 export function fromEntries<T>(entries: Iterable<readonly [string, T]>): Record<string, T> {
   return Object.fromEntries(entries);
-}
-
-export function isJcsArray(value: unknown): value is readonly JcsValue[] {
-  return Array.isArray(value);
 }
 
 export function isArrayOf<T>(value: unknown): value is readonly T[] {

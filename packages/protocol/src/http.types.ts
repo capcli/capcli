@@ -7,11 +7,13 @@ export interface RawHttpRequest {
   readonly body: Uint8Array;
 }
 
-export interface RawHttpResponse {
+export interface HttpResponseShape<TBody> {
   readonly status: number;
   readonly headers?: Readonly<Record<string, string>> | undefined;
-  readonly body?: string | Uint8Array | undefined;
+  readonly body?: TBody | undefined;
 }
+
+export type RawHttpResponse = HttpResponseShape<string | Uint8Array>;
 
 export type RawHttpParseResult =
   | { readonly kind: "incomplete"; readonly expectContinue: boolean }

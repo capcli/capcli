@@ -1,18 +1,18 @@
 import { Database } from "bun:sqlite";
-import { constants, closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { constants, closeSync, existsSync, openSync, readSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
-import { DiagCode, type SqlScalar, createCapcliError, decodeUtf8Lossy, extractErrCode } from "@capcli/protocol";
+import {
+  DiagCode,
+  type SqlScalar,
+  createCapcliError,
+  decodeUtf8Lossy,
+  extractErrCode,
+  ignoreEnoentCore,
+  retryOnWindowsBusyCore,
+} from "@capcli/protocol";
+import type { EnsureDirFn, SleepSyncFn } from "./runtime.types.js";
 
 const SQLITE_MAGIC = "SQLite format 3\0";
-
-const ensureDbDir = (dir: string): void => {
-  try {
-    if (lstatSync(dir).isDirectory()) return;
-  } catch (err) {
-    if (extractErrCode(err) !== "ENOENT") throw err;
-  }
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-};
 
 export interface SqliteSession {
   readonly run: (sql: string, params?: readonly SqlScalar[]) => { readonly changes: number };
@@ -106,7 +106,7 @@ export interface SqliteFileShapeOptions {
   readonly missingNextCommand?: string | undefined;
 }
 
-export function assertSqliteFileShape(dbPath: string, opts?: SqliteFileShapeOptions): void {
+export function assertSqliteFileShapeWithDeps(sleepSync: SleepSyncFn, dbPath: string, opts?: SqliteFileShapeOptions): void {
   const missing = (): Error =>
     createCapcliError({
       code: DiagCode.E_NEEDS_INPUT,
@@ -117,7 +117,7 @@ export function assertSqliteFileShape(dbPath: string, opts?: SqliteFileShapeOpti
   if (!existsSync(dbPath)) {
     const wal = `${dbPath}-wal`;
     if (existsSync(wal) && statSync(wal).size > 0) {
-      const quarantine = quarantineCorruptDbFiles(dbPath);
+      const quarantine = quarantineCorruptDbFilesWithDeps(sleepSync, dbPath);
       throw createCapcliError({
         code: DiagCode.E_SCHEMA_DRIFT,
         remedy: `orphan WAL without database at ${dbPath}; quarantined to ${quarantine}; restore the database file or re-initialize`,
@@ -173,9 +173,18 @@ export interface SqlitePair {
   readonly close: () => void;
 }
 
-export function openSqlitePair(dbPath: string, opts?: { readonly mustExist?: boolean | undefined }): SqlitePair {
-  assertSqliteFileShape(dbPath, { mustExist: opts?.mustExist === true });
-  if (opts?.mustExist !== true) ensureDbDir(dirname(dbPath));
+interface SqlitePairDeps {
+  readonly sleepSync: SleepSyncFn;
+  readonly ensureDir: EnsureDirFn;
+}
+
+export function openSqlitePairWithDeps(
+  deps: SqlitePairDeps,
+  dbPath: string,
+  opts?: { readonly mustExist?: boolean | undefined },
+): SqlitePair {
+  assertSqliteFileShapeWithDeps(deps.sleepSync, dbPath, { mustExist: opts?.mustExist === true });
+  if (opts?.mustExist !== true) deps.ensureDir(dirname(dbPath), { mode: 0o700 });
   let rw: SqliteDatabase | undefined;
   try {
     rw = openSqliteDatabase(dbPath, {
@@ -220,43 +229,29 @@ export function readPragma<T>(session: SqliteSession, pragma: string): T | null 
   return session.get<T>(`PRAGMA ${pragma}`);
 }
 
-export function vacuumSqliteInto(session: SqliteSession, destDir: string, filePath: string): void {
-  ensureDbDir(destDir);
+export function vacuumSqliteIntoWithDeps(ensureDir: EnsureDirFn, session: SqliteSession, destDir: string, filePath: string): void {
+  ensureDir(destDir, { mode: 0o700 });
   session.exec(`VACUUM INTO '${filePath.replace(/'/g, "''")}'`);
 }
 
-export function quarantineCorruptDbFiles(dbPath: string): string {
+export function quarantineCorruptDbFilesWithDeps(sleepSync: SleepSyncFn, dbPath: string): string {
   let quarantinePath = `${dbPath}.corrupt-${Date.now()}`;
   while (existsSync(quarantinePath)) quarantinePath = `${quarantinePath}-x`;
   for (const suffix of ["", "-wal", "-shm"]) {
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        renameSync(`${dbPath}${suffix}`, `${quarantinePath}${suffix}`);
-        break;
-      } catch (err) {
-        const code = extractErrCode(err instanceof Error ? err : null);
-        if (code === "ENOENT") break;
-        if (process.platform !== "win32" || attempt >= 10 || (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES")) throw err;
-        sleepSyncMs(25);
-      }
-    }
+    ignoreEnoentCore(() =>
+      retryOnWindowsBusyCore(() => renameSync(`${dbPath}${suffix}`, `${quarantinePath}${suffix}`), sleepSync, process.platform === "win32"),
+    );
   }
   return quarantinePath;
 }
 
-const sleepSyncMs = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-
 const LOCK_STALE_MS = 10_000;
 
 const removeRebuildLock = (lockPath: string): void => {
-  try {
-    unlinkSync(lockPath);
-  } catch (err) {
-    if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
-  }
+  ignoreEnoentCore(() => unlinkSync(lockPath));
 };
 
-export function withSqliteRebuildLock<T>(dbPath: string, fn: () => T): T {
+export function withSqliteRebuildLockWithDeps<T>(sleepSync: SleepSyncFn, dbPath: string, fn: () => T): T {
   const lockPath = `${dbPath}.rebuild.lock`;
   let backoffMs = 10;
   for (let attempt = 0; attempt < 60; attempt += 1) {
@@ -275,7 +270,7 @@ export function withSqliteRebuildLock<T>(dbPath: string, fn: () => T): T {
       } catch (raceErr) {
         if (extractErrCode(raceErr instanceof Error ? raceErr : null) !== "ENOENT") throw raceErr;
       }
-      sleepSyncMs(backoffMs);
+      sleepSync(backoffMs);
       backoffMs = Math.min(backoffMs * 2, 200);
     }
   }

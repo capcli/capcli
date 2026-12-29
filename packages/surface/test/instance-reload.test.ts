@@ -1,0 +1,83 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { authenticatePermit, readInstanceConfig } from "@capcli/engine";
+import { createVaultCacheCore, writeVaultSecret } from "@capcli/io-server";
+import { CapcliDomainError, DiagCode, isJcsObject, parseJcs } from "@capcli/protocol";
+import { runInitVerb } from "../src/init.wire.js";
+import { runPermitSecretReloadVerb } from "../src/permit-secret.wire.js";
+import { openExistingSurfaceStore } from "../src/store.wire.js";
+import type { SurfaceContext } from "../src/surface.types.js";
+
+const roots: string[] = [];
+afterAll(() => {
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+const noRpc = {
+  invokeControlVerb: async (): Promise<never> => {
+    throw new Error("no rpc in instance reload test");
+  },
+};
+const readInstanceJson = (path: string): Record<string, unknown> => {
+  const parsed = parseJcs(readFileSync(path, "utf8"));
+  if (!isJcsObject(parsed)) throw new Error("instance.json must be an object");
+  return { ...parsed };
+};
+const codeOf = async (promise: Promise<unknown>): Promise<string> => {
+  try {
+    await promise;
+    return "OK";
+  } catch (err) {
+    return err instanceof CapcliDomainError ? `${err.diagnostic.code} ${err.diagnostic.remedy}` : String(err);
+  }
+};
+
+describe("instance.json explicit reload via init --refresh-surface", () => {
+  test.serial("init then copied instance.json drifts until refresh reloads it; env and sim hand-edits stay rejected", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "capcli-instance-reload-"));
+    roots.push(ws);
+    const ctx: SurfaceContext = {
+      mode: "local",
+      workspaceDir: ws,
+      stateDir: join(ws, ".capcli"),
+      storePath: join(ws, ".capcli", "private", "capcli.db"),
+      isTty: false,
+      hostUid: process.getuid?.(),
+    };
+    expect((await runInitVerb(ctx, { env: "sim" }, [], noRpc)).ok).toBe(true);
+    const instancePath = join(ctx.stateDir, "private", "instance.json");
+    const copied = readInstanceJson(instancePath);
+    copied["endpoints"] = { stripe_api: { base_url: "https://api.stripe.com/v1", egress_hosts: ["api.stripe.com"] } };
+    copied["max_workers"] = 4;
+    writeFileSync(instancePath, JSON.stringify(copied, null, 2));
+    expect(await codeOf(Promise.resolve().then(() => openExistingSurfaceStore(ctx)))).toContain(DiagCode.E_ENV_MISMATCH);
+    expect(await codeOf(Promise.resolve().then(() => openExistingSurfaceStore(ctx)))).toContain("capcli init --refresh-surface");
+    const refreshed = await runInitVerb(ctx, { refreshSurface: true }, [], noRpc);
+    expect(refreshed.ok).toBe(true);
+    expect(refreshed.data["instance_config_reloaded"]).toBe(true);
+    const store = openExistingSurfaceStore(ctx);
+    try {
+      const config = readInstanceConfig(store);
+      expect(config.max_workers).toBe(4);
+      expect(config.endpoints["stripe_api"]?.base_url).toBe("https://api.stripe.com/v1");
+      writeVaultSecret(ctx.stateDir, "vault://stripe_sk", "sk_test", { backend: config.vault.backend }, createVaultCacheCore());
+      const rootToken = readFileSync(join(ctx.stateDir, "private", "keys", "root.key"), "utf8");
+      const auth = authenticatePermit(store, { bearerToken: rootToken, hostUid: ctx.hostUid }, Date.now());
+      expect(await codeOf(runPermitSecretReloadVerb(store, auth, ctx, "vault://stripe_sk"))).toContain(DiagCode.E_IO_UPSTREAM);
+    } finally {
+      store.close();
+    }
+    const simEdit = readInstanceJson(instancePath);
+    simEdit["sim"] = { mode: "dry-run" };
+    writeFileSync(instancePath, JSON.stringify(simEdit, null, 2));
+    expect(await codeOf(Promise.resolve().then(() => openExistingSurfaceStore(ctx)))).toContain(DiagCode.E_ENV_MISMATCH);
+    expect((await runInitVerb(ctx, { refreshSurface: true }, [], noRpc)).ok).toBe(true);
+    const envEdit = readInstanceJson(instancePath);
+    envEdit["env"] = "prod";
+    writeFileSync(instancePath, JSON.stringify(envEdit, null, 2));
+    expect(await codeOf(Promise.resolve().then(() => openExistingSurfaceStore(ctx)))).toContain(DiagCode.E_ENV_MISMATCH);
+    expect(await codeOf(runInitVerb(ctx, { refreshSurface: true }, [], noRpc))).toContain(DiagCode.E_ENV_MISMATCH);
+    expect(await codeOf(runInitVerb(ctx, { refreshSurface: true }, [], noRpc))).toContain("env is pinned at init");
+  });
+});

@@ -14,20 +14,34 @@ import {
   rpcTlsOptionsFromWire,
   runMcpWithApp,
   runShellMain,
-  serveTransportCli,
-  wireStr,
+  serveTransportForShell,
   writePrimaryFrame,
 } from "@capcli/client";
 import {
+  CapcliDomainError,
+  DiagCode,
   EXIT_CODES,
   type ExitCode,
   FROZEN_LIMITS,
+  createCapcliError,
   isAgentHarnessEnv,
   resolveEffectiveTty,
   sameSocketEndpoint,
+  socketEndpointPath,
   validateUpTls,
+  wireStr,
 } from "@capcli/protocol";
-import { newTraceId, probeUnixSocket, readEnvMap, readEnvVar, readOptionalTextFile, resolve, stringWidth } from "@capcli/runtime";
+import {
+  acquireExclusiveFileLock,
+  newTraceId,
+  pathExists,
+  probeUnixSocket,
+  readEnvMap,
+  readEnvVar,
+  readOptionalTextFile,
+  resolve,
+  stringWidth,
+} from "@capcli/runtime";
 import {
   type SurfaceContext,
   type UpBindPlan,
@@ -48,23 +62,6 @@ const readOptionalRootKey = (stateDir: string): string | undefined => {
 };
 
 const renderSurfaceText = (result: VerbResult, isTty: boolean): string => formatSurfaceResult(result, isTty, stringWidth);
-
-type TransportApp = Parameters<typeof serveTransportCli>[0];
-
-const serveApp = (
-  app: TransportApp,
-  shell: ShellInvocation,
-  effectiveTty: boolean,
-  permitToken: string | undefined,
-  headers: Readonly<Record<string, string>>,
-): Promise<ExitCode> =>
-  serveTransportCli(app, {
-    argv: shell.passthroughArgv,
-    isTty: effectiveTty,
-    authHeader: permitToken,
-    headers,
-    ...(typeof shell.wireArgs["secret_value"] === "string" ? { extraArgs: { secret_value: shell.wireArgs["secret_value"] } } : {}),
-  });
 
 async function runMcpVerb(
   ctx: SurfaceContext,
@@ -136,40 +133,77 @@ async function runLifecycleCli(
   return emitControlResult(result, { shell, workspaceDir: ctx.workspaceDir, effectiveTty, suppress: parsed.verb === "up" });
 }
 
+const daemonLockHeld = (stateDir: string, endpoint: string): boolean => {
+  const lockPath = `${stateDir}/private/capcli.lock`;
+  if (!pathExists(lockPath)) return false;
+  try {
+    acquireExclusiveFileLock(lockPath).release();
+    return false;
+  } catch (err) {
+    if (err instanceof CapcliDomainError && err.diagnostic.code === DiagCode.E_TXN_TIMEOUT) return true;
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `daemon endpoint ${endpoint} is unreachable and lock ${lockPath} cannot be probed (${err instanceof Error ? err.message : String(err)}); refusing offline dispatch against a possibly live daemon; retry or run capcli down`,
+      culprit: "engine",
+      retryable: true,
+    });
+  }
+};
+
 async function resolveActiveEndpoint(ctx: SurfaceContext, envName?: string, explicitEndpoint?: string): Promise<string | undefined> {
   if (explicitEndpoint !== undefined && explicitEndpoint.length > 0) return normalizeRpcAddr(explicitEndpoint, "init");
   if (ctx.endpoint !== undefined) return normalizeRpcAddr(ctx.endpoint, "init");
   const configured = resolveRpcEndpoint(ctx.stateDir, undefined, ctx.workspaceDir, envName);
-  if (configured.startsWith("http://") || configured.startsWith("https://")) return configured;
-  return (await probeUnixSocket(configured)) ? configured : undefined;
+  const socketPath = socketEndpointPath(configured);
+  if (socketPath === undefined) return configured;
+  let reachable = false;
+  let probeFailure: string | undefined;
+  try {
+    reachable = await probeUnixSocket(socketPath);
+  } catch (err) {
+    probeFailure = err instanceof Error ? err.message : String(err);
+  }
+  if (reachable) return configured;
+  if (!daemonLockHeld(ctx.stateDir, configured)) return undefined;
+  throw createCapcliError({
+    code: DiagCode.E_IO_UPSTREAM,
+    remedy: `daemon lock ${ctx.stateDir}/private/capcli.lock is held but daemon endpoint ${configured} did not answer${probeFailure !== undefined ? ` (${probeFailure})` : ""}; refusing offline dispatch against a live daemon; retry, or run capcli down and then capcli up`,
+    culprit: "engine",
+    retryable: true,
+    nextCommand: "capcli down",
+  });
 }
 
-async function runOfflineCli(input: {
-  readonly shell: ShellInvocation;
+interface CliDispatchContext {
   readonly ctx: SurfaceContext;
   readonly headers: Readonly<Record<string, string>>;
   readonly effectiveTty: boolean;
-  readonly localPermit: string | undefined;
-  readonly mcpAddr: string | undefined;
-}): Promise<ExitCode> {
+}
+
+async function runOfflineCli(
+  input: CliDispatchContext & {
+    readonly shell: ShellInvocation;
+    readonly localPermit: string | undefined;
+    readonly mcpAddr: string | undefined;
+  },
+): Promise<ExitCode> {
   const { shell, ctx, headers, effectiveTty, localPermit, mcpAddr } = input;
   assertOfflineDispatchAllowed(ctx.storePath, shell.verb);
   if (shell.verb === "mcp") return runMcpVerb(ctx, undefined, localPermit, mcpAddr);
   return withLocalTransportApp(
     { ...ctx, endpoint: undefined, permitToken: localPermit, onWatchTick: onCliWatchTick },
     { permitToken: localPermit, headers, isTty: effectiveTty },
-    (app) => serveApp(app, shell, effectiveTty, localPermit, headers),
+    (app) => serveTransportForShell(app, shell, effectiveTty, localPermit, headers),
   );
 }
 
-async function dispatchCliCommand(input: {
-  readonly rawShell: ShellInvocation;
-  readonly ctx: SurfaceContext;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly effectiveTty: boolean;
-  readonly explicitPermit: string | undefined;
-  readonly rootKeyPermit: string | undefined;
-}): Promise<ExitCode> {
+async function dispatchCliCommand(
+  input: CliDispatchContext & {
+    readonly rawShell: ShellInvocation;
+    readonly explicitPermit: string | undefined;
+    readonly rootKeyPermit: string | undefined;
+  },
+): Promise<ExitCode> {
   const { rawShell, ctx, headers, effectiveTty, explicitPermit, rootKeyPermit } = input;
   assertCliEnvReady();
   resolveWorkspaceMirror(ctx.workspaceDir, wireStr(rawShell.wireArgs, "mirror"));
@@ -185,7 +219,13 @@ async function dispatchCliCommand(input: {
   if (shell.verb === "down") return runLifecycleCli(shell, { ...ctx, endpoint, permitToken: permitForEndpoint }, effectiveTty, headers);
   if (shell.verb === "mcp" && endpoint !== undefined) return runMcpVerb(ctx, endpoint, permitForEndpoint, mcpAddr);
   if (endpoint !== undefined)
-    return serveApp(createRemoteTransportApp(endpoint, explicitPermit, ctx.workspaceDir), shell, effectiveTty, explicitPermit, headers);
+    return serveTransportForShell(
+      createRemoteTransportApp(endpoint, explicitPermit, ctx.workspaceDir),
+      shell,
+      effectiveTty,
+      explicitPermit,
+      headers,
+    );
   return runOfflineCli({ shell, ctx, headers, effectiveTty, localPermit, mcpAddr });
 }
 

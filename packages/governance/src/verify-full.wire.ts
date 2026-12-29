@@ -1,9 +1,8 @@
-import { createBackupSnapshot, loadExecutionContext, openEngineStore } from "@capcli/engine";
+import { type EngineStore, createBackupSnapshot, loadExecutionContext, openEngineStore } from "@capcli/engine";
 import type { StagedBundleArtifact, VerifyReport, VerifyStageResult } from "@capcli/protocol";
 import { join, nowMs } from "@capcli/runtime";
 import { materializeBundleDir } from "./bundle-fs.wire.js";
 import { runDeterminismStage } from "./determinism.wire.js";
-import type { GovernanceStore } from "./engine-store.wire.js";
 import type { ProvenViewEntry } from "./sql-ast.types.js";
 import { assembleVerifyReportCore } from "./verify-report.core.js";
 import { runResourcesStage, runSnapshotAndTailStages } from "./verify-tail.wire.js";
@@ -11,7 +10,7 @@ import { runViewsIsolationStage } from "./verify-views.wire.js";
 import type { ExtractedBundleArtifacts } from "./verify.types.js";
 
 interface FullVerifyInput {
-  readonly store: GovernanceStore;
+  readonly store: EngineStore;
   readonly stagingDir: string;
   readonly staged: StagedBundleArtifact;
   readonly artifacts: ExtractedBundleArtifacts;

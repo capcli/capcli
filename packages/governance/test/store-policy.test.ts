@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { planTurnCommitCore } from "@capcli/engine";
 import { buildClaimedTurnContextCore } from "@capcli/engine";
 import { resolveWorkerSandboxMode } from "@capcli/engine";
-import { readInstanceConfig } from "@capcli/engine";
+import { readInstanceConfig, syncInstanceConfigFromFile } from "@capcli/engine";
 import { openEngineStore } from "@capcli/engine";
 import { beginInFlightTurn, endInFlightTurn, withEngineDb } from "@capcli/engine";
 import type { EngineStore, SignalRow } from "@capcli/engine";
@@ -24,6 +24,7 @@ import {
   deriveTurnUuid,
 } from "@capcli/protocol";
 import { hmacSha256Hex, sha256Hex } from "@capcli/runtime";
+import { verifySystemArchive } from "../src/verify-run.wire.js";
 
 const roots: string[] = [];
 const isWin32 = process.platform === "win32";
@@ -173,14 +174,34 @@ describe("openEngineStore policy enforcement", () => {
     expect(err.diagnostic.code).toBe(DiagCode.E_ENV_MISMATCH);
   });
 
-  test("existing syncs instance.json into the store at open", () => {
+  test("existing rejects drifted instance.json at open; explicit reload applies it", () => {
     const { dir, dbPath, store } = seedStore("sync");
     store.close();
     writeFileSync(join(dir, "private", "instance.json"), configJson({ max_workers: 7 }));
+    const err = domainErrorOf(() => openEngineStore({ dbPath, policy: { kind: "existing" } }));
+    expect(err.diagnostic.code).toBe(DiagCode.E_ENV_MISMATCH);
+    const check = openEngineStore({ dbPath, policy: { kind: "bootstrap" } });
+    expect(readInstanceConfig(check).max_workers).toBe(2);
+    expect(syncInstanceConfigFromFile(check, dir).max_workers).toBe(7);
+    expect(readInstanceConfig(check).max_workers).toBe(7);
+    check.close();
     const reopened = openEngineStore({ dbPath, policy: { kind: "existing" } });
     expect(readInstanceConfig(reopened).max_workers).toBe(7);
     expect(reopened.caches.readConfig()?.max_workers).toBe(7);
     reopened.close();
+  });
+
+  test("verify rejects drifted instance.json and never syncs it into SQLite", async () => {
+    const { dir, store } = seedStore("verifydrift");
+    try {
+      writeFileSync(join(dir, "private", "instance.json"), configJson({ max_workers: 7 }));
+      const err = await verifySystemArchive(store, { entries: [] }, {}).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(CapcliDomainError);
+      if (err instanceof CapcliDomainError) expect(err.diagnostic.code).toBe(DiagCode.E_ENV_MISMATCH);
+      expect(readInstanceConfig(store).max_workers).toBe(2);
+    } finally {
+      store.close();
+    }
   });
 
   test("existing with invalid workspace manifest throws at open", () => {
@@ -209,12 +230,12 @@ describe("openEngineStore policy enforcement", () => {
     }
   });
 
-  test("sharded instance.json is rejected before sync writes it", () => {
+  test("sharded instance.json drift is rejected before any sync writes it", () => {
     const { dir, dbPath, store } = seedStore("shardedfile");
     store.close();
     writeFileSync(join(dir, "private", "instance.json"), configJson({ topology_mode: "sharded" }));
-    const err = errorOf(() => openEngineStore({ dbPath, policy: { kind: "existing" } }));
-    expect(err).toBeInstanceOf(UnimplementedError);
+    const err = domainErrorOf(() => openEngineStore({ dbPath, policy: { kind: "existing" } }));
+    expect(err.diagnostic.code).toBe(DiagCode.E_ENV_MISMATCH);
     const check = openEngineStore({ dbPath, policy: { kind: "bootstrap" } });
     expect(readInstanceConfig(check).topology_mode).toBe("standalone");
     check.close();

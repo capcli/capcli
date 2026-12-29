@@ -1,8 +1,7 @@
 #!/usr/bin/env bun
 import { buildCliHelpText, startBin } from "@capcli/client";
 import { resolveStateDir } from "@capcli/protocol";
-import { readEnvVar, readHostUid, resolveWorkspaceDir, stdoutIsTty } from "@capcli/runtime";
-import { readProcessArgv } from "./argv.adapter.js";
+import { readEnvVar, readHostUid, readProcessArgv, resolveWorkspaceDir, stdoutIsTty } from "@capcli/runtime";
 
 startBin(import.meta.main, readProcessArgv(), {
   packageName: "@capcli/cli",

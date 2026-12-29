@@ -5,15 +5,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type MirrorLease } from "@capcli/protocol";
-import { zstdCompressBytes } from "@capcli/runtime";
-import { decompressZstBytes } from "../src/bundle-archive.wire.js";
+import { zstdCompressBytes, zstdDecompressBytesCapped } from "@capcli/runtime";
 import type { S3Deps } from "../src/driver.types.js";
 import { decodeMirrorHeadExtCore, encodeMirrorHeadCore, planMirrorWalClaimCore } from "../src/mirror.core.js";
 import { claimMirrorOnBoot, initMirrorSeed, shipWalChunks } from "../src/mirror.wire.js";
 import { readS3CredentialsFromEnv } from "../src/s3.wire.js";
 import { checkpointSqliteTruncate } from "../src/sqlite-file.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { disableWalAutocheckpoint, withEngineDb } from "../src/store-txn.core.js";
+import { disableWalAutocheckpoint, withEngineDb } from "../src/store-txn.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { scanWalCore } from "../src/wal.core.js";
 
@@ -276,7 +275,7 @@ describe("mirror ship and claim over fake s3", () => {
     if (chunkKey === undefined) throw new Error("chunk key not found");
     const stored = objects.get(chunkKey);
     if (stored === undefined) throw new Error("chunk missing");
-    const raw = Uint8Array.from(decompressZstBytes(stored.bytes));
+    const raw = Uint8Array.from(zstdDecompressBytesCapped(stored.bytes, 2_147_483_647));
     raw[raw.byteLength - 5] = (raw[raw.byteLength - 5] ?? 0) ^ 0xff;
     objects.set(chunkKey, { bytes: zstdCompressBytes(raw), etag: '"y"' });
     const claimPath = join(makeDir("flip-claim"), "capcli.db");

@@ -54,7 +54,14 @@ const titleOf = (postState: unknown): string => {
   return "";
 };
 
-const makeViewSpec = (opts: { readonly taintPolicy?: "aggregate" | "clean_only"; readonly scopes?: readonly string[] } = {}) =>
+const makeViewSpec = (
+  opts: {
+    readonly taintPolicy?: "aggregate" | "clean_only";
+    readonly scopes?: readonly string[];
+    readonly onBundleChange?: () => "rebuild" | "noop";
+    readonly store?: RowStore;
+  } = {},
+) =>
   viewExtension("rows_view")
     .doc("row index")
     .mode("state")
@@ -67,7 +74,7 @@ const makeViewSpec = (opts: { readonly taintPolicy?: "aggregate" | "clean_only";
     })
     .limits({ maxQueryMs: 50, maxViewRows: 3, checkpointEveryOps: 2 })
     .lifecycle({
-      open: createRowStore,
+      open: () => opts.store ?? createRowStore(),
       onBatch: ({ handle, entries }) => {
         handle.batches.push(
           entries.map((entry) =>
@@ -92,6 +99,7 @@ const makeViewSpec = (opts: { readonly taintPolicy?: "aggregate" | "clean_only";
         handle.rebuilds += 1;
         handle.rows.clear();
       },
+      ...(opts.onBundleChange !== undefined ? { onBundleChange: opts.onBundleChange } : {}),
       onCheckpoint: ({ handle }) => {
         handle.checkpoints += 1;
       },
@@ -151,18 +159,21 @@ describe("kv-index canonical example", () => {
     await harness.stop();
   });
 
-  test("bundle rollback rebuilds, forward bundle is noop", async () => {
+  test("bundle noop rejected until schema_hash known, then forward noop, rollback rebuilds", async () => {
     const harness = await testExtension(kvIndex);
     harness.pushRows([noteRow("a", "Alpha")]);
     await harness.catchUp();
     const snapshotsBefore = harness.transport.snapshotCalls();
     harness.pushBundleChanged({ to_sha: "sha-forward", direction: "forward" });
     await harness.catchUp();
-    expect(harness.transport.snapshotCalls()).toBe(snapshotsBefore);
+    expect(harness.transport.snapshotCalls()).toBe(snapshotsBefore + 1);
     expect(harness.cursor().bundle_sha).toBe("sha-forward");
-    harness.pushBundleChanged({ to_sha: "sha-back", direction: "rollback" });
+    harness.pushBundleChanged({ to_sha: "sha-forward", direction: "forward" });
     await harness.catchUp();
     expect(harness.transport.snapshotCalls()).toBe(snapshotsBefore + 1);
+    harness.pushBundleChanged({ to_sha: "sha-back", direction: "rollback" });
+    await harness.catchUp();
+    expect(harness.transport.snapshotCalls()).toBe(snapshotsBefore + 2);
     expect((await harness.query("search", { prefix: "Al" })).items).toEqual([{ id: "a", title: "Alpha" }]);
     await harness.stop();
   });
@@ -262,19 +273,18 @@ describe("bootstrap and cursor", () => {
     await runner.stop();
   });
 
-  test("empty poll cursor flush throttles to 20 polls", async () => {
+  test("empty poll persists skipped cursor immediately, no lazy window", async () => {
     const harness = await testExtension(makeViewSpec());
     const flushedAtStart = harness.transport.cursorText();
     harness.pushRows([{ cell_type: "other", partition_key: "x", post_state: { title: "Nope" } }]);
-    for (let i = 0; i < 19; i += 1) await harness.step();
-    expect(harness.transport.cursorText()).toBe(flushedAtStart);
     await harness.step();
     expect(harness.transport.cursorText()).not.toBe(flushedAtStart);
+    expect(harness.transport.cursorText()).toContain('"after_seq":1');
     expect(harness.cursor().after_seq).toBe(1);
     await harness.stop();
   });
 
-  test("empty poll cursor flushes after 1000 skipped seqs", async () => {
+  test("empty poll persists 1000 skipped seqs in one step", async () => {
     const harness = await testExtension(makeViewSpec());
     const flushedAtStart = harness.transport.cursorText();
     harness.pushRows(Array.from({ length: 1_001 }, (_, i) => ({ cell_type: "other", partition_key: `x${i}`, post_state: {} })));
@@ -313,7 +323,7 @@ describe("sink runtime", () => {
           for (const entry of entries) handle.seqs.push(entry.commit_seq);
         },
         onCheckpoint: ({ handle, cursor }) => {
-          handle.checkpoints.push(cursor.toSeq);
+          handle.checkpoints.push(cursor.to_seq);
         },
       })
       .build();
@@ -772,7 +782,28 @@ describe("query guardrails", () => {
     await harness.stop();
   });
 
-  test("auto bundle change noop when sha and schema unchanged", async () => {
+  test("noop rejected when schema_hash unknown or changed, allowed when unchanged", async () => {
+    const transport = createMemoryWireTransport();
+    transport.pushRows([noteRow("a", "Alpha")]);
+    transport.pushBundleChanged({ to_sha: "bundle-1", schema_hash: "schema-1" });
+    const harness = await testExtension(makeViewSpec({ onBundleChange: () => "noop" }), { transport });
+    const snapshots = transport.snapshotCalls();
+    harness.pushBundleChanged({ to_sha: "bundle-1", schema_hash: "schema-1" });
+    await harness.catchUp();
+    expect(transport.snapshotCalls()).toBe(snapshots + 1);
+    harness.pushBundleChanged({ to_sha: "bundle-1", schema_hash: "schema-1" });
+    await harness.catchUp();
+    expect(transport.snapshotCalls()).toBe(snapshots + 1);
+    harness.pushBundleChanged({ to_sha: "bundle-1", schema_hash: "schema-2" });
+    await harness.catchUp();
+    expect(transport.snapshotCalls()).toBe(snapshots + 2);
+    harness.pushBundleChanged({ to_sha: "bundle-1", schema_hash: "schema-2" });
+    await harness.catchUp();
+    expect(transport.snapshotCalls()).toBe(snapshots + 2);
+    await harness.stop();
+  });
+
+  test("default bundle change rebuilds even when sha and schema unchanged", async () => {
     const transport = createMemoryWireTransport();
     transport.pushRows([noteRow("a", "Alpha")]);
     transport.pushBundleChanged({ to_sha: "bundle-1", schema_hash: "schema-1" });
@@ -780,10 +811,10 @@ describe("query guardrails", () => {
     const snapshots = transport.snapshotCalls();
     harness.pushBundleChanged({ to_sha: "bundle-1", schema_hash: "schema-1" });
     await harness.catchUp();
-    expect(transport.snapshotCalls()).toBe(snapshots);
-    harness.pushBundleChanged({ to_sha: "bundle-1", schema_hash: "schema-2" });
-    await harness.catchUp();
     expect(transport.snapshotCalls()).toBe(snapshots + 1);
+    harness.pushBundleChanged({ to_sha: "bundle-1", schema_hash: "schema-1" });
+    await harness.catchUp();
+    expect(transport.snapshotCalls()).toBe(snapshots + 2);
     await harness.stop();
   });
 });
@@ -806,7 +837,7 @@ describe("checkpoint, repair, stop, polling", () => {
         open: () => checkpoints,
         onBatch: () => undefined,
         onCheckpoint: ({ handle, cursor }) => {
-          handle.push(cursor.toSeq);
+          handle.push(cursor.to_seq);
         },
       })
       .build();
@@ -833,7 +864,7 @@ describe("checkpoint, repair, stop, polling", () => {
           handle.push("batch");
         },
         onCheckpoint: ({ handle, cursor }) => {
-          handle.push(`checkpoint:${cursor.toSeq}`);
+          handle.push(`checkpoint:${cursor.to_seq}`);
         },
         shutdown: ({ handle }) => {
           handle.push("shutdown");
@@ -1010,7 +1041,7 @@ describe("runtime build locks", () => {
         .source(bogusSource)
         .lifecycle({ open: () => undefined, onBatch: () => undefined })
         .build(),
-    ).toThrow("unknown key");
+    ).toThrow("unknown source key");
     const bogusOutcomes: { outcomes: readonly ["committed"] } = { outcomes: ["committed"] };
     Reflect.set(bogusOutcomes, "outcomes", ["bogus"]);
     expect(() =>
@@ -1233,7 +1264,13 @@ describe("memory transport and harness surface", () => {
     expect(transport.cursorText()).toContain("after_seq");
     transport.seedCursor(null);
     expect(transport.cursorText()).toBeNull();
-    await expect(transport.request(new Uint8Array([0, 0]))).rejects.toThrow("partial frame");
+    const { decodeIpcFrame } = await import("@capcli/protocol");
+    const partial = decodeIpcFrame(await transport.request(new Uint8Array([0, 0])));
+    if (partial === null) throw new Error("expected an error frame for a partial request");
+    expect(partial.value).toMatchObject({
+      ok: false,
+      error: { code: "E_CONTRACT_VIOLATION", message: "ipc transport must carry exactly one frame" },
+    });
     expect(transport.commitSeq()).toBe(0);
     expect(transport.tailCalls()).toBe(0);
   });
@@ -1587,5 +1624,146 @@ describe("bootstrap failure cleanup", () => {
     };
     await expect(runExtension(makeViewSpec(), { transport: wrapped, autoPoll: false, now: Date.now })).rejects.toThrow("cursor io down");
     expect(serveStopped).toBe(true);
+  });
+});
+
+describe("dedup-4 runner laws", () => {
+  test("cursor persists after every applied batch; crash between batches replays none", async () => {
+    const transport = createMemoryWireTransport();
+    const exported: number[] = [];
+    const spec = sinkExtension("batch_cursor_sink")
+      .doc("batch cursor")
+      .source({ startFrom: "beginning", batchSize: 2, poison: "quarantine" })
+      .lifecycle({
+        open: () => exported,
+        onBatch: ({ handle, entries }) => {
+          for (const entry of entries) if (entry.kind === "row") handle.push(entry.commit_seq);
+        },
+      })
+      .build();
+    const first = await runExtension(spec, { transport, autoPoll: false, now: () => 0 });
+    transport.pushRows([noteRow("a", "Alpha"), noteRow("b", "Alpine")]);
+    await first.step();
+    expect(exported).toEqual([1, 2]);
+    expect(transport.cursorText()).toContain('"after_seq":2');
+    transport.pushRows([noteRow("c", "Alps"), noteRow("d", "Alto")]);
+    const second = await runExtension(spec, { transport, autoPoll: false, now: () => 0 });
+    await second.step();
+    expect(exported).toEqual([1, 2, 3, 4]);
+    expect(transport.cursorText()).toContain('"after_seq":4');
+    await second.step();
+    expect(exported).toEqual([1, 2, 3, 4]);
+    await second.stop();
+  });
+
+  test("segment batch persists before bundle handling can halt the step", async () => {
+    const transport = createMemoryWireTransport();
+    const spec = makeViewSpec({
+      onBundleChange: () => {
+        throw new Error("cannot decide");
+      },
+    });
+    const harness = await testExtension(spec, { transport });
+    harness.pushRows([noteRow("a", "Alpha")]);
+    harness.pushBundleChanged({ to_sha: "bundle-2" });
+    const result = await harness.step();
+    expect(result.halted).toBe(true);
+    expect(transport.cursorText()).toContain('"after_seq":1');
+    expect(harness.cursor().after_seq).toBe(1);
+    await harness.stop();
+  });
+
+  test("checkpoint cursor is exact snake ExtCursor", async () => {
+    const cursors: unknown[] = [];
+    const spec = sinkExtension("cursor_shape_sink")
+      .doc("cursor shape")
+      .source({ startFrom: "beginning" })
+      .limits({ checkpointEveryOps: 1 })
+      .lifecycle({
+        open: () => cursors,
+        onBatch: () => undefined,
+        onCheckpoint: ({ handle, cursor }) => {
+          handle.push(cursor);
+        },
+      })
+      .build();
+    const harness = await testExtension(spec);
+    harness.pushRows([noteRow("a", "Alpha")]);
+    await harness.step();
+    expect(cursors).toEqual([{ to_seq: 1, after_seq: 1, bundle_sha: null }]);
+    await harness.stop();
+  });
+
+  test("clean_only restart rebuilds from snapshot and taint flip still evicts", async () => {
+    const transport = createMemoryWireTransport();
+    const store = createRowStore();
+    const spec = makeViewSpec({ taintPolicy: "clean_only", store });
+    const first = await runExtension(spec, { transport, autoPoll: false, now: () => 0 });
+    transport.pushRows([noteRow("a", "Alpha")]);
+    await first.catchUp();
+    expect(store.rows.get("a")?.taint).toBe("clean");
+    const snapshotsBefore = transport.snapshotCalls();
+    await first.stop();
+    const second = await runExtension(spec, { transport, autoPoll: false, now: () => 0 });
+    expect(transport.snapshotCalls()).toBe(snapshotsBefore + 1);
+    expect(store.rebuilds).toBeGreaterThan(1);
+    expect(store.rows.get("a")?.taint).toBe("clean");
+    transport.pushRows([noteRow("a", "Alpha", { taint: "untrusted" })]);
+    await second.catchUp();
+    expect(store.batches[store.batches.length - 1]).toEqual(["a:untrusted:tomb", "a:untrusted:live"]);
+    await rejectsWithCode(
+      second.query({ provider: "rows_view", view: "search", scope_key: "default", params: { prefix: "Al" } }),
+      DiagCode.E_TAINT_REJECTED,
+    );
+    await second.stop();
+  });
+
+  test("aggregate restart resumes loaded cursor without snapshot rebuild", async () => {
+    const transport = createMemoryWireTransport();
+    const store = createRowStore();
+    const spec = makeViewSpec({ store });
+    const first = await runExtension(spec, { transport, autoPoll: false, now: () => 0 });
+    transport.pushRows([noteRow("a", "Alpha")]);
+    await first.catchUp();
+    const snapshotsBefore = transport.snapshotCalls();
+    await first.stop();
+    const second = await runExtension(spec, { transport, autoPoll: false, now: () => 0 });
+    expect(transport.snapshotCalls()).toBe(snapshotsBefore);
+    expect(second.cursor().after_seq).toBe(1);
+    await second.stop();
+  });
+
+  test("snapshot and tail state_epoch pass through canonical, no plus one", async () => {
+    const transport = createMemoryWireTransport();
+    transport.pushRows([noteRow("a", "Alpha", { state_epoch: 7 })]);
+    const seen: (readonly [boolean, number])[] = [];
+    const spec = viewExtension("epoch_view")
+      .doc("epoch")
+      .mode("state")
+      .source({ cells: ["note"], poison: "quarantine" })
+      .lifecycle({
+        open: () => seen,
+        onBatch: ({ handle, entries, snapshot }) => {
+          for (const entry of entries) if (entry.kind === "row") handle.push([snapshot, entry.state_epoch]);
+        },
+      })
+      .views({
+        search: {
+          doc: "search",
+          key: "id",
+          params: s.object({ prefix: s.string() }),
+          row: s.object({ id: s.string() }),
+          query: () => ({ items: [] }),
+        },
+      })
+      .build();
+    const harness = await testExtension(spec, { transport });
+    harness.pushRows([noteRow("b", "Alpine", { state_epoch: 9 })]);
+    await harness.catchUp();
+    expect(seen).toEqual([
+      [true, 7],
+      [false, 9],
+    ]);
+    await harness.stop();
   });
 });

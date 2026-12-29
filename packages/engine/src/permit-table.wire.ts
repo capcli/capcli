@@ -1,10 +1,10 @@
 import { DiagCode, type PermitGrantResult, type PermitSummary, createCapcliError } from "@capcli/protocol";
-import { parseRightsJsonCore } from "./permit.core.js";
+import type { SqliteSession } from "@capcli/runtime";
+import { permitSummaryCore } from "./permit.core.js";
 import { decodePermitRow } from "./row-decode.core.js";
-import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./store-txn.core.js";
-import type { EngineStore, PermitRow, PermitSqlRow, StoreSession } from "./store.types.js";
+import type { EngineStore, PermitRow, PermitSqlRow } from "./store.types.js";
 
-const insertPermitRowInTxn = (db: StoreSession, row: PermitRow): void => {
+const insertPermitRowInTxn = (db: SqliteSession, row: PermitRow): void => {
   db.run(
     "INSERT INTO permits (id, root_id, token_hash, principal, taint, scope_key, rights_json, webhook_resource, turn_budget, paused_until, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
@@ -24,9 +24,9 @@ const insertPermitRowInTxn = (db: StoreSession, row: PermitRow): void => {
   );
 };
 export function insertPermit(store: EngineStore, row: PermitRow, result: PermitGrantResult): PermitGrantResult {
-  inImmediateTxn(store, (db) => {
+  store.txn.inImmediate((db) => {
     insertPermitRowInTxn(db, row);
-    bumpWriteSeq(db);
+    store.txn.bumpSeq(db, "meta");
   });
   return result;
 }
@@ -35,7 +35,7 @@ export function grantPermitFromGrantorRow(
   grantorPermitId: string,
   insert: { readonly row: PermitRow; readonly result: PermitGrantResult },
 ): PermitGrantResult {
-  return inImmediateTxn(store, (db) => {
+  return store.txn.inImmediate((db) => {
     const grantor = db.get<PermitSqlRow>("SELECT * FROM permits WHERE id = ?", [grantorPermitId]);
     if (grantor === null)
       throw createCapcliError({
@@ -61,11 +61,11 @@ export function grantPermitFromGrantorRow(
         });
     }
     insertPermitRowInTxn(db, insert.row);
-    bumpWriteSeq(db);
+    store.txn.bumpSeq(db, "meta");
     return insert.result;
   });
 }
-export function revokePermitRowInTxn(db: StoreSession, permitId: string, nowMs: number): boolean {
+export function revokePermitRowInTxn(db: SqliteSession, permitId: string, nowMs: number): boolean {
   const res = db.run("UPDATE permits SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", [nowMs, permitId]);
   if (res.changes === 0) return false;
   db.run("UPDATE signals SET status = 'cancelled_revoked' WHERE (permit_id = ? OR root_id = ?) AND status = 'queued'", [
@@ -76,51 +76,38 @@ export function revokePermitRowInTxn(db: StoreSession, permitId: string, nowMs: 
 }
 
 export function revokePermitRow(store: EngineStore, permitId: string, nowMs: number): boolean {
-  return inImmediateTxn(store, (db) => {
+  return store.txn.inImmediate((db) => {
     const revoked = revokePermitRowInTxn(db, permitId, nowMs);
-    if (revoked) bumpWriteSeq(db);
+    if (revoked) store.txn.bumpSeq(db, "meta");
     return revoked;
   });
 }
-const toPermitSummary = (row: PermitRow): PermitSummary => ({
-  id: row.id,
-  root_id: row.root_id,
-  principal: row.principal,
-  taint: row.taint,
-  scope_key: row.scope_key,
-  rights: parseRightsJsonCore(row.rights_json),
-  webhook_resource: row.webhook_resource,
-  turn_budget: row.turn_budget,
-  paused_until: row.paused_until,
-  expires_at: row.expires_at,
-  revoked_at: row.revoked_at,
-});
 export function listPermitsRows(store: EngineStore, scopeKey?: string): readonly PermitSummary[] {
-  return withEngineDb(store, "ro", (db) => {
+  return store.txn.withDb("ro", (db) => {
     const rows =
       scopeKey !== undefined && scopeKey !== "*"
         ? db.all<PermitSqlRow>("SELECT * FROM permits WHERE scope_key = ? ORDER BY id ASC", [scopeKey])
         : db.all<PermitSqlRow>("SELECT * FROM permits ORDER BY id ASC");
-    return rows.map((row) => toPermitSummary(decodePermitRow(row)));
+    return rows.map((row) => permitSummaryCore(decodePermitRow(row)));
   });
 }
 export function inspectPermitRow(store: EngineStore, permitId: string): PermitSummary | null {
-  const row = withEngineDb(store, "ro", (db) => db.get<PermitSqlRow>("SELECT * FROM permits WHERE id = ? LIMIT 1", [permitId]));
-  return row === null ? null : toPermitSummary(decodePermitRow(row));
+  const row = store.txn.withDb("ro", (db) => db.get<PermitSqlRow>("SELECT * FROM permits WHERE id = ? LIMIT 1", [permitId]));
+  return row === null ? null : permitSummaryCore(decodePermitRow(row));
 }
 export function readPermitByHash(store: EngineStore, tokenHash: string): PermitRow | null {
-  const row = withEngineDb(store, "ro", (db) => db.get<PermitSqlRow>("SELECT * FROM permits WHERE token_hash = ? LIMIT 1", [tokenHash]));
+  const row = store.txn.withDb("ro", (db) => db.get<PermitSqlRow>("SELECT * FROM permits WHERE token_hash = ? LIMIT 1", [tokenHash]));
   return row === null ? null : decodePermitRow(row);
 }
 export function readWebhookPermit(store: EngineStore, resourceId: string): PermitRow | null {
-  const row = withEngineDb(store, "ro", (db) =>
+  const row = store.txn.withDb("ro", (db) =>
     db.get<PermitSqlRow>("SELECT * FROM permits WHERE webhook_resource = ? AND revoked_at IS NULL LIMIT 1", [resourceId]),
   );
   return row === null ? null : decodePermitRow(row);
 }
 
 export function recordDenialAndCount(store: EngineStore, permitId: string, target: string, errorCode: string, nowMs: number): number {
-  return inImmediateTxn(store, (db) => {
+  return store.txn.inImmediate((db) => {
     db.run("DELETE FROM denial_events WHERE created_at <= ?", [nowMs - 60_000]);
     db.run("INSERT INTO denial_events (permit_id, target, error_code, created_at) VALUES (?, ?, ?, ?)", [
       permitId,
@@ -128,8 +115,8 @@ export function recordDenialAndCount(store: EngineStore, permitId: string, targe
       errorCode,
       nowMs,
     ]);
-    bumpWriteSeq(db);
-    return countRows(
+    store.txn.bumpSeq(db, "meta");
+    return store.txn.countRows(
       db,
       "SELECT COUNT(*) AS cnt FROM denial_events WHERE permit_id = ? AND target = ? AND error_code = ? AND created_at > ?",
       [permitId, target, errorCode, nowMs - 60_000],
@@ -137,13 +124,13 @@ export function recordDenialAndCount(store: EngineStore, permitId: string, targe
   });
 }
 export function penalizePermit(store: EngineStore, permitId: string, penaltyUnits: number, pausedUntil: number): void {
-  inImmediateTxn(store, (db) => {
+  store.txn.inImmediate((db) => {
     const res = db.run(
       "UPDATE permits SET turn_budget = MAX(0, turn_budget - ?), paused_until = MAX(COALESCE(paused_until, 0), ?) WHERE id = ?",
       [penaltyUnits, pausedUntil, permitId],
     );
     if (res.changes === 0)
       throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `permit not found ${permitId}`, culprit: "caller" });
-    bumpWriteSeq(db);
+    store.txn.bumpSeq(db, "meta");
   });
 }

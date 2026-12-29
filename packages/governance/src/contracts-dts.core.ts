@@ -1,5 +1,6 @@
 import type { RegistryJson, RegistryViewColumn, SchemaNode, SchemaPrimitiveKind } from "@capcli/protocol";
-import { cmpLex, fromEntries, objectEntries } from "@capcli/protocol";
+import { cmpLex } from "@capcli/protocol";
+import { sortedEntriesCore } from "./sorted-entries.core.js";
 
 const PRIM_TS: Readonly<Record<SchemaPrimitiveKind, string>> = { string: "string", int: "Int", number: "number", boolean: "boolean" };
 const VIEW_COL_TS: Readonly<Record<RegistryViewColumn["type"], string>> = {
@@ -9,9 +10,6 @@ const VIEW_COL_TS: Readonly<Record<RegistryViewColumn["type"], string>> = {
   boolean: "boolean",
   json: "JcsValue",
 };
-
-export const sortRecord = <T>(rec: Readonly<Record<string, T>>): Readonly<Record<string, T>> =>
-  fromEntries(objectEntries(rec).sort(([a], [b]) => cmpLex(a, b)));
 
 const viewColTs = (col: RegistryViewColumn): string => {
   const base =
@@ -35,13 +33,11 @@ const SCHEMA_TS_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode, reg:
   object: (n, reg) => {
     if (n.kind !== "object") return "never";
     const req = new Set(n.required);
-    const fields = objectEntries(n.properties)
-      .sort(([a], [b]) => cmpLex(a, b))
-      .map(([k, v]) => {
-        const opt = !req.has(k) || v.kind === "optional";
-        const inner = v.kind === "optional" ? v.inner : v;
-        return `readonly ${JSON.stringify(k)}${opt ? "?" : ""}: ${schemaTs(inner, reg)}${opt ? " | undefined" : ""}`;
-      });
+    const fields = sortedEntriesCore(n.properties).map(([k, v]) => {
+      const opt = !req.has(k) || v.kind === "optional";
+      const inner = v.kind === "optional" ? v.inner : v;
+      return `readonly ${JSON.stringify(k)}${opt ? "?" : ""}: ${schemaTs(inner, reg)}${opt ? " | undefined" : ""}`;
+    });
     return fields.length === 0 ? "Record<string, never>" : `{ ${fields.join("; ")} }`;
   },
 };
@@ -52,15 +48,15 @@ const ifaceBlock = (name: string, lines: readonly string[]): string =>
   lines.length === 0 ? `  interface ${name} {}` : `  interface ${name} {\n${lines.join("\n")}\n  }`;
 
 export function emitContractsDtsCore(registry: RegistryJson): string {
-  const sortedCells = objectEntries(registry.cells).sort(([a], [b]) => cmpLex(a, b));
+  const sortedCells = sortedEntriesCore(registry.cells);
   const cellLines = sortedCells.flatMap(([cid, cell]) =>
-    objectEntries(cell.messages)
-      .sort(([a], [b]) => cmpLex(a, b))
-      .map(([msg, spec]) => `    readonly ${JSON.stringify(`${cid}.${msg}`)}: ${schemaTs(spec.schema, registry)};`),
+    sortedEntriesCore(cell.messages).map(
+      ([msg, spec]) => `    readonly ${JSON.stringify(`${cid}.${msg}`)}: ${schemaTs(spec.schema, registry)};`,
+    ),
   );
   const topicMap = new Map<string, Set<string>>();
   for (const [, cell] of sortedCells) {
-    for (const [topic, sub] of objectEntries(cell.subscribes).sort(([a], [b]) => cmpLex(a, b))) {
+    for (const [topic, sub] of sortedEntriesCore(cell.subscribes)) {
       const set = topicMap.get(topic) ?? new Set<string>();
       set.add(schemaTs(sub.schema, registry));
       topicMap.set(topic, set);
@@ -69,46 +65,38 @@ export function emitContractsDtsCore(registry: RegistryJson): string {
   const topicLines = [...topicMap.entries()]
     .sort(([a], [b]) => cmpLex(a, b))
     .map(([topic, types]) => `    readonly ${JSON.stringify(topic)}: ${[...types].sort(cmpLex).join(" | ")};`);
-  const ioLines = objectEntries(registry.resources)
-    .sort(([a], [b]) => cmpLex(a, b))
-    .map(([rid, res]) => {
-      const ops = objectEntries(res.operations)
-        .sort(([a], [b]) => cmpLex(a, b))
-        .map(
-          ([op, spec]) =>
-            `readonly ${JSON.stringify(op)}: { readonly req: ${schemaTs(spec.req, registry)}; readonly res: ${schemaTs(spec.res, registry)} }`,
-        );
-      return `    readonly ${JSON.stringify(rid)}: ${ops.length === 0 ? "Record<string, never>" : `{ ${ops.join("; ")} }`};`;
-    });
+  const ioLines = sortedEntriesCore(registry.resources).map(([rid, res]) => {
+    const ops = sortedEntriesCore(res.operations).map(
+      ([op, spec]) =>
+        `readonly ${JSON.stringify(op)}: { readonly req: ${schemaTs(spec.req, registry)}; readonly res: ${schemaTs(spec.res, registry)} }`,
+    );
+    return `    readonly ${JSON.stringify(rid)}: ${ops.length === 0 ? "Record<string, never>" : `{ ${ops.join("; ")} }`};`;
+  });
   const stateLines = sortedCells.map(
     ([cid, cell]) => `    readonly ${JSON.stringify(cid)}: ${cell.state_schema === null ? "null" : schemaTs(cell.state_schema, registry)};`,
   );
-  const viewLines = objectEntries(registry.views)
-    .sort(([a], [b]) => cmpLex(a, b))
-    .map(([vid, view]) => {
-      const row =
-        view.columns.length === 0
-          ? "Record<string, never>"
-          : `{ ${view.columns.map((c) => `readonly ${JSON.stringify(c.name)}: ${viewColTs(c)}`).join("; ")} }`;
-      const declared = view.params ?? view.optional_params.map((name) => ({ name, type: "json" as const, optional: true }));
-      const params =
-        declared.length === 0
-          ? "Record<string, never>"
-          : `{ ${declared
-              .map((p) =>
-                p.optional
-                  ? `readonly ${JSON.stringify(p.name)}?: ${VIEW_COL_TS[p.type]} | null | undefined`
-                  : `readonly ${JSON.stringify(p.name)}: ${VIEW_COL_TS[p.type]}`,
-              )
-              .join("; ")} }`;
-      return `    readonly ${JSON.stringify(vid)}: { readonly params: ${params}; readonly row: ${row} };`;
-    });
-  const externalViewLines = objectEntries(registry.external_views ?? {})
-    .sort(([a], [b]) => cmpLex(a, b))
-    .map(
-      ([key, spec]) =>
-        `    readonly ${JSON.stringify(key)}: { readonly params: ${schemaTs(spec.params, registry)}; readonly row: ${schemaTs(spec.row, registry)} };`,
-    );
+  const viewLines = sortedEntriesCore(registry.views).map(([vid, view]) => {
+    const row =
+      view.columns.length === 0
+        ? "Record<string, never>"
+        : `{ ${view.columns.map((c) => `readonly ${JSON.stringify(c.name)}: ${viewColTs(c)}`).join("; ")} }`;
+    const declared = view.params ?? view.optional_params.map((name) => ({ name, type: "json" as const, optional: true }));
+    const params =
+      declared.length === 0
+        ? "Record<string, never>"
+        : `{ ${declared
+            .map((p) =>
+              p.optional
+                ? `readonly ${JSON.stringify(p.name)}?: ${VIEW_COL_TS[p.type]} | null | undefined`
+                : `readonly ${JSON.stringify(p.name)}: ${VIEW_COL_TS[p.type]}`,
+            )
+            .join("; ")} }`;
+    return `    readonly ${JSON.stringify(vid)}: { readonly params: ${params}; readonly row: ${row} };`;
+  });
+  const externalViewLines = sortedEntriesCore(registry.external_views ?? {}).map(
+    ([key, spec]) =>
+      `    readonly ${JSON.stringify(key)}: { readonly params: ${schemaTs(spec.params, registry)}; readonly row: ${schemaTs(spec.row, registry)} };`,
+  );
   const blocks = [
     ifaceBlock("CellMessages", cellLines),
     ifaceBlock("CellStates", stateLines),

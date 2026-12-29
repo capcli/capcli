@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { ROOT_DIR } from "./shared.wire.js";
 
-const rootDir = resolve(import.meta.dir, "..");
+const rootDir = ROOT_DIR;
 const REQUIRED: readonly string[] = [
   join("packages", "surface", "assets", "manifest.json"),
   join("packages", "governance", "assets", "ts-lib", "manifest.json"),

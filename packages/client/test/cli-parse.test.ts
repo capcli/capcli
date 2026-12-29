@@ -10,13 +10,10 @@ import {
   encodeTransportResult,
   specAppliesToVerb,
 } from "@capcli/protocol";
-import type { TransportApp as DyffrTransportApp } from "@dyffr/contracts";
+import type { TransportApp } from "@dyffr/contracts";
 import { buildCliHelpText } from "../src/cli-help.core.js";
-import { CliFlagError, parseCommand, parseMetaAction, parseShellInvocation, scanBinMeta } from "../src/cli-parse.core.js";
+import { CliFlagError, parseMetaAction, parseShellInvocation, scanBinMeta } from "../src/cli-parse.core.js";
 import { serveTransportCli } from "../src/cli-serve.wire.js";
-import { adaptDyffrApp } from "../src/dyffr-app.adapter.js";
-import { extractCapcliShellArgs } from "../src/flag-values.core.js";
-import type { TransportApp } from "../src/transport.types.js";
 
 const remedy = (fn: () => void): string => {
   try {
@@ -69,7 +66,7 @@ describe("parser parity corpus", () => {
 
   test("valid argv corpus parses with verb and passthrough head", () => {
     for (const argv of okCases) {
-      const shell = extractCapcliShellArgs(argv);
+      const shell = parseShellInvocation(argv);
       expect(shell.verb).toBe(argv[0]);
       expect(shell.passthroughArgv[0]).toBe(argv[0]);
     }
@@ -108,14 +105,14 @@ describe("parser parity corpus", () => {
 
   test("invalid argv corpus rejects with typed remedy", () => {
     for (const [argv, fragment] of badCases) {
-      expect(remedy(() => extractCapcliShellArgs(argv))).toContain(fragment);
+      expect(remedy(() => parseShellInvocation(argv))).toContain(fragment);
     }
   });
 
   test("lenient parse swallows only missing-required", () => {
-    expect(extractCapcliShellArgs(["query"], { allowMissingRequired: true }).verb).toBe("query");
-    expect(extractCapcliShellArgs(["permit", "grant"], { allowMissingRequired: true }).verb).toBe("permit");
-    expect(remedy(() => extractCapcliShellArgs(["status", "--bogus"], { allowMissingRequired: true }))).toContain("unknown flag");
+    expect(parseShellInvocation(["query"], { allowMissingRequired: true }).verb).toBe("query");
+    expect(parseShellInvocation(["permit", "grant"], { allowMissingRequired: true }).verb).toBe("permit");
+    expect(remedy(() => parseShellInvocation(["status", "--bogus"], { allowMissingRequired: true }))).toContain("unknown flag");
   });
 
   test("meta actions and bin scan agree", () => {
@@ -128,20 +125,20 @@ describe("parser parity corpus", () => {
     expect(scanBinMeta(["--version"])).toEqual({ kind: "version", format: undefined });
   });
 
-  test("ShellCommand discriminates by verb with named positionals", () => {
-    const query = parseCommand(["query", "ledger", '{"limit":1}']);
-    if (query.verb !== "query") throw new Error("verb");
-    expect(query.view).toBe("ledger");
-    expect(query.params).toBe('{"limit":1}');
-    const permit = parseCommand(["permit", "secret", "set", "vault://x"]);
-    if (permit.verb !== "permit") throw new Error("verb");
-    expect(permit.subcommand).toBe("secret-set");
-    expect(permit.arg).toBe("vault://x");
-    const emit = parseCommand(["emit", "--target", "cell_a.msg", '{"x":1}']);
-    if (emit.verb !== "emit") throw new Error("verb");
-    expect(emit.target).toBe("cell_a.msg");
-    expect(emit.payload).toBe('{"x":1}');
-    const status = parseCommand(["status", "--caps"]);
+  test("parseShellInvocation discriminates by verb with positional wire args", () => {
+    const query = parseShellInvocation(["query", "ledger", '{"limit":1}']);
+    expect(query.verb).toBe("query");
+    expect(query.positional).toEqual(["ledger", '{"limit":1}']);
+    expect(query.wireArgs["view"]).toBe("ledger");
+    const permit = parseShellInvocation(["permit", "secret", "set", "vault://x"]);
+    expect(permit.verb).toBe("permit");
+    expect(permit.positional[0]).toBe("secret-set");
+    expect(permit.positional[1]).toBe("vault://x");
+    const emit = parseShellInvocation(["emit", "--target", "cell_a.msg", '{"x":1}']);
+    expect(emit.verb).toBe("emit");
+    expect(emit.wireArgs["target"]).toBe("cell_a.msg");
+    expect(emit.positional).toContain('{"x":1}');
+    const status = parseShellInvocation(["status", "--caps"]);
     expect(status.verb).toBe("status");
   });
 
@@ -245,8 +242,8 @@ describe("CliFlagError", () => {
     expect(await serveTransportCli(app, { argv: ["bogus"], isTty: false })).toBe(1);
   });
 
-  test("adaptDyffrApp converts a dyffr app to the client contract", async () => {
-    const dyffrApp: DyffrTransportApp = {
+  test("dyffr TransportApp is the client contract directly", async () => {
+    const app: TransportApp = {
       name: "capcli",
       version: 1,
       capabilities: { baseline: true, merkle: true, wal: false, gate: false },
@@ -257,9 +254,8 @@ describe("CliFlagError", () => {
         frame: { kind: "snapshot", token: null, text: input.command, json: "{}" },
       }),
     };
-    const app = adaptDyffrApp(dyffrApp);
     const result = await app.invoke({ command: "status", args: {}, sync: {}, traceId: "t" });
     expect(result.frame?.text).toBe("status");
-    expect(app.commands.length).toBe(dyffrApp.commands.length);
+    expect(await serveTransportCli(app, { argv: ["status", "--caps"], isTty: false })).toBe(0);
   });
 });

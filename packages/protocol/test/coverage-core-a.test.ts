@@ -3,7 +3,6 @@ import {
   assertBlobMimeMatches,
   assertResolvedPayload,
   assertTokenCage,
-  collectCappedBytes,
   createUtf8StreamDecoder,
   decodePrecondition,
   decodeViewFence,
@@ -11,15 +10,20 @@ import {
   didYouMean,
   editDistance,
   getDotPath,
+  hexOfBytesCore,
   mapBlobRefs,
   normalizeArchiveEntries,
   pickJsonField,
   rankApprovalGateMessage,
+  readU32BeCore,
+  readU32LeCore,
   resolveSessionId,
   resolveStateDir,
   suggestionSuffix,
   toPrefetchedViewsMap,
   utf8Bytes,
+  writeU32BeCore,
+  writeU32LeCore,
 } from "../src/index.js";
 import type { CellMessageManifest } from "../src/index.js";
 
@@ -105,34 +109,15 @@ describe("assertBlobMimeMatches", () => {
   });
 });
 
-describe("collectCappedBytes overflow", () => {
-  test("overflow calls hook, cancels, throws measured/ceiling", async () => {
-    let cancelled = false;
-    let overflowed = false;
-    const chunks = [new Uint8Array(4), new Uint8Array(4)];
-    const reader = {
-      read: async () => {
-        const value = chunks.shift();
-        return value === undefined ? { done: true } : { done: false, value };
-      },
-      cancel: async () => {
-        cancelled = true;
-      },
-    };
-    await expect(
-      collectCappedBytes(reader, 5, "too big", () => {
-        overflowed = true;
-      }),
-    ).rejects.toThrow("too big");
-    expect(cancelled).toBe(true);
-    expect(overflowed).toBe(true);
-  });
-  test("overflow without hook still throws", async () => {
-    const reader = {
-      read: async () => ({ done: false, value: new Uint8Array(9) }),
-      cancel: async () => undefined,
-    };
-    await expect(collectCappedBytes(reader, 3, "cap hit")).rejects.toThrow("cap hit");
+describe("byte helpers", () => {
+  test("hex and u32 endian round trips", () => {
+    expect(hexOfBytesCore(new Uint8Array([0xde, 0xad]))).toBe("dead");
+    expect(hexOfBytesCore(new Uint8Array([0xde, 0xad]), true)).toBe("DEAD");
+    expect(readU32BeCore(writeU32BeCore(0xdeadbeef), 0)).toBe(0xdeadbeef);
+    expect(readU32LeCore(writeU32LeCore(0xdeadbeef), 0)).toBe(0xdeadbeef);
+    expect([...writeU32BeCore(1)]).toEqual([0, 0, 0, 1]);
+    expect([...writeU32LeCore(1)]).toEqual([1, 0, 0, 0]);
+    expect(readU32BeCore(new Uint8Array([0x12]), 0)).toBe(0x12000000);
   });
 });
 

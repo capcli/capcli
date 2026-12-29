@@ -2,16 +2,22 @@ import { DiagCode, FROZEN_LIMITS, assertSafeRelativePath, createCapcliError, dec
 import { readConfinedBytes, resolveCanonicalPath, wrapFsErr } from "./fs.adapter.js";
 import { join, relative, relativizeWorkspacePath } from "./path.adapter.js";
 
-export function readPayloadText(rawPath: string, worktreeDir: string): string {
+const wrapBlobRead = <T>(rawPath: string, fn: () => T): T => {
   try {
-    return decodeUtf8(readConfinedBytes(worktreeDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES));
+    return fn();
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, rawPath);
   }
+};
+
+export function readPayloadText(rawPath: string, worktreeDir: string): string {
+  return wrapBlobRead(rawPath, () =>
+    decodeUtf8(readConfinedBytes(worktreeDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES)),
+  );
 }
 
 export function readWorktreeBlobBytes(rawPath: string, worktreeDir: string): Uint8Array {
-  try {
+  return wrapBlobRead(rawPath, () => {
     const clean = assertSafeRelativePath(rawPath);
     if (clean === ".capcli" || clean.startsWith(".capcli/"))
       throw createCapcliError({
@@ -28,9 +34,7 @@ export function readWorktreeBlobBytes(rawPath: string, worktreeDir: string): Uin
         culprit: "caller",
       });
     return readConfinedBytes(worktreeDir, clean, FROZEN_LIMITS.MAX_RPC_BYTES);
-  } catch (err) {
-    throw wrapFsErr(err instanceof Error ? err : null, rawPath);
-  }
+  });
 }
 
 export function readWorkspaceBlobSource(workspaceDir: string, target: string): Uint8Array {

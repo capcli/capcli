@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeResourceSpecCore, initRuntimeMeta, openEngineStore, parseRegistryJsonCore, withEngineDb } from "@capcli/engine";
+import { decodeResourceSpecCore, initRuntimeMeta, openEngineStore, withEngineDb } from "@capcli/engine";
 import {
   DEFAULT_SYSTEM_BLOBS,
   DEFAULT_SYSTEM_LIMITS,
@@ -15,18 +15,16 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import { applyBundleCutover, assertBundleVaultSecretsResolvable, resolveQueuedApply } from "../src/apply.wire.js";
+import { localBundleSigningKeyPath, readBundleTrustEnv } from "../src/bundle-env.wire.js";
 import {
-  localBundleSigningKeyPath,
   materializeBundleDir,
   promotePublicSdkContracts,
   readBundleDirFiles,
-  readBundleSigText,
-  readBundleTrustEnv,
-  readInstanceEnv,
   readStagedBundleDir,
   stateDirFromBundlesDir,
   writeContractsDts,
 } from "../src/bundle-fs.wire.js";
+import { readBundleSigText } from "../src/bundle-sig-fs.wire.js";
 import {
   buildBundleMetadata,
   bundleArtifactsWithSig,
@@ -187,7 +185,7 @@ describe("staging and bundle fs", () => {
       expect(existsSync(join(stagingDir, "cells", "order.ts"))).toBe(true);
       expect(readDirectoryTsFiles(join(stagingDir, "cells"))).toEqual({ "order.ts": "export default {};" });
       const sources = readStagedSourceTexts(stagingDir);
-      expect(sources.systemManifest.capcli_version).toBe("1");
+      expect(sources.systemManifest.capcli_version).toBe("1.0.0");
       expect(Object.keys(collectTypecheckSupportFiles(stagingDir, sources)).length).toBeGreaterThan(0);
     } finally {
       cleanupStagingDir(stagingDir);
@@ -209,26 +207,24 @@ describe("staging and bundle fs", () => {
     promotePublicSdkContracts(bundlesDir, "export type X = 1;\n");
     writeContractsDts(join(stateDir, "contracts.d.ts"), "export {};\n");
     expect(readBundleTrustEnv()).toMatchObject({ allowUnsigned: true });
-    expect(readInstanceEnv(stateDir)).toBeUndefined();
-    expect(readInstanceEnv(null)).toBeUndefined();
     expect(localBundleSigningKeyPath(stateDir)).toContain("bundle-signing.key");
     expect(stateDirFromBundlesDir(bundlesDir)).toBe(stateDir);
     expect(readBundleSigText(join(bundlesDir, sha))).toBeNull();
-    const loaded = loadStagedBundle(bundlesDir, sha, parseRegistryJsonCore);
+    const loaded = loadStagedBundle(bundlesDir, sha, "dev");
     expect(loaded.bundle_sha256).toBe(sha);
-    const materialized = materializeStagedBundle(bundlesDir, staged);
+    const materialized = materializeStagedBundle(bundlesDir, staged, "dev");
     expect(materialized.bundle_dir).toBe(join(bundlesDir, sha));
     expect(bundleArtifactsWithSig(staged)["registry.json"]?.byteLength).toBeGreaterThan(0);
-    verifyHydratedBundleDir(bundlesDir, sha, canonicalizeJcs(staged.registry), staged.contracts_dts, parseRegistryJsonCore);
+    verifyHydratedBundleDir(bundlesDir, sha, canonicalizeJcs(staged.registry), staged.contracts_dts, staged.vault_refs, "dev");
   });
   test("sign, verify signature, metadata, reprove", () => {
     const stateDir = makeDir();
     const sha = "b".repeat(64);
     const staged = makeStaged(stateDir, sha);
-    const sig = signStagedBundle(stateDir, staged);
+    const sig = signStagedBundle(stateDir, staged, "dev");
     expect(typeof sig).toBe("string");
     const signed = { ...staged, bundle_sig_json: sig };
-    expect(verifyStagedBundleSignature(signed, stateDir).unsigned).toBe(false);
+    expect(verifyStagedBundleSignature(signed, stateDir, "dev").unsigned).toBe(false);
     expect(typeof buildBundleMetadata).toBe("function");
     const reproved = verifyReproveAndSignBundle(
       staged,
@@ -329,7 +325,7 @@ describe("scenario harness and upcast", () => {
         db.run("UPDATE runtime_meta SET active_bundle_sha = ? WHERE id = 1", [sha]);
       });
       const artifacts: ScenarioHarnessArtifacts = {
-        systemManifest: { capcli_version: "1", limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS },
+        systemManifest: { capcli_version: "1.0.0", limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS },
         registryCells: staged.registry.cells,
         views: {},
         resources: staged.registry.resources,
@@ -506,7 +502,7 @@ describe("bundler wire and loaded cells", () => {
         snapPath: join(snapDir, "private", "capcli.db"),
         scenarioFiles: [join(stagingDir, "scenarios", "basic.ts")],
         harnessArtifacts: {
-          systemManifest: { capcli_version: "1", limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS },
+          systemManifest: { capcli_version: "1.0.0", limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS },
           registryCells: {},
           views: {},
           resources: {},
@@ -523,7 +519,7 @@ describe("bundler wire and loaded cells", () => {
           snapPath: join(snapDir, "private", "capcli.db"),
           scenarioFiles: [],
           harnessArtifacts: {
-            systemManifest: { capcli_version: "1", limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS },
+            systemManifest: { capcli_version: "1.0.0", limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS },
             registryCells: {},
             views: {},
             resources: {},

@@ -1,42 +1,29 @@
 import { DiagCode, cmpLex, createCapcliError, decodeUtf8Lossy, fromEntries, objectEntries } from "@capcli/protocol";
 import {
-  currentExecPath,
-  dirname,
-  fileUrlToPath,
-  isBunfsPath,
   join,
   pathExists,
   readDirNames,
   readFileBytes,
   readOptionalTextFile,
-  resolve,
+  resolveAnchoredAssetsDir,
   sha256Bytes,
   sha256Hex,
   verifyAnchoredDirectory,
 } from "@capcli/runtime";
 import { TS_LIB_MANIFEST_SHA256 } from "./ts-lib-anchor.core.js";
 
-export const bundledTsLibDir = (): string => resolve(dirname(fileUrlToPath(import.meta.url)), "..", "assets", "ts-lib");
-
-const tryBundledTsLib = (): string | null => {
-  const dir = bundledTsLibDir();
-  if (pathExists(join(dir, "manifest.json")) && pathExists(join(dir, "lib.d.ts"))) return dir;
-  const exeDir = join(dirname(currentExecPath()), "assets", "ts-lib");
-  return isBunfsPath(dirname(fileUrlToPath(import.meta.url))) && pathExists(join(exeDir, "manifest.json")) ? exeDir : null;
-};
-
-const missingAssetsError = (dir: string): Error =>
-  createCapcliError({
-    code: DiagCode.E_IO_UPSTREAM,
-    remedy: `bundled ts-lib assets missing at ${dir}; run \`bun run build\` from the repo root to generate them (a published install ships them under assets/ts-lib; reinstall @capcli/governance if they are absent)`,
-    culprit: "engine",
+const anchoredTsLibDir = (expectedVersion?: string): string =>
+  resolveAnchoredAssetsDir({
+    moduleUrl: import.meta.url,
+    packageAssetsRelPath: "../assets/ts-lib",
+    exeAssetsRelPath: "assets/ts-lib",
+    expectedManifestSha256: TS_LIB_MANIFEST_SHA256,
+    expectedVersion,
+    label: "bundled ts-lib",
+    requiredFiles: ["lib.d.ts"],
   });
 
-export const resolveTsLibDir = (): string => {
-  const found = tryBundledTsLib();
-  if (found === null) throw missingAssetsError(bundledTsLibDir());
-  return found;
-};
+export const resolveTsLibDir = (): string => anchoredTsLibDir();
 
 interface TsLibBundle {
   readonly files: Readonly<Record<string, string>>;
@@ -45,7 +32,12 @@ interface TsLibBundle {
 }
 
 export const readTsLibBundle = (tsLibDir: string): TsLibBundle => {
-  if (!pathExists(tsLibDir)) throw missingAssetsError(tsLibDir);
+  if (!pathExists(tsLibDir))
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `bundled ts-lib assets missing at ${tsLibDir}; run \`bun run build\` from the repo root to generate them (a published install ships them under assets/ts-lib; reinstall @capcli/governance if they are absent)`,
+      culprit: "engine",
+    });
   const names = readDirNames(tsLibDir)
     .filter((f) => f.startsWith("lib") && f.endsWith(".d.ts"))
     .sort(cmpLex);
@@ -58,7 +50,7 @@ export const readTsLibBundle = (tsLibDir: string): TsLibBundle => {
 };
 
 export const loadVerifiedTsLib = (explicitLib: string | null, tsVersion: string): TsLibBundle => {
-  const tsLibDir = explicitLib ?? resolveTsLibDir();
+  const tsLibDir = explicitLib ?? anchoredTsLibDir(tsVersion);
   const bundle = readTsLibBundle(tsLibDir);
   if (bundle.manifestText === null)
     throw createCapcliError({
@@ -66,6 +58,6 @@ export const loadVerifiedTsLib = (explicitLib: string | null, tsVersion: string)
       remedy: `ts-lib dir ${tsLibDir} has no manifest.json; run \`bun run build\` from the repo root to generate the bundled ts-lib assets, or point the ts-lib option at a complete anchored ts-lib directory`,
       culprit: "engine",
     });
-  verifyAnchoredDirectory(tsLibDir, explicitLib === null ? TS_LIB_MANIFEST_SHA256 : sha256Hex(bundle.manifestText), tsVersion);
+  if (explicitLib !== null) verifyAnchoredDirectory(tsLibDir, sha256Hex(bundle.manifestText), tsVersion);
   return bundle;
 };

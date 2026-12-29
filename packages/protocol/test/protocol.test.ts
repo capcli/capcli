@@ -233,7 +233,7 @@ describe("protocol command specs and coercion", () => {
 describe("system manifest limits", () => {
   const manifestWithWebhookBytes = (bytes: number): string =>
     JSON.stringify({
-      capcli_version: "1",
+      capcli_version: "1.0.0",
       limits: { ...DEFAULT_SYSTEM_LIMITS, max_webhook_payload_bytes: bytes },
       blobs: DEFAULT_SYSTEM_BLOBS,
     });

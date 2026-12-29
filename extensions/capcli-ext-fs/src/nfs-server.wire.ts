@@ -1,13 +1,9 @@
 import { DiagCode, utf8Bytes } from "@capcli/protocol";
 import { listenSocket, processIds } from "@capcli/runtime";
 import type { RuntimeListener, RuntimeSocket } from "@capcli/runtime";
-import { NFS3ERR_FBIG } from "./errno.core.js";
-import type { FsStateIndex } from "./index-state.core.js";
-import type { MountConfig } from "./mount-config.core.js";
 import {
-  FsNamespace,
-  FsNamespaceError,
   NFS3ERR_BAD_COOKIE,
+  NFS3ERR_FBIG,
   NFS3ERR_INVAL,
   NFS3ERR_IO,
   NFS3ERR_ISDIR,
@@ -16,12 +12,15 @@ import {
   NFS3ERR_ROFS,
   NFS3ERR_TOOSMALL,
   NFS3_OK,
-} from "./namespace.core.js";
-import type { FsNamespaceOptions, FsNode, FsNodeStat } from "./namespace.core.js";
+} from "./errno.core.js";
+import type { FsStateIndex } from "./index-state.wire.js";
+import type { MountConfig } from "./mount-config.core.js";
+import { FsNamespace, FsNamespaceError } from "./namespace.wire.js";
+import type { FsNamespaceOptions, FsNode, FsNodeStat } from "./namespace.wire.js";
 import { FsTransportError } from "./transport.core.js";
 import type { RpcInvoker } from "./transport.types.js";
-import { DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES, FsWriteError, FsWritePlane } from "./write-plane.core.js";
-import type { WritePlaneOptions } from "./write-plane.core.js";
+import { DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES, FsWriteError, FsWritePlane } from "./write-plane.wire.js";
+import type { WritePlaneOptions } from "./write-plane.wire.js";
 import { RecordReassembler, XdrError, XdrReader, XdrWriter, encodeRecord } from "./xdr.core.js";
 
 const RPC_VERSION = 2;
@@ -103,6 +102,12 @@ const writeTime = (writer: XdrWriter, sec: number, nsec: number): void => {
   writer.uint32(sec >>> 0).uint32(nsec >>> 0);
 };
 
+const writeStatTimes = (writer: XdrWriter, stat: FsNodeStat, count: number): void => {
+  for (let index = 0; index < count; index += 1) writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
+};
+
+const procUnavail = (call: RpcCall): Uint8Array => new RpcReply(call.xid).accepted(ACCEPT_PROC_UNAVAIL).build();
+
 const MUTATING_PROCS: readonly number[] = [2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 21];
 
 const grantedAccess = (node: FsNode, rw: boolean): number => {
@@ -159,9 +164,7 @@ export class FsNfsServer {
       .uint32(0)
       .uint64(stat.fsid)
       .uint64(stat.fileid);
-    writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
-    writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
-    writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
+    writeStatTimes(writer, stat, 3);
   }
 
   private writePostOpAttr(writer: XdrWriter, stat: FsNodeStat | null): void {
@@ -173,8 +176,7 @@ export class FsNfsServer {
     writer.bool(stat !== null);
     if (stat !== null) {
       writer.uint64(BigInt(stat.size));
-      writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
-      writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
+      writeStatTimes(writer, stat, 2);
     }
     this.writePostOpAttr(writer, stat);
   }
@@ -341,7 +343,7 @@ export class FsNfsServer {
         writer.bool(true).string("/").bool(false).bool(false);
         return writer.build();
       default:
-        return new RpcReply(call.xid).accepted(ACCEPT_PROC_UNAVAIL).build();
+        return procUnavail(call);
     }
   }
 
@@ -351,7 +353,7 @@ export class FsNfsServer {
 
   private async handleNfs(call: RpcCall, reply: RpcReply): Promise<Uint8Array> {
     if (call.proc === 0) return reply.accepted(ACCEPT_SUCCESS).build();
-    if (call.proc > 21) return new RpcReply(call.xid).accepted(ACCEPT_PROC_UNAVAIL).build();
+    if (call.proc > 21) return procUnavail(call);
     if (MUTATING_PROCS.includes(call.proc)) return this.handleMutating(call, reply);
     return this.dispatchReadProc(call, reply);
   }
@@ -380,13 +382,68 @@ export class FsNfsServer {
       case 20:
         return this.procPathconf(call, writer);
       default:
-        return new RpcReply(call.xid).accepted(ACCEPT_PROC_UNAVAIL).build();
+        return procUnavail(call);
     }
   }
 
   private statusOf(error: unknown): number {
     if (error instanceof FsNamespaceError) return error.nfsStatus;
     return NFS3ERR_IO;
+  }
+
+  private writeOkAttr(writer: XdrWriter, stat: FsNodeStat | null): void {
+    writer.uint32(NFS3_OK);
+    this.writePostOpAttr(writer, stat);
+  }
+
+  private statusReply(writer: XdrWriter, status: number, stat: FsNodeStat | null): Uint8Array {
+    writer.uint32(status);
+    this.writePostOpAttr(writer, stat);
+    return writer.build();
+  }
+
+  private errorReply(writer: XdrWriter, error: unknown, stat: FsNodeStat | null): Uint8Array {
+    return this.statusReply(writer, this.statusOf(error), stat);
+  }
+
+  private async writeOkWcc(writer: XdrWriter, node: FsNode): Promise<void> {
+    writer.uint32(NFS3_OK);
+    this.writeWccData(writer, await this.statOrNull(node));
+  }
+
+  private async okWccReply(writer: XdrWriter, node: FsNode): Promise<Uint8Array> {
+    await this.writeOkWcc(writer, node);
+    return writer.build();
+  }
+
+  private readDirName(call: RpcCall): { readonly dir: FsNode; readonly name: string } {
+    const dir = this.readHandleArg(call.args);
+    return { dir, name: call.args.string(4096) };
+  }
+
+  private resolveOrReply(writer: XdrWriter, handle: Uint8Array): FsNode | Uint8Array {
+    try {
+      return this.namespace.resolveHandle(handle);
+    } catch (error) {
+      return this.errorReply(writer, error, null);
+    }
+  }
+
+  private async nodeStatReply(writer: XdrWriter, handle: Uint8Array, fill: (node: FsNode, stat: FsNodeStat) => void): Promise<Uint8Array> {
+    try {
+      const node = this.namespace.resolveHandle(handle);
+      const stat = await this.namespace.statLenient(node);
+      this.writeOkAttr(writer, stat);
+      fill(node, stat);
+    } catch (error) {
+      return this.errorReply(writer, error, null);
+    }
+    return writer.build();
+  }
+
+  private failWrite(node: FsNode, nfsStatus: number, code: string, remedy: string): never {
+    this.namespace.setLastError({ code, exit_code: 1, path: node.path, remedy, next_command: `cat ${node.path}` });
+    throw new FsWriteError(nfsStatus, code, 1, remedy, `cat ${node.path}`);
   }
 
   private async procGetattr(call: RpcCall, writer: XdrWriter): Promise<Uint8Array> {
@@ -405,25 +462,15 @@ export class FsNfsServer {
   private async procLookup(call: RpcCall, writer: XdrWriter): Promise<Uint8Array> {
     const dirHandle = call.args.opaqueVariable(64);
     const name = call.args.string(4096);
-    let dir: FsNode;
-    try {
-      dir = this.namespace.resolveHandle(dirHandle);
-    } catch (error) {
-      writer.uint32(this.statusOf(error));
-      this.writePostOpAttr(writer, null);
-      return writer.build();
-    }
+    const dir = this.resolveOrReply(writer, dirHandle);
+    if (dir instanceof Uint8Array) return dir;
     const dirStat = await this.statOrNull(dir);
     const nameBytes = utf8Bytes(name).length;
     if (nameBytes > 255) {
-      writer.uint32(NFS3ERR_NAMETOOLONG);
-      this.writePostOpAttr(writer, dirStat);
-      return writer.build();
+      return this.statusReply(writer, NFS3ERR_NAMETOOLONG, dirStat);
     }
     if (name.length === 0 || name.includes("/") || name.includes("\0")) {
-      writer.uint32(NFS3ERR_INVAL);
-      this.writePostOpAttr(writer, dirStat);
-      return writer.build();
+      return this.statusReply(writer, NFS3ERR_INVAL, dirStat);
     }
     try {
       const node = this.namespace.lookup(dir, name);
@@ -432,8 +479,7 @@ export class FsNfsServer {
       this.writePostOpAttr(writer, stat);
       this.writePostOpAttr(writer, dirStat);
     } catch (error) {
-      writer.uint32(this.statusOf(error));
-      this.writePostOpAttr(writer, dirStat);
+      return this.errorReply(writer, error, dirStat);
     }
     return writer.build();
   }
@@ -441,19 +487,10 @@ export class FsNfsServer {
   private async procAccess(call: RpcCall, writer: XdrWriter): Promise<Uint8Array> {
     const handle = call.args.opaqueVariable(64);
     const requested = call.args.uint32();
-    try {
-      const node = this.namespace.resolveHandle(handle);
-      const stat = await this.namespace.statLenient(node);
-      const rw = this.writePlane?.isRw(node.cellType) ?? false;
-      const granted = grantedAccess(node, rw);
-      writer.uint32(NFS3_OK);
-      this.writePostOpAttr(writer, stat);
+    return this.nodeStatReply(writer, handle, (node) => {
+      const granted = grantedAccess(node, this.writePlane?.isRw(node.cellType) ?? false);
       writer.uint32(requested & granted & ~ACCESS_EXECUTE);
-    } catch (error) {
-      writer.uint32(this.statusOf(error));
-      this.writePostOpAttr(writer, null);
-    }
-    return writer.build();
+    });
   }
 
   private async procReadlink(call: RpcCall, writer: XdrWriter): Promise<Uint8Array> {
@@ -466,28 +503,18 @@ export class FsNfsServer {
     } catch (error) {
       status = this.statusOf(error);
     }
-    writer.uint32(status);
-    this.writePostOpAttr(writer, stat);
-    return writer.build();
+    return this.statusReply(writer, status, stat);
   }
 
   private async procRead(call: RpcCall, writer: XdrWriter): Promise<Uint8Array> {
     const handle = call.args.opaqueVariable(64);
     const offset = call.args.uint64();
     const count = call.args.uint32();
-    let node: FsNode;
-    try {
-      node = this.namespace.resolveHandle(handle);
-    } catch (error) {
-      writer.uint32(this.statusOf(error));
-      this.writePostOpAttr(writer, null);
-      return writer.build();
-    }
+    const node = this.resolveOrReply(writer, handle);
+    if (node instanceof Uint8Array) return node;
     const stat = await this.statOrNull(node);
     if (node.isDir) {
-      writer.uint32(NFS3ERR_ISDIR);
-      this.writePostOpAttr(writer, stat);
-      return writer.build();
+      return this.statusReply(writer, NFS3ERR_ISDIR, stat);
     }
     try {
       const content = await this.namespace.readContent(node);
@@ -495,12 +522,10 @@ export class FsNfsServer {
       const wanted = Math.min(count, RTMAX);
       const slice = content.slice(start, start + wanted);
       const eof = start + slice.length >= content.length;
-      writer.uint32(NFS3_OK);
-      this.writePostOpAttr(writer, stat);
+      this.writeOkAttr(writer, stat);
       writer.uint32(slice.length).bool(eof).opaqueVariable(slice);
     } catch (error) {
-      writer.uint32(this.statusOf(error));
-      this.writePostOpAttr(writer, stat);
+      return this.errorReply(writer, error, stat);
     }
     return writer.build();
   }
@@ -554,38 +579,25 @@ export class FsNfsServer {
     const verifier = call.args.opaqueFixed(8);
     const dircount = call.args.uint32();
     const maxcount = call.args.uint32();
-    let dir: FsNode;
-    try {
-      dir = this.namespace.resolveHandle(handle);
-    } catch (error) {
-      writer.uint32(this.statusOf(error));
-      this.writePostOpAttr(writer, null);
-      return writer.build();
-    }
+    const dir = this.resolveOrReply(writer, handle);
+    if (dir instanceof Uint8Array) return dir;
     const dirStat = await this.statOrNull(dir);
     if (!dir.isDir) {
-      writer.uint32(NFS3ERR_NOTDIR);
-      this.writePostOpAttr(writer, dirStat);
-      return writer.build();
+      return this.statusReply(writer, NFS3ERR_NOTDIR, dirStat);
     }
     const parent = dir.kind === "root" ? dir : this.namespace.rootNode();
     const entries = [{ ...dir, name: "." }, { ...parent, name: ".." }, ...this.namespace.list(dir)];
     const currentVerifier = this.namespace.directoryVerifier(dir, entries);
     const startIndex = this.readdirStartIndex(cookie, verifier, currentVerifier, entries.length);
     if (startIndex === null) {
-      writer.uint32(NFS3ERR_BAD_COOKIE);
-      this.writePostOpAttr(writer, dirStat);
-      return writer.build();
+      return this.statusReply(writer, NFS3ERR_BAD_COOKIE, dirStat);
     }
     const budget = Math.max(0, Math.min(maxcount, plus ? maxcount : Math.max(dircount, maxcount)));
     const page = await this.encodeReaddirEntries(entries, startIndex, budget, plus);
     if (page === null) {
-      writer.uint32(NFS3ERR_TOOSMALL);
-      this.writePostOpAttr(writer, dirStat);
-      return writer.build();
+      return this.statusReply(writer, NFS3ERR_TOOSMALL, dirStat);
     }
-    writer.uint32(NFS3_OK);
-    this.writePostOpAttr(writer, dirStat);
+    this.writeOkAttr(writer, dirStat);
     writer.opaqueFixed(currentVerifier);
     for (const bytes of page.encoded) writer.raw(bytes);
     writer.bool(false).bool(page.index >= entries.length);
@@ -593,18 +605,7 @@ export class FsNfsServer {
   }
 
   private async procHandleStat(call: RpcCall, writer: XdrWriter, fill: (writer: XdrWriter) => void): Promise<Uint8Array> {
-    const handle = call.args.opaqueVariable(64);
-    try {
-      const node = this.namespace.resolveHandle(handle);
-      const stat = await this.namespace.statLenient(node);
-      writer.uint32(NFS3_OK);
-      this.writePostOpAttr(writer, stat);
-      fill(writer);
-    } catch (error) {
-      writer.uint32(this.statusOf(error));
-      this.writePostOpAttr(writer, null);
-    }
-    return writer.build();
+    return this.nodeStatReply(writer, call.args.opaqueVariable(64), () => fill(writer));
   }
 
   private procFsstat(call: RpcCall, writer: XdrWriter): Promise<Uint8Array> {
@@ -676,9 +677,7 @@ export class FsNfsServer {
       call.args.uint32();
     }
     plane.setattr(node, sattr.size);
-    writer.uint32(NFS3_OK);
-    this.writeWccData(writer, await this.statOrNull(node));
-    return writer.build();
+    return this.okWccReply(writer, node);
   }
 
   private async mutWrite(call: RpcCall, writer: XdrWriter, plane: FsWritePlane): Promise<Uint8Array> {
@@ -687,31 +686,22 @@ export class FsNfsServer {
     call.args.uint32();
     const stableHow = call.args.uint32();
     const data = call.args.opaqueVariable(1048576 + 4096);
-    if (stableHow > 2) {
-      const remedy = `write stable_how ${stableHow} for ${node.path} is invalid; stable_how must be 0 (UNSTABLE), 1 (DATA_SYNC), or 2 (FILE_SYNC)`;
-      this.namespace.setLastError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        exit_code: 1,
-        path: node.path,
-        remedy,
-        next_command: `cat ${node.path}`,
-      });
-      throw new FsWriteError(NFS3ERR_INVAL, DiagCode.E_CONTRACT_VIOLATION, 1, remedy, `cat ${node.path}`);
-    }
-    if (offset > BigInt(this.maxBufferBytes)) {
-      const remedy = `write offset ${offset} for ${node.path} exceeds the ${this.maxBufferBytes} byte buffer cap`;
-      this.namespace.setLastError({
-        code: "E_TOO_LARGE",
-        exit_code: 1,
-        path: node.path,
-        remedy,
-        next_command: `cat ${node.path}`,
-      });
-      throw new FsWriteError(NFS3ERR_FBIG, "E_TOO_LARGE", 1, remedy, `cat ${node.path}`);
-    }
+    if (stableHow > 2)
+      this.failWrite(
+        node,
+        NFS3ERR_INVAL,
+        DiagCode.E_CONTRACT_VIOLATION,
+        `write stable_how ${stableHow} for ${node.path} is invalid; stable_how must be 0 (UNSTABLE), 1 (DATA_SYNC), or 2 (FILE_SYNC)`,
+      );
+    if (offset > BigInt(this.maxBufferBytes))
+      this.failWrite(
+        node,
+        NFS3ERR_FBIG,
+        "E_TOO_LARGE",
+        `write offset ${offset} for ${node.path} exceeds the ${this.maxBufferBytes} byte buffer cap`,
+      );
     const result = await plane.write(node, Number(offset), data, stableHow);
-    writer.uint32(NFS3_OK);
-    this.writeWccData(writer, await this.statOrNull(node));
+    await this.writeOkWcc(writer, node);
     writer
       .uint32(result.count)
       .uint32(result.committed ? 2 : 0)
@@ -720,8 +710,7 @@ export class FsNfsServer {
   }
 
   private async mutCreate(call: RpcCall, writer: XdrWriter, plane: FsWritePlane): Promise<Uint8Array> {
-    const dir = this.readHandleArg(call.args);
-    const name = call.args.string(4096);
+    const { dir, name } = this.readDirName(call);
     const createMode = call.args.uint32();
     let createSize: number | undefined;
     if (createMode === 2) call.args.opaqueFixed(8);
@@ -734,23 +723,17 @@ export class FsNfsServer {
   }
 
   private async mutRemove(call: RpcCall, writer: XdrWriter, plane: FsWritePlane): Promise<Uint8Array> {
-    const dir = this.readHandleArg(call.args);
-    const name = call.args.string(4096);
+    const { dir, name } = this.readDirName(call);
     await plane.remove(dir, name);
-    writer.uint32(NFS3_OK);
-    this.writeWccData(writer, await this.statOrNull(dir));
-    return writer.build();
+    return this.okWccReply(writer, dir);
   }
 
   private async mutRename(call: RpcCall, writer: XdrWriter, plane: FsWritePlane): Promise<Uint8Array> {
-    const fromDir = this.readHandleArg(call.args);
-    const fromName = call.args.string(4096);
-    const toDir = this.readHandleArg(call.args);
-    const toName = call.args.string(4096);
-    await plane.rename(fromDir, fromName, toDir, toName);
-    writer.uint32(NFS3_OK);
-    this.writeWccData(writer, await this.statOrNull(fromDir));
-    this.writeWccData(writer, await this.statOrNull(toDir));
+    const from = this.readDirName(call);
+    const to = this.readDirName(call);
+    await plane.rename(from.dir, from.name, to.dir, to.name);
+    await this.writeOkWcc(writer, from.dir);
+    this.writeWccData(writer, await this.statOrNull(to.dir));
     return writer.build();
   }
 
@@ -759,8 +742,7 @@ export class FsNfsServer {
     call.args.uint64();
     call.args.uint32();
     await plane.commit(node);
-    writer.uint32(NFS3_OK);
-    this.writeWccData(writer, await this.statOrNull(node));
+    await this.writeOkWcc(writer, node);
     writer.opaqueFixed(this.writeVerifier());
     return writer.build();
   }
@@ -777,8 +759,7 @@ export class FsNfsServer {
     }
     writer.uint32(this.statusOf(error));
     if (call.proc === 14) {
-      this.writeWccData(writer, null);
-      this.writeWccData(writer, null);
+      for (let index = 0; index < 2; index += 1) this.writeWccData(writer, null);
     } else if (call.proc === 15) {
       this.writePostOpAttr(writer, null);
       this.writeWccData(writer, null);
@@ -828,35 +809,21 @@ export class FsNfsServer {
       });
     }
     writer.uint32(NFS3ERR_ROFS);
-    switch (call.proc) {
-      case 15: {
-        let dirStat: FsNodeStat | null = null;
-        try {
-          call.args.string(4096);
-          dirStat = await this.statForHandleBytes(call.args.opaqueVariable(64));
-        } catch {
-          dirStat = null;
-        }
-        this.writePostOpAttr(writer, firstStat);
-        this.writeWccData(writer, dirStat);
-        return writer.build();
-      }
-      case 14: {
-        let toDirStat: FsNodeStat | null = null;
-        try {
-          call.args.string(4096);
-          toDirStat = await this.statForHandleBytes(call.args.opaqueVariable(64));
-        } catch {
-          toDirStat = null;
-        }
-        this.writeWccData(writer, firstStat);
-        this.writeWccData(writer, toDirStat);
-        return writer.build();
-      }
-      default:
-        this.writeWccData(writer, firstStat);
-        return writer.build();
+    if (call.proc !== 14 && call.proc !== 15) {
+      this.writeWccData(writer, firstStat);
+      return writer.build();
     }
+    let secondStat: FsNodeStat | null = null;
+    try {
+      call.args.string(4096);
+      secondStat = await this.statForHandleBytes(call.args.opaqueVariable(64));
+    } catch {
+      secondStat = null;
+    }
+    if (call.proc === 15) this.writePostOpAttr(writer, firstStat);
+    else this.writeWccData(writer, firstStat);
+    this.writeWccData(writer, secondStat);
+    return writer.build();
   }
 }
 

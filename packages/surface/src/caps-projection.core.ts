@@ -8,6 +8,7 @@ import {
   type QueuedApplyRow,
   type RegistryCellEntry,
   type RegistryJson,
+  type ServerHealth,
   type ServerProjection,
   canonicalizeJcs,
   cmpLex,
@@ -16,22 +17,23 @@ import {
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import type { CellCoverageSummary, CoveragePermitInput } from "./projection.types.js";
 
+export function serverHealthFlagsCore(health: Pick<ServerHealth, "quarantined_count" | "degraded">): {
+  readonly quarantined: number;
+  readonly degraded: boolean;
+} {
+  const quarantined = health.quarantined_count ?? 0;
+  return { quarantined, degraded: health.degraded === true || quarantined > 0 };
+}
+
 export function projectServersCore(
-  health: readonly {
-    readonly id: string;
-    readonly ok: boolean;
-    readonly high_water_commit_seq: number;
-    readonly quarantined_count?: number | undefined;
-    readonly degraded?: boolean | undefined;
-    readonly rebuilding?: boolean | undefined;
-    readonly last_exit_code?: number | undefined;
-    readonly last_crash_at?: number | undefined;
-  }[],
+  health: readonly (Pick<
+    ServerHealth,
+    "ok" | "high_water_commit_seq" | "quarantined_count" | "degraded" | "rebuilding" | "last_exit_code" | "last_crash_at"
+  > & { readonly id: string })[],
   commitSeq: number,
 ): readonly ServerProjection[] {
   return health.map((entry) => {
-    const quarantined = entry.quarantined_count ?? 0;
-    const degraded = entry.degraded === true || quarantined > 0;
+    const { quarantined, degraded } = serverHealthFlagsCore(entry);
     let status: ServerProjection["status"] = "up";
     if (!entry.ok) status = "down";
     else if (entry.rebuilding === true) status = "rebuilding";
@@ -118,23 +120,27 @@ export function projectCaps(input: {
 }): CapsResult {
   const { registry, permit, liveCells, ambiguousByResource, pendingApplies, servers, opts, matchRight } = input;
   const liveMap = new Map(liveCells.map((c) => [c.cellType, c]));
-  const allCells: CapsCellEntry[] = objectEntries(registry?.cells ?? {})
-    .sort(([a], [b]) => cmpLex(a, b))
-    .map(([id, entry]): CapsCellEntry => {
+  const allCells: CapsCellEntry[] = Object.keys(registry?.cells ?? {})
+    .sort(cmpLex)
+    .flatMap((id): CapsCellEntry[] => {
+      const entry = registry?.cells[id];
+      if (entry === undefined) return [];
       const live = liveMap.get(id);
       const cov = summarizeCoverage(permit, id, entry, matchRight, opts.scopeKey);
-      return {
-        id,
-        schema_ver: entry.schema_ver,
-        summary: resolveCellSummaryCore(entry),
-        retired: Boolean(entry.retired),
-        rows: live?.rows ?? 0,
-        status_counts: live?.statusCounts ?? {},
-        quarantined: live?.quarantined ?? 0,
-        dlq: live?.dlq ?? 0,
-        can_invoke: { covered: cov.covered.length, total: cov.total },
-        ...(opts.sliceCell !== undefined ? { in_slice: registry !== null && inCellSlice(registry, id, opts.sliceCell) } : {}),
-      };
+      return [
+        {
+          id,
+          schema_ver: entry.schema_ver,
+          summary: resolveCellSummaryCore(entry),
+          retired: Boolean(entry.retired),
+          rows: live?.rows ?? 0,
+          status_counts: live?.statusCounts ?? {},
+          quarantined: live?.quarantined ?? 0,
+          dlq: live?.dlq ?? 0,
+          can_invoke: { covered: cov.covered.length, total: cov.total },
+          ...(opts.sliceCell !== undefined ? { in_slice: registry !== null && inCellSlice(registry, id, opts.sliceCell) } : {}),
+        },
+      ];
     })
     .filter((c) => !opts.attentionOnly || c.quarantined > 0 || c.dlq > 0 || (c.status_counts[AWAITING_APPROVAL] ?? 0) > 0);
   const maxCells = opts.limit ?? DEFAULT_CAPS_LIMIT;
@@ -177,6 +183,10 @@ function diffRecordKind<T>(
   return entries;
 }
 
+function modifiedDetailCore<T extends Partial<Record<keyof T, unknown>>>(_id: string, nextVal: T, prevVal: T): string | null {
+  return canonicalizeJcs(toJcsObjectCore(nextVal)) === canonicalizeJcs(toJcsObjectCore(prevVal)) ? null : "modified";
+}
+
 export function projectDrift(candidate: RegistryJson | null, active: RegistryJson | null): readonly DriftEntry[] {
   return [
     ...diffRecordKind("cell", candidate?.cells ?? {}, active?.cells ?? {}, (_id, n, p) => {
@@ -189,11 +199,7 @@ export function projectDrift(candidate: RegistryJson | null, active: RegistryJso
       if (parts.length === 0 && canonicalizeJcs(toJcsObjectCore(n)) !== canonicalizeJcs(toJcsObjectCore(p))) parts.push("modified");
       return parts.length > 0 ? parts.join(", ") : null;
     }),
-    ...diffRecordKind("view", candidate?.views ?? {}, active?.views ?? {}, (_id, n, p) =>
-      canonicalizeJcs(toJcsObjectCore(n)) === canonicalizeJcs(toJcsObjectCore(p)) ? null : "modified",
-    ),
-    ...diffRecordKind("resource", candidate?.resources ?? {}, active?.resources ?? {}, (_id, n, p) =>
-      canonicalizeJcs(toJcsObjectCore(n)) === canonicalizeJcs(toJcsObjectCore(p)) ? null : "modified",
-    ),
+    ...diffRecordKind("view", candidate?.views ?? {}, active?.views ?? {}, modifiedDetailCore),
+    ...diffRecordKind("resource", candidate?.resources ?? {}, active?.resources ?? {}, modifiedDetailCore),
   ];
 }

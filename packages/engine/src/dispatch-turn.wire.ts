@@ -5,7 +5,7 @@ import { extractFaultInfoCore } from "./dispatch-exec.core.js";
 import { prepareTurnExecution } from "./dispatch-exec.wire.js";
 import type { EngineHandleOptions } from "./driver.types.js";
 import { assertVaultScanAvailable, loadExecutionContext } from "./execution-context.wire.js";
-import { beginInFlightTurn, endInFlightTurn } from "./store-txn.core.js";
+import { beginInFlightTurn, endInFlightTurn } from "./store-txn.wire.js";
 import type { EngineStore, SignalRow } from "./store.types.js";
 import { cellWorkerPath, runColdCellWorker } from "./worker.wire.js";
 

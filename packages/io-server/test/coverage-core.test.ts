@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_SYSTEM_LIMITS, DiagCode, type ResourceSpec, type SchemaNode, utf8Bytes } from "@capcli/protocol";
+import {
+  DEFAULT_SYSTEM_LIMITS,
+  DiagCode,
+  type ResourceSpec,
+  type SchemaNode,
+  normalizeIoReplyCore,
+  parseHttpDateMsCore,
+  utf8Bytes,
+} from "@capcli/protocol";
 import {
   decodeBase64,
   decodeHex,
@@ -11,7 +19,6 @@ import {
   signEd25519Sync,
   timingSafeEqBytes,
 } from "@capcli/runtime";
-import { parseHttpDateMsCore } from "../src/civil-date.core.js";
 import type { IoHost } from "../src/driver.types.js";
 import { executeIoSimCall } from "../src/io-sim.wire.js";
 import {
@@ -19,20 +26,18 @@ import {
   buildIoRequestHeadersCore,
   classifyIoResponse,
   classifyIoTransportFaultCore,
-  normalizeIoReplyCore,
   parseIoReqParamsCore,
   resolveIoTargetUrlCore,
   resolveOutboxEndpointCore,
 } from "../src/io.core.js";
 import {
-  type WebhookCryptoDeps,
-  assertWebhookSignatureCore,
   buildWebhookSignaturePayloadCore,
   deriveWebhookDedupKeyCore,
   extractWebhookFields,
   formatWebhookTarget,
   isWebhookJsonContentTypeCore,
-} from "../src/webhook.core.js";
+} from "../src/webhook-parse.core.js";
+import { type WebhookCryptoDeps, assertWebhookSignature } from "../src/webhook-verify.wire.js";
 
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
 const idSchema: SchemaNode = { kind: "object", properties: { id: str }, required: ["id"], additionalProperties: false, meta: {} };
@@ -271,7 +276,7 @@ describe("webhook core", () => {
     const ts = String(nowMs / 1000);
     const body = '{"id":"evt1"}';
     const hmacSig = hmacSha256Hex("whsec", body);
-    await assertWebhookSignatureCore({
+    await assertWebhookSignature({
       scheme: "hmac_sha256",
       headers: { "x-hub-signature-256": `sha256=${hmacSig}` },
       signedPayload: body,
@@ -281,7 +286,7 @@ describe("webhook core", () => {
       deps,
     });
     await expect(
-      assertWebhookSignatureCore({
+      assertWebhookSignature({
         scheme: "hmac_sha256",
         headers: {},
         signedPayload: body,
@@ -292,7 +297,7 @@ describe("webhook core", () => {
       }),
     ).rejects.toThrow("invalid webhook signature");
     await expect(
-      assertWebhookSignatureCore({
+      assertWebhookSignature({
         scheme: "hmac_sha256",
         headers: {},
         signedPayload: body,
@@ -304,7 +309,7 @@ describe("webhook core", () => {
     ).rejects.toThrow("missing webhook secret");
     const stripePayload = `${ts}.${body}`;
     const stripeSig = hmacSha256Hex("whsec", stripePayload);
-    await assertWebhookSignatureCore({
+    await assertWebhookSignature({
       scheme: "stripe_v1",
       headers: { "stripe-signature": `t=${ts},v1=${stripeSig},v0=ignored,badpart` },
       signedPayload: stripePayload,
@@ -314,7 +319,7 @@ describe("webhook core", () => {
       deps,
     });
     await expect(
-      assertWebhookSignatureCore({
+      assertWebhookSignature({
         scheme: "stripe_v1",
         headers: { "stripe-signature": `t=${Number(ts) - 10_000},v1=${stripeSig}` },
         signedPayload: stripePayload,
@@ -328,7 +333,7 @@ describe("webhook core", () => {
     const rfcSecret = `whsec_${encodeBase64(rfcSecretBytes)}`;
     const rfcPayload = `evt1.${ts}.${body}`;
     const rfcSig = encodeBase64(hmacSha256Bytes(rfcSecretBytes, rfcPayload));
-    await assertWebhookSignatureCore({
+    await assertWebhookSignature({
       scheme: "rfc_standard",
       headers: { "webhook-timestamp": ts, "webhook-signature": `v1,${rfcSig}` },
       signedPayload: rfcPayload,
@@ -338,7 +343,7 @@ describe("webhook core", () => {
       deps,
     });
     await expect(
-      assertWebhookSignatureCore({
+      assertWebhookSignature({
         scheme: "rfc_standard",
         headers: { "webhook-timestamp": ts, "webhook-signature": "v2,abc" },
         signedPayload: rfcPayload,
@@ -351,7 +356,7 @@ describe("webhook core", () => {
     const pair = generateEd25519KeyPairSync();
     const edPayload = `${ts}.${body}`;
     const edSig = signEd25519Sync(pair.privateKeyPem, edPayload);
-    await assertWebhookSignatureCore({
+    await assertWebhookSignature({
       scheme: "ed25519",
       headers: { "x-signature-timestamp": ts, "x-signature-ed25519": edSig },
       signedPayload: edPayload,
@@ -361,7 +366,7 @@ describe("webhook core", () => {
       deps,
     });
     await expect(
-      assertWebhookSignatureCore({
+      assertWebhookSignature({
         scheme: "ed25519",
         headers: { "x-signature-timestamp": ts },
         signedPayload: edPayload,

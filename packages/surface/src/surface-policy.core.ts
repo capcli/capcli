@@ -1,3 +1,4 @@
+import type { InspectCommandOptions, ParsedCommand, VerbResult } from "@capcli/protocol";
 import {
   type CapcliVerb,
   type CliCommandSpec,
@@ -11,7 +12,7 @@ import {
 import type { AxisFlags, JsonObject } from "@dyffr/contracts";
 import { assertLimitCore } from "./args.core.js";
 import type { InspectTargetResolution } from "./projection.types.js";
-import type { InspectCommandOptions, ParsedCommand, VerbResult } from "./surface.types.js";
+
 import type { CommandRunOutcome } from "./transport.types.js";
 
 export function normalizeTurnsLimitCore(raw: number | undefined): number {

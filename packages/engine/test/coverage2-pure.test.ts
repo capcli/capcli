@@ -7,20 +7,20 @@ import {
   type SchemaNode,
   isJcsObject,
 } from "@capcli/protocol";
+import type { RegistryCellEntry, RegistryJson } from "@capcli/protocol";
+import { findApprovalGateCandidatesCore } from "../src/approval-gate.core.js";
 import {
   buildFenceViewDefCore,
   computeLeaseExpiryCore,
   computeWorkerBatchSizeCore,
   ioResResolverOf,
   parsePrecondition,
-  resolveRegistry,
   resourceVaultRefsOf,
   statusOfJson,
 } from "../src/dispatch-shared.core.js";
 import { assertRuntimeEnvConfig, resolveWorkerSandboxMode } from "../src/env-policy.wire.js";
-import { findApprovalGateCandidatesCore } from "../src/permit.core.js";
 import { synthesizePii } from "../src/pii-synth.core.js";
-import type { EngineRegistry, EngineRegistryCell } from "../src/registry.types.js";
+import { resolveRegistry } from "../src/registry.core.js";
 import {
   assertBootPragmaCore,
   assertDiskMarginCore,
@@ -47,27 +47,32 @@ const approveMsg: CellMessageManifest = {
 };
 const plainMsg: CellMessageManifest = { schema: strSchema, require_clean: false, require_right: "emit:order.plain" };
 
-const registryCell = (over: Partial<EngineRegistryCell> = {}): EngineRegistryCell => ({
-  schemaVer: 1,
+const registryCell = (over: Partial<RegistryCellEntry> = {}): RegistryCellEntry => ({
+  doc: "test cell",
+  schema_ver: 1,
+  indexes: [],
   concurrency: { mode: "partitioned", partition_by: "order_id" },
-  requiredRights: [],
-  stateSchema: null,
+  required_rights: [],
+  state_schema: null,
   transitions: { approve: [["pending", "done"]] },
   messages: { approve: approveMsg, plain: plainMsg },
   subscribes: {},
   prefetch: {},
-  turnBudgetCeiling: null,
+  refs: [],
+  outbound_edges: [],
+  fixtures: [],
+
   ...over,
 });
 
-const registry = (cells: Readonly<Record<string, EngineRegistryCell>>): EngineRegistry => ({
+const registry = (cells: Readonly<Record<string, RegistryCellEntry>>): RegistryJson => ({
   limits: DEFAULT_SYSTEM_LIMITS,
   blobs: DEFAULT_SYSTEM_BLOBS,
-  bundleSha256: "a".repeat(64),
+  bundle_sha256: "a".repeat(64),
   cells,
   views: {},
   resources: {},
-  externalViews: {},
+  external_views: {},
 });
 
 const cellRow = (over: Partial<CellRow> = {}): CellRow => ({
@@ -294,17 +299,22 @@ describe("dispatch shared core", () => {
     expect(computeWorkerBatchSizeCore(1000)).toBe(64);
   });
   test("registry resolvers and fence view def", () => {
-    const reg: EngineRegistry = {
+    const reg: RegistryJson = {
       ...registry({}),
       views: {
-        orders: { keyCol: "id", optionalParams: [], fenceCols: [], columns: [], volatileCols: [], secretCols: [], rootOnly: false },
-        broken: { keyCol: "", optionalParams: [], fenceCols: [], columns: [], volatileCols: [], secretCols: [], rootOnly: true },
+        orders: { key_col: "id", optional_params: [], fence_cols: [], columns: [], volatile_cols: [], secret_cols: [], root_only: false },
+        broken: { key_col: "", optional_params: [], fence_cols: [], columns: [], volatile_cols: [], secret_cols: [], root_only: true },
       },
       resources: {
         pay: {
-          vaultRefs: ["vault://pay/key"],
+          id: "pay",
+          http: {
+            base_url_ref: "endpoint://pay",
+            auth: { type: "bearer", vault_ref: "vault://pay/key" },
+            rate_limit: { calls_per_min: 10, calls_per_month: 100 },
+          },
+          vault_refs: ["vault://pay/key"],
           operations: { charge: { method: "POST", path: "/charge", delivery: "idempotent", req: strSchema, res: objSchema(["ok"]) } },
-          rateLimit: { callsPerMin: 10, callsPerMonth: 100 },
         },
       },
     };
@@ -320,7 +330,7 @@ describe("dispatch shared core", () => {
     expect(resourceVaultRefsOf(reg, "io.other.op")).toEqual([]);
     const def = buildFenceViewDefCore("orders", "SELECT id FROM cells", reg);
     expect(def.id).toBe("orders");
-    expect(def.keyCol).toBe("id");
+    expect(def.key_col).toBe("id");
     expect(() => buildFenceViewDefCore("missing", "SELECT 1", reg)).toThrow("unknown fence view");
     expect(() => buildFenceViewDefCore("orders", "", reg)).toThrow("invalid view definition");
     expect(() => buildFenceViewDefCore("broken", "SELECT 1", reg)).toThrow("invalid view definition");

@@ -1,8 +1,8 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { IS_WINDOWS } from "./shared.wire.js";
+import { join } from "node:path";
+import { IS_WINDOWS, ROOT_DIR, walkEntries } from "./shared.wire.js";
 
-const rootDir = resolve(import.meta.dir, "..");
+const rootDir = ROOT_DIR;
 const distDir = join(rootDir, "dist");
 const assetsDir = join(distDir, "assets");
 const STAGED_PACKAGES: readonly string[] = [
@@ -65,16 +65,11 @@ function stageDyffrContracts(): void {
 }
 
 function makeWorldReadable(dir: string): void {
-  const mode = statSync(dir).mode;
-  chmodSync(dir, mode | 0o555);
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const fullPath = join(dir, entry.name);
-    if (entry.isDirectory()) makeWorldReadable(fullPath);
-    else if (entry.isFile()) {
-      const fileMode = statSync(fullPath).mode;
-      chmodSync(fullPath, fileMode | 0o444 | ((fileMode & 0o111) !== 0 ? 0o111 : 0));
-    }
-  }
+  chmodSync(dir, statSync(dir).mode | 0o555);
+  walkEntries(dir, (fullPath, isDirectory) => {
+    const mode = statSync(fullPath).mode;
+    chmodSync(fullPath, isDirectory ? mode | 0o555 : mode | 0o444 | ((mode & 0o111) !== 0 ? 0o111 : 0));
+  });
 }
 
 function main(): number {

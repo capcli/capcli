@@ -2,7 +2,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { EngineStore } from "@capcli/engine";
 import type { ServerSupervisor } from "@capcli/engine";
+import { openEngineStore } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
   DEFAULT_SYSTEM_BLOBS,
@@ -20,14 +22,13 @@ import type { MirrorController } from "../src/mirror-controller.wire.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "../src/permit-secret.wire.js";
 import { runReplayDlq } from "../src/replay-dlq.wire.js";
 import { runStatusVerb, statusBlockingReasons } from "../src/status-verb.wire.js";
-import { type SurfaceStore, openSurfaceStore } from "../src/store.wire.js";
 import type { RemoteControlRpc, SurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];
 let ws = "";
 let ctx: SurfaceContext;
 let rootToken = "";
-let store: SurfaceStore;
+let store: EngineStore;
 let rootAuth: AuthenticatedPermit;
 
 const noRpc: RemoteControlRpc = {
@@ -53,7 +54,11 @@ beforeAll(async () => {
   const init = await runInitVerb(ctx, { seed: true }, [], noRpc);
   expect(init.ok).toBe(true);
   rootToken = readFileSync(join(ws, ".capcli", "private", "keys", "root.key"), "utf8").trim();
-  store = openSurfaceStore({ dbPath: ctx.storePath, mustExist: true, policy: "existing", workspaceDir: ws, stateDir: ctx.stateDir });
+  store = openEngineStore({
+    dbPath: ctx.storePath,
+    mustExist: true,
+    policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir },
+  });
   rootAuth = resolveRequestPermit(store, ctx, { permit: rootToken });
 });
 
@@ -272,7 +277,7 @@ describe("daemon loop", () => {
       initialResources: {},
       mirror: fakeMirror([]),
       withMirrorLock: async (fn) => fn(),
-      reloadRuntime: () => ({ activeBundleSha: null, resources: {}, webhooks: [] }),
+      reloadRuntime: () => ({ activeBundleSha: null, journalArchiveDir: null, resources: {}, webhooks: [] }),
       onReloadWebhooks: async () => undefined,
       onFatal: () => undefined,
     });
@@ -295,7 +300,7 @@ describe("daemon loop", () => {
       withMirrorLock: async (fn) => fn(),
       reloadRuntime: () => {
         reloads += 1;
-        return { activeBundleSha: null, resources: {}, webhooks: [] };
+        return { activeBundleSha: null, journalArchiveDir: null, resources: {}, webhooks: [] };
       },
       onReloadWebhooks: async () => {
         webhookReloads += 1;

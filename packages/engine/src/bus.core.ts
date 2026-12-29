@@ -6,6 +6,7 @@ import {
   type ServerConfig,
   type ServerKind,
   createCapcliError,
+  registeredViewKeyCore,
   unknownArrayOf,
 } from "@capcli/protocol";
 import { matchPermitRightCore } from "./permit.core.js";
@@ -19,8 +20,6 @@ const RIGHTS_BY_KIND: Readonly<Record<ServerKind, readonly string[]>> = {
 };
 
 export const rightsForServerKindCore = (kind: ServerKind): readonly string[] => RIGHTS_BY_KIND[kind];
-
-export const registeredViewKeyCore = (provider: string, view: string): string => `${provider}.${view}`;
 
 export const normalizeRegisteredViewsCore = (serverId: string, views: readonly string[]): readonly string[] => [
   ...new Set(views.map((view) => (view.includes(".") ? view : registeredViewKeyCore(serverId, view)))),
@@ -49,6 +48,7 @@ const REQUIRED_RIGHT_BY_METHOD: Readonly<Record<IpcMethod, RightResolver>> = {
   "log.tail": fixedRight("view:journal"),
   "outbox.claim": claimRight,
   "outbox.complete": fixedRight("outbox:claim:*"),
+  "outbox.authorize": fixedRight(null),
   "bundle.swap": fixedRight("bundle:swap"),
   "server.register": fixedRight(null),
   "query.route": queryRight,
@@ -60,6 +60,9 @@ const REQUIRED_RIGHT_BY_METHOD: Readonly<Record<IpcMethod, RightResolver>> = {
   "vault.check": fixedRight("vault:*"),
   "webhook.admit": fixedRight("webhook:admit"),
 };
+
+export const hasOutboxClaimRightCore = (grantedRights: readonly string[], resourceId: string): boolean =>
+  matchPermitRightCore(grantedRights, `outbox:claim:${resourceId}`);
 
 export const requiredRightForMethodCore = (method: IpcMethod, params: Readonly<Record<string, unknown>>): string | null =>
   REQUIRED_RIGHT_BY_METHOD[method](params);
@@ -73,7 +76,7 @@ export const assertBusRightCore = (
   if (required === null) return;
   if (method === "outbox.claim") {
     for (const id of unknownArrayOf(params["resource_ids"])) {
-      if (typeof id === "string" && !matchPermitRightCore(grantedRights, `outbox:claim:${id}`))
+      if (typeof id === "string" && !hasOutboxClaimRightCore(grantedRights, id))
         throw createCapcliError({
           code: DiagCode.E_PERMISSION_DENIED,
           remedy: `bus caller missing right outbox:claim:${id}`,
@@ -106,54 +109,6 @@ export const checkQueryResultCore = (req: QueryRouteRequest, result: QueryRouteR
   const belowMin = req.min_commit_seq !== undefined && result.read_epoch < req.min_commit_seq;
   if (!belowMin) return result;
   return { ...result, degraded: true, stale_snapshot: true };
-};
-
-const assertDataDirSegmentCore = (segment: string, fail: (why: string) => never): void => {
-  if (segment.length === 0 || segment === ".") fail("contains an empty or dot segment");
-  if (segment === "..") fail("escapes via ..");
-};
-
-export const assertServerDataDirCore = (serverId: string, dataDir: string): readonly string[] => {
-  const fail = (why: string): never => {
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `servers[${serverId}].data_dir ${JSON.stringify(dataDir)} ${why}; must be private/servers/${serverId}`,
-      culprit: "caller",
-    });
-  };
-  if (dataDir.length === 0) fail("is empty");
-  if (dataDir.startsWith("/") || dataDir.startsWith("\\") || /^[a-zA-Z]:/.test(dataDir)) fail("is absolute");
-  if (dataDir.includes("\\")) fail("contains backslash separators");
-  if (dataDir.includes("\0")) fail("contains NUL");
-  const segments = dataDir.split("/");
-  for (const segment of segments) assertDataDirSegmentCore(segment, fail);
-  if (segments[0] !== "private" || segments[1] !== "servers" || segments[2] !== serverId) fail(`is outside private/servers/${serverId}/`);
-  if (segments.length !== 3) fail(`must equal private/servers/${serverId} exactly`);
-  return segments;
-};
-
-interface ServerBinCmdInput {
-  readonly binPath: string;
-  readonly selfExe: string;
-  readonly platform: string;
-  readonly comspec?: string | undefined;
-}
-
-export const serverBinCmdCore = (input: ServerBinCmdInput): readonly string[] => {
-  const { binPath, selfExe, platform } = input;
-  if (platform !== "win32") {
-    if (binPath.endsWith(".js") || binPath.endsWith(".mjs")) return [selfExe, binPath];
-    return [binPath];
-  }
-  const lower = binPath.toLowerCase();
-  if (lower.endsWith(".js") || lower.endsWith(".mjs")) return [selfExe, binPath];
-  if (lower.endsWith(".exe") || lower.endsWith(".com")) return [binPath];
-  if (lower.endsWith(".cmd") || lower.endsWith(".bat")) return [input.comspec ?? "cmd.exe", "/c", binPath];
-  throw createCapcliError({
-    code: DiagCode.E_CONTRACT_VIOLATION,
-    remedy: `server bin ${JSON.stringify(binPath)} is not executable on win32; use a .exe, .com, .cmd, .bat, .js, or .mjs bin`,
-    culprit: "caller",
-  });
 };
 
 export const restartBackoffMsCore = (attempt: number): number => Math.min(30_000, 1_000 * 2 ** Math.max(0, attempt));

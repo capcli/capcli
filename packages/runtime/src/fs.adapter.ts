@@ -24,7 +24,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import {
   DiagCode,
   type DiagnosticCode,
@@ -32,14 +32,15 @@ import {
   createCapcliError,
   decodeUtf8,
   extractErrCode,
+  ignoreEnoentCore,
   isEnoent,
+  relativePathEscapes,
+  retryOnWindowsBusyCore,
   utf8Bytes,
 } from "@capcli/protocol";
+import type { SleepSyncFn } from "./runtime.types.js";
 
 const IS_WIN32 = process.platform === "win32";
-
-const relEscapes = (rel: string, allowEqual: boolean): boolean =>
-  rel === "" ? !allowEqual : rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
 
 const WINDOWS_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 
@@ -59,7 +60,7 @@ function confinedJoin(rootDir: string, rawRelPath: string): string {
   assertWindowsSafeRelative(clean, rawRelPath);
   const root = resolve(rootDir);
   const target = join(root, clean);
-  if (relEscapes(relative(root, target), false))
+  if (relativePathEscapes(relative(root, target), false))
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `path escapes confinement ${rawRelPath}`, culprit: "engine" });
   return target;
 }
@@ -158,10 +159,6 @@ export function readTextFile(path: string): string {
   return readFileSync(path, "utf8");
 }
 
-export function readBytesFile(path: string): Uint8Array {
-  return new Uint8Array(readFileSync(path));
-}
-
 export function ensureDir(path: string, opts?: { readonly mode?: number | undefined }): void {
   try {
     if (lstatSync(path).isDirectory()) return;
@@ -175,23 +172,12 @@ export function removeTree(path: string): void {
   rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }
 
-const sleepSyncMs = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-
-function renameWithRetry(fromPath: string, toPath: string): void {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      renameSync(fromPath, toPath);
-      return;
-    } catch (err) {
-      const code = extractErrCode(err instanceof Error ? err : null);
-      if (!IS_WIN32 || attempt >= 10 || (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES")) throw err;
-      sleepSyncMs(25);
-    }
-  }
+function renameWithRetry(sleepSync: SleepSyncFn, fromPath: string, toPath: string): void {
+  retryOnWindowsBusyCore(() => renameSync(fromPath, toPath), sleepSync, IS_WIN32);
 }
 
-export function rename(fromPath: string, toPath: string): void {
-  renameWithRetry(fromPath, toPath);
+export function renameWithDeps(sleepSync: SleepSyncFn, fromPath: string, toPath: string): void {
+  renameWithRetry(sleepSync, fromPath, toPath);
 }
 
 export function chmodPath(path: string, mode: number): void {
@@ -249,13 +235,8 @@ export function walkDir(
     for (const name of readdirSync(dir).sort()) {
       const absPath = join(dir, name);
       const relPath = rel.length === 0 ? name : `${rel}/${name}`;
-      let st: ReturnType<typeof lstatSync>;
-      try {
-        st = lstatSync(absPath);
-      } catch (err) {
-        if (isEnoent(err instanceof Error ? err : null)) continue;
-        throw err;
-      }
+      const st = ignoreEnoentCore(() => lstatSync(absPath));
+      if (st === undefined) continue;
       const kind = walkEntryKind(st);
       if (visit({ relPath, absPath, name, kind }) === false) return false;
       if (kind === "directory" && opts?.skipDirs?.has(name) !== true) {
@@ -268,7 +249,13 @@ export function walkDir(
 }
 
 const O_NOFOLLOW_RDONLY = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-const baseNameOf = (filePath: string): string => filePath.split(/[\\/]/).pop() ?? filePath;
+
+const DEFAULT_READ_MAX_BYTES = 64 * 1024 * 1024;
+
+export interface ReadFileBytesOptions {
+  readonly noFollow?: boolean | undefined;
+  readonly maxBytes?: number | undefined;
+}
 
 function readFdBytes(fd: number, size: number): Uint8Array {
   const buf = new Uint8Array(size);
@@ -281,33 +268,23 @@ function readFdBytes(fd: number, size: number): Uint8Array {
   return read === size ? buf : buf.subarray(0, read);
 }
 
-export function readConfinedBytes(rootDir: string, rawRelPath: string, maxBytes: number): Uint8Array {
-  const target = confinedJoin(rootDir, rawRelPath);
-  try {
-    if (lstatSync(target).isSymbolicLink())
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink forbidden: ${rawRelPath}`, culprit: "caller" });
-    if (relEscapes(relative(realpathSync(resolve(rootDir)), realpathSync(target)), false))
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `path escapes confinement via symlink: ${rawRelPath}`,
-        culprit: "caller",
-      });
-  } catch (err) {
-    if (!isEnoent(err instanceof Error ? err : null)) throw err;
-  }
-  const fd = openSync(target, O_NOFOLLOW_RDONLY);
+function readRegularFileBytes(filePath: string, displayPath: string, noFollow: boolean, maxBytes: number): Uint8Array {
+  if (noFollow && lstatSync(filePath).isSymbolicLink())
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink forbidden: ${displayPath}`, culprit: "caller" });
+  const flags = constants.O_RDONLY | constants.O_NONBLOCK | (noFollow ? constants.O_NOFOLLOW : 0);
+  const fd = openSync(filePath, flags);
   try {
     const st = fstatSync(fd);
     if (!st.isFile())
       throw createCapcliError({
         code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `not a regular file: ${rawRelPath}; pass a regular file path (directory, FIFO, device, and socket sources are rejected)`,
+        remedy: `not a regular file: ${displayPath}; pass a regular file path (directory, FIFO, device, and socket sources are rejected)`,
         culprit: "caller",
       });
     if (st.size > maxBytes)
       throw createCapcliError({
         code: DiagCode.E_EGRESS_OVERFLOW,
-        remedy: `file ${rawRelPath} exceeds ${maxBytes} bytes`,
+        remedy: `file ${displayPath} exceeds ${maxBytes} bytes`,
         culprit: "engine",
         measured: st.size,
         ceiling: maxBytes,
@@ -318,6 +295,21 @@ export function readConfinedBytes(rootDir: string, rawRelPath: string, maxBytes:
   }
 }
 
+export function readConfinedBytes(rootDir: string, rawRelPath: string, maxBytes: number): Uint8Array {
+  const target = confinedJoin(rootDir, rawRelPath);
+  ignoreEnoentCore(() => {
+    if (lstatSync(target).isSymbolicLink())
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink forbidden: ${rawRelPath}`, culprit: "caller" });
+    if (relativePathEscapes(relative(realpathSync(resolve(rootDir)), realpathSync(target)), false))
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `path escapes confinement via symlink: ${rawRelPath}`,
+        culprit: "caller",
+      });
+  });
+  return readRegularFileBytes(target, rawRelPath, true, maxBytes);
+}
+
 function assertRegularFile(filePath: string, nonRegularRemedy: string, culprit: "caller" | "engine"): void {
   const st = lstatSync(filePath);
   if (st.isSymbolicLink())
@@ -325,14 +317,9 @@ function assertRegularFile(filePath: string, nonRegularRemedy: string, culprit: 
   if (!st.isFile()) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: nonRegularRemedy, culprit });
 }
 
-export function readFileBytes(filePath: string, maxBytes: number = 64 * 1024 * 1024): Uint8Array {
+export function readFileBytes(filePath: string, opts?: ReadFileBytesOptions): Uint8Array {
   try {
-    assertRegularFile(
-      filePath,
-      `not a regular file: ${filePath}; pass a regular file path (directory, FIFO, device, and socket sources are rejected)`,
-      "caller",
-    );
-    return readConfinedBytes(dirname(filePath), baseNameOf(filePath), maxBytes);
+    return readRegularFileBytes(filePath, filePath, opts?.noFollow !== false, opts?.maxBytes ?? DEFAULT_READ_MAX_BYTES);
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, filePath);
   }
@@ -356,7 +343,7 @@ export function readFileRange(filePath: string, offset: number, length: number):
 
 export function readOptionalTextFile(filePath: string): string | null {
   try {
-    return decodeUtf8(readConfinedBytes(dirname(filePath), baseNameOf(filePath), 64 * 1024 * 1024));
+    return decodeUtf8(readRegularFileBytes(filePath, filePath, true, DEFAULT_READ_MAX_BYTES));
   } catch (err) {
     if (isEnoent(err instanceof Error ? err : null)) return null;
     throw err;
@@ -383,11 +370,7 @@ export function resolveCanonicalPath(filePath: string): string {
 }
 
 export function unlinkFile(filePath: string): void {
-  try {
-    unlinkSync(filePath);
-  } catch (err) {
-    if (!isEnoent(err instanceof Error ? err : null)) throw err;
-  }
+  ignoreEnoentCore(() => unlinkSync(filePath));
 }
 
 export function readFileSize(filePath: string): number {
@@ -429,12 +412,7 @@ function fsyncDirSync(dir: string): void {
 }
 
 function assertRegularOrMissing(filePath: string): void {
-  try {
-    assertRegularFile(filePath, `refusing to overwrite non-regular file ${filePath}`, "engine");
-  } catch (err) {
-    if (isEnoent(err instanceof Error ? err : null)) return;
-    throw err;
-  }
+  ignoreEnoentCore(() => assertRegularFile(filePath, `refusing to overwrite non-regular file ${filePath}`, "engine"));
 }
 
 export interface AtomicWriteOptions {
@@ -453,14 +431,14 @@ function writeBytesFsyncClose(fd: number, bytes: Uint8Array, mode: number): void
   }
 }
 
-export function writeAtomicBytes(filePath: string, bytes: Uint8Array, opts: AtomicWriteOptions): void {
+export function writeAtomicBytesWithDeps(sleepSync: SleepSyncFn, filePath: string, bytes: Uint8Array, opts: AtomicWriteOptions): void {
   const target = resolve(filePath);
   ensureDir(dirname(target), { mode: opts.dirMode ?? 0o700 });
   assertRegularOrMissing(target);
   const tmp = `${target}.${crypto.randomUUID()}.tmp`;
   writeBytesFsyncClose(openSync(tmp, O_ATOMIC_CREATE, opts.mode), bytes, opts.mode);
   try {
-    renameWithRetry(tmp, target);
+    renameWithRetry(sleepSync, tmp, target);
     fsyncDirSync(dirname(target));
   } catch (err) {
     try {
@@ -483,12 +461,12 @@ export function appendTextFile(filePath: string, content: string): void {
   appendBytesFile(filePath, utf8Bytes(content));
 }
 
-export function writeBinaryFile(outPath: string, bytes: Uint8Array): void {
-  writeAtomicBytes(outPath, bytes, { mode: privateAwareFileMode(outPath), dirMode: privateAwareDirMode(outPath) });
+export function writeBinaryFileWithDeps(sleepSync: SleepSyncFn, outPath: string, bytes: Uint8Array): void {
+  writeAtomicBytesWithDeps(sleepSync, outPath, bytes, { mode: privateAwareFileMode(outPath), dirMode: privateAwareDirMode(outPath) });
 }
 
-export function writeTextFile(filePath: string, content: string): void {
-  writeBinaryFile(filePath, utf8Bytes(content));
+export function writeTextFileWithDeps(sleepSync: SleepSyncFn, filePath: string, content: string): void {
+  writeBinaryFileWithDeps(sleepSync, filePath, utf8Bytes(content));
 }
 
 export function writeNewFile(filePath: string, data: string | Uint8Array, opts: { readonly mode: number }): void {
@@ -507,20 +485,22 @@ export interface ConfinedWriteOptions {
   readonly dirMode?: number | undefined;
 }
 
-export function writeConfinedFile(rootDir: string, rawRelPath: string, bytes: Uint8Array, opts?: ConfinedWriteOptions): void {
+export function writeConfinedFileWithDeps(
+  sleepSync: SleepSyncFn,
+  rootDir: string,
+  rawRelPath: string,
+  bytes: Uint8Array,
+  opts?: ConfinedWriteOptions,
+): void {
   const target = confinedJoin(rootDir, rawRelPath);
-  try {
-    assertNoSymlinkEscape(target, realpathSync(resolve(rootDir)), rawRelPath);
-  } catch (err) {
-    if (!isEnoent(err instanceof Error ? err : null)) throw err;
-  }
-  writeAtomicBytes(target, bytes, { mode: opts?.mode ?? 0o600, dirMode: opts?.dirMode ?? 0o700 });
+  ignoreEnoentCore(() => assertNoSymlinkEscape(target, realpathSync(resolve(rootDir)), rawRelPath));
+  writeAtomicBytesWithDeps(sleepSync, target, bytes, { mode: opts?.mode ?? 0o600, dirMode: opts?.dirMode ?? 0o700 });
 }
 
 function assertNoSymlinkEscape(target: string, realBase: string, rawPath: string): void {
   for (let probe = target; ; ) {
     try {
-      if (relEscapes(relative(realBase, realpathSync(probe)), true))
+      if (relativePathEscapes(relative(realBase, realpathSync(probe)), true))
         throw createCapcliError({
           code: DiagCode.E_CONTRACT_VIOLATION,
           remedy: `client output path escapes workspace via symlink: ${rawPath}`,
@@ -546,19 +526,25 @@ function assertNoSymlinkEscape(target: string, realBase: string, rawPath: string
   }
 }
 
-export function writeConfinedClientFile(rawPath: string, bytes: Uint8Array, baseDir: string, opts?: ConfinedWriteOptions): void {
+export function writeConfinedClientFileWithDeps(
+  sleepSync: SleepSyncFn,
+  rawPath: string,
+  bytes: Uint8Array,
+  baseDir: string,
+  opts?: ConfinedWriteOptions,
+): void {
   const clean = assertSafeRelativePath(rawPath);
   assertWindowsSafeRelative(clean, rawPath);
   const realBase = realpathSync(baseDir);
   const target = resolve(realBase, clean);
-  if (relEscapes(relative(realBase, target), false))
+  if (relativePathEscapes(relative(realBase, target), false))
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
       remedy: `client output path escapes workspace: ${rawPath}`,
       culprit: "caller",
     });
   assertNoSymlinkEscape(target, realBase, rawPath);
-  writeAtomicBytes(target, bytes, { mode: opts?.mode ?? 0o644, dirMode: opts?.dirMode ?? 0o755 });
+  writeAtomicBytesWithDeps(sleepSync, target, bytes, { mode: opts?.mode ?? 0o644, dirMode: opts?.dirMode ?? 0o755 });
 }
 
 export function assertPrivateKeyFileMode(keyPath: string, label: string): void {

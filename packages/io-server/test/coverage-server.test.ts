@@ -3,16 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_SYSTEM_LIMITS, type ResourceSpec, type SchemaNode, decodeIpcFrames, encodeIpcFrame } from "@capcli/protocol";
-import { connectSocket, hmacSha256Hex } from "@capcli/runtime";
+import { connectSocket, createIpcSocketTransport, hmacSha256Hex } from "@capcli/runtime";
 import type { WireClient } from "@capcli/wire";
-import {
-  createIoKernelClient,
-  createIoVaultContext,
-  createIsolatedWebhookHost,
-  handleVaultMethod,
-  startIoServer,
-  vaultScanText,
-} from "../src/server.wire.js";
+import { createIoVaultContext, createIsolatedWebhookHost, handleVaultMethod, startIoServer, vaultScanText } from "../src/server.wire.js";
 import { createVaultCacheCore } from "../src/vault-policy.core.js";
 import { writeVaultSecret } from "../src/vault.wire.js";
 
@@ -109,9 +102,7 @@ describe("startIoServer embedded and isolated seams", () => {
       envOf: () => "sim",
       maxWorkersOf: () => 2,
       pollMs: 0,
-      chanSocketPath: chanPath,
-      chanToken: "chan-token",
-      dataDir: dir,
+      chan: createIpcSocketTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir, token: "chan-token" }),
       claim: async () => {
         if (claimed) return [];
         claimed = true;
@@ -162,7 +153,7 @@ describe("startIoServer embedded and isolated seams", () => {
       await server.stop();
     }
   });
-  test("client-backed claim/settle, missing client errors, isolated webhook host, kernel client", async () => {
+  test("client-backed claim/settle/authorize, missing client errors, isolated webhook host", async () => {
     const dir = makeDir();
     const leases = [
       {
@@ -179,6 +170,7 @@ describe("startIoServer embedded and isolated seams", () => {
       },
     ];
     const completed: unknown[] = [];
+    const authorizeReqs: unknown[] = [];
     const unused = async (): Promise<never> => {
       throw new Error("unused wire client method");
     };
@@ -189,6 +181,10 @@ describe("startIoServer embedded and isolated seams", () => {
       outboxComplete: async (req) => {
         completed.push(req);
         return { settled: true };
+      },
+      outboxAuthorize: async (req) => {
+        authorizeReqs.push(req);
+        return req.io_id === "out9" ? { authorized: true } : { authorized: false, error_code: "E_PERMIT_REVOKED" };
       },
       bundleSwap: unused,
       serverRegister: unused,
@@ -222,6 +218,9 @@ describe("startIoServer embedded and isolated seams", () => {
     try {
       expect((await server.tick()).processed).toBe(1);
       expect(completed.length).toBe(1);
+      expect(await server.host.authorizeOutbox?.("out9")).toEqual({ authorized: true });
+      expect(await server.host.authorizeOutbox?.("revoked1")).toEqual({ authorized: false, error_code: "E_PERMIT_REVOKED" });
+      expect(authorizeReqs).toEqual([{ io_id: "out9" }, { io_id: "revoked1" }]);
     } finally {
       await server.stop();
     }
@@ -262,28 +261,6 @@ describe("startIoServer embedded and isolated seams", () => {
     expect(admitted.signal_id).toBe("sig_wh");
     expect(webhookHost.maxWebhookBytes()).toBe(4096);
     expect(webhookHost.vaultSecrets(["vault://probe/key"])).toEqual({ "vault://probe/key": secret });
-    const kernelClient = createIoKernelClient({ kernelSocketPath: join(dir, "kernel.sock"), dataDir: dir, token: "tok" });
-    expect(Object.keys(kernelClient).sort()).toEqual([
-      "appendQuarantine",
-      "bundleSwap",
-      "countQuarantine",
-      "health",
-      "loadCursor",
-      "logSnapshot",
-      "logTail",
-      "outboxClaim",
-      "outboxComplete",
-      "queryRoute",
-      "repair",
-      "saveCursorAtomic",
-      "serverRegister",
-      "sleep",
-      "vaultCheck",
-      "vaultReload",
-      "vaultScan",
-      "vaultSecretSet",
-      "webhookAdmit",
-    ]);
     expect(hmacSha256Hex(secret, "{}")).toHaveLength(64);
   });
 });

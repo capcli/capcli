@@ -1,16 +1,14 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { DiagCode } from "../packages/protocol/src/index.js";
-import { packageNames } from "./pack-packages.wire.js";
-import { npmCommand, tarFileCommand } from "./shared.wire.js";
-
-const verifyPackRootDir: string = resolve(import.meta.dir, "..");
+import { ROOT_DIR, listPackageNames, makeTempDir, npmCommand, runSync, tarFileCommand } from "./shared.wire.js";
 
 type PackedJsonValue = string | number | boolean | null | readonly PackedJsonValue[] | { readonly [key: string]: PackedJsonValue };
 
-interface PackedManifest {
+export interface PackedManifest {
+  readonly name?: string;
+  readonly version?: string;
   readonly dependencies?: Readonly<Record<string, string>>;
   readonly devDependencies?: Readonly<Record<string, string>>;
   readonly scripts?: Readonly<Record<string, string>>;
@@ -32,13 +30,8 @@ export function run(
       ([key]) => env?.[key] !== undefined || (key !== "CAPCLI_ENDPOINT" && key !== "CAPCLI_PERMIT"),
     ),
   );
-  const proc = Bun.spawnSync([...cmd], {
-    cwd,
-    stdout: "pipe",
-    stderr: "pipe",
-    env: childEnv,
-  });
-  return { code: proc.exitCode, out: `${proc.stdout.toString()}${proc.stderr.toString()}` };
+  const result = runSync(cmd, cwd, childEnv);
+  return { code: result.code, out: result.out };
 }
 
 export function normalizeTarEntryPath(path: string): string {
@@ -90,7 +83,7 @@ export function checkBinImportFootgun(dir: string): void {
 }
 
 export function checkInstalledSeedVerify(installDir: string, bin: readonly string[]): void {
-  const work = mkdtempSync(join(tmpdir(), "capcli-pack-seed-"));
+  const work = makeTempDir("capcli-pack-seed-");
   const stateDir = join(work, ".capcli");
   const init = run([...bin, "init", "--seed"], work, { CAPCLI_STATE_DIR: stateDir });
   if (init.code !== 0) fail(`installed init --seed: ${init.out}`);
@@ -113,7 +106,7 @@ function checkSurfaceTamper(installDir: string, bin: readonly string[]): void {
   }
   const asset = join(installDir, "node_modules", "@capcli", "surface", "assets", "sdk", "index.ts");
   const original = readFileSync(asset, "utf8");
-  const work = mkdtempSync(join(tmpdir(), "capcli-pack-tamper-"));
+  const work = makeTempDir("capcli-pack-tamper-");
   try {
     writeFileSync(asset, `${original}\nexport const tampered = true;\n`);
     const init = run([...bin, "init", "--seed"], work, { CAPCLI_STATE_DIR: join(work, ".capcli") });
@@ -162,10 +155,10 @@ function checkMissingTypescript(installDir: string, bin: readonly string[], work
 }
 
 export function checkNpmPackManifests(destDir: string): void {
-  for (const pkg of packageNames(verifyPackRootDir)) {
+  for (const pkg of listPackageNames(ROOT_DIR)) {
     const { code, out } = run(
       [...npmCommand(), "pack", "--ignore-scripts", "--pack-destination", destDir],
-      join(verifyPackRootDir, "packages", pkg),
+      join(ROOT_DIR, "packages", pkg),
     );
     if (code !== 0) fail(`npm pack ${pkg}: ${out}`);
     const tgz = readdirSync(destDir).find((f) => f.startsWith(`capcli-${pkg}-`) && f.endsWith(".tgz"));

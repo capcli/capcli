@@ -11,15 +11,11 @@ export interface CapsCoverage {
   readonly total: number;
 }
 
-export interface CapsCellEntry {
+export interface CapsCellEntry extends Omit<LiveCellSummary, "cell_type"> {
   readonly id: string;
   readonly schema_ver: number;
   readonly summary: string;
   readonly retired: boolean;
-  readonly rows: number;
-  readonly status_counts: Readonly<Record<string, number>>;
-  readonly quarantined: number;
-  readonly dlq: number;
   readonly can_invoke: CapsCoverage;
   readonly in_slice?: boolean | undefined;
 }

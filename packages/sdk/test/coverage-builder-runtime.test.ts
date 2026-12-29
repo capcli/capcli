@@ -94,7 +94,7 @@ describe("normalize helpers error paths", () => {
     expect(normalizeLimits({})).toEqual({});
     expect(normalizeLimits({ turnBudget: 50 })).toEqual({ turn_budget_ceiling: 50 });
     expect(() => normalizeLimits("nope")).toThrow("limits must be an object");
-    expect(() => normalizeLimits({ turnBudget: "50" })).toThrow("turnBudget must be a number");
+    expect(() => normalizeLimits({ turnBudget: "50" })).toThrow("turnBudget must be a finite number");
   });
   test("normalizeIndex", () => {
     expect(normalizeIndex("status")).toBe("status");
@@ -155,7 +155,7 @@ describe("normalize helpers error paths", () => {
     ).toThrow("invalid effect kind");
     expect(() =>
       normalizeFixture({ name: "fx", golden: true, message: "ping", state: null, payload: {}, expectEffects: [], prefetched: "nope" }),
-    ).toThrow("prefetched must be an object");
+    ).toThrow("prefetched must be a plain object");
     expect(() =>
       normalizeFixture({ name: "fx", golden: true, message: "ping", state: null, payload: {}, expectEffects: [], prefetched: { slot: 5 } }),
     ).toThrow("must be { items }");

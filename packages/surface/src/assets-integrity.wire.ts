@@ -1,29 +1,21 @@
 import { DiagCode, createCapcliError } from "@capcli/protocol";
-import { currentExecPath, dirname, fileExists, fileUrlToPath, isBunfsPath, join, verifyAnchoredDirectory } from "@capcli/runtime";
+import { fileExists, join, resolveAnchoredAssetsDir } from "@capcli/runtime";
 import { SURFACE_ASSETS_MANIFEST_SHA256 } from "./assets-anchor.core.js";
 
 const ASSETS_MANIFEST_VERSION = "1";
 
-const assetsRootDir = (): string => {
-  const moduleDir = dirname(fileUrlToPath(import.meta.url));
-  const searched: string[] = [];
-  if (!isBunfsPath(moduleDir)) {
-    const packageAssets = join(moduleDir, "..", "assets");
-    searched.push(packageAssets);
-    if (fileExists(packageAssets)) return packageAssets;
-  }
-  const exeAssets = join(dirname(currentExecPath()), "assets", "surface");
-  searched.push(exeAssets);
-  if (fileExists(exeAssets)) return exeAssets;
-  throw createCapcliError({
-    code: DiagCode.E_IO_UPSTREAM,
-    remedy: `surface assets missing (searched ${searched.join(", ")}); run \`bun run build\` in the capcli checkout, or reinstall @capcli/surface / restore the assets directory beside the executable`,
-    culprit: "engine",
+const assetsRootDir = (): string =>
+  resolveAnchoredAssetsDir({
+    moduleUrl: import.meta.url,
+    packageAssetsRelPath: "../assets",
+    exeAssetsRelPath: "assets/surface",
+    expectedManifestSha256: SURFACE_ASSETS_MANIFEST_SHA256,
+    expectedVersion: ASSETS_MANIFEST_VERSION,
+    label: "surface",
   });
-};
 
 export function assertSurfaceAssetsIntegrity(): void {
-  verifyAnchoredDirectory(assetsRootDir(), SURFACE_ASSETS_MANIFEST_SHA256, ASSETS_MANIFEST_VERSION);
+  assetsRootDir();
 }
 
 export const embeddedAssetsDir = (name: string): string => {
@@ -31,7 +23,7 @@ export const embeddedAssetsDir = (name: string): string => {
   if (!fileExists(dir))
     throw createCapcliError({
       code: DiagCode.E_IO_UPSTREAM,
-      remedy: `surface assets missing ${name} under ${dirname(dir)}; run \`bun run build\` in the capcli checkout, or reinstall @capcli/surface / restore the assets directory beside the executable`,
+      remedy: `surface assets missing ${name}; run \`bun run build\` in the capcli checkout, or reinstall @capcli/surface / restore the assets directory beside the executable`,
       culprit: "engine",
     });
   return dir;

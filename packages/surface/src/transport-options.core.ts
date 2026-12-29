@@ -1,4 +1,6 @@
+import type { ParsedCommand, SharedCommandOptions } from "@capcli/protocol";
 import {
+  CLI_FLAG_SPECS,
   type CapcliVerb,
   type CliFlagSpec,
   DiagCode,
@@ -9,16 +11,16 @@ import {
   type ScaffoldTargetKind,
   TAINT_VALUES,
   createCapcliError,
+  fromEntries,
   isArrayOf,
   isOutputFormat,
+  objectEntries,
   pickOneOf,
   resolveCommandSpec,
   specForWireKeyCore,
-  validateCliFlagValueCore,
   validateTransportArgs,
 } from "@capcli/protocol";
 import type { AxisFlags, TransportInvocationInput } from "@dyffr/contracts";
-import type { ParsedCommand, SharedCommandOptions } from "./surface.types.js";
 
 const RESOLUTIONS: readonly ("ok" | "fail")[] = Object.freeze(["ok", "fail"]);
 
@@ -41,17 +43,17 @@ function decodeHeaderValue(spec: CliFlagSpec, raw: JcsValue): JcsValue {
   return raw;
 }
 
-function createOptionReader(verb: CapcliVerb, input: TransportInvocationInput, prevalidated: boolean) {
+function createOptionReader(verb: CapcliVerb, input: TransportInvocationInput) {
   const a = input.args;
   const h = input.headers ?? {};
   const read = (wireKey: string): JcsValue | undefined => {
     const spec = specForWireKeyCore(verb, wireKey, true);
     if (spec === undefined) return undefined;
     const argRaw = a[wireKey];
-    if (argRaw !== undefined) return prevalidated ? argRaw : validateCliFlagValueCore(spec, argRaw, verb, { strict: true });
+    if (argRaw !== undefined) return argRaw;
     const headerRaw = spec.headerKey !== undefined ? h[spec.headerKey] : undefined;
     if (headerRaw === undefined) return undefined;
-    return prevalidated ? decodeHeaderValue(spec, headerRaw) : validateCliFlagValueCore(spec, headerRaw, verb);
+    return decodeHeaderValue(spec, headerRaw);
   };
   return {
     str: (k: string): string | undefined => {
@@ -234,19 +236,23 @@ const COMMAND_BUILDERS: Readonly<Record<CapcliVerb, CommandBuilder>> = {
   }),
 };
 
-function buildParsedCommand(verb: CapcliVerb, input: TransportInvocationInput, prevalidated: boolean): ParsedCommand {
+function buildParsedCommand(verb: CapcliVerb, input: TransportInvocationInput): ParsedCommand {
   const posKeys = resolveCommandSpec(verb)?.positionalKeys ?? [];
   const positional: string[] = [];
   for (const key of posKeys) {
     const v = posStrOpt(key, input.args[key]);
     if (v !== undefined) positional.push(v);
   }
-  const r = createOptionReader(verb, input, prevalidated);
+  const r = createOptionReader(verb, input);
   return COMMAND_BUILDERS[verb](r, sharedOptions(r), positional);
 }
 
 export function buildParsedCommandFromTransport(verb: CapcliVerb, input: TransportInvocationInput): ParsedCommand {
-  return buildParsedCommand(verb, input, false);
+  const cliOnlyKeys = new Set(CLI_FLAG_SPECS.filter((spec) => spec.cliOnly === true).map((spec) => spec.wireKey));
+  const args = fromEntries(objectEntries(input.args).filter(([key]) => !cliOnlyKeys.has(key)));
+  const stripped: TransportInvocationInput = { ...input, args };
+  validateTransportArgs(verb, stripped);
+  return buildParsedCommand(verb, stripped);
 }
 
 export function parseTransportInvocationCore(
@@ -254,7 +260,7 @@ export function parseTransportInvocationCore(
   input: TransportInvocationInput,
 ): { readonly parsed: ParsedCommand; readonly sync: AxisFlags } {
   const sync = validateTransportArgs(verb, input);
-  const parsed = buildParsedCommand(verb, input, true);
+  const parsed = buildParsedCommand(verb, input);
   const str = (key: string): string | undefined => (typeof sync[key] === "string" ? sync[key] : undefined);
   const fields = sync["fields"];
   const axis: AxisFlags = {

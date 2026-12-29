@@ -1,21 +1,25 @@
-import { assertWorkspaceSystemManifest, readActiveBundle, syncInstanceConfigForStore } from "@capcli/engine";
-import { parseRegistryJsonCore } from "@capcli/governance";
-import { SKILL_MD_FILE, STARTER_CONTRACTS_DTS } from "@capcli/protocol";
+import type { EngineStore } from "@capcli/engine";
+import { assertWorkspaceSystemManifest, readActiveBundle, readActiveRegistry } from "@capcli/engine";
+import { openEngineStore } from "@capcli/engine";
+import type { InitCommandOptions, VerbResult } from "@capcli/protocol";
+import { type RegistryJson, SKILL_MD_FILE, STARTER_CONTRACTS_DTS } from "@capcli/protocol";
 import { listDir, pathExists } from "@capcli/runtime";
 import { templateDryRunResult } from "./init-template.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
-import { type SurfaceStore, openSurfaceStore } from "./store.wire.js";
 import { assertKnownSlice } from "./surface-policy.core.js";
-import type { InitCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
+import type { SurfaceContext } from "./surface.types.js";
 
 export function activeContracts(ctx: SurfaceContext): {
   readonly dts: string;
-  readonly registry: ReturnType<typeof parseRegistryJsonCore> | null;
+  readonly registry: RegistryJson | null;
 } {
   if (!pathExists(ctx.storePath)) return { dts: STARTER_CONTRACTS_DTS, registry: null };
-  const store = openSurfaceStore({ dbPath: ctx.storePath, policy: "bootstrap" });
+  const store = openEngineStore({
+    dbPath: ctx.storePath,
+    mustExist: true,
+    policy: { kind: "readonly", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir, allowDrift: true },
+  });
   try {
-    syncInstanceConfigForStore(store);
     assertWorkspaceSystemManifest(ctx.workspaceDir);
     return readActiveContracts(store);
   } finally {
@@ -23,11 +27,11 @@ export function activeContracts(ctx: SurfaceContext): {
   }
 }
 
-function readActiveContracts(store: SurfaceStore): ReturnType<typeof activeContracts> {
+function readActiveContracts(store: EngineStore): ReturnType<typeof activeContracts> {
   const { bundle } = readActiveBundle(store);
   if (bundle === null) return { dts: STARTER_CONTRACTS_DTS, registry: null };
   const dts = bundle.contracts_dts.length > 0 ? bundle.contracts_dts : STARTER_CONTRACTS_DTS;
-  return { dts, registry: parseRegistryJsonCore(bundle.registry_json) };
+  return { dts, registry: readActiveRegistry(store) };
 }
 
 export function knownCellIds(ctx: SurfaceContext): ReadonlySet<string> {
@@ -63,7 +67,12 @@ export function dryRunPlan(ctx: SurfaceContext, options: InitCommandOptions, pos
     scaffold: ["<scaffold file>"],
     resource: [`resources/${positional[1] ?? "api"}.ts`],
     worktree: [".capcli/worktree/sdk", ".capcli/worktree/contracts.d.ts"],
-    "refresh-surface": [".capcli/worktree/contracts.d.ts", "tsconfig.json", SKILL_MD_FILE],
+    "refresh-surface": [
+      ".capcli/worktree/contracts.d.ts",
+      "tsconfig.json",
+      SKILL_MD_FILE,
+      `${ctx.stateDir}/private/capcli.db instance_config_json reload from instance.json`,
+    ],
   };
   return {
     ok: true,

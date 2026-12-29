@@ -193,7 +193,7 @@ export interface CellFixtureTurn<
   TState = JcsValue,
   TMessage extends string = string,
   TPayload = JcsValue,
-  TPrefetch extends Readonly<Record<string, { readonly items: readonly unknown[] }>> = Readonly<
+  TPrefetch extends Readonly<Record<string, { readonly items: readonly unknown[] } | undefined>> = Readonly<
     Record<string, { readonly items: readonly JcsObject[] }>
   >,
 > {
@@ -216,16 +216,15 @@ export interface CellTurnHandlerArgs<
   TState = JcsValue,
   TPayload = JcsValue,
   TViews extends Readonly<Record<string, CellViewSlot>> = Readonly<Record<string, never>>,
-  TSelfMsg extends string = string,
-  TTaint extends Taint = Taint,
-  TSendMap extends CellSendMapDefault = CellSendMapDefault,
-  TIoMap extends CellIoMapDefault = CellIoMapDefault,
-  TCellId extends string = string,
+  TCtx extends Pick<CellContext<TMode, TState>, "ts" | "scopeKey" | "taint" | "corrId" | "epoch" | "partitionKey"> = CellContext<
+    TMode,
+    TState
+  >,
 > {
   readonly state: TMode extends "stateless" ? null : TState | null;
   readonly payload: TPayload;
   readonly views: TViews;
-  readonly ctx: CellContext<TMode, TState, TSelfMsg, TTaint, TSendMap, TIoMap, TCellId>;
+  readonly ctx: TCtx;
 }
 
 export interface BuiltCellModule {

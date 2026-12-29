@@ -1,4 +1,4 @@
-import { assertClosedKeys, optNonNegNumField, optObjectValueCore, optStrField } from "./decode.core.js";
+import { assertClosedKeys, optNum, optObjValue, optStr } from "./decode.core.js";
 import { CapcliDomainError, DiagCode, EXIT_CODES, createCapcliError } from "./diagnostics.core.js";
 import { parseJcs } from "./jcs.core.js";
 import { isArrayOf, isJcsObject, objectEntries, objectValues, stripUndefined } from "./object.core.js";
@@ -186,18 +186,31 @@ function isFrameKind(value: JcsValue | undefined): value is SyncFrameShape["kind
   return value === "plan" || value === "unchanged" || value === "delta" || value === "snapshot" || value === "ambiguous";
 }
 
-function toTransportError(raw: JcsValue | undefined): TransportErrorPayload | undefined {
-  let val: JcsObject | undefined;
+function decodeTransportPart(raw: JcsValue | undefined, key: string, validate: (val: JcsObject) => void): JcsObject | undefined {
   try {
-    val = optObjectValueCore(raw, "error");
+    const val = optObjValue(raw, key);
     if (val === undefined) return undefined;
-    assertClosedKeys(val, ["code", "retryable", "trace_id", "hint", "retry_after_ms", "expected", "actual", "op_id"], "transport error");
-    optNonNegNumField(val, "retry_after_ms", "error.retry_after_ms");
-    for (const key of ["expected", "actual", "op_id", "hint"]) optStrField(val, key, `error.${key}`);
+    validate(val);
+    return val;
   } catch (err) {
     if (err instanceof CapcliDomainError) return responseFail(`invalid RPC transport response: ${err.diagnostic.remedy}`);
     throw err;
   }
+}
+
+function toTransportError(raw: JcsValue | undefined): TransportErrorPayload | undefined {
+  const val = decodeTransportPart(raw, "error", (obj) => {
+    assertClosedKeys(obj, ["code", "retryable", "trace_id", "hint", "retry_after_ms", "expected", "actual", "op_id"], "transport error");
+    const retryAfterMs = optNum(obj, "retry_after_ms", { label: "error.retry_after_ms" });
+    if (retryAfterMs !== undefined && retryAfterMs < 0)
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: "error.retry_after_ms must be a non-negative number",
+        culprit: "caller",
+      });
+    for (const key of ["expected", "actual", "op_id", "hint"]) optStr(obj, key, { label: `error.${key}` });
+  });
+  if (val === undefined) return undefined;
   const code = val["code"];
   if (typeof code !== "string" || code.length === 0) return responseFail("error.code must be a non-empty string");
   if (val["retryable"] !== true && val["retryable"] !== false) return responseFail("error.retryable must be a boolean");
@@ -217,15 +230,10 @@ function transportErrorOptionals(val: JcsObject): Pick<TransportErrorPayload, "h
 }
 
 function toTransportFrame(raw: JcsValue | undefined): SyncFrameShape | undefined {
-  let frameRaw: JcsObject | undefined;
-  try {
-    frameRaw = optObjectValueCore(raw, "frame");
-    if (frameRaw === undefined) return undefined;
-    assertClosedKeys(frameRaw, ["kind", "token", "text", "json"], "transport frame");
-  } catch (err) {
-    if (err instanceof CapcliDomainError) return responseFail(`invalid RPC transport response: ${err.diagnostic.remedy}`);
-    throw err;
-  }
+  const frameRaw = decodeTransportPart(raw, "frame", (obj) => {
+    assertClosedKeys(obj, ["kind", "token", "text", "json"], "transport frame");
+  });
+  if (frameRaw === undefined) return undefined;
   const kind = frameRaw["kind"];
   const token = frameRaw["token"];
   const text = frameRaw["text"];

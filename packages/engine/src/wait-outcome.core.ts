@@ -1,11 +1,15 @@
-import { type JcsValue, type WaitFailure, type WaitOutcome, isArrayOf, isJcsObject, parseJcs } from "@capcli/protocol";
+import {
+  type InspectCorrSignal,
+  type JcsValue,
+  type WaitFailure,
+  type WaitOutcome,
+  isArrayOf,
+  isJcsObject,
+  parseJcs,
+} from "@capcli/protocol";
 
-export interface WaitSignalRow {
+export interface WaitSignalRow extends Omit<InspectCorrSignal, "signal_id" | "leased_until"> {
   readonly id: string;
-  readonly target: string;
-  readonly status: string;
-  readonly attempts: number;
-  readonly deliver_at: number;
   readonly leased_until?: number | null;
   readonly error_code: string | null;
   readonly effects_json: string | null;

@@ -1,6 +1,5 @@
+import { frozen } from "./object.core.js";
 import type { SystemBlobConfig, SystemLimits } from "./system.types.js";
-
-const frozen = <const T extends Record<string, unknown>>(value: T): Readonly<T> => Object.freeze(value);
 
 export const DAY_MS = 86_400_000 as const;
 
@@ -123,7 +122,7 @@ export const DEFAULT_SYSTEM_BLOBS: SystemBlobConfig = Object.freeze({
   strict_blob_isolation: true,
 });
 
-export const SYSTEM_MANIFEST_VERSION = "1" as const;
+export const SYSTEM_MANIFEST_VERSION = "1.0.0" as const;
 
 export const AWAITING_APPROVAL_STATUS = "awaiting_approval";
 
@@ -132,11 +131,11 @@ export const RESERVED_VIEW_PARAMS: readonly string[] = Object.freeze(["scope_key
 export const ARCHIVE_LIMITS: Readonly<{
   readonly MAX_FILES: 1_024;
   readonly MAX_BYTES: 8_388_608;
-  readonly SKIP_DIRS: ReadonlySet<string>;
+  readonly SKIP_DIRS: readonly string[];
 }> = Object.freeze({
   MAX_FILES: 1_024,
   MAX_BYTES: 8_388_608,
-  SKIP_DIRS: Object.freeze(new Set<string>([".capcli", ".git", "node_modules"])),
+  SKIP_DIRS: Object.freeze([".capcli", ".git", "node_modules"]),
 });
 
 export const MAX_BUDGET_TOKENS: number = TOKEN_CAGE.L3_LEAF_TOKENS;

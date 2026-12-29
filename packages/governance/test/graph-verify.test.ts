@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type RegistryCellEntry, type RegistryJson, type SchemaNode } from "@capcli/protocol";
+import { inferCellRightsCore } from "../src/ast-rights.core.js";
 import { emitContractsDtsCore } from "../src/contracts-dts.core.js";
 import { checkFixturesCore, checkPartitionAndIndexesCore } from "../src/graph-fixtures.core.js";
 import { checkPrefetchParamsCore } from "../src/graph-refs.core.js";
 import { checkInternalSendersCore, checkRightsVsSendsCore } from "../src/graph-security.core.js";
-import { parseAndProveViewSqlCore } from "../src/sql-proof.core.js";
-import { bundledTsLibDir, readTsLibBundle } from "../src/ts-lib-cache.wire.js";
+import { proveViewEntryCore } from "../src/sql-proof.core.js";
+import { readTsLibBundle, resolveTsLibDir } from "../src/ts-lib-cache.wire.js";
 import { runTypecheckFilesCore } from "../src/ts-typecheck.core.js";
 
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
@@ -62,6 +63,9 @@ const riskView: RegistryJson["views"] = {
     optional_params: ["account_id"],
     params: [{ name: "account_id", type: "string", optional: true }],
     fence_cols: ["blocked"],
+    volatile_cols: [],
+    secret_cols: [],
+    root_only: false,
     columns: [
       { name: "account_id", type: "string", field_class: "key" },
       { name: "blocked", type: "int", field_class: "semantic" },
@@ -153,6 +157,11 @@ describe("rights vs sends (14a/14c)", () => {
     expect(checkRightsVsSendsCore(reg, { order: ["emit:ledger.reserve"] })).toEqual([]);
     expect(checkRightsVsSendsCore(reg, { order: ["emit:*"] })).toEqual([]);
   });
+
+  test("prefetch tuple under as const infers the view right", () => {
+    const source = 'const m = () => ({ prefetch: { schema: ["schema_def_by_kind", { kind: bind.payload("kind") }] as const } });';
+    expect(inferCellRightsCore(source)).toEqual(["view:schema_def_by_kind"]);
+  });
 });
 
 describe("fixture validation (6c/6d)", () => {
@@ -225,23 +234,23 @@ describe("view SQL proof mutations (8a-8d)", () => {
     const sql = base(
       "partition_key AS account_id, CAST(json_extract(json_state, '$.blocked') AS INTEGER) AS blocked, json_extract(json_state, '$.tier') AS tier",
     );
-    const entry = parseAndProveViewSqlCore("v", sql, schemas);
+    const entry = proveViewEntryCore("v", sql, schemas);
     expect(entry.columns.map((c) => c.name)).toEqual(["account_id", "blocked", "tier"]);
   });
 
   test("8a json_extract path typo fails", () => {
     const sql = base("partition_key AS account_id, json_extract(json_state, '$.tierX') AS tierX");
-    expect(() => parseAndProveViewSqlCore("v", sql, schemas)).toThrow("json_extract path '$.tierX'");
+    expect(() => proveViewEntryCore("v", sql, schemas)).toThrow("json_extract path '$.tierX'");
   });
 
   test("8b alias mismatch fails", () => {
     const sql = base("partition_key AS account_id, json_extract(json_state, '$.tier') AS tierX");
-    expect(() => parseAndProveViewSqlCore("v", sql, schemas)).toThrow("alias tierx does not match");
+    expect(() => proveViewEntryCore("v", sql, schemas)).toThrow("alias tierx does not match");
   });
 
   test("8c constant extra column fails", () => {
     const sql = base("partition_key AS account_id, 1 AS bogus");
-    expect(() => parseAndProveViewSqlCore("v", sql, schemas)).toThrow("bogus is a constant with no source column");
+    expect(() => proveViewEntryCore("v", sql, schemas)).toThrow("bogus is a constant with no source column");
   });
 
   test("8d unknown fence column fails", () => {
@@ -249,7 +258,7 @@ describe("view SQL proof mutations (8a-8d)", () => {
       "partition_key AS account_id, CAST(json_extract(json_state, '$.blocked') AS INTEGER) AS blocked",
       "-- @cell order\n-- @key account_id\n-- @fence-cols blockedX\n",
     );
-    expect(() => parseAndProveViewSqlCore("v", sql, schemas)).toThrow("@fence-cols column blockedX");
+    expect(() => proveViewEntryCore("v", sql, schemas)).toThrow("@fence-cols column blockedX");
   });
 });
 
@@ -267,6 +276,9 @@ describe("contracts dts generation", () => {
           optional_params: ["account_id"],
           params: [{ name: "account_id", type: "string", optional: true }],
           fence_cols: ["blocked"],
+          volatile_cols: [],
+          secret_cols: [],
+          root_only: false,
           columns: [
             { name: "blocked", type: "boolean", field_class: "semantic" },
             { name: "gross_cents", type: "int", field_class: "semantic" },
@@ -293,6 +305,9 @@ describe("contracts dts generation", () => {
           optional_params: ["account_id"],
           params: [{ name: "account_id", type: "string", optional: true }],
           fence_cols: ["blocked"],
+          volatile_cols: [],
+          secret_cols: [],
+          root_only: false,
           columns: [
             { name: "account_id", type: "string", field_class: "key" },
             { name: "blocked", type: "int", field_class: "semantic" },
@@ -312,7 +327,7 @@ describe("contracts dts generation", () => {
       "node_modules/@capcli/protocol/dist/index.d.ts":
         "export type Int = number;\nexport type JcsValue = unknown;\nexport type IoReply<T> = T;\n",
     };
-    const tsLibFiles = readTsLibBundle(bundledTsLibDir()).files;
+    const tsLibFiles = readTsLibBundle(resolveTsLibDir()).files;
     const unaugmented = runTypecheckFilesCore(staged, tsLibFiles);
     expect(unaugmented.map((d) => d.remedy).join("\n")).toContain("Property 'buyer_risk_profile' does not exist on type 'Views'");
     const augmented = runTypecheckFilesCore({ ...staged, ".capcli/worktree/contracts.d.ts": dts }, tsLibFiles);

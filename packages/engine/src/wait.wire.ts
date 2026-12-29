@@ -1,6 +1,6 @@
 import { CapcliDomainError, type ClockFn, DiagCode, type WaitOutcome } from "@capcli/protocol";
 import { afterMs, nowMs } from "@capcli/runtime";
-import { readInFlightTurnCount, subscribeStoreCommit, withEngineDb } from "./store-txn.core.js";
+import { readInFlightTurnCount, subscribeStoreCommit, withEngineDb } from "./store-txn.wire.js";
 import type { EngineStore } from "./store.types.js";
 import { type WaitSignalRow, classifyWaitOutcomeCore } from "./wait-outcome.core.js";
 

@@ -19,21 +19,24 @@ import {
   type TurnViewData,
   type ViewFenceSpec,
   assertStrictJcs,
+  contractFail,
   decodePrecondition,
   decodeViewFenceWindow,
   deriveTurnUuid,
   fromEntries,
   hmacSha256HexPure,
   isArrayOf,
-  isJcsObject,
   objectEntries,
   parseSignalTarget,
-  pickOneOf,
+  reqEnum,
   reqNum,
+  reqObj,
+  reqObjArr,
+  reqObjValue,
   reqStr,
 } from "@capcli/protocol";
 import { flattenEffects } from "./effects.core.js";
-import { assertNonEmptyCore, assertSafeEntityIdCore, fail } from "./fail.core.js";
+import { assertNonEmptyCore, assertSafeEntityIdCore } from "./fail.core.js";
 
 export type TurnHandlerFn = (args: CellTurnHandlerArgs<CellMode, JcsValue, JcsValue, Readonly<Record<string, CellViewSlot>>>) => unknown;
 
@@ -64,17 +67,8 @@ class TurnSink implements TurnRuntimeSink {
 
 const createTurnSink = (): TurnRuntimeSink => new TurnSink();
 
-const isTaint = (v: JcsValue | undefined): v is Taint => typeof v === "string" && pickOneOf(TAINT_VALUES, v) !== undefined;
-
-export const reqObj = (v: JcsValue | undefined, label: string): JcsObject => (isJcsObject(v) ? v : fail(`${label} must be plain object`));
-
-export const reqArrObj = (v: JcsValue | undefined, label: string): readonly JcsObject[] =>
-  isArrayOf(v) ? v.map((item) => reqObj(item, `${label}[]`)) : fail(`${label} must be array`);
-
-const parseTurnContext = (raw: JcsValue | undefined): TurnContextWire => {
-  const c = reqObj(raw, "ctx");
-  const taint = c["taint"];
-  if (!isTaint(taint)) return fail("ctx.taint must be clean or untrusted");
+const parseTurnContext = (c: JcsObject): TurnContextWire => {
+  const taint: Taint = reqEnum(c, "taint", TAINT_VALUES, { fail: () => contractFail("ctx.taint must be clean or untrusted") });
   return {
     ts: reqNum(c, "ts"),
     scope_key: reqStr(c, "scope_key"),
@@ -88,19 +82,19 @@ const parseTurnContext = (raw: JcsValue | undefined): TurnContextWire => {
 };
 
 const parseTurnInput = (raw: JcsValue): TurnInputEnvelope => {
-  const obj = reqObj(raw, "turn input");
-  if (obj["state"] === undefined || obj["payload"] === undefined) return fail("turn input missing state or payload");
+  const obj = reqObjValue(raw, "turn input");
+  if (obj["state"] === undefined || obj["payload"] === undefined) return contractFail("turn input missing state or payload");
   const prefetched_views = fromEntries(
-    objectEntries(reqObj(obj["prefetched_views"], "prefetched_views")).map(([slot, v]): readonly [string, TurnViewData] => {
-      const entry = reqObj(v, `prefetched_views.${slot}`);
+    objectEntries(reqObj(obj, "prefetched_views", { label: "prefetched_views" })).map(([slot, v]): readonly [string, TurnViewData] => {
+      const entry = reqObjValue(v, `prefetched_views.${slot}`);
       const window = entry["window"] !== undefined ? decodeViewFenceWindow(entry["window"], `prefetched_views.${slot}.window`) : undefined;
       return [
         slot,
         {
-          items: reqArrObj(entry["items"], `prefetched_views.${slot}.items`),
+          items: reqObjArr(entry, "items", { label: `prefetched_views.${slot}.items` }),
           result_sha256: reqStr(entry, "result_sha256"),
           view_id: reqStr(entry, "view_id"),
-          params: reqObj(entry["params"], `${slot}.params`),
+          params: reqObj(entry, "params", { label: `${slot}.params` }),
           ...(window !== undefined ? { window } : {}),
         },
       ];
@@ -111,7 +105,7 @@ const parseTurnInput = (raw: JcsValue): TurnInputEnvelope => {
     message: reqStr(obj, "message"),
     payload: obj["payload"] ?? null,
     prefetched_views,
-    ctx: parseTurnContext(obj["ctx"]),
+    ctx: parseTurnContext(reqObj(obj, "ctx", { label: "ctx" })),
   };
 };
 
@@ -119,7 +113,7 @@ export const buildHandle =
   (manifest: CellManifest, dispatchMap: ReadonlyMap<string, TurnHandlerFn>) =>
   (input: TurnInputEnvelope): TurnOutputEnvelope => {
     const fn = dispatchMap.get(input.message);
-    if (fn === undefined) return fail(`unknown message ${input.message} on ${manifest.id}`);
+    if (fn === undefined) return contractFail(`unknown message ${input.message} on ${manifest.id}`);
     const sink = createTurnSink();
     const routeSelf = (target: string): string => {
       if (manifest.concurrency.mode !== "partitioned" || input.ctx.partition_key.length === 0) return target;
@@ -132,11 +126,11 @@ export const buildHandle =
       let resolved = target;
       if (opts?.partitionKey !== undefined) {
         const parsed = parseSignalTarget(target);
-        if (parsed.kind !== "cell" || parsed.partitionKey !== undefined) return fail(`invalid partitionKey override for ${target}`);
+        if (parsed.kind !== "cell" || parsed.partitionKey !== undefined) return contractFail(`invalid partitionKey override for ${target}`);
         resolved = `${parsed.cellId}:${assertNonEmptyCore(opts.partitionKey, "send partitionKey")}.${parsed.msgName}`;
       }
       parseSignalTarget(resolved);
-      if (opts?.deliverAt !== undefined && !Number.isFinite(opts.deliverAt)) return fail("deliverAt must be finite");
+      if (opts?.deliverAt !== undefined && !Number.isFinite(opts.deliverAt)) return contractFail("deliverAt must be finite");
       return Object.freeze({
         kind: "Send",
         target: resolved,
@@ -150,6 +144,27 @@ export const buildHandle =
           : {}),
       });
     };
+    const makeCancel = (matchKind: "cancel_key" | "corr_id", matchValue: string): Effect =>
+      Object.freeze({
+        kind: "Cancel",
+        match_kind: matchKind,
+        match_value: assertNonEmptyCore(matchValue, matchKind === "cancel_key" ? "cancelKey" : "corrId"),
+      });
+    const makeAwaitTimeout = (slot: string, delayMs: number, onTimeout: string, payload: unknown): readonly Effect[] =>
+      Number.isFinite(delayMs) && delayMs >= 0
+        ? Object.freeze([
+            makeCancel("cancel_key", slot),
+            makeSend(routeSelf(onTimeout), payload, { deliverAt: input.ctx.ts + delayMs, cancelKey: slot }),
+          ])
+        : contractFail("timeout delayMs must be >= 0");
+    const withTimeout = (
+      first: Effect,
+      opts: CellAwaitIoOptions<`${string}.${string}`> | CellAwaitSendOptions<`${string}.${string}`>,
+    ): readonly Effect[] =>
+      Object.freeze([
+        first,
+        ...(opts.timeoutSlot !== undefined ? makeAwaitTimeout(opts.timeoutSlot, opts.timeoutMs, opts.onTimeout, opts.timeoutPayload) : []),
+      ]);
     const ctx: CellContext = Object.freeze({
       ts: input.ctx.ts,
       scopeKey: input.ctx.scope_key,
@@ -162,17 +177,15 @@ export const buildHandle =
       self: <TMsg extends string>(msg: TMsg): `${string}.${TMsg}` => `${manifest.id}.${msg}`,
       mutate: (nextState: unknown) =>
         manifest.concurrency.mode === "stateless"
-          ? fail("stateless cell cannot mutate")
+          ? contractFail("stateless cell cannot mutate")
           : Object.freeze({ kind: "Mutate", mode: "set", next_state: assertStrictJcs(nextState) }),
       delete: () =>
         manifest.concurrency.mode === "stateless"
-          ? fail("stateless cell cannot delete")
+          ? contractFail("stateless cell cannot delete")
           : Object.freeze({ kind: "Mutate", mode: "delete" }),
       send: makeSend,
-      cancel: (cancelKey: string) =>
-        Object.freeze({ kind: "Cancel", match_kind: "cancel_key", match_value: assertNonEmptyCore(cancelKey, "cancelKey") }),
-      cancelSelfCorr: (corrId?: string) =>
-        Object.freeze({ kind: "Cancel", match_kind: "corr_id", match_value: assertNonEmptyCore(corrId ?? input.ctx.corr_id, "corrId") }),
+      cancel: (cancelKey: string) => makeCancel("cancel_key", cancelKey),
+      cancelSelfCorr: (corrId?: string) => makeCancel("corr_id", corrId ?? input.ctx.corr_id),
       io: (resourceId: string, op: string, request: unknown, replyTo: string) =>
         Object.freeze({
           kind: "Io",
@@ -182,27 +195,11 @@ export const buildHandle =
           reply_to: routeSelf(replyTo),
         }),
       fail: (reason: string) => Object.freeze({ kind: "Fail", terminal_reason: assertNonEmptyCore(reason, "fail reason") }),
-      awaitTimeout: (slot: string, delayMs: number, onTimeout: string, payload: unknown) =>
-        Number.isFinite(delayMs) && delayMs >= 0
-          ? Object.freeze([
-              ctx.cancel(slot),
-              makeSend(routeSelf(onTimeout), payload, { deliverAt: input.ctx.ts + delayMs, cancelKey: slot }),
-            ])
-          : fail("timeout delayMs must be >= 0"),
+      awaitTimeout: makeAwaitTimeout,
       awaitIo: (resourceId: string, op: string, request: unknown, opts: CellAwaitIoOptions<`${string}.${string}`>) =>
-        Object.freeze([
-          ctx.io(resourceId, op, request, opts.replyTo),
-          ...(opts.timeoutSlot !== undefined
-            ? ctx.awaitTimeout(opts.timeoutSlot, opts.timeoutMs, opts.onTimeout, opts.timeoutPayload)
-            : []),
-        ]),
+        withTimeout(ctx.io(resourceId, op, request, opts.replyTo), opts),
       awaitSend: (target: string, payload: unknown, opts: CellAwaitSendOptions<`${string}.${string}`>) =>
-        Object.freeze([
-          makeSend(target, payload, opts),
-          ...(opts.timeoutSlot !== undefined
-            ? ctx.awaitTimeout(opts.timeoutSlot, opts.timeoutMs, opts.onTimeout, opts.timeoutPayload)
-            : []),
-        ]),
+        withTimeout(makeSend(target, payload, opts), opts),
     });
     const views = Object.freeze(
       fromEntries(
@@ -228,5 +225,5 @@ export const buildHandle =
 
 export function executeWorkerTurnCore(cellModule: BuiltCellModule, input: JcsValue): TurnOutputEnvelope {
   const out = cellModule.handle(parseTurnInput(input));
-  return isArrayOf(out.effects) && isArrayOf(out.logs) ? out : fail("corrupt TurnOutputEnvelope");
+  return isArrayOf(out.effects) && isArrayOf(out.logs) ? out : contractFail("corrupt TurnOutputEnvelope");
 }

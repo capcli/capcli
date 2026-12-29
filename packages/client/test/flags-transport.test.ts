@@ -3,7 +3,7 @@ import { CapcliDomainError, DiagCode, buildTransportCommands, decodeTransportRes
 import { normalizeBindAddr, normalizeRpcAddr } from "../src/addr.core.js";
 import { buildCliHelpText } from "../src/cli-help.core.js";
 import { parseMetaAction, scanOutputFormat } from "../src/cli-parse.core.js";
-import { extractCapcliShellArgs } from "../src/flag-values.core.js";
+import { parseShellInvocation } from "../src/cli-parse.core.js";
 import { prepareMcpToolCall, transformMcpTools } from "../src/mcp-tools.core.js";
 import { invokeRpcSocket } from "../src/rpc-client.wire.js";
 
@@ -19,31 +19,31 @@ const remedy = (fn: () => void): string => {
 
 describe("flag and addr SSOT", () => {
   test("mcp accepts format quiet no-color and help lists them", () => {
-    expect(extractCapcliShellArgs(["mcp", "--format", "json", "--quiet", "--no-color"]).verb).toBe("mcp");
+    expect(parseShellInvocation(["mcp", "--format", "json", "--quiet", "--no-color"]).verb).toBe("mcp");
     expect(buildCliHelpText("mcp")).toContain("--format");
     expect(buildCliHelpText("query")).toContain("cursor/cursor_priority/offset/after/scope_key/cut_key");
   });
 
   test("help is only action flag besides format", () => {
-    expect(remedy(() => extractCapcliShellArgs(["status", "--caps", "--help"]))).toContain("remove caps");
-    expect(remedy(() => extractCapcliShellArgs(["status", "--quiet", "--help"]))).toContain("remove quiet");
-    expect(extractCapcliShellArgs(["status", "--help", "--format", "json"]).verb).toBe("status");
+    expect(remedy(() => parseShellInvocation(["status", "--caps", "--help"]))).toContain("remove caps");
+    expect(remedy(() => parseShellInvocation(["status", "--quiet", "--help"]))).toContain("remove quiet");
+    expect(parseShellInvocation(["status", "--help", "--format", "json"]).verb).toBe("status");
   });
 
   test("meta and suggestion nits are typed", () => {
     expect(remedy(() => parseMetaAction(["--version", "status"]))).toContain("--version takes no verb");
     expect(remedy(() => parseMetaAction(["--version", "--quiet"]))).toContain("remove --quiet");
-    expect(remedy(() => extractCapcliShellArgs(["-v"]))).toContain("did you mean -V");
+    expect(remedy(() => parseShellInvocation(["-v"]))).toContain("did you mean -V");
     expect(remedy(() => parseMetaAction(["--versio"]))).toContain("did you mean --version?");
-    expect(remedy(() => extractCapcliShellArgs(["STATUS"]))).toContain("did you mean status?");
-    expect(remedy(() => extractCapcliShellArgs(["status", "--stat"]))).toContain("did you mean --state-dir?");
-    expect(remedy(() => extractCapcliShellArgs([""]))).toContain("missing <verb>");
+    expect(remedy(() => parseShellInvocation(["STATUS"]))).toContain("did you mean status?");
+    expect(remedy(() => parseShellInvocation(["status", "--stat"]))).toContain("did you mean --state-dir?");
+    expect(remedy(() => parseShellInvocation([""]))).toContain("missing <verb>");
     expect(parseMetaAction(["--format", "json", "status"])).toEqual({ kind: "run", argv: ["status", "--format", "json"] });
   });
 
   test("duplicate format rejects and error scan stays json single-stream", () => {
     expect(scanOutputFormat(["status", "--format", "json", "--format", "compact"])).toBe("json");
-    expect(remedy(() => extractCapcliShellArgs(["status", "--format", "json", "--format", "compact"]))).toContain("repeated flag --format");
+    expect(remedy(() => parseShellInvocation(["status", "--format", "json", "--format", "compact"]))).toContain("repeated flag --format");
   });
 
   test("addr grammar is strict and flag-specific", () => {
@@ -72,13 +72,13 @@ describe("flag and addr SSOT", () => {
   });
 
   test("fixture conflict and restore confirm are checked first", () => {
-    expect(remedy(() => extractCapcliShellArgs(["emit", "cell", '{"a":1}', "--fixture", "f1"]))).toContain(
+    expect(remedy(() => parseShellInvocation(["emit", "cell", '{"a":1}', "--fixture", "f1"]))).toContain(
       "cannot supply both explicit payload and --fixture",
     );
-    expect(remedy(() => extractCapcliShellArgs(["emit", "--fixture", "f1", '{"a":1}']))).toContain(
+    expect(remedy(() => parseShellInvocation(["emit", "--fixture", "f1", '{"a":1}']))).toContain(
       "cannot supply both explicit payload and --fixture",
     );
-    expect(remedy(() => extractCapcliShellArgs(["data", "restore", "snap1"]))).toContain("data restore requires --dry-run or --confirm");
+    expect(remedy(() => parseShellInvocation(["data", "restore", "snap1"]))).toContain("data restore requires --dry-run or --confirm");
   });
 });
 

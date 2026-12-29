@@ -23,14 +23,12 @@ export const createRpcGate = (max: number): RpcGate => {
 export const drainActive = async (active: ReadonlySet<Promise<void>>): Promise<void> => {
   if (active.size === 0) return;
   let timer: TimerHandle | undefined;
+  const timeout = new Promise<void>((resolveTimeout) => {
+    timer = afterMs(SHUTDOWN_DRAIN_MS, resolveTimeout);
+  });
   try {
-    await Promise.race([
-      Promise.allSettled([...active]),
-      new Promise<void>((res) => {
-        timer = afterMs(SHUTDOWN_DRAIN_MS, res);
-      }),
-    ]);
+    await Promise.race([Promise.allSettled([...active]), timeout]);
   } finally {
-    if (timer !== undefined) timer.cancel();
+    timer?.cancel();
   }
 };

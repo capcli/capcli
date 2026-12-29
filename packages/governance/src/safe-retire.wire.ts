@@ -1,7 +1,6 @@
-import { withEngineDb } from "@capcli/engine";
+import { type EngineStore, withEngineDb } from "@capcli/engine";
 import type { SafeRetireMetrics } from "@capcli/protocol";
 import { parseSignalTarget } from "@capcli/protocol";
-import type { GovernanceStore } from "./engine-store.wire.js";
 
 interface TargetCountSqlRow {
   readonly target: string;
@@ -17,7 +16,7 @@ const groupByCell = (rows: readonly TargetCountSqlRow[]): Readonly<Record<string
   return acc;
 };
 
-export const readSafeRetireMetrics = (store: GovernanceStore): SafeRetireMetrics =>
+export const readSafeRetireMetrics = (store: EngineStore): SafeRetireMetrics =>
   withEngineDb(store, "ro", (db) => ({
     queued_signals_by_cell: groupByCell(
       db.all<TargetCountSqlRow>("SELECT target, COUNT(*) AS cnt FROM signals WHERE status IN ('queued', 'leased') GROUP BY target"),

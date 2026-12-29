@@ -9,13 +9,11 @@ import {
   httpRequireBearer,
   parseBindAddr,
 } from "@capcli/protocol";
-import { startPolicyHttpServer, timingSafeTokenEq } from "@capcli/runtime";
+import { formatJsonHttpResponse, startPolicyHttpServer, timingSafeTokenEq } from "@capcli/runtime";
 import { createRpcGate } from "./rpc-gate.wire.js";
 import type { LineErrorFormatter, RpcHttpOptions, RpcLineHandler, RpcServerHandle } from "./surface.types.js";
 
 const MAX_CONCURRENT_RPCS = 16;
-
-const jsonResp = (body: string, status = 200): RawHttpResponse => ({ status, headers: { "content-type": "application/json" }, body });
 
 const DOMAIN_HTTP_STATUS: Readonly<Record<string, number>> = {
   [DiagCode.E_PERMIT_INVALID]: 401,
@@ -58,22 +56,25 @@ interface RpcReqPolicy {
 }
 
 function validateHttpRpcReq(req: RawHttpRequest, policy: RpcReqPolicy, formatLineError: LineErrorFormatter): RawHttpResponse | null {
-  if (req.path !== policy.path) return jsonResp(formatLineError("unknown rpc path"), 404);
-  if (req.method !== "POST") return jsonResp(formatLineError("rpc requires POST"), 405);
-  if (req.headers["origin"] !== undefined) return jsonResp(formatLineError("browser origin rejected"), 403);
+  if (req.path !== policy.path) return formatJsonHttpResponse(formatLineError("unknown rpc path"), 404);
+  if (req.method !== "POST") return formatJsonHttpResponse(formatLineError("rpc requires POST"), 405);
+  if (req.headers["origin"] !== undefined) return formatJsonHttpResponse(formatLineError("browser origin rejected"), 403);
   if (req.headers["content-type"]?.toLowerCase().split(";", 1)[0]?.trim() !== "application/json") {
-    return jsonResp(formatLineError("rpc requires application/json"), 415);
+    return formatJsonHttpResponse(formatLineError("rpc requires application/json"), 415);
   }
   return null;
 }
 
 function mapRpcError(err: Error, formatLineError: LineErrorFormatter): RawHttpResponse {
   if (err instanceof CapcliDomainError) {
-    return jsonResp(formatLineError(err.diagnostic.remedy, err.diagnostic.code), DOMAIN_HTTP_STATUS[err.diagnostic.code] ?? 500);
+    return formatJsonHttpResponse(
+      formatLineError(err.diagnostic.remedy, err.diagnostic.code),
+      DOMAIN_HTTP_STATUS[err.diagnostic.code] ?? 500,
+    );
   }
-  if (err instanceof RangeError) return jsonResp(formatLineError(err.message, DiagCode.E_EGRESS_OVERFLOW), 413);
-  if (err instanceof TypeError) return jsonResp(formatLineError("invalid UTF-8 rpc body"), 400);
-  return jsonResp(formatLineError(err instanceof Error ? err.message : String(err)), 500);
+  if (err instanceof RangeError) return formatJsonHttpResponse(formatLineError(err.message, DiagCode.E_EGRESS_OVERFLOW), 413);
+  if (err instanceof TypeError) return formatJsonHttpResponse(formatLineError("invalid UTF-8 rpc body"), 400);
+  return formatJsonHttpResponse(formatLineError(err instanceof Error ? err.message : String(err)), 500);
 }
 
 function httpErrorCode(status: number): string | undefined {
@@ -108,24 +109,27 @@ export function startRpcHttpServer(
       const rejected = validateHttpRpcReq(ctx.req, { path, requireBearer }, formatLineError);
       if (rejected !== null) return rejected;
       if (requireBearer && ctx.bearerToken === null) {
-        return jsonResp(formatLineError("Authorization Bearer permit token required", DiagCode.E_PERMIT_INVALID), 401);
+        return formatJsonHttpResponse(formatLineError("Authorization Bearer permit token required", DiagCode.E_PERMIT_INVALID), 401);
       }
       const release = gate.tryAcquire();
-      if (release === null) return jsonResp(formatLineError("rpc server saturated", DiagCode.E_IO_RATE_LIMIT, true), 503);
+      if (release === null) return formatJsonHttpResponse(formatLineError("rpc server saturated", DiagCode.E_IO_RATE_LIMIT, true), 503);
       try {
         const body = decodeUtf8(ctx.req.body);
         const bound = bindBearerToFrame(body, ctx.bearerToken, timingSafeTokenEq);
         if (bound === null) {
-          return jsonResp(formatLineError("Authorization Bearer token does not match frame permit token", DiagCode.E_PERMIT_INVALID), 401);
+          return formatJsonHttpResponse(
+            formatLineError("Authorization Bearer token does not match frame permit token", DiagCode.E_PERMIT_INVALID),
+            401,
+          );
         }
-        return jsonResp(await onLine(bound, null));
+        return formatJsonHttpResponse(await onLine(bound, null));
       } catch (err) {
         return mapRpcError(err instanceof Error ? err : new Error(String(err)), formatLineError);
       } finally {
         release();
       }
     },
-    (status, message) => jsonResp(formatLineError(message, httpErrorCode(status)), status),
+    (status, message) => formatJsonHttpResponse(formatLineError(message, httpErrorCode(status)), status),
   );
   const hostFmt = hostname.includes(":") ? `[${hostname}]` : hostname;
   return Promise.resolve({

@@ -1,6 +1,6 @@
-import { DiagCode, type Diagnostic, type JcsObject, type RegistryViewEntry, createDiagnostic, fromEntries, hasOwn } from "@capcli/protocol";
+import { DiagCode, type Diagnostic, type JcsObject, type ViewSpec, createDiagnostic, fromEntries, hasOwn } from "@capcli/protocol";
 
-export const buildViewTestParamsCore = (entry: RegistryViewEntry): JcsObject => fromEntries(entry.optional_params.map((p) => [p, null]));
+export const buildViewTestParamsCore = (entry: ViewSpec): JcsObject => fromEntries(entry.optional_params.map((p) => [p, null]));
 const scopeKeyOf = (row: JcsObject): string | null => {
   if (!hasOwn(row, "scope_key")) return null;
   const v = row["scope_key"];

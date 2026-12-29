@@ -1,15 +1,5 @@
+import { DiagCode, FROZEN_LIMITS, createCapcliError, decodeUtf8Lossy, isJcsObject, parseJcs, stripBearerPrefix } from "@capcli/protocol";
 import {
-  DiagCode,
-  FROZEN_LIMITS,
-  createCapcliError,
-  decodeUtf8Lossy,
-  extractErrCode,
-  isJcsObject,
-  parseJcs,
-  stripBearerPrefix,
-} from "@capcli/protocol";
-import {
-  OperatorHttpError,
   type OperatorHttpTls,
   type TimerHandle,
   afterMs,
@@ -19,66 +9,45 @@ import {
   readEnvMap,
   readTlsEnvValues,
 } from "@capcli/runtime";
-import { type RpcInvokeOptions, resolveRpcTimeoutMs, upstreamRetryable } from "./rpc-error.core.js";
+import { type RpcInvokeOptions, mapRpcHttpError, resolveRpcTimeoutMs, upstreamRetryable } from "./rpc-error.core.js";
+
+async function connectWithDeadline(endpoint: string, hostname: string, port: number): Promise<void> {
+  const connect = connectSocket({ hostname, port, socket: { data: () => undefined, error: () => undefined } });
+  let timer: TimerHandle | undefined;
+  const deadline = new Promise<never>((_, rejectDeadline) => {
+    timer = afterMs(FROZEN_LIMITS.RPC_CONNECT_TIMEOUT_MS, () => {
+      void connect.then(
+        (sock) => sock.terminate(),
+        () => undefined,
+      );
+      rejectDeadline(
+        upstreamRetryable(
+          `rpc endpoint ${endpoint} connect timed out after ${FROZEN_LIMITS.RPC_CONNECT_TIMEOUT_MS}ms; request not sent; safe to retry`,
+        ),
+      );
+    });
+  });
+  try {
+    const socket = await Promise.race([connect, deadline]);
+    socket.terminate();
+  } finally {
+    timer?.cancel();
+  }
+}
 
 async function preflightTcpConnect(endpoint: string): Promise<void> {
   const url = new URL(endpoint);
   const hostname = url.hostname.startsWith("[") ? url.hostname.slice(1, -1) : url.hostname;
   const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
-  let timer: TimerHandle | undefined;
   try {
-    const connect = connectSocket({ hostname, port, socket: { data: () => undefined, error: () => undefined } });
-    const socket = await Promise.race([
-      connect,
-      new Promise<never>((_, rej) => {
-        timer = afterMs(FROZEN_LIMITS.RPC_CONNECT_TIMEOUT_MS, () => {
-          void connect.then(
-            (sock) => sock.terminate(),
-            () => undefined,
-          );
-          rej(
-            upstreamRetryable(
-              `rpc endpoint ${endpoint} connect timed out after ${FROZEN_LIMITS.RPC_CONNECT_TIMEOUT_MS}ms; request not sent; safe to retry`,
-            ),
-          );
-        });
-      }),
-    ]);
-    socket.terminate();
+    await connectWithDeadline(endpoint, hostname, port);
   } catch (err) {
     if (err instanceof Error && err.name === "CapcliDomainError") throw err;
     throw upstreamRetryable(
       `rpc endpoint ${endpoint} unreachable; request not sent; safe to retry: ${err instanceof Error ? err.message : String(err)}`,
     );
-  } finally {
-    if (timer !== undefined) timer.cancel();
   }
 }
-
-const CONNECT_CODES: readonly string[] = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH"];
-
-const isTlsTransportError = (code: string | undefined, detail: string): boolean =>
-  /cert|tls|ssl|self.signed|unable to verify|handshake/i.test(detail) || (code !== undefined && /CERT|TLS|SSL/.test(code));
-
-const mapHttpTransportError = (endpoint: string, err: Error): Error => {
-  const code = extractErrCode(err) ?? extractErrCode(err.cause);
-  if (code !== undefined && CONNECT_CODES.includes(code))
-    return upstreamRetryable(`rpc endpoint ${endpoint} unreachable; request not sent; safe to retry`);
-  const detail = `${err.message} ${err.cause instanceof Error ? err.cause.message : ""}`;
-  if (isTlsTransportError(code, detail)) {
-    return createCapcliError({
-      code: DiagCode.E_IO_UPSTREAM,
-      remedy: `rpc TLS to ${endpoint} failed; request not sent; for a self-signed daemon certificate set CAPCLI_RPC_CA to the CA PEM file (CAPCLI_RPC_CERT/CAPCLI_RPC_KEY for mTLS client identity): ${detail.trim()}`,
-      culprit: "engine",
-      retryable: false,
-    });
-  }
-  return createCapcliError({
-    code: DiagCode.E_IO_AMBIGUOUS,
-    remedy: `rpc connection to ${endpoint} lost after request was sent; outcome unknown: ${err.message}`,
-    culprit: "engine",
-  });
-};
 
 const framePermitToken = (lineJson: string): string | undefined => {
   let parsed: ReturnType<typeof parseJcs>;
@@ -107,11 +76,9 @@ const rpcClientTls = (endpoint: string): OperatorHttpTls | undefined => {
     { pairMessage: "CAPCLI_RPC_CERT and CAPCLI_RPC_KEY must be set together for mTLS", allowCaOnly: true },
   );
   if (values === undefined) return undefined;
-  const material = (value: string | undefined, name: string): string | undefined =>
-    value === undefined ? undefined : loadTlsMaterial(value, { label: name, errorDetail: true });
-  const ca = material(values.ca, "CAPCLI_RPC_CA");
-  const cert = material(values.cert, "CAPCLI_RPC_CERT");
-  const key = material(values.key, "CAPCLI_RPC_KEY");
+  const ca = values.ca === undefined ? undefined : loadTlsMaterial(values.ca, { label: "CAPCLI_RPC_CA", errorDetail: true });
+  const cert = values.cert === undefined ? undefined : loadTlsMaterial(values.cert, { label: "CAPCLI_RPC_CERT", errorDetail: true });
+  const key = values.key === undefined ? undefined : loadTlsMaterial(values.key, { label: "CAPCLI_RPC_KEY", errorDetail: true });
   return {
     ...(ca !== undefined ? { ca } : {}),
     ...(cert !== undefined ? { cert } : {}),
@@ -126,30 +93,6 @@ const isTypedErrorBody = (body: string): boolean => {
   } catch {
     return false;
   }
-};
-
-const mapInvokeHttpError = (endpoint: string, err: Error | null, opts: RpcInvokeOptions | undefined, timeoutMs: number): Error => {
-  const error = err ?? new Error("unknown rpc transport error");
-  if (opts?.waitDeadline === true && (error.name === "TimeoutError" || error.name === "AbortError"))
-    return createCapcliError({
-      code: DiagCode.E_TXN_TIMEOUT,
-      remedy: `emit --wait exceeded client deadline ${timeoutMs}ms; signal may still settle; inspect corr before retry`,
-      culprit: "engine",
-      retryable: true,
-    });
-  return mapHttpTransportError(endpoint, error);
-};
-
-const mapOperatorHttpError = (endpoint: string, err: unknown, opts: RpcInvokeOptions | undefined, timeoutMs: number): Error => {
-  if (err instanceof Error && err.name === "CapcliDomainError") return err;
-  if (err instanceof OperatorHttpError && err.phase === "body")
-    return createCapcliError({
-      code: DiagCode.E_IO_AMBIGUOUS,
-      remedy: `rpc connection to ${endpoint} lost while reading response; outcome unknown`,
-      culprit: "engine",
-    });
-  if (err instanceof OperatorHttpError) return mapInvokeHttpError(endpoint, err.cause, opts, timeoutMs);
-  return mapInvokeHttpError(endpoint, err instanceof Error ? err : null, opts, timeoutMs);
 };
 
 export async function invokeHttpRpc(endpoint: string, lineJson: string, opts?: RpcInvokeOptions): Promise<string> {
@@ -179,7 +122,7 @@ export async function invokeHttpRpc(endpoint: string, lineJson: string, opts?: R
     ok = res.ok;
     body = decodeUtf8Lossy(res.body).trim();
   } catch (err) {
-    throw mapOperatorHttpError(endpoint, err, opts, timeoutMs);
+    throw mapRpcHttpError(endpoint, err, opts, timeoutMs);
   }
   if (!ok && !isTypedErrorBody(body))
     throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `rpc endpoint ${endpoint} returned HTTP ${status}` });

@@ -4,7 +4,7 @@ import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_SYSTEM_LIMITS, DiagCode, type ResourceSpec, type SchemaNode, decodeIpcFrames, encodeIpcFrame } from "@capcli/protocol";
-import { createIpcSocketTransport as createSocketWireTransport } from "@capcli/runtime";
+import { createIpcSocketTransport } from "@capcli/runtime";
 import { createIoVaultContext, handleVaultMethod, startIoServer, vaultScanText } from "../src/server.wire.js";
 import { createVaultCacheCore } from "../src/vault-policy.core.js";
 import { writeVaultSecret } from "../src/vault.wire.js";
@@ -130,7 +130,7 @@ describe("socket transport frame buffering", () => {
   test("partial and coalesced frames on chan socket are reassembled", async () => {
     const dir = makeDir();
     const chanPath = join(dir, "chan.sock");
-    const transport = createSocketWireTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir });
+    const transport = createIpcSocketTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir });
     const seen: string[] = [];
     const handle = await transport.serve(async (frame) => {
       const value = decodeIpcFrames(frame).values[0];
@@ -190,9 +190,7 @@ describe("startIoServer chan socket", () => {
       endpointsOf: () => ({}),
       simModeOf: () => "mock",
       pollMs: 0,
-      chanSocketPath: chanPath,
-      chanToken: "chan-token-1",
-      dataDir: dir,
+      chan: createIpcSocketTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir, token: "chan-token-1" }),
     });
     const rpc = (frame: ReturnType<typeof encodeIpcFrame>): Promise<unknown> =>
       new Promise((resolvePromise, rejectPromise) => {

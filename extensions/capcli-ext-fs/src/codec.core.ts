@@ -1,6 +1,6 @@
-import { assertStrictJcs, decodeUtf8, validateSchemaNode } from "@capcli/protocol";
+import { assertStrictJcs, decodeUtf8, utf8Bytes, validateSchemaNode } from "@capcli/protocol";
 import type { JcsValue, SchemaNode } from "@capcli/protocol";
-import type { CodecErrno, CodecErrorOptions, SchemaValidator } from "./codec.types.js";
+import type { CodecErrno, CodecErrorOptions, CodecMode, CodecOptions, FsCodec, SchemaValidator } from "./codec.types.js";
 
 export class CodecError extends Error {
   readonly code: CodecErrno;
@@ -80,4 +80,40 @@ export function decodeUtf8OrInvalid(bytes: Uint8Array): string {
   } catch {
     return invalid("bytes are not valid UTF-8");
   }
+}
+
+interface CodecSpec<Doc> {
+  readonly id: string;
+  readonly mode: CodecMode;
+  readonly encode: (input: Doc | readonly Doc[], schema: SchemaNode, validate: SchemaValidator | undefined) => Uint8Array;
+  readonly decode: (bytes: Uint8Array, schema: SchemaNode, validate: SchemaValidator | undefined) => Doc;
+}
+
+export function defineCodec<Doc>(options: CodecOptions, spec: CodecSpec<Doc>): FsCodec<Doc> {
+  const validate = options.validate;
+  return {
+    id: spec.id,
+    ext: spec.id,
+    mode: spec.mode,
+    encode: (input, schema) => spec.encode(input, schema, validate),
+    decode: (bytes, schema) => spec.decode(bytes, schema, validate),
+  };
+}
+
+interface TextCodecSpec {
+  readonly id: string;
+  readonly render: (value: JcsValue) => string;
+  readonly parse: (text: string) => unknown;
+}
+
+export function defineTextCodec<Doc>(options: CodecOptions, spec: TextCodecSpec): FsCodec<Doc> {
+  return defineCodec<Doc>(options, {
+    id: spec.id,
+    mode: "rw",
+    encode: (input, schema, validate) => {
+      const text = spec.render(assertValidValue(schema, input, validate));
+      return utf8Bytes(text.endsWith("\n") ? text : `${text}\n`);
+    },
+    decode: (bytes, schema, validate) => checkedDoc<Doc>(assertValidValue(schema, spec.parse(decodeUtf8OrInvalid(bytes)), validate)),
+  });
 }

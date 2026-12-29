@@ -1,41 +1,34 @@
 import {
-  DiagCode,
   type IpcMethod,
   type JcsObject,
   type JcsValue,
   type QueryRouteRequest,
   type QueryRouteResult,
   type RepairResponse,
-  type ResolvedViewEntry,
+  type ResolvedViewSpec,
   type ServerHealth,
   type ViewEnvelope,
   type ViewQueryInput,
-  createCapcliError,
+  type WireServerHandle,
+  type WireTransport,
+  assertClosedKeys,
+  contractError,
   isJcsObject,
   queryRouteRequestOfParamsCore,
-  resolvedViewEntryOfJcsCore,
+  resolvedViewSpecOfJcsCore,
   stripUndefined,
+  unknownArrayOf,
 } from "@capcli/protocol";
-import {
-  type SqliteDatabase,
-  type SqliteSession,
-  ensurePrivateSocketDir,
-  kernelSocketTransport,
-  nowMs,
-  openSqliteDatabase,
-  serveIpcSocket,
-  sleepMs,
-  timingSafeTokenEq,
-} from "@capcli/runtime";
-import { type WireClient, createWireClient, handleIpcFrame } from "@capcli/wire";
+import { type SqliteDatabase, type SqliteSession, nowMs, openSqliteDatabase, sleepMs } from "@capcli/runtime";
+import { type WireClient, handleIpcFrame } from "@capcli/wire";
 
 import { executeViewQuery } from "./view.wire.js";
 
 export interface SqlViewHandle {
   readonly db: SqliteSession;
-  readonly execute: (def: ResolvedViewEntry, input: ViewQueryInput) => ViewEnvelope;
+  readonly execute: (def: ResolvedViewSpec, input: ViewQueryInput) => ViewEnvelope;
   readonly prefetch: (input: {
-    readonly def: ResolvedViewEntry;
+    readonly def: ResolvedViewSpec;
     readonly scope_key: string;
     readonly params: JcsObject;
   }) => Promise<ViewEnvelope>;
@@ -48,6 +41,9 @@ export interface SqlViewHandle {
 const commitSeqOf = (db: SqliteSession): number =>
   db.get<{ commit_seq: number }>("SELECT commit_seq FROM runtime_meta WHERE id = 1")?.commit_seq ?? 0;
 
+const openReadonlyDb = (dbPath: string): SqliteDatabase =>
+  openSqliteDatabase(dbPath, { readonly: true, pragmas: { queryOnly: true, busyTimeoutMs: 500 } });
+
 export function openSqlViewHandle(input: {
   readonly dbPath?: string | undefined;
   readonly db?: SqliteSession | undefined;
@@ -57,17 +53,10 @@ export function openSqlViewHandle(input: {
   if (input.db !== undefined) {
     db = input.db;
   } else if (input.dbPath !== undefined) {
-    owned = openSqliteDatabase(input.dbPath, {
-      readonly: true,
-      pragmas: { queryOnly: true, busyTimeoutMs: 500 },
-    });
+    owned = openReadonlyDb(input.dbPath);
     db = owned.session;
   } else {
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: "sql-view-server requires dbPath or an injected readonly session",
-      culprit: "caller",
-    });
+    throw contractError("sql-view-server requires dbPath or an injected readonly session");
   }
   return {
     get db() {
@@ -85,10 +74,7 @@ export function openSqlViewHandle(input: {
     repair: () => {
       if (owned !== null && input.dbPath !== undefined) {
         owned.close();
-        owned = openSqliteDatabase(input.dbPath, {
-          readonly: true,
-          pragmas: { queryOnly: true, busyTimeoutMs: 500 },
-        });
+        owned = openReadonlyDb(input.dbPath);
         db = owned.session;
         return { rebuilt: true, high_water_commit_seq: commitSeqOf(db), quarantined_count: 0 };
       }
@@ -104,20 +90,17 @@ export function openSqlViewHandle(input: {
 export interface StartSqlViewServerOptions {
   readonly dbPath?: string | undefined;
   readonly db?: SqliteSession | undefined;
-  readonly defs: () => Readonly<Record<string, ResolvedViewEntry>>;
+  readonly defs: () => Readonly<Record<string, ResolvedViewSpec>>;
   readonly client?: WireClient | undefined;
   readonly serverId?: string | undefined;
-  readonly chanSocketPath?: string | undefined;
-  readonly chanToken?: string | undefined;
-  readonly dataDir?: string | undefined;
   readonly minCommitWaitMs?: number | undefined;
+  readonly chan?: Pick<WireTransport, "serve" | "token" | "compareToken"> | undefined;
 }
 
-export interface SqlViewServerHandle {
+export interface SqlViewServerHandle extends WireServerHandle {
   readonly view: SqlViewHandle;
   readonly query: (req: QueryRouteRequest) => Promise<QueryRouteResult>;
   readonly handleMethod: (method: IpcMethod, params: JcsObject) => Promise<JcsValue>;
-  readonly stop: () => Promise<void>;
 }
 
 const waitForCommitSeq = async (view: SqlViewHandle, minCommitSeq: number, waitMs: number): Promise<void> => {
@@ -128,33 +111,37 @@ const waitForCommitSeq = async (view: SqlViewHandle, minCommitSeq: number, waitM
 const DEF_KEYS: readonly string[] = [
   "id",
   "sql",
-  "keyCol",
-  "keyCell",
-  "priorityCol",
-  "optionalParams",
+  "key_col",
+  "key_cell",
+  "priority_col",
+  "optional_params",
   "params",
   "columns",
-  "fenceCols",
-  "volatileCols",
-  "secretCols",
-  "rootOnly",
+  "fence_cols",
+  "volatile_cols",
+  "secret_cols",
+  "root_only",
 ];
 
-export function validateViewDefParam(raw: JcsValue | undefined): ResolvedViewEntry | undefined {
-  if (raw === undefined) return undefined;
-  if (!isJcsObject(raw))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "query.route def must be an object", culprit: "caller" });
-  for (const key of Object.keys(raw)) {
-    if (!DEF_KEYS.includes(key))
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `query.route def has unknown key ${key}`, culprit: "caller" });
+const COLUMN_KEYS: readonly string[] = ["name", "type", "field_class", "nullable", "values"];
+
+const PARAM_KEYS: readonly string[] = ["name", "type", "optional"];
+
+const assertClosedEntryKeys = (entries: JcsValue | undefined, allowed: readonly string[], label: string): void => {
+  for (const entry of unknownArrayOf(entries)) {
+    if (isJcsObject(entry)) assertClosedKeys(entry, allowed, `query.route def ${label}`);
   }
-  const def = resolvedViewEntryOfJcsCore(raw);
+};
+
+export function validateViewDefParam(raw: JcsValue | undefined): ResolvedViewSpec | undefined {
+  if (raw === undefined) return undefined;
+  if (!isJcsObject(raw)) throw contractError("query.route def must be an object");
+  assertClosedKeys(raw, DEF_KEYS, "query.route def");
+  assertClosedEntryKeys(raw["columns"], COLUMN_KEYS, "columns entry");
+  assertClosedEntryKeys(raw["params"], PARAM_KEYS, "params entry");
+  const def = resolvedViewSpecOfJcsCore(raw);
   if (def === undefined)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: "query.route def must carry id, sql, keyCol, string-array cols, column records, and rootOnly",
-      culprit: "caller",
-    });
+    throw contractError("query.route def must carry id, sql, key_col, string-array cols, column records, and root_only");
   return def;
 }
 
@@ -182,13 +169,9 @@ export async function startSqlViewServer(options: StartSqlViewServerOptions): Pr
 
   const query = async (req: QueryRouteRequest): Promise<QueryRouteResult> => {
     const def = req.def !== undefined ? validateViewDefParam(stripUndefined({ ...req.def })) : options.defs()[req.view];
-    if (def === undefined)
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `unknown sql view ${req.provider}.${req.view}`,
-        culprit: "caller",
-      });
+    if (def === undefined) throw contractError(`unknown sql view ${req.provider}.${req.view}`);
     if (req.min_commit_seq !== undefined) await waitForCommitSeq(view, req.min_commit_seq, options.minCommitWaitMs ?? 2_000);
+    const readEpoch = view.commitSeq();
     const afterKey = req.after_key ?? req.cursor;
     const envelope = view.execute(def, {
       scope_key: req.scope_key,
@@ -197,7 +180,7 @@ export async function startSqlViewServer(options: StartSqlViewServerOptions): Pr
       ...(afterKey !== undefined ? { after_key: afterKey } : {}),
       ...(req.cut_key !== undefined ? { cut_key: req.cut_key } : {}),
     });
-    return queryResultOf(envelope, view.commitSeq(), req.min_commit_seq);
+    return queryResultOf(envelope, readEpoch, req.min_commit_seq);
   };
 
   const queryMethod = async (params: JcsObject): Promise<JcsValue> => {
@@ -215,33 +198,29 @@ export async function startSqlViewServer(options: StartSqlViewServerOptions): Pr
 
   const handleMethod = async (method: IpcMethod, params: JcsObject): Promise<JcsValue> => {
     const handler = methodHandlers[method];
-    if (handler === undefined)
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `sql-view-server does not serve ${method}`,
-        culprit: "caller",
-      });
+    if (handler === undefined) throw contractError(`sql-view-server does not serve ${method}`);
     return handler(params);
   };
 
-  let chanHandle: { readonly stop: () => Promise<void> } | null = null;
-  if (options.chanSocketPath !== undefined) {
-    ensurePrivateSocketDir(options.dataDir ?? ".");
-    chanHandle = await serveIpcSocket(options.chanSocketPath, (frame) =>
-      handleIpcFrame(frame, (request) => handleMethod(request.method, request.params), {
-        ...(options.chanToken !== undefined ? { token: options.chanToken } : {}),
-        compareToken: timingSafeTokenEq,
-      }),
-    );
-  }
+  let chanHandle: WireServerHandle | null = null;
+  try {
+    if (options.chan !== undefined) {
+      const chan = options.chan;
+      chanHandle = await chan.serve((frame) => handleIpcFrame(frame, (request) => handleMethod(request.method, request.params), chan));
+    }
 
-  if (options.client !== undefined) {
-    await options.client.serverRegister({
-      id: serverId,
-      kind: "sql_view",
-      views: Object.keys(options.defs()),
-      health: view.health(),
-    });
+    if (options.client !== undefined) {
+      await options.client.serverRegister({
+        id: serverId,
+        kind: "sql_view",
+        views: Object.keys(options.defs()),
+        health: view.health(),
+      });
+    }
+  } catch (err) {
+    if (chanHandle !== null) await chanHandle.stop().catch(() => undefined);
+    view.close();
+    throw err;
   }
 
   return {
@@ -253,12 +232,4 @@ export async function startSqlViewServer(options: StartSqlViewServerOptions): Pr
       view.close();
     },
   };
-}
-
-export function createSqlViewKernelClient(input: {
-  readonly kernelSocketPath: string;
-  readonly dataDir: string;
-  readonly token?: string | undefined;
-}): WireClient {
-  return createWireClient(kernelSocketTransport(input));
 }

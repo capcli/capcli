@@ -1,3 +1,4 @@
+import type { EngineStore } from "@capcli/engine";
 import {
   authenticatePermit,
   handleLogSnapshot,
@@ -5,9 +6,12 @@ import {
   matchPermitRightCore,
   narrowScopeKey,
   readActiveBundle,
+  readActiveRegistry,
+  readInstanceConfig,
 } from "@capcli/engine";
-import { loadStagedBundle, parseRegistryJsonCore } from "@capcli/governance";
+import { loadStagedBundle } from "@capcli/governance";
 import {
+  type AuthenticatedPermit,
   DiagCode,
   type JcsObject,
   SKILL_MD_FILE,
@@ -25,7 +29,7 @@ import { scheduleAfterReply } from "./dispatch-timer.wire.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { parseLogSnapshotPayloadCore, parseLogTailPayloadCore } from "./log-control.core.js";
 import { renderSkillMd } from "./skill.core.js";
-import type { SurfaceStore } from "./store.wire.js";
+
 import type { SurfaceContext } from "./surface.types.js";
 
 const CONTROL_PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {
@@ -73,7 +77,7 @@ function assertControlPayload(verb: string, payload: JcsObject): void {
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "blob_put requires non-empty b64", culprit: "caller" });
 }
 
-function handleDaemonBlobPut(store: SurfaceStore, permitScope: string, payload: JcsObject): JcsObject {
+function handleDaemonBlobPut(store: EngineStore, permitScope: string, payload: JcsObject): JcsObject {
   const b64 = typeof payload["b64"] === "string" ? payload["b64"] : "";
   if (b64.length === 0)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "blob_put requires non-empty b64", culprit: "caller" });
@@ -90,14 +94,15 @@ function resolveWorktreeBundleSha(payload: JcsObject): string | undefined {
   return typeof rawSha === "string" && rawSha.length > 0 ? assertBundleSha64(rawSha, "caller") : undefined;
 }
 
-const handleWorktreeSync = (activeStore: SurfaceStore, ctx: SurfaceContext, authRights: readonly string[], payload: JcsObject) => {
+const handleWorktreeSync = (activeStore: EngineStore, ctx: SurfaceContext, authRights: readonly string[], payload: JcsObject) => {
   if (!matchPermitRightCore(authRights, "verify") && !matchPermitRightCore(authRights, "apply")) {
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right verify or apply for worktree_sync" });
   }
   const bundleSha = resolveWorktreeBundleSha(payload);
-  const staged = bundleSha !== undefined ? loadStagedBundle(`${ctx.stateDir}/public/bundles`, bundleSha, parseRegistryJsonCore) : null;
+  const staged =
+    bundleSha !== undefined ? loadStagedBundle(`${ctx.stateDir}/public/bundles`, bundleSha, readInstanceConfig(activeStore).env) : null;
   const activeBundle = staged === null ? readActiveBundle(activeStore).bundle : null;
-  const reg = staged?.registry ?? (activeBundle !== null ? parseRegistryJsonCore(activeBundle.registry_json) : null);
+  const reg = staged?.registry ?? readActiveRegistry(activeStore);
   return {
     state_modified: false,
     data: {
@@ -107,15 +112,12 @@ const handleWorktreeSync = (activeStore: SurfaceStore, ctx: SurfaceContext, auth
   };
 };
 
-type ControlAuth = ReturnType<typeof authenticatePermit>;
-
-const handleBundleSchema = (activeStore: SurfaceStore, auth: ControlAuth, payload: JcsObject) => {
+const handleBundleSchema = (activeStore: EngineStore, auth: AuthenticatedPermit, payload: JcsObject) => {
   const filters = parseBundleSchemaPayloadCore(payload);
-  const { bundle } = readActiveBundle(activeStore);
-  const registry = bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null;
+  const registry = readActiveRegistry(activeStore);
   const projection = projectBundleSchemaCore({
     registry,
-    bundleSha256: bundle?.bundle_sha256 ?? null,
+    bundleSha256: registry?.bundle_sha256 ?? null,
     scopeKey: auth.scope_key,
     filters,
     matchRight: (requiredRight) => matchPermitRightCore(auth.rights, requiredRight),
@@ -123,12 +125,12 @@ const handleBundleSchema = (activeStore: SurfaceStore, auth: ControlAuth, payloa
   return { state_modified: false, data: toJcsObjectCore({ ...projection }) };
 };
 
-const assertJournalRight = (auth: ControlAuth, verb: string): void => {
+const assertJournalRight = (auth: AuthenticatedPermit, verb: string): void => {
   if (!matchPermitRightCore(auth.rights, "view:journal"))
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `${verb} requires the view:journal right` });
 };
 
-const logScopeKeys = (auth: ControlAuth, requestedScope: string | undefined): readonly string[] | undefined => {
+const logScopeKeys = (auth: AuthenticatedPermit, requestedScope: string | undefined): readonly string[] | undefined => {
   const effective = narrowScopeKey(auth.scope_key, requestedScope);
   return effective === "*" ? undefined : [effective];
 };
@@ -144,7 +146,7 @@ const logRequestBase = (
   ...(scopeKeys !== undefined ? { scope_keys: scopeKeys } : {}),
 });
 
-const handleLogSnapshotVerb = (activeStore: SurfaceStore, auth: ControlAuth, payload: JcsObject) => {
+const handleLogSnapshotVerb = (activeStore: EngineStore, auth: AuthenticatedPermit, payload: JcsObject) => {
   const params = parseLogSnapshotPayloadCore(payload);
   assertJournalRight(auth, "log.snapshot");
   const result = handleLogSnapshot(activeStore, {
@@ -163,7 +165,7 @@ const handleLogSnapshotVerb = (activeStore: SurfaceStore, auth: ControlAuth, pay
   };
 };
 
-const handleLogTailVerb = (activeStore: SurfaceStore, auth: ControlAuth, payload: JcsObject) => {
+const handleLogTailVerb = (activeStore: EngineStore, auth: AuthenticatedPermit, payload: JcsObject) => {
   const params = parseLogTailPayloadCore(payload);
   assertJournalRight(auth, "log.tail");
   const result = handleLogTail(activeStore, {
@@ -180,7 +182,7 @@ export async function handleDaemonControlVerb(input: {
   readonly verb: string;
   readonly payload: JcsObject;
   readonly token: string | undefined;
-  readonly activeStore: SurfaceStore;
+  readonly activeStore: EngineStore;
   readonly ctx: SurfaceContext;
   readonly stopFn: (() => Promise<void>) | undefined;
 }): Promise<{ readonly state_modified: boolean; readonly data: JcsObject }> {

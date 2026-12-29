@@ -1,6 +1,6 @@
 import { DiagCode, createCapcliError, isArrayOf, isJcsObject, objectEntries, parseJsonValue } from "@capcli/protocol";
 import { type AuthzIdentity, type JsonObject, type JsonValue, type ScopeMetadata, findUniquePrefixHit } from "@dyffr/contracts";
-import type { BaselineRowMeta } from "./transport.types.js";
+import type { BaselineCandidateRow, ScopeMetaCandidateRow } from "./transport.types.js";
 
 export function buildAuthzIdentityCore(principal: string, scopeKey: string): AuthzIdentity {
   return { principal, scope: scopeKey };
@@ -55,36 +55,33 @@ export function mergeKnownFieldsCore(
   return { ...(existing ?? {}), [fieldsEntry[0]]: fieldsEntry[1] };
 }
 export function resolveBaselinePrefixHitCore(
-  rows: readonly BaselineRowMeta[],
+  rows: readonly BaselineCandidateRow[],
   scopeOrPrefix: string,
   stateOrPrefix: string,
-): BaselineRowMeta | null {
+): BaselineCandidateRow | null {
   const scopeHit = findUniquePrefixHit([...new Set(rows.map((r) => r.scope))], scopeOrPrefix);
   if (scopeHit === "miss") return null;
   if (scopeHit === "ambiguous")
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `ambiguous baseline scope prefix ${scopeOrPrefix}` });
   const scopedRows = rows.filter((r) => r.scope === scopeHit);
   const stateHit = findUniquePrefixHit(
-    scopedRows.map((r) => r.stateDigest),
+    scopedRows.map((r) => r.state_digest),
     stateOrPrefix,
   );
   if (stateHit === "miss") return null;
   if (stateHit === "ambiguous")
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `ambiguous baseline state prefix ${stateOrPrefix}` });
-  const row = scopedRows.find((r) => r.stateDigest === stateHit);
+  const row = scopedRows.find((r) => r.state_digest === stateHit);
   if (row === undefined) return null;
   return {
     scope: row.scope,
-    stateDigest: row.stateDigest,
+    state_digest: row.state_digest,
     cas: row.cas,
-    readEpoch: row.readEpoch,
-    bundleSha: row.bundleSha,
+    read_epoch: row.read_epoch,
+    bundle_sha: row.bundle_sha,
   };
 }
-export function resolveScopeMetaPrefixHitCore(
-  rows: readonly { readonly scope: string; readonly metaJson: string }[],
-  scopeOrPrefix: string,
-): string | null {
+export function resolveScopeMetaPrefixHitCore(rows: readonly ScopeMetaCandidateRow[], scopeOrPrefix: string): string | null {
   const hit = findUniquePrefixHit(
     rows.map((r) => r.scope),
     scopeOrPrefix,
@@ -92,7 +89,7 @@ export function resolveScopeMetaPrefixHitCore(
   if (hit === "miss") return null;
   if (hit === "ambiguous")
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `ambiguous scope prefix ${scopeOrPrefix}` });
-  return rows.find((r) => r.scope === hit)?.metaJson ?? null;
+  return rows.find((r) => r.scope === hit)?.meta_json ?? null;
 }
 
 export function extractScopeParamsCore(scopeMeta: ScopeMetadata): JsonObject {

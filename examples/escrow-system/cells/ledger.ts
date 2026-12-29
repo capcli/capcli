@@ -2,6 +2,12 @@ import { cell, int, s } from "@capcli/sdk";
 
 const ZERO_CENTS = int(0);
 
+const orderOnlyMessage = (transitions: readonly (readonly [string, string])[]) => ({
+  schema: s.object({ order_id: s.string() }),
+  requireClean: true,
+  transitions,
+});
+
 export const { manifest, handle, fixtures } = cell("ledger")
   .doc("Double-entry escrow fund reservation actor keyed by order_id")
   .summary("Double-entry escrow fund reservation")
@@ -29,16 +35,8 @@ export const { manifest, handle, fixtures } = cell("ledger")
       requireClean: true,
       transitions: [["reserved", "committed"]],
     },
-    release: {
-      schema: s.object({ order_id: s.string() }),
-      requireClean: true,
-      transitions: [["reserved", "released"]],
-    },
-    refund: {
-      schema: s.object({ order_id: s.string() }),
-      requireClean: true,
-      transitions: [["committed", "refunded"]],
-    },
+    release: orderOnlyMessage([["reserved", "released"]]),
+    refund: orderOnlyMessage([["committed", "refunded"]]),
   })
   .handlers({
     reserve: ({ state, payload, ctx }) => {

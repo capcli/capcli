@@ -30,7 +30,7 @@ const errorCodeOf = (fn: () => void): string => {
 const putAndRead = (db: ReturnType<typeof openSyncCacheDb>): void => {
   db.putState(
     { scope: "sc1", command: "inbox", canonical_filters: {}, authz_identity: "human:*", schema_hash: "h1" },
-    { scope: "sc1", stateDigest: "st1", cas: "1", entities: [{ id: "row1" }], readEpoch: 1, bundleSha: "b1" },
+    { scope: "sc1", state_digest: "st1", cas: "1", entities: [{ id: "row1" }], read_epoch: 1, bundle_sha: "b1" },
   );
   expect(db.getBaseline("sc1", "st1")?.entities).toEqual([{ id: "row1" }]);
 };

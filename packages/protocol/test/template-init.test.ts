@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { validateVerbArgs } from "../src/command-contract.core.js";
+import { validateVerbArgs } from "../src/cli-verbs.core.js";
 import { CLI_FLAG_SPECS, INIT_PROFILES, findCliFlagSpec, parseTemplateManifestCore, serverHealthOfRawCore } from "../src/index.js";
 
 const SHA = "a".repeat(64);

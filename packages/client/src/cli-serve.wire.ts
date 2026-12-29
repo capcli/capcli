@@ -1,18 +1,34 @@
 import { type ExitCode, type JcsObject, TRANSPORT_HEADERS, type TransportInvocationResult } from "@capcli/protocol";
 import { newTraceId, readEnvVar, stdoutIsTty } from "@capcli/runtime";
-import { parseTransportCommandArgv, wantsJsonFormat } from "./cli-parse.core.js";
+import type { TransportApp } from "@dyffr/contracts";
+import { type ShellInvocation, parseTransportCommandArgv, wantsJsonFormat } from "./cli-parse.core.js";
 import { renderEntitiesTable } from "./format-line.core.js";
+import type { TransportAuthOptions } from "./mcp.types.js";
 import { mapSurfaceFailure } from "./rpc-corr.wire.js";
 import { resolveProgressFd, writePrimaryFrame, writeProgressHeartbeat, writeStderrError, writeStderrLine } from "./stdio.wire.js";
-import type { TransportApp } from "./transport.types.js";
 
-export interface ServeTransportCliOptions {
+export interface ServeTransportCliOptions extends TransportAuthOptions {
   readonly argv?: readonly string[] | undefined;
   readonly isTty?: boolean | undefined;
-  readonly authHeader?: string | undefined;
-  readonly headers?: Readonly<Record<string, string>> | undefined;
   readonly traceParent?: string | undefined;
   readonly extraArgs?: Readonly<Record<string, string>> | undefined;
+}
+
+export function serveTransportForShell(
+  app: TransportApp,
+  shell: ShellInvocation,
+  effectiveTty: boolean,
+  permitToken: string | undefined,
+  headers: Readonly<Record<string, string>>,
+): Promise<ExitCode> {
+  const secretValue = shell.wireArgs["secret_value"];
+  return serveTransportCli(app, {
+    argv: shell.passthroughArgv,
+    isTty: effectiveTty,
+    authHeader: permitToken,
+    headers,
+    ...(typeof secretValue === "string" ? { extraArgs: { secret_value: secretValue } } : {}),
+  });
 }
 
 function selectPrimaryOutput(

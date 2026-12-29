@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ServerSupervisor } from "@capcli/engine";
+import { type ServerSupervisor, openEngineStore, syncInstanceConfigFromFile } from "@capcli/engine";
 import type { JcsObject, QueryRouteRequest, QueryRouteResult } from "@capcli/protocol";
 import { runInitVerb } from "../src/init.wire.js";
 import { dispatchVerb } from "../src/lifecycle.wire.js";
@@ -126,6 +126,12 @@ beforeAll(async () => {
     },
   ];
   writeFileSync(instancePath, JSON.stringify(instance, null, 2));
+  const reloadStore = openEngineStore({ dbPath: ctx.storePath, policy: { kind: "bootstrap" } });
+  try {
+    syncInstanceConfigFromFile(reloadStore, stateDir);
+  } finally {
+    reloadStore.close();
+  }
   const status = await dispatchVerb(ctx, { verb: "status", positional: [], options: { permit: rootToken } }, noRpc);
   expect(status.ok).toBe(true);
 }, 60_000);

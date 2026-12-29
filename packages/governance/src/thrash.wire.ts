@@ -1,13 +1,12 @@
-import { penalizePermit, recordDenialAndCount } from "@capcli/engine";
+import { type EngineStore, penalizePermit, recordDenialAndCount } from "@capcli/engine";
 import { type DiagnosticCode, FROZEN_LIMITS } from "@capcli/protocol";
-import type { GovernanceStore } from "./engine-store.wire.js";
 import type { ThrashCheckResult } from "./verify.types.js";
 
 const BASE_COOLDOWN_MS = 5_000;
 const MAX_COOLDOWN_MS = 300_000;
 
 export function recordDenialAndCheckThrash(
-  store: GovernanceStore,
+  store: EngineStore,
   permitId: string,
   target: string,
   errorCode: DiagnosticCode,

@@ -1,9 +1,9 @@
 import { CapcliDomainError, DiagCode, type MirrorConfig, type MirrorHead, type MirrorLease, createCapcliError } from "@capcli/protocol";
-import { sha256Bytes, zstdCompressBytes } from "@capcli/runtime";
+import { sha256Bytes, zstdCompressBytes, zstdDecompressBytesCapped } from "@capcli/runtime";
 import { fileExists, readFileBytes, unlinkFile, writeAtomicBytes } from "@capcli/runtime";
 import { newTraceId, rename as renameDbFile } from "@capcli/runtime";
-import { decompressZstBytes } from "./bundle-archive.wire.js";
-import type { S3Deps } from "./driver.types.js";
+import type { MirrorBinding, S3Deps } from "./driver.types.js";
+
 import {
   type MirrorHeadExtCore,
   assertMirrorHeadBaseKeyCore,
@@ -24,6 +24,10 @@ import {
 import { s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire.js";
 import { checkpointSqliteTruncate, readDbInstanceId, unlinkStaleWalSidecars, vacuumDbFileInto, verifyDbFile } from "./sqlite-file.wire.js";
 import { openEngineStore } from "./store-boot.wire.js";
+import { isLiveDbPathCore } from "./store-policy.core.js";
+
+import type { EngineStore } from "./store.types.js";
+import { assertMirrorNotFenced, latchMirrorFenceOnError, readInstanceConfig } from "./store.wire.js";
 import { readWalSegment, writeWalFile } from "./wal-file.wire.js";
 import { parseWalHeaderCore, scanWalCore } from "./wal.core.js";
 const MAX_DB_SNAPSHOT_BYTES = 2 ** 31;
@@ -34,7 +38,7 @@ function vacuumSnapshotBytes(db: string): Uint8Array {
   unlinkStaleWalSidecars(tmp);
   try {
     vacuumDbFileInto(db, tmp);
-    return readFileBytes(tmp, MAX_DB_SNAPSHOT_BYTES);
+    return readFileBytes(tmp, { maxBytes: MAX_DB_SNAPSHOT_BYTES });
   } finally {
     unlinkFile(tmp);
     unlinkStaleWalSidecars(tmp);
@@ -52,7 +56,7 @@ async function putImmutableObject(url: string, rawBytes: Uint8Array, s3: S3Deps)
     const existing = await s3GetObject(url, {}, s3);
     if (existing === null)
       throw createCapcliError({ code: DiagCode.E_MIRROR_FENCED, remedy: `mirror object vanished after 412 ${url}`, culprit: "engine" });
-    if (sha256Bytes(decompressZstBytes(existing.bytes)) !== sha256Bytes(rawBytes)) {
+    if (sha256Bytes(zstdDecompressBytesCapped(existing.bytes, 2_147_483_647)) !== sha256Bytes(rawBytes)) {
       throw createCapcliError({
         code: DiagCode.E_MIRROR_FENCED,
         remedy: `divergent mirror object already exists ${url}`,
@@ -158,7 +162,7 @@ async function fetchClaimChunkRaw(
       remedy: `mirror wal chunk missing at offset ${chunk.offset}`,
       culprit: "engine",
     });
-  const raw = decompressZstBytes(obj.bytes);
+  const raw = zstdDecompressBytesCapped(obj.bytes, 2_147_483_647);
   if (chunk.bytes > 0 && raw.byteLength !== chunk.bytes) {
     throw createCapcliError({
       code: DiagCode.E_MIRROR_IO,
@@ -229,7 +233,7 @@ export async function claimMirrorOnBoot(cfg: MirrorConfig, db: string, id: strin
   const walBytes = await assembleClaimWal(cfg, head, s3);
   const tmpPath = `${db}.claim-${now}.tmp`;
   try {
-    writeAtomicBytes(tmpPath, decompressZstBytes(baseObj.bytes), { mode: 0o600 });
+    writeAtomicBytes(tmpPath, zstdDecompressBytesCapped(baseObj.bytes, 2_147_483_647), { mode: 0o600 });
     writeWalFile(tmpPath, walBytes);
     openEngineStore({ dbPath: tmpPath, policy: { kind: "bootstrap" } }).close();
     verifyDbFile(tmpPath);
@@ -276,4 +280,61 @@ export async function pushRestoredMirrorSnapshot(cfg: MirrorConfig, db: string, 
   if (etag === null || etag.length === 0)
     throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "restored mirror head PUT missing etag", culprit: "engine" });
   return { head: nextHead, etag };
+}
+
+export async function verifyMirrorHeadFreshness(store: EngineStore, mirror: MirrorBinding): Promise<void> {
+  const headObj = await s3GetObject(buildMirrorHeadKeyCore(mirror.config.uri), {}, mirror.s3);
+  const fenced = (remedy: string): never => {
+    store.caches.markMirrorFenced();
+    throw createCapcliError({ code: DiagCode.E_MIRROR_FENCED, remedy, culprit: "engine" });
+  };
+  if (headObj === null) return fenced("mirror head.json missing; this holder is fenced, restart to re-claim before writing");
+  const head = decodeMirrorHeadExtCore(headObj.bytes);
+  const leaseHead = normalizeMirrorHeadCore(mirror.lease.head);
+  if (head.epoch !== leaseHead.epoch || head.holder_id !== leaseHead.holder_id)
+    fenced(
+      `mirror head epoch/holder ${head.epoch}/${head.holder_id} != lease ${leaseHead.epoch}/${leaseHead.holder_id}; this holder is fenced, restart to re-claim before writing`,
+    );
+}
+
+export async function withMirrorFenceLatch<T>(store: EngineStore, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    latchMirrorFenceOnError(store, err);
+    throw err;
+  }
+}
+
+const mirrorSyncEnabled = (store: EngineStore): boolean => {
+  assertMirrorNotFenced(store);
+  if (!isLiveDbPathCore(store.dbPath)) return false;
+  try {
+    return readInstanceConfig(store).mirror_sync;
+  } catch {
+    return false;
+  }
+};
+
+export async function assertMirrorFreshForWrite(store: EngineStore, mirror?: MirrorBinding): Promise<void> {
+  if (!mirrorSyncEnabled(store)) return;
+  if (mirror === undefined) {
+    store.caches.markMirrorFenced();
+    throw createCapcliError({
+      code: DiagCode.E_MIRROR_FENCED,
+      remedy: "mirror_sync is on for the live store but no mirror binding was supplied; head freshness is unverifiable, refusing to write",
+      culprit: "engine",
+    });
+  }
+  await withMirrorFenceLatch(store, () => verifyMirrorHeadFreshness(store, mirror));
+}
+
+export function assertMirrorSyncVerifiableSync(store: EngineStore): void {
+  if (!mirrorSyncEnabled(store)) return;
+  store.caches.markMirrorFenced();
+  throw createCapcliError({
+    code: DiagCode.E_MIRROR_FENCED,
+    remedy: "mirror_sync is on for the live store; synchronous admission cannot verify mirror head freshness, refusing to write",
+    culprit: "engine",
+  });
 }

@@ -1,4 +1,5 @@
 import type {
+  CellContext,
   CellFixtureTurn,
   CellIoOperationShape,
   CellMode,
@@ -71,16 +72,15 @@ export interface SchemaNodeCarrier {
   readonly node: SchemaNode;
 }
 
-export interface MessageUpcastStep<TPayload = JcsValue> {
+export interface MessageUpcastBuilder<TPayload> {
+  readonly from: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TPayload) => MessageUpcastStep<TPayload>;
+}
+
+export interface MessageUpcastStep<TPayload = JcsValue> extends MessageUpcastBuilder<TPayload> {
   readonly fromVer: number;
   readonly schema: SchemaNodeCarrier;
   readonly upcast: UpcastStepFn;
   readonly steps?: readonly { readonly fromVer: number; readonly upcast: UpcastStepFn }[] | undefined;
-  readonly from: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TPayload) => MessageUpcastStep<TPayload>;
-}
-
-export interface MessageUpcastBuilder<TPayload> {
-  readonly from: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TPayload) => MessageUpcastStep<TPayload>;
 }
 
 export type PrefetchParams<TParams> = { readonly [K in keyof TParams]: PrefetchParamBinding };
@@ -133,19 +133,25 @@ export interface CellMessageSpec<TPayload> extends Omit<CellMessageSpecBase, "sc
 
 export type InferMessagePayload<TSpec> = TSpec extends { readonly schema: SchemaDef<infer TPayload> } ? TPayload : JcsValue;
 
-export type InferMessageViews<TSpec, TCellViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews> = TSpec extends {
+type PrefetchOf<TSpec> = TSpec extends {
   readonly prefetch: infer TPrefetch extends Readonly<Record<string, readonly [string, unknown]>>;
 }
-  ? TCellViews & { readonly [K in keyof TPrefetch]: CellViewSlot<ViewRowOf<TPrefetch[K][0] & string>> }
-  : TCellViews;
+  ? TPrefetch
+  : never;
+
+export type InferMessageViews<TSpec, TCellViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews> = [PrefetchOf<TSpec>] extends [
+  never,
+]
+  ? TCellViews
+  : TCellViews & { readonly [K in keyof PrefetchOf<TSpec>]: CellViewSlot<ViewRowOf<PrefetchOf<TSpec>[K][0] & string>> };
 
 export type CellMessageShape = Omit<CellMessageSpecBase, "upcast">;
 
-export interface CellSubscribeShape {
-  readonly schema: SchemaNodeCarrier;
-  readonly requireClean?: boolean | undefined;
-  readonly transitions?: readonly TransitionPair[] | undefined;
-}
+export type CellSubscribeShape = Pick<CellMessageSpecBase, "schema" | "requireClean" | "transitions">;
+
+export type CellMessageMap = Readonly<Record<string, CellMessageShape>>;
+
+export type CellSubscribeMap = Readonly<Record<string, CellSubscribeShape>>;
 
 export type InferHandlerTaint<TSpec> = TSpec extends { readonly requireClean: true } ? "clean" : Taint;
 
@@ -154,7 +160,7 @@ export type PrefetchMap = Readonly<Record<string, PrefetchSlotAny>>;
 export type CellHandlersMap<
   TMode extends CellMode,
   TState,
-  TMsgs extends Readonly<Record<string, CellMessageShape>>,
+  TMsgs extends CellMessageMap,
   TViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews,
   TCellId extends string = string,
 > = {
@@ -164,11 +170,7 @@ export type CellHandlersMap<
       TState,
       InferMessagePayload<TMsgs[K]>,
       InferMessageViews<TMsgs[K], TViews>,
-      keyof TMsgs & string,
-      InferHandlerTaint<TMsgs[K]>,
-      ContractSendMap,
-      ContractIoMap,
-      TCellId
+      CellContext<TMode, TState, keyof TMsgs & string, InferHandlerTaint<TMsgs[K]>, ContractSendMap, ContractIoMap, TCellId>
     >,
   ) => readonly EffectLike[];
 };
@@ -186,22 +188,25 @@ export interface CellSubscribeSpec<
   readonly requireClean?: boolean | undefined;
   readonly transitions?: readonly TransitionPair[] | undefined;
   readonly handle: (
-    args: CellTurnHandlerArgs<TMode, TState, NoInfer<TPayload>, TViews, TSelfMsg, TTaint, ContractSendMap, ContractIoMap, TCellId>,
+    args: CellTurnHandlerArgs<
+      TMode,
+      TState,
+      NoInfer<TPayload>,
+      TViews,
+      CellContext<TMode, TState, TSelfMsg, TTaint, ContractSendMap, ContractIoMap, TCellId>
+    >,
   ) => readonly EffectLike[];
 }
 
-export type InferFixturePrefetch<TSpec> = TSpec extends {
-  readonly prefetch: infer TPrefetch extends Readonly<Record<string, readonly [string, unknown]>>;
-}
-  ? { readonly [K in keyof TPrefetch]?: { readonly items: readonly ViewRowOf<TPrefetch[K][0] & string>[] } }
-  : Readonly<Record<string, { readonly items: readonly JcsObject[] }>>;
+type FixturePrefetchOf<TPrefetch extends Readonly<Record<string, readonly [string, unknown]>>> = {
+  readonly [K in keyof TPrefetch]?: { readonly items: readonly ViewRowOf<TPrefetch[K][0] & string>[] };
+};
 
-export interface FixtureFactory<
-  TMode extends CellMode,
-  TState,
-  TMsgs extends Readonly<Record<string, CellMessageShape>>,
-  TSubs extends Readonly<Record<string, CellSubscribeShape>>,
-> {
+export type InferFixturePrefetch<TSpec> = [PrefetchOf<TSpec>] extends [never]
+  ? Readonly<Record<string, { readonly items: readonly JcsObject[] }>>
+  : FixturePrefetchOf<PrefetchOf<TSpec>>;
+
+export interface FixtureFactory<TMode extends CellMode, TState, TMsgs extends CellMessageMap, TSubs extends CellSubscribeMap> {
   readonly turn: <
     const TMsg extends (keyof TMsgs & string) | (keyof TSubs & string),
     const TSchemaVer extends number | undefined = undefined,
@@ -223,7 +228,7 @@ export interface FixtureFactory<
 
 export type PartitionKeyIn<TShape, TKey extends string> = string extends TKey ? true : TKey extends keyof TShape ? true : false;
 
-export type PartitionKeyInMessages<TMsgs extends Readonly<Record<string, CellMessageShape>>, TKey extends string> = true extends {
+export type PartitionKeyInMessages<TMsgs extends CellMessageMap, TKey extends string> = true extends {
   readonly [K in keyof TMsgs]: PartitionKeyIn<InferMessagePayload<TMsgs[K]>, TKey>;
 }[keyof TMsgs]
   ? true
@@ -248,19 +253,6 @@ export interface CellBuildPhase {
 
 export type InitialCellPhase = {
   readonly [K in keyof CellBuildPhase]: K extends "partitionKeySatisfied" ? true : false;
-};
-
-export type SetPhase<TPhase extends CellBuildPhase, TPatch extends Partial<CellBuildPhase>> = {
-  readonly hasDoc: TPatch["hasDoc"] extends boolean ? TPatch["hasDoc"] : TPhase["hasDoc"];
-  readonly modeSet: TPatch["modeSet"] extends boolean ? TPatch["modeSet"] : TPhase["modeSet"];
-  readonly hasState: TPatch["hasState"] extends boolean ? TPatch["hasState"] : TPhase["hasState"];
-  readonly hasMessages: TPatch["hasMessages"] extends boolean ? TPatch["hasMessages"] : TPhase["hasMessages"];
-  readonly hasHandlers: TPatch["hasHandlers"] extends boolean ? TPatch["hasHandlers"] : TPhase["hasHandlers"];
-  readonly hasSubscribes: TPatch["hasSubscribes"] extends boolean ? TPatch["hasSubscribes"] : TPhase["hasSubscribes"];
-  readonly hasFixtures: TPatch["hasFixtures"] extends boolean ? TPatch["hasFixtures"] : TPhase["hasFixtures"];
-  readonly partitionKeySatisfied: TPatch["partitionKeySatisfied"] extends boolean
-    ? TPatch["partitionKeySatisfied"]
-    : TPhase["partitionKeySatisfied"];
 };
 
 export type StateIndexPath<TState, TDepth extends readonly 0[] = []> = TState extends Readonly<Record<string, unknown>>

@@ -1,7 +1,6 @@
 export { buildParsedCommandFromTransport } from "./transport-options.core.js";
 export { buildSyncDbConfig, decodeTransportInput, enforceHeadlessBudget } from "./sync-options.core.js";
 export { SKILL_MD_CARD, checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
-export { busSocketPath, createBusClient, createKernelBusClient, createSocketWireTransport } from "./bus-client.wire.js";
 export { runExternalQueryCycle } from "./external-query.wire.js";
 export { projectServersCore } from "./caps-projection.core.js";
 export { readServerProjections } from "./registry-projection.wire.js";
@@ -14,7 +13,7 @@ export { loadDaemonRuntime } from "./daemon-runtime.wire.js";
 export { handleDaemonControlVerb } from "./daemon-control.wire.js";
 export { isFatalMirrorFailure } from "./mirror-controller.wire.js";
 export { buildTransportDeps, createCapcliTransportApp, invokeCapcliTransportWithFiles, withLocalTransportApp } from "./transport.wire.js";
-export { executeTransportCommand } from "./transport-dispatch.wire.js";
+export { executeTransportCommand } from "./dispatch.wire.js";
 export type {
   CapcliTransportDeps,
   CachedBaselineRecord,
@@ -40,34 +39,6 @@ export {
   trustedUidFromPeer,
 } from "./rpc-server.wire.js";
 export type {
-  CellCountRecord,
-  CorrSignalRecord,
-  EngineMetricsSnapshot,
-  EngineScopedCounts,
-  TransitionCountRecord,
-} from "@capcli/engine";
-export type {
-  AttentionSnapshot,
-  CapsCellEntry,
-  CapsCoverage,
-  CapsResourceEntry,
-  CapsResult,
-  DriftEntry,
-  FixtureDryRunResult,
-  InspectCellResult,
-  InspectCorrResult,
-  InspectCorrSignal,
-  InspectHandleEntry,
-  InspectResourceResult,
-  InspectSessionResult,
-  InspectTurnResult,
-  LiveCellSummary,
-  ObservedTransition,
-  RegistryResourceEntry,
-  SurfacePresentation,
-  VerifyPresentation,
-} from "@capcli/protocol";
-export type {
   CellCoverageSummary,
   CoveragePermitInput,
   DerivedRemedy,
@@ -75,55 +46,30 @@ export type {
   InspectTargetResolution,
 } from "./projection.types.js";
 export { projectAttentionSnapshot, renderPrometheusMetrics } from "./metrics.core.js";
-export { rankApprovalGateMessage } from "@capcli/protocol";
-export type { VerbFailure, VerbResult } from "@capcli/protocol";
-export { readEngineMetricsSnapshot as readMetricsSnapshot } from "@capcli/engine";
 export { classifySyncError, dyffrErrorShapeOf, isViewSigError, mapViewSigCode, type DyffrErrorShape } from "./sync-error.core.js";
 export { buildHelpText, buildPagedHelpResult } from "./help-page.core.js";
 export { computeSnapshotSha, receiptOutResult } from "./receipt.core.js";
-export {
-  hydrateBundleDir,
-  listPendingAppliesForSurface,
-  openSurfaceStore,
-  readActiveRegistryJson,
-  readAttentionForSurface,
-  type OpenSurfaceStoreInput,
-  type SurfaceStore,
-} from "./store.wire.js";
+export { hydrateBundleDir, listPendingAppliesForSurface, readAttentionForSurface } from "./store.wire.js";
 export { runApplyVerb } from "./surface-apply.wire.js";
 export { runVerifyVerb, verifySurfaceConformance } from "./surface-verify.wire.js";
 export type {
-  ApplyCommandOptions,
-  CommandOptions,
   DaemonHandle,
   DaemonStartOptions,
-  DataCommandOptions,
-  DownCommandOptions,
-  EmitCommandOptions,
-  InitCommandOptions,
-  InspectCommandOptions,
   LocalSurfaceContext,
-  McpCommandOptions,
   MirrorLock,
-  ParsedCommand,
-  PermitCommandOptions,
-  QueryCommandOptions,
   RemoteControlRpc,
   RemoteSurfaceContext,
   RpcLineHandler,
   RpcServerHandle,
-  SharedCommandOptions,
-  StatusCommandOptions,
   SurfaceContext,
   SurfaceTextRenderer,
   UpBindPlan,
   UpCommandEmit,
-  UpCommandOptions,
-  VerifyCommandOptions,
   WebhookEntry,
 } from "./surface.types.js";
 export { buildSyncCryptoProvider, openSyncCacheDb } from "./sync-cache.wire.js";
-export { dispatchControlVerb } from "./verbs.wire.js";
+export { dispatchControlVerb } from "./dispatch-control.wire.js";
+export type { VerbResult } from "@capcli/protocol";
 export { executeWorkspaceView, type WorkspaceViewRequest } from "./view-exec.wire.js";
 export { runStatusVerb } from "./status-verb.wire.js";
 export { runInitVerb } from "./init.wire.js";
@@ -138,4 +84,4 @@ export {
   renderWorktreeTsconfig,
 } from "./scaffold.core.js";
 
-export { loadSvcRuntime, renderSvcMetrics, type SvcRuntime, type SvcWebhookEntry } from "./svc-runtime.wire.js";
+export { loadSvcRuntime, renderSvcMetrics, type SvcRuntime } from "./svc-runtime.wire.js";

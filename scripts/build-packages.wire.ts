@@ -2,22 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 import ts from "typescript";
-import { loadBaseTsConfig } from "./shared.wire.js";
-
-const BUILD_ORDER: readonly string[] = [
-  "protocol",
-  "runtime",
-  "sdk",
-  "wire",
-  "ext-sdk",
-  "engine",
-  "io-server",
-  "sql-view-server",
-  "governance",
-  "surface",
-  "client",
-  "cli",
-];
+import { PACKAGE_BUILD_ORDER, ROOT_DIR, loadBaseTsConfig, normalizeModes, walkRelativeFiles } from "./shared.wire.js";
 
 const EXTRA_ENTRYPOINTS: Readonly<Record<string, readonly string[]>> = {
   sdk: ["worker.wire.ts"],
@@ -43,50 +28,75 @@ function sha256Hex(data: Buffer | string): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
-function collectFiles(dir: string, prefix: string, out: string[]): void {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const rel = prefix.length > 0 ? `${prefix}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) collectFiles(join(dir, entry.name), rel, out);
-    else if (entry.isFile()) out.push(rel);
-  }
-}
-
 function writeAnchor(anchorPath: string, exportName: string, manifestText: string): void {
   writeFileSync(anchorPath, `export const ${exportName} = "${sha256Hex(manifestText)}" as const;\n`);
   chmodSync(anchorPath, 0o644);
 }
 
-async function bundleProfileEntries(rootDir: string, assetsRoot: string): Promise<void> {
-  const profilesRoot = join(assetsRoot, "profiles");
-  for (const profile of readdirSync(profilesRoot, { withFileTypes: true })) {
-    if (!profile.isDirectory()) continue;
-    const extensionsRoot = join(profilesRoot, profile.name, "private", "extensions");
-    if (!existsSync(extensionsRoot)) continue;
-    for (const extension of readdirSync(extensionsRoot, { withFileTypes: true })) {
-      if (!extension.isDirectory()) continue;
-      const entryPath = join(extensionsRoot, extension.name, "entry.js");
-      if (!existsSync(entryPath)) continue;
-      const bundle = await Bun.build({
-        entrypoints: [entryPath],
-        target: "bun",
-        format: "esm",
-        minify: true,
-        plugins: [
-          {
-            name: "capcli-src",
-            setup(builder) {
-              builder.onResolve({ filter: /^@capcli\// }, (args) => ({
-                path: join(rootDir, "packages", args.path.slice("@capcli/".length), "src", "index.ts"),
-              }));
-            },
-          },
-        ],
-      });
-      const output = bundle.outputs[0];
-      if (!bundle.success || bundle.outputs.length !== 1 || output === undefined)
-        throw new Error(`build-packages: profile entry bundle failed ${entryPath}`);
-      const text = await output.text();
-      writeFileSync(entryPath, text.startsWith("// @bun\n") ? text.slice("// @bun\n".length) : text);
+function profileEntrySource(extPath: string): string {
+  return `import spec from ${JSON.stringify(extPath)};
+import { runExtension } from "@capcli/ext-sdk";
+import { createIpcSocketTransport, readEnvVar } from "@capcli/runtime";
+const chanSocketPath = readEnvVar("CAPCLI_CHAN_SOCKET");
+await runExtension(spec, {
+  now: Date.now,
+  transport: createIpcSocketTransport({
+    kernelSocketPath: readEnvVar("CAPCLI_KERNEL_SOCKET") ?? "",
+    ...(chanSocketPath !== undefined && chanSocketPath.length > 0 ? { chanSocketPath } : {}),
+    dataDir: readEnvVar("CAPCLI_SERVER_DATA_DIR") ?? "",
+    token: readEnvVar("CAPCLI_CHAN_TOKEN"),
+  }),
+});
+`;
+}
+
+async function bundleProfileEntry(rootDir: string, extPath: string, entryPath: string): Promise<void> {
+  if (existsSync(entryPath))
+    throw new Error(`build-packages: hand-maintained profile entry.js forbidden, delete it; entry.js is generated from ${extPath}`);
+  const source = profileEntrySource(extPath);
+  const bundle = await Bun.build({
+    entrypoints: ["capcli-profile-entry"],
+    target: "bun",
+    format: "esm",
+    minify: true,
+    plugins: [
+      {
+        name: "capcli-profile-entry",
+        setup(builder) {
+          builder.onResolve({ filter: /^capcli-profile-entry$/ }, () => ({ path: "capcli-profile-entry", namespace: "capcli-entry" }));
+          builder.onLoad({ filter: /.*/, namespace: "capcli-entry" }, () => ({ contents: source, loader: "ts" }));
+          builder.onResolve({ filter: /^@capcli\// }, (args) => ({
+            path: join(rootDir, "packages", args.path.slice("@capcli/".length), "src", "index.ts"),
+          }));
+        },
+      },
+    ],
+  });
+  const output = bundle.outputs[0];
+  if (!bundle.success || bundle.outputs.length !== 1 || output === undefined)
+    throw new Error(`build-packages: profile entry bundle failed ${extPath}`);
+  const text = await output.text();
+  mkdirSync(join(entryPath, ".."), { recursive: true });
+  writeFileSync(entryPath, text.startsWith("// @bun\n") ? text.slice("// @bun\n".length) : text);
+}
+
+async function bundleProfileEntries(rootDir: string, profilesSrc: string, assetsRoot: string): Promise<void> {
+  const profiles = readdirSync(profilesSrc, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  for (const profile of profiles) {
+    const extensionsSrc = join(profilesSrc, profile, "extensions");
+    if (!existsSync(extensionsSrc)) continue;
+    const extFiles = readdirSync(extensionsSrc, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".ext.ts"))
+      .map((entry) => entry.name)
+      .sort();
+    for (const extFile of extFiles) {
+      const extensionId = extFile.slice(0, -".ext.ts".length);
+      const extPath = join(extensionsSrc, extFile);
+      const entryPath = join(assetsRoot, "profiles", profile, "private", "extensions", extensionId, "entry.js");
+      await bundleProfileEntry(rootDir, extPath, entryPath);
     }
   }
 }
@@ -110,10 +120,8 @@ async function emitSurfaceAssets(rootDir: string): Promise<void> {
       throw new Error(`build-packages: missing surface assets-src/profiles/${profile}/capcli-template.json`);
   }
   copyDir(profilesSrc, join(assetsRoot, "profiles"));
-  await bundleProfileEntries(rootDir, assetsRoot);
-  const relFiles: string[] = [];
-  collectFiles(assetsRoot, "", relFiles);
-  relFiles.sort();
+  await bundleProfileEntries(rootDir, profilesSrc, assetsRoot);
+  const relFiles = walkRelativeFiles(assetsRoot).sort();
   const files: Record<string, string> = {};
   for (const rel of relFiles) files[rel] = sha256Hex(readFileSync(join(assetsRoot, rel)));
   const manifestText = `${JSON.stringify({ version: 1, files }, null, 2)}\n`;
@@ -176,7 +184,7 @@ function discoverPackageDirs(packagesRoot: string, only: readonly string[]): str
   }
 
   const ordered: string[] = [];
-  for (const name of BUILD_ORDER) {
+  for (const name of PACKAGE_BUILD_ORDER) {
     if (existing.has(name)) {
       ordered.push(join(packagesRoot, name));
       existing.delete(name);
@@ -186,25 +194,6 @@ function discoverPackageDirs(packagesRoot: string, only: readonly string[]): str
     ordered.push(join(packagesRoot, remaining));
   }
   return ordered;
-}
-
-function normalizeModes(dir: string): void {
-  if (!existsSync(dir)) return;
-  chmodSync(dir, 0o755);
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const fullPath = join(dir, entry.name);
-    if (entry.isDirectory()) normalizeModes(fullPath);
-    else if (entry.isFile())
-      chmodSync(
-        fullPath,
-        entry.name === "bin.wire.js" ||
-          entry.name === "bin.wire.ts" ||
-          entry.name === "remote-bin.wire.js" ||
-          entry.name === "remote-bin.wire.ts"
-          ? 0o755
-          : 0o644,
-      );
-  }
 }
 
 async function buildPackage(rootDir: string, pkgDir: string, baseOptions: ts.CompilerOptions): Promise<boolean> {
@@ -272,7 +261,7 @@ async function buildPackage(rootDir: string, pkgDir: string, baseOptions: ts.Com
 }
 
 async function main(): Promise<number> {
-  const rootDir = resolve(import.meta.dir, "..");
+  const rootDir = ROOT_DIR;
   const packagesRoot = resolve(rootDir, "packages");
   const only = process.argv.slice(2);
   const pkgDirs = discoverPackageDirs(packagesRoot, only);

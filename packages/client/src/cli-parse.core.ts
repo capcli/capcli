@@ -16,6 +16,7 @@ import {
   isArrayOf,
   isJcsObject,
   isOutputFormat,
+  parseDurationMsCore,
   parseJsonValue,
   resolveCommandSpec,
   resolveEmitPositionals,
@@ -25,20 +26,15 @@ import {
   validateTransportArgs,
   validateUpTls,
 } from "@capcli/protocol";
-import type {
-  CapcliVerb,
-  CliFlagSpec,
-  DataSubcommand,
-  JcsObject,
-  JcsValue,
-  JsonSchemaProperty,
-  OutputFormat,
-  PermitSubcommand,
-  TransportCapabilities,
-  TransportCommandSpec,
-} from "@capcli/protocol";
+import type { CapcliVerb, CliFlagSpec, JcsObject, JcsValue, OutputFormat } from "@capcli/protocol";
+import {
+  type AxisFlags,
+  type JsonSchemaProperty,
+  type TransportCapabilities,
+  type TransportCommandSpec,
+  validateAxisRequest,
+} from "@dyffr/contracts";
 import { normalizeBindAddr, normalizeRpcAddr } from "./addr.core.js";
-import type { AxisFlags } from "./transport.types.js";
 
 export class CliFlagError extends CapcliDomainError {
   public readonly flagCode: string;
@@ -55,11 +51,6 @@ export class CliFlagError extends CapcliDomainError {
     this.hint = hint;
   }
 }
-
-export const wireStr = (wire: Readonly<Record<string, JcsValue>>, key: string): string | undefined => {
-  const value = wire[key];
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-};
 
 export type MetaAction =
   | { readonly kind: "help"; readonly verb?: CapcliVerb | undefined; readonly format?: OutputFormat | undefined }
@@ -597,85 +588,6 @@ export function parseShellInvocation(argv: readonly string[], opts: ShellParseOp
   };
 }
 
-interface ShellCommandBase {
-  readonly passthroughArgv: readonly string[];
-  readonly permitToken?: string | undefined;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly positional: readonly string[];
-  readonly wireArgs: Readonly<Record<string, JcsValue>>;
-  readonly format?: OutputFormat | undefined;
-}
-
-export type ShellCommand =
-  | (ShellCommandBase & {
-      readonly verb: "init";
-      readonly target: string | undefined;
-      readonly arg: string | undefined;
-      readonly name: string | undefined;
-    })
-  | (ShellCommandBase & { readonly verb: "up" | "down" | "mcp" | "status" })
-  | (ShellCommandBase & { readonly verb: "query"; readonly view: string | undefined; readonly params: string | undefined })
-  | (ShellCommandBase & { readonly verb: "inspect"; readonly target: string | undefined })
-  | (ShellCommandBase & { readonly verb: "emit"; readonly target: string | undefined; readonly payload: string | undefined })
-  | (ShellCommandBase & { readonly verb: "verify" | "apply"; readonly target: string | undefined })
-  | (ShellCommandBase & {
-      readonly verb: "permit";
-      readonly subcommand: PermitSubcommand | undefined;
-      readonly arg: string | undefined;
-    })
-  | (ShellCommandBase & { readonly verb: "data"; readonly subcommand: DataSubcommand | undefined; readonly arg: string | undefined });
-
-const PERMIT_SUBS: readonly PermitSubcommand[] = ["list", "inspect", "grant", "revoke", "secret-set", "secret-reload", "approve"];
-const DATA_SUBS: readonly DataSubcommand[] = ["backup", "restore", "blob-put", "blob-get", "repair", "reconcile-io"];
-
-type ShellCommandBuilder = (base: ShellCommandBase, shell: ShellInvocation) => ShellCommand;
-
-const SHELL_COMMAND_BUILDERS: Readonly<Record<CapcliVerb, ShellCommandBuilder>> = {
-  init: (base, shell) => ({ ...base, verb: "init", target: shell.positional[0], arg: shell.positional[1], name: shell.positional[2] }),
-  up: (base) => ({ ...base, verb: "up" }),
-  down: (base) => ({ ...base, verb: "down" }),
-  mcp: (base) => ({ ...base, verb: "mcp" }),
-  status: (base) => ({ ...base, verb: "status" }),
-  query: (base, shell) => ({ ...base, verb: "query", view: shell.positional[0], params: shell.positional[1] }),
-  inspect: (base, shell) => ({ ...base, verb: "inspect", target: shell.positional[0] }),
-  emit: (base, shell) => ({
-    ...base,
-    verb: "emit",
-    target: wireStr(shell.wireArgs, "target") ?? shell.positional[0],
-    payload: wireStr(shell.wireArgs, "payload") ?? shell.positional[1],
-  }),
-  verify: (base, shell) => ({ ...base, verb: "verify", target: shell.positional[0] }),
-  apply: (base, shell) => ({ ...base, verb: "apply", target: shell.positional[0] }),
-  permit: (base, shell) => ({
-    ...base,
-    verb: "permit",
-    subcommand: PERMIT_SUBS.find((sub) => sub === shell.positional[0]),
-    arg: shell.positional[1],
-  }),
-  data: (base, shell) => ({
-    ...base,
-    verb: "data",
-    subcommand: DATA_SUBS.find((sub) => sub === shell.positional[0]),
-    arg: shell.positional[1],
-  }),
-};
-
-export function toShellCommand(shell: ShellInvocation): ShellCommand {
-  const base: ShellCommandBase = {
-    passthroughArgv: shell.passthroughArgv,
-    permitToken: shell.permitToken,
-    headers: shell.headers,
-    positional: shell.positional,
-    wireArgs: shell.wireArgs,
-    format: shell.format,
-  };
-  return SHELL_COMMAND_BUILDERS[shell.verb](base, shell);
-}
-
-export function parseCommand(argv: readonly string[], opts: ShellParseOptions = {}): ShellCommand {
-  return toShellCommand(parseShellInvocation(argv, opts));
-}
-
 export interface ParsedTransportCommand {
   readonly command: TransportCommandSpec;
   readonly args: JcsObject;
@@ -689,16 +601,6 @@ export interface TransportCommandCatalog {
 }
 
 const flagError = (message: string): CliFlagError => new CliFlagError("INVALID_FLAG", message);
-
-function parseDurationMs(raw: string): number | null {
-  const match = /^([0-9]+)(ms|s|m)?$/.exec(raw);
-  if (match === null) return null;
-  const num = Number(match[1]);
-  const unit = match[2] ?? "ms";
-  if (unit === "s") return num * 1000;
-  if (unit === "m") return num * 60_000;
-  return num;
-}
 
 function parsePositiveInt(raw: string, flagName: string): number {
   if (!/^[1-9][0-9]*$/.test(raw)) throw flagError(`${flagName} requires positive integer`);
@@ -786,7 +688,7 @@ const AXIS_PATCHES: Readonly<Record<string, AxisPatch>> = {
   "op-id": (val) => ({ opId: val }),
   until: (val) => ({ until: val }),
   timeout: (val) => {
-    const ms = parseDurationMs(val);
+    const ms = parseDurationMsCore(val);
     if (ms === null) throw flagError(`Invalid duration "${val}"`);
     return { timeoutMs: ms };
   },
@@ -860,51 +762,6 @@ function consumeArgvTokens(argv: readonly string[], initial: TransportParseState
     i += result.step;
   }
   return state;
-}
-
-interface AxisCapabilityCheck {
-  readonly disabled: (caps: TransportCapabilities) => boolean;
-  readonly present: (sync: AxisFlags) => boolean;
-  readonly message: string;
-}
-
-const AXIS_CAPABILITY_CHECKS: readonly AxisCapabilityCheck[] = [
-  { disabled: (caps) => !caps.baseline, present: (sync) => sync.since !== undefined, message: "--since disabled" },
-  {
-    disabled: (caps) => !caps.merkle,
-    present: (sync) => sync.have !== undefined || sync.repair !== undefined,
-    message: "--have/--repair disabled",
-  },
-  { disabled: (caps) => !caps.wal, present: (sync) => sync.opId !== undefined, message: "--op-id disabled" },
-  {
-    disabled: (caps) => !caps.gate,
-    present: (sync) => sync.until !== undefined || sync.timeoutMs !== undefined || sync.progressFd !== undefined,
-    message: "gate flags disabled",
-  },
-];
-
-const hasBaselineSync = (sync: AxisFlags): boolean => sync.since !== undefined || sync.have !== undefined || sync.repair !== undefined;
-
-const hasIntentOrGate = (sync: AxisFlags): boolean =>
-  sync.ifState !== undefined ||
-  sync.opId !== undefined ||
-  sync.plan === true ||
-  sync.allowRacyCas === true ||
-  sync.until !== undefined ||
-  sync.timeoutMs !== undefined ||
-  sync.progressFd !== undefined;
-
-export function validateAxisRequest(
-  caps: TransportCapabilities,
-  kind: "query" | "mutate" | null,
-  sync: AxisFlags,
-): { readonly code: string; readonly message: string } | null {
-  for (const check of AXIS_CAPABILITY_CHECKS) {
-    if (check.disabled(caps) && check.present(sync)) return { code: "CAPABILITY_DISABLED", message: check.message };
-  }
-  if (kind === "query" && hasIntentOrGate(sync)) return { code: "AXIS_VIOLATION", message: "Intent/gate flags invalid on query command" };
-  if (kind === "mutate" && hasBaselineSync(sync)) return { code: "AXIS_VIOLATION", message: "Baseline flags invalid on mutate command" };
-  return null;
 }
 
 export function parseTransportCommandArgv(

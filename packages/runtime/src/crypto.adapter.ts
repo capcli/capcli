@@ -10,6 +10,7 @@ import {
   verify,
 } from "node:crypto";
 import { type BearerAuthResult, DiagCode, createCapcliError, strictBearerToken, utf8Bytes } from "@capcli/protocol";
+import type { WriteAtomicBytesFn } from "./runtime.types.js";
 
 export function randomBytes(length: number): Uint8Array {
   return new Uint8Array(nodeRandomBytes(length));
@@ -199,4 +200,14 @@ export function deriveEd25519PublicKeySync(privateKeyPem: string): {
 export function normalizeEd25519PublicKeySync(publicKey: string): string {
   const key = publicKeyObject(publicKey);
   return pemToBase64Der(key.export({ format: "pem", type: "spki" }).toString());
+}
+
+interface PrivateKeyFileDeps {
+  readonly writeAtomicBytes: WriteAtomicBytesFn;
+  readonly assertPrivateKeyFileMode: (keyPath: string, label: string) => void;
+}
+
+export function writePrivateKeyFileAtomicWithDeps(deps: PrivateKeyFileDeps, keyPath: string, pem: string): void {
+  deps.writeAtomicBytes(keyPath, utf8Bytes(pem), { mode: 0o600, dirMode: 0o700 });
+  deps.assertPrivateKeyFileMode(keyPath, "private key");
 }

@@ -13,7 +13,6 @@ export {
   overwriteFileBytes,
   existsSync as pathExists,
   privateAwareFileMode,
-  readBytesFile,
   readConfinedBytes,
   readDirEntries,
   readdirSync as readDirNames,
@@ -24,20 +23,22 @@ export {
   readOptionalTextFile,
   readTextFile,
   removeTree,
-  rename,
   resolveCanonicalPath,
   stat,
   unlinkFile,
   walkDir,
   wrapFsErr,
-  writeAtomicBytes,
-  writeBinaryFile,
-  writeConfinedClientFile,
-  writeConfinedFile,
   writeNewFile,
-  writeTextFile,
 } from "./fs.adapter.js";
-export type { AtomicWriteOptions, ConfinedWriteOptions, DirEntry, FileStat, WalkDirEntry, WrapFsErrOptions } from "./fs.adapter.js";
+export type {
+  AtomicWriteOptions,
+  ConfinedWriteOptions,
+  DirEntry,
+  FileStat,
+  ReadFileBytesOptions,
+  WalkDirEntry,
+  WrapFsErrOptions,
+} from "./fs.adapter.js";
 export {
   dirname,
   dirOfPath,
@@ -76,19 +77,14 @@ export {
 export type { Aes256GcmSealed, Ed25519KeyPair } from "./crypto.adapter.js";
 export { zstdCompressBytes, zstdDecompressBytes, zstdDecompressBytesCapped } from "./compress.adapter.js";
 export {
-  assertSqliteFileShape,
   assertSqliteQuickCheck,
   hasSqliteMagic,
   mapSqliteError,
   openSqliteDatabase,
-  openSqlitePair,
-  quarantineCorruptDbFiles,
   readPragma,
-  vacuumSqliteInto,
-  withSqliteRebuildLock,
 } from "./sqlite.adapter.js";
 export type { SqliteDatabase, SqliteFileShapeOptions, SqlitePair, SqlitePragmas, SqliteSession } from "./sqlite.adapter.js";
-export { OperatorHttpError, operatorHttpRequest, pinnedHttpRequest } from "./http-client.adapter.js";
+export { OperatorHttpError } from "./http-client.adapter.js";
 export type {
   OperatorHttpErrorPhase,
   OperatorHttpRequest,
@@ -98,11 +94,11 @@ export type {
   PinnedHttpResponse,
   PinnedTransportOptions,
 } from "./http-client.adapter.js";
-export { createSocketWriter, startRawHttpServer } from "./http-server.adapter.js";
+export { createSocketWriter } from "./http-server.adapter.js";
 export type { SocketWriter, SocketWriterOptions } from "./http-server.adapter.js";
-export { startPolicyHttpServer } from "./http-server.wire.js";
+export { formatJsonHttpResponse, formatTypedHttpError, startPolicyHttpServer } from "./http-server.wire.js";
 export type { PolicyHttpContext, PolicyHttpHandler, PolicyHttpServerHandle, PolicyHttpServerOptions } from "./http-server.wire.js";
-export { loadTlsMaterial, materializeTlsOptions, readTlsEnvValues } from "./tls.adapter.js";
+export { readTlsEnvValues } from "./tls.adapter.js";
 export type { MaterializeTlsOptions, TlsEnvValues, TlsMaterialOptions } from "./tls.adapter.js";
 export {
   connectSocket,
@@ -110,7 +106,6 @@ export {
   isIP as ipAddressFamily,
   listenSocket,
   namedPipePath,
-  probeUnixSocket,
 } from "./socket.adapter.js";
 export { createIpcSocketTransport, ipcSocketRequest, kernelSocketTransport, serveIpcSocket } from "./ipc-transport.wire.js";
 export type { IpcServeHandle, IpcSocketTransportOptions } from "./ipc-transport.wire.js";
@@ -121,7 +116,7 @@ export type {
   RuntimeSocket,
   RuntimeSocketHandlers,
 } from "./socket.adapter.js";
-export { detectStoreIsolation, prepareServerSpawn, prepareWorkerSpawn, probeWorkerSandbox } from "./sandbox.adapter.js";
+export { detectStoreIsolation } from "./sandbox.adapter.js";
 export type {
   SandboxProcMode,
   ServerNetworkPolicy,
@@ -146,6 +141,7 @@ export {
   readProcessArgv,
   registerShutdownHook,
   sleepMs,
+  sleepSyncMs,
   spawnProcess,
   spawnSyncProcess,
   stderrLog,
@@ -158,12 +154,25 @@ export type {
   SpawnSyncProcessOptions,
   SpawnSyncProcessResult,
   SpawnedProcess,
-  TimerHandle,
 } from "./process.adapter.js";
 export { homedir as homeDir, readEnvMap, readEnvVar, readEnvVarStrict, tmpdir as tmpDir } from "./env.adapter.js";
-export { fdIsOpen, readCappedStream, readFdText, readStdinLines, writeFdText } from "./stream.adapter.js";
+export { collectCappedBytes, fdIsOpen, readCappedStream, readFdText, readStdinLines, writeFdText } from "./stream.adapter.js";
+export type {
+  AfterMsFn,
+  CappedByteReader,
+  CollectCappedBytesFn,
+  EnsureDirFn,
+  ReadFileBytesFn,
+  RemoveTreeFn,
+  SleepSyncFn,
+  TimerHandle,
+  WriteAtomicBytesFn,
+} from "./runtime.types.js";
+export { acquireExclusiveFileLock } from "./lock.adapter.js";
+export type { ExclusiveFileLockOptions, FileLockHandle } from "./lock.adapter.js";
 export { stdinIsTty, stdoutIsTty, stderrIsTty, stringWidth, writeStderrText, writeStdoutText } from "./terminal.adapter.js";
-export { MANIFEST_FILE_NAME, parseAnchoredManifest, verifyAnchoredDirectory } from "./manifest-anchor.wire.js";
+export { MANIFEST_FILE_NAME, parseAnchoredManifest, resolveAnchoredAssetsDir, verifyAnchoredDirectory } from "./manifest-anchor.wire.js";
+export type { AnchoredAssetsDirInput } from "./manifest-anchor.wire.js";
 export { readConfinedText, walkWorktreeEntries } from "./worktree.wire.js";
 export { readPayloadText, readWorkspaceBlobSource, readWorktreeBlobBytes } from "./blob-source.wire.js";
 export {
@@ -173,3 +182,26 @@ export {
   resolveBlobRefsAsync,
   resolveClientPayloadInput,
 } from "./archive.wire.js";
+export {
+  assertSqliteFileShape,
+  loadTlsMaterial,
+  materializeTlsOptions,
+  openSqlitePair,
+  operatorHttpRequest,
+  pinnedHttpRequest,
+  prepareServerSpawn,
+  prepareWorkerSpawn,
+  probeUnixSocket,
+  probeWorkerSandbox,
+  quarantineCorruptDbFiles,
+  rename,
+  startRawHttpServer,
+  vacuumSqliteInto,
+  withSqliteRebuildLock,
+  writeAtomicBytes,
+  writeBinaryFile,
+  writeConfinedClientFile,
+  writeConfinedFile,
+  writePrivateKeyFileAtomic,
+  writeTextFile,
+} from "./compose.wire.js";

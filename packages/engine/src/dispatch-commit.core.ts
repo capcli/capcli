@@ -8,25 +8,17 @@ import {
   type Taint,
   type TurnOutputEnvelope,
   canonicalizeJcs,
-  createCapcliError,
   deriveIoIdempotencyKey,
   deriveTurnUuid,
   parseJcs,
   parseSignalTarget,
   safeTargetCellParts,
-  validateSchemaNode,
 } from "@capcli/protocol";
 import { cellTypeOf } from "@capcli/protocol";
-import {
-  assertSignalEffectsAllowedCore,
-  extractEffectOutputChecksCore,
-  extractMutatedStatusCore,
-  redactTurnEffectsCore,
-  validateDeclaredTransitionsCore,
-} from "./dispatch-exec.core.js";
-import { ioResResolverOf } from "./dispatch-shared.core.js";
-import type { ClaimedTurnContext, EngineRegistry, TurnCellWritePlan, TurnCommitPlan, TurnFaultPlan } from "./driver.types.js";
-import { type SecretLeakConfidence, redactSecrets, secretLeakConfidenceOfReasonCore } from "./schema-redact.core.js";
+import type { SecretLeakConfidence } from "@capcli/protocol";
+import { redactTurnEffectsCore } from "./dispatch-exec.core.js";
+import type { ClaimedTurnContext, TurnCellWritePlan, TurnCommitPlan, TurnFaultPlan } from "./driver.types.js";
+import { redactSecrets, secretLeakConfidenceOfReasonCore } from "./schema-redact.core.js";
 import type { SignalInsert, SignalRow } from "./store.types.js";
 
 const makeChildSignal = (input: {
@@ -73,32 +65,21 @@ const buildChildSignals = (input: {
   const { effects, signal, ctx, nextTaint, nowMs, hmac } = input;
   return effects.flatMap((e, idx): readonly SignalInsert[] => {
     if (e.kind !== "Send") return [];
-    if (e.target.startsWith("topic.")) {
-      return (ctx.topicSubscribers[e.target] ?? []).map((cid, sIdx) =>
-        makeChildSignal({
-          signal,
-          e,
-          id: deriveTurnUuid(signal.permit_id, `${signal.id}:${idx}:${sIdx}`, 0, hmac),
-          targetCell: cid,
-          schemaVer: ctx.cellSchemaVers[cid] ?? 1,
-          nextTaint,
-          nowMs,
-        }),
-      );
-    }
-    const p = parseSignalTarget(e.target);
-    const schemaVer = p.kind === "cell" ? (ctx.cellSchemaVers[p.cellId] ?? signal.schema_ver) : signal.schema_ver;
-    return [
+    const childSignal = (suffix: number, targetCell: string | null, schemaVer: number): SignalInsert =>
       makeChildSignal({
         signal,
         e,
-        id: deriveTurnUuid(signal.permit_id, `${signal.id}:${idx}:0`, 0, hmac),
-        targetCell: null,
+        id: deriveTurnUuid(signal.permit_id, `${signal.id}:${idx}:${suffix}`, 0, hmac),
+        targetCell,
         schemaVer,
         nextTaint,
         nowMs,
-      }),
-    ];
+      });
+    if (e.target.startsWith("topic."))
+      return (ctx.topicSubscribers[e.target] ?? []).map((cid, sIdx) => childSignal(sIdx, cid, ctx.cellSchemaVers[cid] ?? 1));
+    const p = parseSignalTarget(e.target);
+    const schemaVer = p.kind === "cell" ? (ctx.cellSchemaVers[p.cellId] ?? signal.schema_ver) : signal.schema_ver;
+    return [childSignal(0, null, schemaVer)];
   });
 };
 
@@ -184,34 +165,71 @@ const postStateJsonOf = (
 const nextTaintOf = (ctx: ClaimedTurnContext): Taint =>
   ctx.signalTaint === "untrusted" || ctx.cellTaint === "untrusted" ? "untrusted" : "clean";
 
-export function planTurnCommitCore(input: TurnCommitInput): TurnCommitPlan {
-  const { signal, ctx, output, redactedInputJson, redactedPrefetchedJson, redactedPreStateJson, nowMs, durationMs, hmac } = input;
-  const activeCellType = signal.target_cell ?? cellTypeOf(parseSignalTarget(signal.target));
-  const baseJournal = {
+interface JournalBaseInput {
+  readonly signal: SignalRow;
+  readonly cellType: string;
+  readonly partitionKey: string;
+  readonly redactedInputJson: string;
+  readonly preStateJson: string | null;
+  readonly prefetchedJson: string | null;
+  readonly nowMs: number;
+  readonly durationMs: number;
+  readonly budgetSpent: number;
+  readonly effectsJson: string;
+  readonly logsJson: string;
+  readonly stateEpoch: number;
+  readonly taint: Taint;
+  readonly hmac: HmacFn;
+}
+
+const journalBaseCore = (input: JournalBaseInput) => {
+  const { signal, nowMs, hmac } = input;
+  return {
     turn_id: deriveTurnUuid(signal.permit_id, signal.id, signal.attempts, hmac),
     signal_id: signal.id,
     corr_id: signal.corr_id,
     target: signal.target,
-    cell_type: activeCellType,
-    partition_key: ctx.partitionKey,
+    cell_type: input.cellType,
+    partition_key: input.partitionKey,
     scope_key: signal.scope_key,
     permit_id: signal.permit_id,
     audit_meta_json: signal.audit_meta_json,
-    input_json: redactedInputJson,
-    pre_state_json: redactedPreStateJson,
-    prefetched_json: redactedPrefetchedJson,
+    input_json: input.redactedInputJson,
+    pre_state_json: input.preStateJson,
+    prefetched_json: input.prefetchedJson,
     ctx_ts: nowMs,
-    duration_ms: durationMs,
+    duration_ms: input.durationMs,
     attempts: signal.attempts,
-    budget_spent: 1,
-    effects_json: canonicalizeJcs(redactTurnEffectsCore(output.effects, ctx)),
-    logs_json: canonicalizeJcs(output.logs),
+    budget_spent: input.budgetSpent,
+    effects_json: input.effectsJson,
+    logs_json: input.logsJson,
     ingest_ts: nowMs,
-    state_epoch: ctx.liveEpoch,
+    state_epoch: input.stateEpoch,
     schema_ver: signal.schema_ver,
-    taint: nextTaintOf(ctx),
+    taint: input.taint,
     deleted_at: null,
   };
+};
+
+export function planTurnCommitCore(input: TurnCommitInput): TurnCommitPlan {
+  const { signal, ctx, output, redactedInputJson, redactedPrefetchedJson, redactedPreStateJson, nowMs, durationMs, hmac } = input;
+  const activeCellType = signal.target_cell ?? cellTypeOf(parseSignalTarget(signal.target));
+  const baseJournal = journalBaseCore({
+    signal,
+    cellType: activeCellType,
+    partitionKey: ctx.partitionKey,
+    redactedInputJson,
+    preStateJson: redactedPreStateJson,
+    prefetchedJson: redactedPrefetchedJson,
+    nowMs,
+    durationMs,
+    budgetSpent: 1,
+    effectsJson: canonicalizeJcs(redactTurnEffectsCore(output.effects, ctx)),
+    logsJson: canonicalizeJcs(output.logs),
+    stateEpoch: ctx.liveEpoch,
+    taint: nextTaintOf(ctx),
+    hmac,
+  });
   if (output.effects.some((e) => e.kind === "Fail")) {
     return {
       postStateJson: null,
@@ -244,6 +262,7 @@ export function planTurnCommitCore(input: TurnCommitInput): TurnCommitPlan {
     ioOutboxItems: buildIoOutboxItems(output.effects, signal, nowMs, hmac),
     journalRow: {
       ...baseJournal,
+      state_epoch: cellWrite?.nextEpoch ?? ctx.liveEpoch,
       outcome: "committed",
       error_code: null,
       state_diff_json,
@@ -340,57 +359,25 @@ export function planTurnFaultCore(input: TurnFaultInput): TurnFaultPlan {
     refundBudgetPermitIds: refundIds,
     pauseEngineDispatch: isEngine || isHighConfidenceLeak,
     journalRow: {
-      turn_id: deriveTurnUuid(signal.permit_id, signal.id, signal.attempts, hmac),
-      signal_id: signal.id,
-      corr_id: signal.corr_id,
-      target: signal.target,
-      cell_type: cellType,
-      partition_key: pk,
-      scope_key: signal.scope_key,
-      permit_id: signal.permit_id,
-      audit_meta_json: signal.audit_meta_json,
-      input_json: redactedInputJson,
-      pre_state_json: null,
-      prefetched_json: null,
-      ctx_ts: nowMs,
+      ...journalBaseCore({
+        signal,
+        cellType,
+        partitionKey: pk,
+        redactedInputJson,
+        preStateJson: null,
+        prefetchedJson: null,
+        nowMs,
+        durationMs,
+        budgetSpent: !isEngine && budgetDebited ? 1 : 0,
+        effectsJson: "[]",
+        logsJson: canonicalizeJcs([reason]),
+        stateEpoch: 0,
+        taint: signal.taint,
+        hmac,
+      }),
       outcome: faultOutcomeOf(errorCode, culprit, terminal),
-      duration_ms: durationMs,
-      attempts: signal.attempts,
-      budget_spent: !isEngine && budgetDebited ? 1 : 0,
       error_code: errorCode,
       state_diff_json: null,
-      effects_json: "[]",
-      logs_json: canonicalizeJcs([reason]),
-      ingest_ts: nowMs,
-      state_epoch: 0,
-      schema_ver: signal.schema_ver,
-      taint: signal.taint,
-      deleted_at: null,
     },
   };
-}
-
-export function validateTurnOutputEffects(
-  turnCtx: ClaimedTurnContext,
-  output: TurnOutputEnvelope,
-  registry: EngineRegistry | null,
-): string | null {
-  assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights, turnCtx.cellType, turnCtx.partitionKey);
-  for (const check of extractEffectOutputChecksCore(
-    output.effects,
-    turnCtx.stateSchema,
-    turnCtx.outboundSchemas,
-    turnCtx.ioRequestSchemas,
-  )) {
-    const errors = validateSchemaNode(check.schema, check.value, ioResResolverOf(registry));
-    if (errors.length > 0)
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `${check.label}: ${errors[0] ?? "schema mismatch"}`,
-        culprit: "cell",
-      });
-  }
-  const nextStatus = extractMutatedStatusCore(output.effects);
-  validateDeclaredTransitionsCore(turnCtx.preStateStatus, nextStatus, turnCtx.allowedTransitions);
-  return nextStatus;
 }

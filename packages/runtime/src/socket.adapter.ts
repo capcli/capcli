@@ -3,7 +3,16 @@ import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { type Server, type Socket, createConnection, createServer, isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DiagCode, FROZEN_LIMITS, createCapcliError, extractErrCode, utf8Bytes } from "@capcli/protocol";
+import {
+  DiagCode,
+  FROZEN_LIMITS,
+  createCapcliError,
+  extractErrCode,
+  ignoreEnoentCore,
+  propertyValueCore,
+  utf8Bytes,
+} from "@capcli/protocol";
+import type { AfterMsFn, TimerHandle } from "./runtime.types.js";
 
 const IS_WIN32 = process.platform === "win32";
 
@@ -22,15 +31,25 @@ export interface RuntimeSocketHandlers {
   readonly close?: ((socket: RuntimeSocket) => void) | undefined;
 }
 
-export type RuntimeConnectOptions =
-  | { readonly unix: string; readonly socket: RuntimeSocketHandlers }
-  | { readonly pipe: string; readonly socket: RuntimeSocketHandlers }
-  | { readonly hostname: string; readonly port: number; readonly socket: RuntimeSocketHandlers };
+interface UnixSocketOptions {
+  readonly unix: string;
+  readonly socket: RuntimeSocketHandlers;
+}
 
-export type RuntimeListenOptions =
-  | { readonly unix: string; readonly socket: RuntimeSocketHandlers }
-  | { readonly pipe: string; readonly socket: RuntimeSocketHandlers }
-  | { readonly hostname: string; readonly port: number; readonly socket: RuntimeSocketHandlers };
+interface PipeSocketOptions {
+  readonly pipe: string;
+  readonly socket: RuntimeSocketHandlers;
+}
+
+interface TcpSocketOptions {
+  readonly hostname: string;
+  readonly port: number;
+  readonly socket: RuntimeSocketHandlers;
+}
+
+export type RuntimeConnectOptions = UnixSocketOptions | PipeSocketOptions | TcpSocketOptions;
+
+export type RuntimeListenOptions = UnixSocketOptions | PipeSocketOptions | TcpSocketOptions;
 
 export interface RuntimeListener {
   readonly hostname?: string | undefined;
@@ -39,8 +58,6 @@ export interface RuntimeListener {
 }
 
 export { isIP };
-
-const reflectGet: <T extends Exclude<WeakKey, symbol>>(target: T, key: string) => unknown = Reflect.get;
 
 type PeerUidFn = (fd: number) => number | null;
 
@@ -86,7 +103,7 @@ function loadPeerUidFn(): PeerUidFn | null {
 
 function peerUidOf(raw: Bun.Socket<undefined>): number | null {
   try {
-    const fd: unknown = reflectGet(raw, "fd");
+    const fd: unknown = propertyValueCore(raw, "fd");
     if (typeof fd !== "number" || !Number.isInteger(fd) || fd < 0) return null;
     const fn = loadPeerUidFn();
     if (fn === null) return null;
@@ -127,12 +144,6 @@ function definedHandlers(handlers: RuntimeSocketHandlers): Bun.SocketHandler<und
   };
 }
 
-function normalizeUnixPath(socketPath: string): string {
-  const raw = socketPath.startsWith("unix://") ? socketPath.slice(7) : socketPath;
-  if (!IS_WIN32) return raw;
-  return raw.replace(/^\/([a-zA-Z]:)/, "$1").replace(/\//g, "\\");
-}
-
 function assertUnixPathFits(path: string): void {
   const limit = process.platform === "darwin" ? 103 : 107;
   if (utf8Bytes(path).byteLength > limit)
@@ -147,9 +158,8 @@ export async function connectSocket(options: RuntimeConnectOptions): Promise<Run
   if ("pipe" in options) return connectNamedPipe(options.pipe, options.socket);
   const socket = definedHandlers(options.socket);
   if ("unix" in options) {
-    const path = normalizeUnixPath(options.unix);
-    assertUnixPathFits(path);
-    return wrapSocket(await Bun.connect({ unix: path, socket }));
+    assertUnixPathFits(options.unix);
+    return wrapSocket(await Bun.connect({ unix: options.unix, socket }));
   }
   return wrapSocket(await Bun.connect({ hostname: options.hostname, port: options.port, socket }));
 }
@@ -166,16 +176,10 @@ export function listenSocket(options: RuntimeListenOptions): RuntimeListener {
       },
     };
   }
-  const path = normalizeUnixPath(options.unix);
+  const path = options.unix;
   assertUnixPathFits(path);
   const listener = Bun.listen({ unix: path, socket: definedHandlers(options.socket) });
-  if (!IS_WIN32) {
-    try {
-      chmodSync(path, 0o600);
-    } catch (err) {
-      if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
-    }
-  }
+  if (!IS_WIN32) ignoreEnoentCore(() => chmodSync(path, 0o600));
   let boundIno: number | undefined;
   let boundDev: number | undefined;
   try {
@@ -190,27 +194,24 @@ export function listenSocket(options: RuntimeListenOptions): RuntimeListener {
     stop: async (closeActiveConnections?: boolean): Promise<void> => {
       await listener.stop(closeActiveConnections);
       if (closeActiveConnections !== true || boundIno === undefined) return;
-      try {
+      ignoreEnoentCore(() => {
         const st = lstatSync(path);
         if (st.ino === boundIno && st.dev === boundDev && (st.isSocket() || IS_WIN32)) unlinkSync(path);
-      } catch (err) {
-        if (extractErrCode(err) !== "ENOENT") throw err;
-      }
+      });
     },
   };
 }
 
 const PROBE_TIMEOUT_MS = Math.min(FROZEN_LIMITS.RPC_TIMEOUT_MS, FROZEN_LIMITS.MIRROR_HEARTBEAT_MS);
 
-export async function probeUnixSocket(socketPath: string): Promise<boolean> {
-  const rawPath = normalizeUnixPath(socketPath);
-  let timer: ReturnType<typeof setTimeout> | undefined;
+export async function probeUnixSocketWithDeps(afterMs: AfterMsFn, socketPath: string): Promise<boolean> {
+  let timer: TimerHandle | undefined;
   try {
-    const connect = connectSocket({ unix: rawPath, socket: { data: () => undefined, error: () => undefined } });
+    const connect = connectSocket({ unix: socketPath, socket: { data: () => undefined, error: () => undefined } });
     const socket = await Promise.race([
       connect,
       new Promise<never>((_, rej) => {
-        timer = setTimeout(() => {
+        timer = afterMs(PROBE_TIMEOUT_MS, () => {
           void connect.then(
             (s) => s.terminate(),
             () => undefined,
@@ -218,12 +219,12 @@ export async function probeUnixSocket(socketPath: string): Promise<boolean> {
           rej(
             createCapcliError({
               code: DiagCode.E_IO_UPSTREAM,
-              remedy: `rpc probe timed out: ${rawPath}; safe to retry`,
+              remedy: `rpc probe timed out: ${socketPath}; safe to retry`,
               culprit: "engine",
               retryable: true,
             }),
           );
-        }, PROBE_TIMEOUT_MS);
+        });
       }),
     ]);
     socket.end();
@@ -234,7 +235,7 @@ export async function probeUnixSocket(socketPath: string): Promise<boolean> {
     if (err instanceof Error && err.name === "CapcliDomainError") throw err;
     throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: err instanceof Error ? err.message : String(err) });
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    if (timer !== undefined) timer.cancel();
   }
 }
 

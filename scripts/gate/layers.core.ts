@@ -1,5 +1,5 @@
-import { extname, relative } from "node:path";
-import { CODE_EXTS, type GateIssue, isProductSrc } from "./types.core.js";
+import { extname } from "node:path";
+import { CODE_EXTS, type GateIssue, isProductSrc, relPosix } from "./types.core.js";
 
 type SrcRole = "index" | "types" | "wire" | "core" | "adapter";
 
@@ -53,7 +53,7 @@ function checkRoleEdges(relPath: string, role: SrcRole, targets: ReadonlySet<str
 export function collectProductSrcFiles(rootDir: string, allFiles: readonly string[]): string[] {
   const out: string[] = [];
   for (const filePath of allFiles) {
-    const rel = relative(rootDir, filePath).replaceAll("\\", "/");
+    const rel = relPosix(rootDir, filePath);
     if (isProductSrc(rel) && CODE_EXTS.has(extname(rel))) out.push(rel);
   }
   return out;
@@ -87,7 +87,6 @@ const CANONICAL_CODE_PATHS: readonly RegExp[] = [
   /^packages\/ext-sdk\/examples\/[^/.]+\.ext\.ts$/,
   /^packages\/surface\/assets-src\/profiles\/[^/]+\/(?:cells|contracts\/views)\/[^/.]+\.ts$/,
   /^packages\/surface\/assets-src\/profiles\/[^/]+\/extensions\/[^/.]+\.ext\.ts$/,
-  /^packages\/surface\/assets-src\/profiles\/[^/]+\/private\/extensions\/[^/]+(?:\/[^/]+)*\.(?:js|mjs)$/,
   /^examples\/[^/]+\/extensions\/[^/.]+\.ext\.ts$/,
   /^scripts\/(?:gate\/)?[^/]+\.(?:types|core|wire)\.ts$/,
   /^examples\/[^/]+\/cells\/[^/.]+\.ts$/,
@@ -107,7 +106,7 @@ const CANONICAL_CODE_PATHS: readonly RegExp[] = [
 
 export function checkSuffixWhitelist(rootDir: string, files: readonly string[], issues: GateIssue[]): void {
   for (const filePath of files) {
-    const rel = relative(rootDir, filePath).replaceAll("\\", "/");
+    const rel = relPosix(rootDir, filePath);
     const ext = extname(rel);
     if (!CODE_EXTS.has(ext) && ext !== ".sh" && ext !== ".sql" && !rel.startsWith(".githooks/")) continue;
     if (!CANONICAL_CODE_PATHS.some((pattern) => pattern.test(rel)))

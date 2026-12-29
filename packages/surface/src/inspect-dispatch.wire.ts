@@ -1,3 +1,5 @@
+import type { EngineStore } from "@capcli/engine";
+import { readActiveRegistry } from "@capcli/engine";
 import {
   inspectPermitRow,
   matchPermitRightCore,
@@ -7,49 +9,42 @@ import {
   readSessionJournalRows,
   readSignalsByCorrScoped,
 } from "@capcli/engine";
+import type { InspectCommandOptions } from "@capcli/protocol";
 import { type AuthenticatedPermit, DiagCode, type JcsObject, type RegistryJson, createCapcliError } from "@capcli/protocol";
 import type { AxisFlags } from "@dyffr/contracts";
 import { projectInspectCorr, projectInspectTurn, projectSessionSummary } from "./inspect-projection.core.js";
 import { resolveInspectTargetCore, resolveStaticInspectTargetCore } from "./inspect-target.core.js";
-import { dispatchCellInspect, inspectMetaTarget, inspectPermitTarget } from "./inspect-targets.wire.js";
-import { toJcsObjectCore } from "./jcs-payload.core.js";
-import { type SurfaceStore, readActiveRegistryJson } from "./store.wire.js";
+import {
+  assertInspectRight,
+  dispatchCellInspect,
+  inspectMetaTarget,
+  inspectPermitTarget,
+  inspectResultDispatch,
+} from "./inspect-targets.wire.js";
+
 import { assertInspectFlagApplicabilityCore } from "./surface-policy.core.js";
-import type { InspectCommandOptions, InspectProjectionDispatch } from "./surface.types.js";
+import type { InspectProjectionDispatch } from "./surface.types.js";
 
 function dispatchViewInspect(auth: AuthenticatedPermit, viewId: string, params: JcsObject): InspectProjectionDispatch {
-  if (!matchPermitRightCore(auth.rights, `view:${viewId}`)) {
-    throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right view:${viewId}` });
-  }
+  assertInspectRight(auth, `view:${viewId}`);
   return { kind: "view", viewId, params };
 }
 
 function dispatchSessionInspect(
-  store: SurfaceStore,
+  store: EngineStore,
   registry: RegistryJson | null,
   auth: AuthenticatedPermit,
   sessionId: string,
   scopeKey: string,
 ): InspectProjectionDispatch {
-  if (!matchPermitRightCore(auth.rights, "view:turns"))
-    throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right view:turns" });
+  assertInspectRight(auth, "view:turns");
   const summary = projectSessionSummary(sessionId, readSessionJournalRows(store, sessionId, scopeKey), registry);
   const nextCommand = summary.last_turn_id ? `capcli inspect ${summary.last_turn_id}` : "capcli status --caps";
-  return {
-    kind: "result",
-    result: {
-      ok: true,
-      verb: "inspect",
-      stateModified: false,
-      data: toJcsObjectCore(summary),
-      presentation: { kind: "inspect_session", value: summary },
-      nextCommand,
-    },
-  };
+  return inspectResultDispatch(summary, { kind: "inspect_session", value: summary }, nextCommand);
 }
 
 function dispatchTurnInspect(
-  store: SurfaceStore,
+  store: EngineStore,
   registry: RegistryJson | null,
   auth: AuthenticatedPermit,
   turnId: string,
@@ -64,17 +59,7 @@ function dispatchTurnInspect(
   }
   const targetPermit = turnRow.permit_id === auth.id || auth.scope_key === "*" ? inspectPermitRow(store, turnRow.permit_id) : null;
   const res = projectInspectTurn(turnRow, registry, targetPermit);
-  return {
-    kind: "result",
-    result: {
-      ok: true,
-      verb: "inspect",
-      stateModified: false,
-      data: toJcsObjectCore(res),
-      presentation: { kind: "inspect_turn", value: res },
-      nextCommand: res.next_command,
-    },
-  };
+  return inspectResultDispatch(res, { kind: "inspect_turn", value: res }, res.next_command);
 }
 
 function dispatchCorrInspect(
@@ -84,24 +69,13 @@ function dispatchCorrInspect(
   corrRows: ReturnType<typeof readJournalByCorrScoped>,
   corrSignals: ReturnType<typeof readSignalsByCorrScoped>,
 ): InspectProjectionDispatch {
-  if (!matchPermitRightCore(auth.rights, "view:turns"))
-    throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right view:turns" });
+  assertInspectRight(auth, "view:turns");
   const res = projectInspectCorr(corrId, corrRows, registry, corrSignals);
-  return {
-    kind: "result",
-    result: {
-      ok: true,
-      verb: "inspect",
-      stateModified: false,
-      data: toJcsObjectCore(res),
-      presentation: { kind: "inspect_corr", value: res },
-      nextCommand: "capcli status --caps",
-    },
-  };
+  return inspectResultDispatch(res, { kind: "inspect_corr", value: res }, "capcli status --caps");
 }
 
 function readInspectRows(
-  store: SurfaceStore,
+  store: EngineStore,
   target: string,
   scopeKey: string,
   session: string | undefined,
@@ -121,14 +95,14 @@ function readInspectRows(
 }
 
 export function runInspectTargetProjection(
-  store: SurfaceStore,
+  store: EngineStore,
   auth: AuthenticatedPermit,
   target: string,
   opts: InspectCommandOptions,
   sync?: AxisFlags,
 ): InspectProjectionDispatch {
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
-  const registry = readActiveRegistryJson(store);
+  const registry = readActiveRegistry(store);
   const staticHit = resolveStaticInspectTargetCore(target, registry);
   const { turnRow, corrRows, corrSignals } = readInspectRows(store, target, scopeKey, opts.session, staticHit !== null);
   const resolved = resolveInspectTargetCore(target, registry, turnRow !== null, corrRows.length > 0 || corrSignals.length > 0, staticHit);

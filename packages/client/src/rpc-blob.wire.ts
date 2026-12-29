@@ -1,7 +1,8 @@
 import { DiagCode, TRANSPORT_HEADERS, assertBlobMimeMatches, createCapcliError } from "@capcli/protocol";
 import { readWorktreeBlobBytes, relativizeWorkspacePath, sha256Bytes } from "@capcli/runtime";
+import type { TransportInvocationInput } from "@dyffr/contracts";
+import type { BlobPutResult } from "./client.types.js";
 import { isDryRunInput } from "./output-delivery.wire.js";
-import type { BlobPutResult, TransportInvocationInput } from "./transport.types.js";
 
 const MIME_BY_EXT: Readonly<Record<string, string>> = {
   pdf: "application/pdf",

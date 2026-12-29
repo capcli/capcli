@@ -1,4 +1,4 @@
-import { type DefaultViewId, type RegistryViewColumn, type RegistryViewEntry, type RegistryViewParam, hasOwn } from "@capcli/protocol";
+import { type DefaultViewId, type RegistryViewColumn, type RegistryViewParam, type ViewSpec, hasOwn, viewColCore } from "@capcli/protocol";
 
 const DEFAULT_VIEWS_SQL: Readonly<Record<DefaultViewId, string>> = {
   subsequences:
@@ -18,123 +18,131 @@ const DEFAULT_VIEWS_SQL: Readonly<Record<DefaultViewId, string>> = {
     "SELECT turn_id, ingest_ts, outcome, error_code, target, cell_type, permit_id, scope_key FROM journal WHERE (:scope_key = '*' OR scope_key = :scope_key) AND (:cell_type IS NULL OR cell_type = :cell_type) AND (:permit_id IS NULL OR permit_id = :permit_id) AND (:since_ts IS NULL OR ingest_ts >= :since_ts) AND (:outcome IS NULL OR outcome = :outcome) AND (:session_id IS NULL OR json_extract(audit_meta_json, '$.session_id') = :session_id) AND (:cursor IS NULL OR turn_id > :cursor) ORDER BY turn_id ASC LIMIT :limit",
 };
 
-const col = (name: string, type: RegistryViewColumn["type"], field_class: RegistryViewColumn["field_class"]): RegistryViewColumn => ({
-  name,
-  type,
-  field_class,
-});
-
-const viewDef = (input: {
-  readonly key_col: string;
-  readonly optional_params: readonly string[];
-  readonly fence_cols: readonly string[];
-  readonly columns: readonly RegistryViewColumn[];
-  readonly params?: readonly RegistryViewParam[] | undefined;
-  readonly root_only?: boolean | undefined;
-}): RegistryViewEntry => {
+export const buildViewSpecCore = (
+  input: Pick<ViewSpec, "key_col" | "optional_params" | "fence_cols" | "columns"> & Partial<Pick<ViewSpec, "params" | "root_only">>,
+): ViewSpec => {
   const { key_col, optional_params, fence_cols, columns, params = [], root_only = false } = input;
-  return { key_col, optional_params, fence_cols, columns, params, ...(root_only ? { root_only: true } : {}) };
+  return {
+    key_col,
+    optional_params,
+    fence_cols,
+    columns,
+    params,
+    volatile_cols: columns.filter((column) => column.field_class === "volatile").map((column) => column.name),
+    secret_cols: columns.filter((column) => column.field_class === "secret").map((column) => column.name),
+    root_only,
+  };
 };
 
 const param = (name: string, type: RegistryViewParam["type"], optional: boolean): RegistryViewParam => ({ name, type, optional });
 
+type ColTuple = readonly [string, RegistryViewColumn["type"], RegistryViewColumn["field_class"]];
+
+const colsCore = (tuples: readonly ColTuple[]): readonly RegistryViewColumn[] =>
+  tuples.map(([name, type, fieldClass]) => viewColCore(name, type, fieldClass));
+
 const signalCols = (withStatus: boolean): readonly RegistryViewColumn[] => [
-  col("id", "string", "key"),
-  col("target", "string", "semantic"),
-  col("scope_key", "string", "identity"),
-  col("corr_id", "string", "identity"),
-  col("priority", "string", "semantic"),
-  ...(withStatus ? [col("status", "string", "semantic")] : []),
-  col("attempts", "int", "semantic"),
-  col("deliver_at", "int", "volatile"),
+  viewColCore("id", "string", "key"),
+  viewColCore("target", "string", "semantic"),
+  viewColCore("scope_key", "string", "identity"),
+  viewColCore("corr_id", "string", "identity"),
+  viewColCore("priority", "string", "semantic"),
+  ...(withStatus ? [viewColCore("status", "string", "semantic")] : []),
+  viewColCore("attempts", "int", "semantic"),
+  viewColCore("deliver_at", "int", "volatile"),
 ];
 
-const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> = {
-  subsequences: viewDef({
+const CELL_SCOPE_COLS: readonly ColTuple[] = [
+  ["cell_type", "string", "identity"],
+  ["scope_key", "string", "identity"],
+];
+const SCHEMA_EPOCH_TAINT_COLS: readonly ColTuple[] = [
+  ["schema_ver", "int", "semantic"],
+  ["state_epoch", "int", "volatile"],
+  ["taint", "string", "semantic"],
+];
+
+const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, ViewSpec>> = {
+  subsequences: buildViewSpecCore({
     key_col: "seq_sig",
     optional_params: [],
     fence_cols: ["seq_sig", "runs"],
-    columns: [col("seq_sig", "string", "key"), col("runs", "int", "semantic"), col("last_ts", "int", "volatile")],
+    columns: [viewColCore("seq_sig", "string", "key"), viewColCore("runs", "int", "semantic"), viewColCore("last_ts", "int", "volatile")],
   }),
-  inbox: viewDef({ key_col: "id", optional_params: [], fence_cols: ["target", "status"], columns: signalCols(true) }),
-  dlq: viewDef({ key_col: "id", optional_params: [], fence_cols: ["target", "attempts"], columns: signalCols(false) }),
-  quarantined: viewDef({
+  inbox: buildViewSpecCore({ key_col: "id", optional_params: [], fence_cols: ["target", "status"], columns: signalCols(true) }),
+  dlq: buildViewSpecCore({ key_col: "id", optional_params: [], fence_cols: ["target", "attempts"], columns: signalCols(false) }),
+  quarantined: buildViewSpecCore({
     key_col: "cell_key",
     optional_params: [],
     fence_cols: ["cell_type", "partition_key", "taint"],
-    columns: [
-      col("cell_key", "string", "key"),
-      col("cell_type", "string", "semantic"),
-      col("partition_key", "string", "identity"),
-      col("scope_key", "string", "identity"),
-      col("schema_ver", "int", "semantic"),
-      col("state_epoch", "int", "volatile"),
-      col("taint", "string", "semantic"),
-      col("paused_until", "int", "volatile"),
-    ],
+    columns: colsCore([
+      ["cell_key", "string", "key"],
+      ["cell_type", "string", "semantic"],
+      ["partition_key", "string", "identity"],
+      ["scope_key", "string", "identity"],
+      ...SCHEMA_EPOCH_TAINT_COLS,
+      ["paused_until", "int", "volatile"],
+    ]),
   }),
-  ambiguous: viewDef({
+  ambiguous: buildViewSpecCore({
     key_col: "id",
     optional_params: [],
     fence_cols: ["resource_id", "op"],
     columns: [
-      col("id", "string", "key"),
-      col("signal_id", "string", "identity"),
-      col("resource_id", "string", "semantic"),
-      col("op", "string", "semantic"),
-      col("scope_key", "string", "identity"),
-      col("attempts", "int", "semantic"),
-      col("deliver_at", "int", "volatile"),
+      viewColCore("id", "string", "key"),
+      viewColCore("signal_id", "string", "identity"),
+      viewColCore("resource_id", "string", "semantic"),
+      viewColCore("op", "string", "semantic"),
+      viewColCore("scope_key", "string", "identity"),
+      viewColCore("attempts", "int", "semantic"),
+      viewColCore("deliver_at", "int", "volatile"),
     ],
   }),
-  pending_applies: viewDef({
+  pending_applies: buildViewSpecCore({
     key_col: "id",
     optional_params: ["status"],
     fence_cols: ["bundle_sha256", "change_class", "status"],
     columns: [
-      col("id", "string", "key"),
-      col("root_id", "string", "identity"),
-      col("bundle_sha256", "string", "semantic"),
-      col("base_bundle_sha", "string", "semantic"),
-      col("env", "string", "semantic"),
-      col("change_class", "string", "semantic"),
-      col("proposed_by", "string", "identity"),
-      col("created_at", "int", "volatile"),
-      col("status", "string", "semantic"),
+      viewColCore("id", "string", "key"),
+      viewColCore("root_id", "string", "identity"),
+      viewColCore("bundle_sha256", "string", "semantic"),
+      viewColCore("base_bundle_sha", "string", "semantic"),
+      viewColCore("env", "string", "semantic"),
+      viewColCore("change_class", "string", "semantic"),
+      viewColCore("proposed_by", "string", "identity"),
+      viewColCore("created_at", "int", "volatile"),
+      viewColCore("status", "string", "semantic"),
     ],
     params: [param("status", "string", true)],
     root_only: true,
   }),
-  cell_state: viewDef({
+  cell_state: buildViewSpecCore({
     key_col: "partition_key",
     optional_params: ["partition_key"],
     fence_cols: ["status", "taint", "json_state"],
-    columns: [
-      col("partition_key", "string", "key"),
-      col("cell_type", "string", "identity"),
-      col("scope_key", "string", "identity"),
-      col("schema_ver", "int", "semantic"),
-      col("state_epoch", "int", "volatile"),
-      col("taint", "string", "semantic"),
-      col("status", "string", "semantic"),
-      col("json_state", "json", "semantic"),
-      col("last_ts", "int", "volatile"),
-    ],
+    columns: colsCore([
+      ["partition_key", "string", "key"],
+      ...CELL_SCOPE_COLS,
+      ...SCHEMA_EPOCH_TAINT_COLS,
+      ["status", "string", "semantic"],
+      ["json_state", "json", "semantic"],
+      ["last_ts", "int", "volatile"],
+    ]),
     params: [param("cell_type", "string", false), param("partition_key", "string", true)],
   }),
-  turns: viewDef({
+  turns: buildViewSpecCore({
     key_col: "turn_id",
     optional_params: ["cell_type", "permit_id", "since_ts", "outcome", "session_id"],
     fence_cols: ["outcome", "error_code"],
     columns: [
-      col("turn_id", "string", "key"),
-      col("ingest_ts", "int", "semantic"),
-      col("outcome", "string", "semantic"),
-      col("error_code", "string", "semantic"),
-      col("target", "string", "semantic"),
-      col("cell_type", "string", "identity"),
-      col("permit_id", "string", "identity"),
-      col("scope_key", "string", "identity"),
+      viewColCore("turn_id", "string", "key"),
+      viewColCore("ingest_ts", "int", "semantic"),
+      viewColCore("outcome", "string", "semantic"),
+      viewColCore("error_code", "string", "semantic"),
+      viewColCore("target", "string", "semantic"),
+      viewColCore("cell_type", "string", "identity"),
+      viewColCore("permit_id", "string", "identity"),
+      viewColCore("scope_key", "string", "identity"),
     ],
     params: [
       param("cell_type", "string", true),
@@ -154,6 +162,6 @@ export function getDefaultViewsSqlCore(): Readonly<Record<DefaultViewId, string>
   return DEFAULT_VIEWS_SQL;
 }
 
-export function getDefaultViewEntryCore(viewId: DefaultViewId): RegistryViewEntry {
+export function getDefaultViewEntryCore(viewId: DefaultViewId): ViewSpec {
   return DEFAULT_VIEW_ENTRIES[viewId];
 }

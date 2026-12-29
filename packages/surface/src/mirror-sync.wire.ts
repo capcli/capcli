@@ -1,8 +1,9 @@
+import type { EngineStore } from "@capcli/engine";
 import { flushMirrorCheckpoint, readInstanceConfig, shipWalChunks } from "@capcli/engine";
 import { assertMirrorUri } from "@capcli/protocol";
 import { nowMs, readEnvVar, readOptionalTextFile } from "@capcli/runtime";
 import type { MirrorController } from "./mirror-controller.wire.js";
-import type { SurfaceStore } from "./store.wire.js";
+
 import { resolveMirrorUriCore } from "./surface-policy.core.js";
 import type { MirrorLock } from "./surface.types.js";
 
@@ -25,7 +26,7 @@ export const createMirrorLock = (): MirrorLock => {
 };
 
 export async function syncMirrorOnCommit(
-  store: SurfaceStore,
+  store: EngineStore,
   mirrorUri: string | undefined,
   mirror: MirrorController,
   withMirrorLock: MirrorLock,
@@ -40,7 +41,7 @@ export async function syncMirrorOnCommit(
 }
 
 export async function flushMirrorOnStop(
-  activeStore: SurfaceStore,
+  activeStore: EngineStore,
   mirrorUri: string | undefined,
   mirror: MirrorController,
   withMirrorLock: MirrorLock,

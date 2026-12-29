@@ -1,20 +1,19 @@
 import {
   CapcliDomainError,
   DiagCode,
-  type EndpointBinding,
   type HttpTransportResponse,
   type IoExecutionResult,
-  type IoOutboxQuotaRecord,
+  type JcsValue,
   type ResourceOpSpec,
   type ResourceSpec,
-  type SimMode,
   createCapcliError,
+  normalizeIoReplyCore,
   objectValues,
   parseJcs,
   validateSchemaNode,
 } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/runtime";
-import type { IoHost } from "./driver.types.js";
+import type { IoHost, IoOutboxRecordInput } from "./driver.types.js";
 import { fetchWithHardenedRedirects } from "./http-egress.wire.js";
 import { executeIoSimCall } from "./io-sim.wire.js";
 import {
@@ -22,7 +21,6 @@ import {
   buildIoRequestHeadersCore,
   classifyIoResponse,
   classifyIoTransportFaultCore,
-  normalizeIoReplyCore,
   parseIoReqParamsCore,
   resolveIoTargetUrlCore,
 } from "./io.core.js";
@@ -93,7 +91,7 @@ async function finalizeIoResponse(
   nowMs: number,
 ): Promise<IoExecutionResult> {
   const baseResult = classifyIoResponse(response.status, opSpec.delivery, nowMs, response.headers["retry-after"] ?? null);
-  let parsedBody: ReturnType<typeof parseJcs> | undefined;
+  let parsedBody: JcsValue | undefined;
   if (baseResult.status === "done" && response.body.length > 0) {
     try {
       parsedBody = parseJcs(response.body);
@@ -142,86 +140,128 @@ async function advanceAtMostOnceLease(host: IoHost, delivery: ResourceOpSpec["de
 const isTerminalFetchError = (err: Error): err is CapcliDomainError =>
   err instanceof CapcliDomainError && (err.diagnostic.code === DiagCode.E_IO_SSRF || err.diagnostic.code === DiagCode.E_EGRESS_OVERFLOW);
 
-interface IoRealCallInput {
-  readonly host: IoHost;
-  readonly binding: EndpointBinding;
-  readonly spec: ResourceSpec;
-  readonly opSpec: ResourceOpSpec;
-  readonly record: IoOutboxQuotaRecord;
-  readonly nowMs: number;
+type IoRealCallInput = Omit<IoOutboxRecordInput, "simMode"> & { readonly opSpec: ResourceOpSpec };
+
+interface PreparedIoRequest {
+  readonly targetUrl: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string | undefined;
+  readonly secretValues: readonly string[];
 }
 
-async function executeIoRealCall(input: IoRealCallInput): Promise<{ readonly result: IoExecutionResult }> {
-  const { host, binding, spec, opSpec, record, nowMs } = input;
+const prepareIoRequest = (input: IoRealCallInput): PreparedIoRequest => {
+  const { host, binding, spec, opSpec, record } = input;
+  const secrets = host.vaultSecrets(spec.vault_refs);
+  const secretValues = objectValues(secrets);
+  const targetUrl = resolveIoTargetUrlCore(binding.base_url, opSpec.path, parseIoReqParamsCore(record.row.req_json), binding.egress_hosts, {
+    httpsOnly: binding.allow_http !== true,
+    allowLoopback: binding.allow_http === true,
+  });
+  assertNoVaultLeak(record.row.req_json, secretValues);
+  const headers = buildIoRequestHeadersCore(spec.http.auth, secrets, opSpec.idempotency_header, record.row.idempotency_key, hmacSha256Hex);
+  return {
+    targetUrl,
+    headers,
+    body: opSpec.method === "GET" || opSpec.method === "DELETE" ? undefined : record.row.req_json,
+    secretValues,
+  };
+};
+
+const authorizeEgress = async (host: IoHost, outboxId: string): Promise<"authorized" | "revoked"> => {
+  const authorizeOutbox = host.authorizeOutbox;
+  if (authorizeOutbox === undefined) {
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: "io host must provide authorizeOutbox for real egress; refusing unauthenticated egress",
+      culprit: "engine",
+      retryable: true,
+    });
+  }
+  const authorization = await authorizeOutbox(outboxId);
+  if (authorization.authorized) return "authorized";
+  if (authorization.error_code === DiagCode.E_PERMIT_REVOKED) return "revoked";
+  throw createCapcliError({
+    code: authorization.error_code ?? DiagCode.E_CONTRACT_VIOLATION,
+    remedy: "outbox authorization withheld egress; retry after the permit state clears",
+    culprit: "engine",
+    retryable: true,
+  });
+};
+
+async function fetchIoResponse(input: IoRealCallInput, prepared: PreparedIoRequest): Promise<IoExecutionResult> {
+  const { host, binding, opSpec, record, nowMs } = input;
   const outboxId = record.row.id;
   const limits = host.limits();
+  let response: HttpTransportResponse;
+  try {
+    response = await fetchWithHardenedRedirects(
+      {
+        url: prepared.targetUrl,
+        method: opSpec.method,
+        headers: prepared.headers,
+        body: prepared.body,
+        httpsOnly: binding.allow_http !== true,
+        egressHosts: binding.egress_hosts,
+        maxBytes: limits.max_call_egress_bytes,
+        timeoutMs: limits.timeout_ms,
+      },
+      { allowLoopback: binding.allow_http === true },
+    );
+  } catch (err) {
+    if (err instanceof Error && isTerminalFetchError(err)) return failOutbox(host, outboxId, err.diagnostic.code, nowMs);
+    const fault = classifyIoTransportFaultCore({
+      delivery: opSpec.delivery,
+      attempts: record.row.attempts,
+      maxAttempts: limits.max_attempts,
+      nowMs,
+      outboxId,
+    });
+    await host.settle(outboxId, fault, nowMs);
+    return fault;
+  }
+  const leaked = await checkUpstreamEchoLeak({
+    host,
+    outboxId,
+    permitId: record.permitId,
+    response,
+    secretValues: prepared.secretValues,
+    nowMs,
+  });
+  return leaked ?? finalizeIoResponse(host, outboxId, opSpec, response, nowMs);
+}
+
+const settleFailure = async (
+  host: IoHost,
+  outboxId: string,
+  err: unknown,
+  nowMs: number,
+): Promise<{ readonly result: IoExecutionResult }> => ({
+  result: await failOutbox(host, outboxId, err instanceof CapcliDomainError ? err.diagnostic.code : DiagCode.E_IO_UPSTREAM, nowMs),
+});
+
+async function executeIoRealCall(input: IoRealCallInput): Promise<{ readonly result: IoExecutionResult }> {
+  const { host, spec, opSpec, record, nowMs } = input;
+  const outboxId = record.row.id;
+  let prepared: PreparedIoRequest;
   try {
     const limited = await checkRateQuota({ host, outboxId, spec, minCount: record.minCount, monthCount: record.monthCount, nowMs });
     if (limited !== null) return { result: limited };
-    const secrets = host.vaultSecrets(spec.vault_refs);
-    const secretValues = objectValues(secrets);
-    const targetUrl = resolveIoTargetUrlCore(
-      binding.base_url,
-      opSpec.path,
-      parseIoReqParamsCore(record.row.req_json),
-      binding.egress_hosts,
-      { httpsOnly: binding.allow_http !== true, allowLoopback: binding.allow_http === true },
-    );
-    assertNoVaultLeak(record.row.req_json, secretValues);
-    const headers = buildIoRequestHeadersCore(
-      spec.http.auth,
-      secrets,
-      opSpec.idempotency_header,
-      record.row.idempotency_key,
-      hmacSha256Hex,
-    );
+    prepared = prepareIoRequest(input);
     await advanceAtMostOnceLease(host, opSpec.delivery);
-    const body = opSpec.method === "GET" || opSpec.method === "DELETE" ? undefined : record.row.req_json;
-    let response: HttpTransportResponse;
-    try {
-      response = await fetchWithHardenedRedirects(
-        {
-          url: targetUrl,
-          method: opSpec.method,
-          headers,
-          body,
-          httpsOnly: binding.allow_http !== true,
-          egressHosts: binding.egress_hosts,
-          maxBytes: limits.max_call_egress_bytes,
-          timeoutMs: limits.timeout_ms,
-        },
-        { allowLoopback: binding.allow_http === true },
-      );
-    } catch (err) {
-      if (err instanceof Error && isTerminalFetchError(err)) {
-        return { result: await failOutbox(host, outboxId, err.diagnostic.code, nowMs) };
-      }
-      const fault = classifyIoTransportFaultCore({
-        delivery: opSpec.delivery,
-        attempts: record.row.attempts,
-        maxAttempts: limits.max_attempts,
-        nowMs,
-        outboxId,
-      });
-      await host.settle(outboxId, fault, nowMs);
-      return { result: fault };
-    }
-    const leaked = await checkUpstreamEchoLeak({ host, outboxId, permitId: record.permitId, response, secretValues, nowMs });
-    return { result: leaked ?? (await finalizeIoResponse(host, outboxId, opSpec, response, nowMs)) };
   } catch (err) {
-    const result = await failOutbox(host, outboxId, err instanceof CapcliDomainError ? err.diagnostic.code : DiagCode.E_IO_UPSTREAM, nowMs);
-    return { result };
+    return settleFailure(host, outboxId, err, nowMs);
+  }
+  if ((await authorizeEgress(host, outboxId)) === "revoked") {
+    return { result: await failOutbox(host, outboxId, DiagCode.E_PERMIT_REVOKED, nowMs) };
+  }
+  try {
+    return { result: await fetchIoResponse(input, prepared) };
+  } catch (err) {
+    return settleFailure(host, outboxId, err, nowMs);
   }
 }
 
-export function executeIoOutboxRecord(input: {
-  readonly host: IoHost;
-  readonly record: IoOutboxQuotaRecord;
-  readonly binding: EndpointBinding;
-  readonly spec: ResourceSpec;
-  readonly simMode: SimMode;
-  readonly nowMs: number;
-}): Promise<{ readonly result: IoExecutionResult }> {
+export function executeIoOutboxRecord(input: IoOutboxRecordInput): Promise<{ readonly result: IoExecutionResult }> {
   const { host, record, binding, spec, simMode, nowMs } = input;
   const opSpec = spec.operations[record.row.op];
   if (opSpec === undefined)

@@ -28,7 +28,7 @@ export type BundleChangeDecision = "rebuild" | "noop";
 export type RebuildReason = "bootstrap" | "bundle_changed" | "repair" | "cursor_expired";
 
 export interface ExtCursor {
-  readonly toSeq: number;
+  readonly to_seq: number;
   readonly after_seq: number;
   readonly bundle_sha: string | null;
 }
@@ -49,8 +49,6 @@ type PoisonSlot =
 export type ViewSourceInput = SourceInputBase & PoisonSlot;
 
 export type SinkSourceInput = SourceInputBase & { readonly startFrom?: StartFrom | undefined } & PoisonSlot;
-
-export type SourceInput = SinkSourceInput;
 
 export interface ResolvedSource {
   readonly outcomes: readonly JournalOutcome[];
@@ -120,19 +118,31 @@ type CheckpointSlot<TCheckpoint extends boolean, THandle> = TCheckpoint extends 
   ? { readonly onCheckpoint: CheckpointFn<THandle> }
   : { readonly onCheckpoint?: CheckpointFn<THandle> | undefined };
 
-export type ViewLifecycleInput<THandle, TId extends string = string, TCheckpoint extends boolean = false> = {
+type LifecycleInput<TKind extends ExtKind, THandle, TId extends string, TCheckpoint extends boolean> = {
   readonly open: () => THandle | Promise<THandle>;
-  readonly onBatch: (arg: BatchArg<THandle, "view", TId>) => void | Promise<void>;
-  readonly onRebuild?: ((arg: RebuildArg<THandle>) => void | Promise<void>) | undefined;
-  readonly onBundleChange?: ((arg: BundleChangeArg<THandle>) => BundleChangeDecision | Promise<BundleChangeDecision>) | undefined;
+  readonly onBatch: (arg: BatchArg<THandle, TKind, TId>) => void | Promise<void>;
   readonly shutdown?: ((arg: ShutdownArg<THandle>) => void | Promise<void>) | undefined;
-} & CheckpointSlot<TCheckpoint, THandle>;
+} & CheckpointSlot<TCheckpoint, THandle> &
+  (TKind extends "view"
+    ? {
+        readonly onRebuild?: ((arg: RebuildArg<THandle>) => void | Promise<void>) | undefined;
+        readonly onBundleChange?: ((arg: BundleChangeArg<THandle>) => BundleChangeDecision | Promise<BundleChangeDecision>) | undefined;
+      }
+    : Record<never, never>);
 
-export type SinkLifecycleInput<THandle, TId extends string = string, TCheckpoint extends boolean = false> = {
-  readonly open: () => THandle | Promise<THandle>;
-  readonly onBatch: (arg: BatchArg<THandle, "sink", TId>) => void | Promise<void>;
-  readonly shutdown?: ((arg: ShutdownArg<THandle>) => void | Promise<void>) | undefined;
-} & CheckpointSlot<TCheckpoint, THandle>;
+export type ViewLifecycleInput<THandle, TId extends string = string, TCheckpoint extends boolean = false> = LifecycleInput<
+  "view",
+  THandle,
+  TId,
+  TCheckpoint
+>;
+
+export type SinkLifecycleInput<THandle, TId extends string = string, TCheckpoint extends boolean = false> = LifecycleInput<
+  "sink",
+  THandle,
+  TId,
+  TCheckpoint
+>;
 
 export interface QueryCtx {
   readonly provider: string;
@@ -256,16 +266,6 @@ export type InitialViewPhase = {
   readonly checkpoint: false;
 };
 
-type SetViewPhase<TPhase extends ViewPhase, TPatch extends Partial<ViewPhase>> = {
-  readonly hasDoc: TPatch["hasDoc"] extends boolean ? TPatch["hasDoc"] : TPhase["hasDoc"];
-  readonly hasMode: TPatch["hasMode"] extends boolean ? TPatch["hasMode"] : TPhase["hasMode"];
-  readonly hasSource: TPatch["hasSource"] extends boolean ? TPatch["hasSource"] : TPhase["hasSource"];
-  readonly hasLimits: TPatch["hasLimits"] extends boolean ? TPatch["hasLimits"] : TPhase["hasLimits"];
-  readonly hasLifecycle: TPatch["hasLifecycle"] extends boolean ? TPatch["hasLifecycle"] : TPhase["hasLifecycle"];
-  readonly hasViews: TPatch["hasViews"] extends boolean ? TPatch["hasViews"] : TPhase["hasViews"];
-  readonly checkpoint: TPatch["checkpoint"] extends boolean ? TPatch["checkpoint"] : TPhase["checkpoint"];
-};
-
 type HasCheckpoint<TLimits> = TLimits extends { readonly checkpointEveryOps: number }
   ? true
   : TLimits extends { readonly checkpointEveryMs: number }
@@ -300,44 +300,6 @@ export interface ViewsFn<THandle, TNext> {
   ): TNext;
 }
 
-export interface ViewExtensionBuilder<TId extends string, THandle, TPhase extends ViewPhase> {
-  readonly doc: TPhase["hasDoc"] extends false
-    ? (text: string) => ViewExtensionBuilder<TId, THandle, SetViewPhase<TPhase, { readonly hasDoc: true }>>
-    : never;
-  readonly mode: TPhase["hasMode"] extends false
-    ? (mode: LogMode) => ViewExtensionBuilder<TId, THandle, SetViewPhase<TPhase, { readonly hasMode: true }>>
-    : never;
-  readonly source: TPhase["hasSource"] extends false
-    ? (input: ViewSourceInput) => ViewExtensionBuilder<TId, THandle, SetViewPhase<TPhase, { readonly hasSource: true }>>
-    : never;
-  readonly limits: TPhase["hasLimits"] extends false
-    ? TPhase["hasLifecycle"] extends false
-      ? <TLimits extends ViewLimitsInput>(
-          limits: TLimits,
-        ) => ViewExtensionBuilder<
-          TId,
-          THandle,
-          SetViewPhase<TPhase, { readonly hasLimits: true; readonly checkpoint: HasCheckpoint<TLimits> }>
-        >
-      : never
-    : never;
-  readonly lifecycle: TPhase["hasSource"] extends true
-    ? TPhase["hasMode"] extends true
-      ? TPhase["hasLifecycle"] extends false
-        ? <TNextHandle>(
-            input: ViewLifecycleInput<TNextHandle, TId, TPhase["checkpoint"]>,
-          ) => ViewExtensionBuilder<TId, TNextHandle, SetViewPhase<TPhase, { readonly hasLifecycle: true }>>
-        : never
-      : never
-    : never;
-  readonly views: TPhase["hasLifecycle"] extends true
-    ? TPhase["hasViews"] extends false
-      ? ViewsFn<THandle, ViewExtensionBuilder<TId, THandle, SetViewPhase<TPhase, { readonly hasViews: true }>>>
-      : never
-    : never;
-  readonly build: ViewComplete<TPhase> extends true ? () => ViewExtensionSpec<TId, THandle> : never;
-}
-
 export interface SinkPhase {
   readonly hasDoc: boolean;
   readonly hasSource: boolean;
@@ -354,14 +316,6 @@ export type InitialSinkPhase = {
   readonly checkpoint: false;
 };
 
-type SetSinkPhase<TPhase extends SinkPhase, TPatch extends Partial<SinkPhase>> = {
-  readonly hasDoc: TPatch["hasDoc"] extends boolean ? TPatch["hasDoc"] : TPhase["hasDoc"];
-  readonly hasSource: TPatch["hasSource"] extends boolean ? TPatch["hasSource"] : TPhase["hasSource"];
-  readonly hasLimits: TPatch["hasLimits"] extends boolean ? TPatch["hasLimits"] : TPhase["hasLimits"];
-  readonly hasLifecycle: TPatch["hasLifecycle"] extends boolean ? TPatch["hasLifecycle"] : TPhase["hasLifecycle"];
-  readonly checkpoint: TPatch["checkpoint"] extends boolean ? TPatch["checkpoint"] : TPhase["checkpoint"];
-};
-
 type SinkComplete<TPhase extends SinkPhase> = TPhase["hasDoc"] extends true
   ? TPhase["hasSource"] extends true
     ? TPhase["hasLifecycle"] extends true
@@ -370,33 +324,85 @@ type SinkComplete<TPhase extends SinkPhase> = TPhase["hasDoc"] extends true
     : false
   : false;
 
-export interface SinkExtensionBuilder<TId extends string, THandle, TPhase extends SinkPhase> {
-  readonly doc: TPhase["hasDoc"] extends false
-    ? (text: string) => SinkExtensionBuilder<TId, THandle, SetSinkPhase<TPhase, { readonly hasDoc: true }>>
+type SetPhase<TPhase, TPatch> = { readonly [K in keyof TPhase]: K extends keyof TPatch ? TPatch[K] : TPhase[K] };
+
+type SourceFor<TKind extends ExtKind> = TKind extends "view" ? ViewSourceInput : SinkSourceInput;
+type LimitsFor<TKind extends ExtKind> = TKind extends "view" ? ViewLimitsInput : SinkLimitsInput;
+type SpecFor<TKind extends ExtKind, TId extends string, THandle> = TKind extends "view"
+  ? ViewExtensionSpec<TId, THandle>
+  : SinkExtensionSpec<TId, THandle>;
+type CompleteFor<TKind extends ExtKind, TPhase> = TKind extends "view"
+  ? TPhase extends ViewPhase
+    ? ViewComplete<TPhase>
+    : false
+  : TPhase extends SinkPhase
+    ? SinkComplete<TPhase>
+    : false;
+type WhenFalse<TFlag, TFn> = TFlag extends false ? TFn : never;
+type LifecycleGate<TKind extends ExtKind, TPhase extends ViewPhase | SinkPhase, TFn> = TPhase["hasSource"] extends true
+  ? TPhase["hasLifecycle"] extends false
+    ? TKind extends "view"
+      ? TPhase extends { readonly hasMode: true }
+        ? TFn
+        : never
+      : TFn
+    : never
+  : never;
+
+interface ViewOnlySlots<TId extends string, THandle, TPhase extends ViewPhase> {
+  readonly mode: WhenFalse<
+    TPhase["hasMode"],
+    (mode: LogMode) => NextBuilder<"view", TId, THandle, SetPhase<TPhase, { readonly hasMode: true }>>
+  >;
+  readonly views: TPhase["hasLifecycle"] extends true
+    ? WhenFalse<TPhase["hasViews"], ViewsFn<THandle, NextBuilder<"view", TId, THandle, SetPhase<TPhase, { readonly hasViews: true }>>>>
     : never;
-  readonly source: TPhase["hasSource"] extends false
-    ? (input: SinkSourceInput) => SinkExtensionBuilder<TId, THandle, SetSinkPhase<TPhase, { readonly hasSource: true }>>
-    : never;
-  readonly limits: TPhase["hasLimits"] extends false
-    ? TPhase["hasLifecycle"] extends false
-      ? <TLimits extends SinkLimitsInput>(
-          limits: TLimits,
-        ) => SinkExtensionBuilder<
-          TId,
-          THandle,
-          SetSinkPhase<TPhase, { readonly hasLimits: true; readonly checkpoint: HasCheckpoint<TLimits> }>
-        >
-      : never
-    : never;
-  readonly lifecycle: TPhase["hasSource"] extends true
-    ? TPhase["hasLifecycle"] extends false
-      ? <TNextHandle>(
-          input: SinkLifecycleInput<TNextHandle, TId, TPhase["checkpoint"]>,
-        ) => SinkExtensionBuilder<TId, TNextHandle, SetSinkPhase<TPhase, { readonly hasLifecycle: true }>>
-      : never
-    : never;
-  readonly build: SinkComplete<TPhase> extends true ? () => SinkExtensionSpec<TId, THandle> : never;
 }
+
+type ExtraSlotsFor<TKind extends ExtKind, TId extends string, THandle, TPhase> = TKind extends "view"
+  ? TPhase extends ViewPhase
+    ? ViewOnlySlots<TId, THandle, TPhase>
+    : never
+  : Record<never, never>;
+
+type NextBuilder<TKind extends ExtKind, TId extends string, THandle, TPhase extends ViewPhase | SinkPhase> = ExtensionBuilderCore<
+  TKind,
+  TId,
+  THandle,
+  TPhase
+> &
+  ExtraSlotsFor<TKind, TId, THandle, TPhase>;
+
+interface ExtensionBuilderCore<TKind extends ExtKind, TId extends string, THandle, TPhase extends ViewPhase | SinkPhase> {
+  readonly doc: WhenFalse<
+    TPhase["hasDoc"],
+    (text: string) => NextBuilder<TKind, TId, THandle, SetPhase<TPhase, { readonly hasDoc: true }>>
+  >;
+  readonly source: WhenFalse<
+    TPhase["hasSource"],
+    (input: SourceFor<TKind>) => NextBuilder<TKind, TId, THandle, SetPhase<TPhase, { readonly hasSource: true }>>
+  >;
+  readonly limits: WhenFalse<
+    TPhase["hasLimits"],
+    TPhase["hasLifecycle"] extends false
+      ? <TLimits extends LimitsFor<TKind>>(
+          limits: TLimits,
+        ) => NextBuilder<TKind, TId, THandle, SetPhase<TPhase, { readonly hasLimits: true; readonly checkpoint: HasCheckpoint<TLimits> }>>
+      : never
+  >;
+  readonly lifecycle: LifecycleGate<
+    TKind,
+    TPhase,
+    <TNextHandle>(
+      input: LifecycleInput<TKind, TNextHandle, TId, TPhase["checkpoint"]>,
+    ) => NextBuilder<TKind, TId, TNextHandle, SetPhase<TPhase, { readonly hasLifecycle: true }>>
+  >;
+  readonly build: CompleteFor<TKind, TPhase> extends true ? () => SpecFor<TKind, TId, THandle> : never;
+}
+
+export type ViewExtensionBuilder<TId extends string, THandle, TPhase extends ViewPhase> = NextBuilder<"view", TId, THandle, TPhase>;
+
+export type SinkExtensionBuilder<TId extends string, THandle, TPhase extends SinkPhase> = NextBuilder<"sink", TId, THandle, TPhase>;
 
 export interface QueryState {
   readonly rebuilding: boolean;
@@ -448,11 +454,14 @@ export type PushBundleChangedInput = Pick<ChangefeedBundleChangedEntry, "to_sha"
 
 export type RegistrationRecord = Omit<ServerRegisterRequest, "kind"> & { readonly kind: string };
 
-export interface MemoryWireTransport extends WireTransport {
+export interface JournalPushControls {
   readonly pushRows: (rows: readonly PushRowInput[]) => number;
   readonly pushBundleChanged: (change: PushBundleChangedInput) => number;
   readonly expireCursorBefore: (seq: number) => void;
   readonly pushPoison: (row?: PushRowInput) => number;
+}
+
+export interface MemoryWireTransport extends WireTransport, JournalPushControls {
   readonly commitSeq: () => number;
   readonly cursorText: () => string | null;
   readonly seedCursor: (text: string | null) => void;
@@ -488,13 +497,9 @@ export interface TestExtensionOptions {
   readonly now?: (() => number) | undefined;
 }
 
-export interface ExtensionHarness {
+export interface ExtensionHarness extends JournalPushControls {
   readonly transport: MemoryWireTransport;
   readonly runner: () => ExtensionRunner;
-  readonly pushRows: (rows: readonly PushRowInput[]) => number;
-  readonly pushBundleChanged: (change: PushBundleChangedInput) => number;
-  readonly expireCursorBefore: (seq: number) => void;
-  readonly pushPoison: (row?: PushRowInput) => number;
   readonly step: () => Promise<StepResult>;
   readonly catchUp: () => Promise<StepResult>;
   readonly query: (view: string, params: JcsObject, opts?: HarnessQueryOptions) => Promise<QueryRouteResult>;

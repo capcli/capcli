@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
-import { extname, relative } from "node:path";
+import { extname } from "node:path";
 import ts from "typescript";
 import { parseJsonObject } from "./scaffolds.wire.js";
-import { CODE_EXTS, type GateIssue, lineColAt } from "./types.core.js";
+import { CODE_EXTS, type GateIssue, lineColAt, relPosix } from "./types.core.js";
 
 const TS_DIRECTIVE_RE = /^(?:\/\/|\/\*)\s*(?:@ts-expect-error\b|@ts-ignore\b|@ts-nocheck\b|biome-ignore(?:-all)?\b|jscpd:)/;
 const SQL_DIRECTIVE_RE = /^--\s*@(?:cell|key|optional|fence-cols|priority)\b/;
@@ -11,15 +11,13 @@ const HASH_EXTS: ReadonlySet<string> = new Set([".yml", ".yaml", ".toml"]);
 const HASH_BASES: ReadonlySet<string> = new Set([".gitignore", ".gitattributes"]);
 const JSON_EXTS: ReadonlySet<string> = new Set([".json", ".manifest", ".capcli-root"]);
 
-function pushCommentIssue(rel: string, text: string, offset: number, issues: GateIssue[]): void {
+function pushTextIssue(rel: string, text: string, offset: number, rule: string, message: string, issues: GateIssue[]): void {
   const pos = lineColAt(text, offset);
-  issues.push({
-    file: rel,
-    line: pos.line,
-    col: pos.col,
-    rule: "no-comments",
-    message: "comments are banned; only shebang and functional directives survive",
-  });
+  issues.push({ file: rel, line: pos.line, col: pos.col, rule, message });
+}
+
+function pushCommentIssue(rel: string, text: string, offset: number, issues: GateIssue[]): void {
+  pushTextIssue(rel, text, offset, "no-comments", "comments are banned; only shebang and functional directives survive", issues);
 }
 
 function collectCommentRanges(sf: ts.SourceFile, text: string): Map<string, ts.CommentRange> {
@@ -148,7 +146,7 @@ function checkerFor(ext: string, base: string, rel: string): CommentChecker | nu
 export function checkAllComments(rootDir: string, files: readonly string[], issues: GateIssue[]): void {
   for (const filePath of files) {
     if (!existsSync(filePath)) continue;
-    const rel = relative(rootDir, filePath).replaceAll("\\", "/");
+    const rel = relPosix(rootDir, filePath);
     const checker = checkerFor(extname(rel), rel.split("/").pop() ?? "", rel);
     if (checker !== null) checker(readFileSync(filePath, "utf8"), rel, issues);
   }
@@ -196,7 +194,7 @@ function declaredBinTargetsOf(filePath: string, rel: string): string[] {
 export function collectDeclaredBinTargets(rootDir: string, files: readonly string[]): ReadonlySet<string> {
   const targets = new Set<string>();
   for (const filePath of files) {
-    const rel = relative(rootDir, filePath).replaceAll("\\", "/");
+    const rel = relPosix(rootDir, filePath);
     if (!/^(?:package\.json|(?:packages|extensions)\/[^/]+\/package\.json)$/.test(rel)) continue;
     if (!existsSync(filePath)) continue;
     for (const target of declaredBinTargetsOf(filePath, rel)) targets.add(target);
@@ -216,14 +214,7 @@ export function checkSourceFileComments(sf: ts.SourceFile, rel: string, issues: 
   }
   const visit = (node: ts.Node): void => {
     if (ts.isExpressionStatement(node) && (ts.isStringLiteral(node.expression) || ts.isNoSubstitutionTemplateLiteral(node.expression))) {
-      const pos = lineColAt(sf.text, node.getStart(sf));
-      issues.push({
-        file: rel,
-        line: pos.line,
-        col: pos.col,
-        rule: "no-standalone-string",
-        message: "standalone string statement forbidden",
-      });
+      pushTextIssue(rel, sf.text, node.getStart(sf), "no-standalone-string", "standalone string statement forbidden", issues);
     }
     ts.forEachChild(node, visit);
   };

@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { acquireExclusiveFileLock, readProcessArgv } from "@capcli/runtime";
 import type { LocalSurfaceContext } from "@capcli/surface";
-import { readProcessArgv } from "../src/argv.adapter.js";
 import { runCliMain } from "../src/channel.wire.js";
 import { SVC_NAMES, readSvcEnv, runSvcMain } from "../src/svc.wire.js";
 
@@ -165,6 +165,37 @@ describe("channel embedded lifecycle", () => {
   );
 });
 
+describe("lock-held channel fail-closed", () => {
+  test.serial(
+    "held daemon lock plus unreachable endpoint fails typed naming endpoint, never offline",
+    async () => {
+      const stateDir = join(ws, ".capcli");
+      const discovery = join(stateDir, "public", "daemon.json");
+      const endpoint = `unix://${join(stateDir, "public", "capcli.sock")}`;
+      writeFileSync(discovery, JSON.stringify({ endpoint }));
+      const lock = acquireExclusiveFileLock(join(stateDir, "private", "capcli.lock"));
+      try {
+        const held = await cli(["status", "--caps", "--permit", rootToken, "--format", "json"]);
+        expect(held.code).not.toBe(0);
+        expect(`${held.stdout}\n${held.stderr}`).toContain("capcli.sock");
+        expect(`${held.stdout}\n${held.stderr}`).toContain("capcli.lock");
+        const deadSock = join(ws, "dead.sock");
+        writeFileSync(deadSock, "not a socket");
+        writeFileSync(discovery, JSON.stringify({ endpoint: `unix://${deadSock}` }));
+        const dead = await cli(["status", "--caps", "--permit", rootToken, "--format", "json"]);
+        expect(dead.code).not.toBe(0);
+        expect(`${dead.stdout}\n${dead.stderr}`).toContain("dead.sock");
+      } finally {
+        lock.release();
+        rmSync(discovery, { force: true });
+      }
+      const offline = await cli(["status", "--caps", "--permit", rootToken, "--format", "json"]);
+      expect(offline.code).toBe(0);
+    },
+    60_000,
+  );
+});
+
 describe("svc dispatch + argv + bin imports", () => {
   test("unknown and surface svc rejected; readSvcEnv reflects env", async () => {
     expect(SVC_NAMES).toEqual(["io", "view", "surface"]);
@@ -186,7 +217,7 @@ describe("svc dispatch + argv + bin imports", () => {
     }
   });
 
-  test("argv adapter and bin entrypoint imports are side-effect free", async () => {
+  test("argv and bin entrypoint imports are side-effect free", async () => {
     expect(Array.isArray(readProcessArgv())).toBe(true);
     const index = await import("../src/index.js");
     expect(typeof index.runCliMain).toBe("function");

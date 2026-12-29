@@ -1,4 +1,4 @@
-import { DiagCode, decodeSchemaNodeCore, isArrayOf, isJcsArray, isJcsObject, pickOneOf } from "@capcli/protocol";
+import { decodeSchemaNodeCore, isArrayOf, isJcsObject } from "@capcli/protocol";
 import type {
   CellConcurrency,
   CellManifest,
@@ -8,13 +8,12 @@ import type {
   RegistryColumnType,
   RegistryFieldClass,
   RegistryViewColumn,
-  RegistryViewEntry,
   SchemaMetaMap,
   SchemaNode,
   TransitionPair,
+  ViewSpec,
 } from "@capcli/protocol";
-import { FsTransportError, asTransportError } from "./transport.core.js";
-import type { RpcInvoker } from "./transport.types.js";
+import { makeDecoder } from "./decode.core.js";
 
 export type BundleMessageSchema = Omit<CellMessageManifest, "prefetch">;
 
@@ -23,7 +22,7 @@ export type BundleCellSchema = Pick<CellManifest, "schema_ver" | "concurrency" |
   readonly messages: Readonly<Record<string, BundleMessageSchema>>;
 };
 
-export type BundleViewSchema = Pick<RegistryViewEntry, "key_col" | "key_cell" | "optional_params" | "columns">;
+export type BundleViewSchema = Pick<ViewSpec, "key_col" | "key_cell" | "optional_params" | "columns">;
 
 export interface BundleSchema {
   readonly bundle_sha256: string | null;
@@ -33,43 +32,25 @@ export interface BundleSchema {
 
 const FIELD_CLASSES: readonly RegistryFieldClass[] = ["key", "identity", "semantic", "volatile", "secret", "noise"];
 const COLUMN_TYPES: readonly RegistryColumnType[] = ["string", "int", "number", "boolean", "json"];
-const PICK_CLASSES: readonly RegistryFieldClass[] = ["key", "identity", "semantic"];
-const STRIP_CLASSES: readonly RegistryFieldClass[] = ["secret", "noise", "volatile"];
+const PICK_FIELD_CLASSES: readonly RegistryFieldClass[] = ["key", "identity", "semantic"];
+const STRIP_FIELD_CLASSES: readonly RegistryFieldClass[] = ["secret", "noise", "volatile"];
 
-function fail(path: string, detail: string): never {
-  throw new FsTransportError(DiagCode.E_CONTRACT_VIOLATION, `bundle.schema decode failed at ${path}: ${detail}`);
-}
+export const isPickFieldClass = (fieldClass: RegistryFieldClass | undefined): boolean =>
+  fieldClass !== undefined && PICK_FIELD_CLASSES.includes(fieldClass);
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !isArrayOf<unknown>(value);
+export const isStripFieldClass = (fieldClass: RegistryFieldClass | undefined): boolean =>
+  fieldClass !== undefined && STRIP_FIELD_CLASSES.includes(fieldClass);
 
-const closedKeys = (value: Record<string, unknown>, allowed: readonly string[], path: string): void => {
-  for (const key of Object.keys(value)) if (!allowed.includes(key)) fail(path, `unknown key ${JSON.stringify(key)}`);
-};
+const { arrayOf, closedKeys, fail, optArrayOf, pickOf, reqBool, reqInt, reqRecord, reqScalar, reqString } = makeDecoder(
+  (path, detail) => `bundle.schema decode failed at ${path}: ${detail}`,
+);
 
-const reqRecord = (value: unknown, path: string): Record<string, unknown> => (isRecord(value) ? value : fail(path, "expected object"));
-
-const reqString = (value: unknown, path: string): string =>
-  typeof value === "string" && value.length > 0 ? value : fail(path, "expected non-empty string");
-
-const reqBool = (value: unknown, path: string): boolean => (typeof value === "boolean" ? value : fail(path, "expected boolean"));
-
-const reqInt = (value: unknown, path: string): number =>
-  typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : fail(path, "expected non-negative integer");
-
-const stringArray = (value: unknown, path: string): readonly string[] => {
-  if (!isArrayOf<unknown>(value)) return fail(path, "expected array");
-  return value.map((item, index) => reqString(item, `${path}[${index}]`));
-};
+const stringArray = (value: unknown, path: string): readonly string[] => arrayOf(value, path, reqString);
 
 const metaMap = (value: unknown, path: string): SchemaMetaMap => {
   const record = reqRecord(value, path);
   const out: Record<string, string | number | boolean> = {};
-  for (const [key, item] of Object.entries(record)) {
-    if (typeof item !== "string" && typeof item !== "number" && typeof item !== "boolean")
-      return fail(`${path}.${key}`, "expected string, number, or boolean");
-    out[key] = item;
-  }
+  for (const [key, item] of Object.entries(record)) out[key] = reqScalar(item, `${path}.${key}`);
   return out;
 };
 
@@ -92,10 +73,7 @@ const concurrency = (value: unknown, path: string): CellConcurrency => {
   return fail(`${path}.mode`, "unknown concurrency mode");
 };
 
-const fieldClassOf = (value: unknown, path: string): RegistryFieldClass => {
-  const fieldClass = typeof value === "string" ? pickOneOf(FIELD_CLASSES, value) : undefined;
-  return fieldClass ?? fail(path, "unknown field class");
-};
+const fieldClassOf = (value: unknown, path: string): RegistryFieldClass => pickOf(FIELD_CLASSES, value, path, "unknown field class");
 
 const fieldClasses = (value: unknown, path: string): Readonly<Record<string, RegistryFieldClass>> => {
   const record = reqRecord(value, path);
@@ -109,11 +87,7 @@ const transitionPair = (value: unknown, path: string): TransitionPair => {
   return [reqString(value[0], `${path}[0]`), reqString(value[1], `${path}[1]`)];
 };
 
-const transitionsOf = (value: unknown, path: string): readonly TransitionPair[] | undefined => {
-  if (value === undefined) return undefined;
-  if (!isArrayOf<unknown>(value)) return fail(path, "expected array");
-  return value.map((pair, index) => transitionPair(pair, `${path}[${index}]`));
-};
+const transitionsOf = (value: unknown, path: string): readonly TransitionPair[] | undefined => optArrayOf(value, path, transitionPair);
 
 const messageSchema = (value: unknown, path: string): BundleMessageSchema => {
   const record = reqRecord(value, path);
@@ -144,21 +118,10 @@ const cellSchema = (value: unknown, path: string): BundleCellSchema => {
   };
 };
 
-const columnTypeOf = (value: unknown, path: string): RegistryColumnType => {
-  const type = typeof value === "string" ? pickOneOf(COLUMN_TYPES, value) : undefined;
-  return type ?? fail(path, "unknown column type");
-};
+const columnTypeOf = (value: unknown, path: string): RegistryColumnType => pickOf(COLUMN_TYPES, value, path, "unknown column type");
 
-const scalarValue = (value: unknown, path: string): string | number | boolean => {
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
-  return fail(path, "expected string, number, or boolean");
-};
-
-const columnValues = (value: unknown, path: string): readonly (string | number | boolean)[] | undefined => {
-  if (value === undefined) return undefined;
-  if (!isArrayOf<unknown>(value)) return fail(path, "expected array");
-  return value.map((item, index) => scalarValue(item, `${path}[${index}]`));
-};
+const columnValues = (value: unknown, path: string): readonly (string | number | boolean)[] | undefined =>
+  optArrayOf(value, path, reqScalar);
 
 const viewColumn = (value: unknown, path: string): RegistryViewColumn => {
   const record = reqRecord(value, path);
@@ -178,13 +141,11 @@ const viewColumn = (value: unknown, path: string): RegistryViewColumn => {
 const viewSchema = (value: unknown, path: string): BundleViewSchema => {
   const record = reqRecord(value, path);
   closedKeys(record, ["key_col", "key_cell", "optional_params", "columns"], path);
-  const columnsRaw = record["columns"];
-  if (!isArrayOf<unknown>(columnsRaw)) return fail(`${path}.columns`, "expected array");
   return {
     key_col: reqString(record["key_col"], `${path}.key_col`),
     ...(record["key_cell"] !== undefined ? { key_cell: reqString(record["key_cell"], `${path}.key_cell`) } : {}),
     optional_params: stringArray(record["optional_params"], `${path}.optional_params`),
-    columns: columnsRaw.map((item, index) => viewColumn(item, `${path}.columns[${index}]`)),
+    columns: arrayOf(record["columns"], `${path}.columns`, viewColumn),
   };
 };
 
@@ -202,42 +163,20 @@ export function decodeBundleSchema(value: unknown): BundleSchema {
   return { bundle_sha256: sha, cells, views };
 }
 
-export async function fetchBundleSchema(
-  invoker: RpcInvoker,
-  filters: { readonly cellTypes?: readonly string[]; readonly views?: readonly string[] } = {},
-): Promise<BundleSchema> {
-  const payload: JcsObject = {
-    ...(filters.cellTypes !== undefined ? { cell_types: [...filters.cellTypes] } : {}),
-    ...(filters.views !== undefined ? { views: [...filters.views] } : {}),
-  };
-  let raw: unknown;
-  try {
-    raw = await invoker.invoke("bundle.schema", payload);
-  } catch (error) {
-    throw asTransportError(error);
-  }
-  return decodeBundleSchema(raw);
-}
-
-const isPickClass = (fieldClass: RegistryFieldClass | undefined): boolean => fieldClass !== undefined && PICK_CLASSES.includes(fieldClass);
-
-const isStripClass = (fieldClass: RegistryFieldClass | undefined): boolean =>
-  fieldClass !== undefined && STRIP_CLASSES.includes(fieldClass);
-
 type FieldClasses = Readonly<Record<string, RegistryFieldClass>>;
 
 const hasStripAncestor = (classes: FieldClasses, ancestorPath: string, candidate: string): boolean => {
   const parts = candidate.split(".");
   const ancestorParts = ancestorPath.length === 0 ? [] : ancestorPath.split(".");
   for (let length = ancestorParts.length + 1; length < parts.length; length += 1)
-    if (isStripClass(classes[parts.slice(0, length).join(".")])) return true;
+    if (isStripFieldClass(classes[parts.slice(0, length).join(".")])) return true;
   return false;
 };
 
 const hasKeptDescendant = (classes: FieldClasses, childPath: string): boolean =>
   Object.keys(classes).some(
     (candidate) =>
-      candidate.startsWith(`${childPath}.`) && isPickClass(classes[candidate]) && !hasStripAncestor(classes, childPath, candidate),
+      candidate.startsWith(`${childPath}.`) && isPickFieldClass(classes[candidate]) && !hasStripAncestor(classes, childPath, candidate),
   );
 
 function projectArray(classes: FieldClasses, path: string, value: readonly JcsValue[], ancestorPick: boolean): JcsValue {
@@ -255,16 +194,16 @@ function projectObject(classes: FieldClasses, path: string, value: JcsObject, an
     const childPath = path.length === 0 ? key : `${path}.${key}`;
     const projected = projectValue(classes, childPath, child, ancestorPick);
     if (projected === undefined) continue;
-    if (isPickClass(classes[childPath]) || ancestorPick || hasKeptDescendant(classes, childPath)) out[key] = projected;
+    if (isPickFieldClass(classes[childPath]) || ancestorPick || hasKeptDescendant(classes, childPath)) out[key] = projected;
   }
   return out;
 }
 
 function projectValue(classes: FieldClasses, path: string, value: JcsValue, ancestorPick: boolean): JcsValue | undefined {
   const fieldClass = path.length === 0 ? undefined : classes[path];
-  if (isStripClass(fieldClass)) return undefined;
-  const pick = ancestorPick || isPickClass(fieldClass);
-  if (isJcsArray(value)) return projectArray(classes, path, value, pick);
+  if (isStripFieldClass(fieldClass)) return undefined;
+  const pick = ancestorPick || isPickFieldClass(fieldClass);
+  if (isArrayOf<JcsValue>(value)) return projectArray(classes, path, value, pick);
   if (isJcsObject(value)) return projectObject(classes, path, value, pick);
   return value;
 }
@@ -277,7 +216,7 @@ export function projectDoc(classes: FieldClasses, doc: JcsValue): JcsValue {
 export function projectViewRow(columns: readonly RegistryViewColumn[], row: JcsObject): JcsObject {
   const out: Record<string, JcsValue> = {};
   for (const column of columns) {
-    if (!PICK_CLASSES.includes(column.field_class)) continue;
+    if (!isPickFieldClass(column.field_class)) continue;
     const value = row[column.name];
     if (value !== undefined) out[column.name] = value;
   }

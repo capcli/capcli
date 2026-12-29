@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { decodeIpcFrame, encodeIpcFrame } from "@capcli/protocol";
+import type { WireTransport } from "@capcli/protocol";
 import { createWireClient, encodeQuarantineEntry, handleWireFrame } from "../src/index.js";
-import type { WireTransport } from "../src/index.js";
 
 const transportReturning = (raw: Uint8Array): WireTransport => ({
   request: async () => raw,
@@ -84,7 +84,7 @@ describe("handleWireFrame param validation", () => {
     const badParams = decode(
       await handleWireFrame(encodeIpcFrame({ id: "1", method: "query.route", params: { ...base, params: "nope" } }), handler),
     );
-    expect(badParams.error?.message).toContain("params must be an object");
+    expect(badParams.error?.message).toContain("params must be a plain object");
     const good = decode(
       await handleWireFrame(encodeIpcFrame({ id: "1", method: "query.route", params: { ...base, limit: 10, min_commit_seq: 3 } }), handler),
     );

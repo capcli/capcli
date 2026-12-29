@@ -96,6 +96,20 @@ const upsertItem = <TEffect>(input: {
   return [ctx.mutate({ ...payload, note: state?.note ?? null })];
 };
 
+const upsertMessage = (requireClean: boolean) => ({
+  schema: s.object({
+    id: s.string(),
+    kind: s.ref("schema_def"),
+    title: s.string(),
+    links: s.array(s.string()),
+    props: s.opaque(),
+  }),
+  prefetch: {
+    schema: ["schema_def_by_kind", { kind: bind.payload("kind") }] as const,
+  },
+  requireClean,
+});
+
 export const { manifest, handle, fixtures } = cell("item")
   .doc("Knowledge-graph node with closed sealed core, data-defined s.opaque() properties, and explicit untrusted bridge msg")
   .summary("Graph node w/ soft props")
@@ -104,26 +118,8 @@ export const { manifest, handle, fixtures } = cell("item")
   .state(itemStateSchema)
   .rights(["view:schema_def_by_kind"])
   .messages({
-    upsert: {
-      schema: s.object({
-        id: s.string(),
-        kind: s.ref("schema_def"),
-        title: s.string(),
-        links: s.array(s.string()),
-        props: s.opaque(),
-      }),
-      prefetch: {
-        schema: ["schema_def_by_kind", { kind: bind.payload("kind") }],
-      },
-      requireClean: true,
-    },
-    ingest_untrusted: {
-      schema: s.object({ id: s.string(), kind: s.ref("schema_def"), title: s.string(), links: s.array(s.string()), props: s.opaque() }),
-      prefetch: {
-        schema: ["schema_def_by_kind", { kind: bind.payload("kind") }],
-      },
-      requireClean: false,
-    },
+    upsert: upsertMessage(true),
+    ingest_untrusted: upsertMessage(false),
     ext_patch: {
       schema: s.object({ id: s.string(), note: s.string() }),
       requireClean: false,

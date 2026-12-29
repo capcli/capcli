@@ -18,33 +18,57 @@ const assertEnterContainer = (value: WeakKey, path: readonly WeakKey[], depth: n
   if (path.includes(value)) jcsFail("cyclic JCS value");
 };
 
-function encodeNode(value: unknown, path: readonly WeakKey[], depth: number): string {
+interface JcsWalk<T> {
+  readonly leaf: (value: unknown) => T | undefined;
+  readonly array: (items: readonly T[]) => T;
+  readonly object: (entries: readonly (readonly [string, T])[]) => T;
+}
+
+function walkJcs<T>(value: unknown, path: readonly WeakKey[], depth: number, walk: JcsWalk<T>): T {
+  const leaf = walk.leaf(value);
+  if (leaf !== undefined) return leaf;
+  if (typeof value !== "object" || value === null) return jcsFail(`unsupported JCS type ${typeof value}`);
+  assertEnterContainer(value, path, depth);
+  const childPath: readonly WeakKey[] = [...path, value];
+  if (isArrayOf(value)) return walk.array(Array.from(value, (item) => walkJcs(item, childPath, depth + 1, walk)));
+  if (!isJcsObject(value)) return jcsFail("expected plain JCS object");
+  return walk.object(
+    objectEntries(value).map(([k, v]): readonly [string, T] => [assertValidStr(k), walkJcs(v, childPath, depth + 1, walk)]),
+  );
+}
+
+const encodeLeaf = (value: unknown): string | undefined => {
   if (value === null || typeof value === "boolean") return String(value);
   if (typeof value === "string") return JSON.stringify(assertValidStr(value));
   if (typeof value === "number") return JSON.stringify(assertValidNum(value));
-  if (typeof value !== "object") return jcsFail(`unsupported JCS type ${typeof value}`);
-  assertEnterContainer(value, path, depth);
-  const childPath: readonly WeakKey[] = [...path, value];
-  if (isArrayOf(value)) return `[${Array.from(value, (item) => encodeNode(item, childPath, depth + 1)).join(",")}]`;
-  if (!isJcsObject(value)) return jcsFail("expected plain JCS object");
-  return `{${objectEntries(value)
-    .sort(([a], [b]) => cmpLex(a, b))
-    .map(([k, v]) => `${JSON.stringify(assertValidStr(k))}:${encodeNode(v, childPath, depth + 1)}`)
-    .join(",")}}`;
+  return undefined;
+};
+
+function encodeNode(value: unknown, path: readonly WeakKey[], depth: number): string {
+  return walkJcs<string>(value, path, depth, {
+    leaf: encodeLeaf,
+    array: (items) => `[${items.join(",")}]`,
+    object: (entries) =>
+      `{${[...entries]
+        .sort(([a], [b]) => cmpLex(a, b))
+        .map(([k, v]) => `${JSON.stringify(k)}:${v}`)
+        .join(",")}}`,
+  });
 }
 
-function normalizeNode(value: unknown, path: readonly WeakKey[], depth: number): JcsValue {
+const normalizeLeaf = (value: unknown): JcsValue | undefined => {
   if (value === null || typeof value === "boolean") return value;
   if (typeof value === "string") return assertValidStr(value);
   if (typeof value === "number") return assertValidNum(value);
-  if (typeof value !== "object") return jcsFail(`unsupported JCS type ${typeof value}`);
-  assertEnterContainer(value, path, depth);
-  const childPath: readonly WeakKey[] = [...path, value];
-  if (isArrayOf(value)) return Array.from(value, (item) => normalizeNode(item, childPath, depth + 1));
-  if (!isJcsObject(value)) return jcsFail("expected plain JCS object");
-  return fromEntries(
-    objectEntries(value).map(([k, v]): readonly [string, JcsValue] => [assertValidStr(k), normalizeNode(v, childPath, depth + 1)]),
-  );
+  return undefined;
+};
+
+function normalizeNode(value: unknown, path: readonly WeakKey[], depth: number): JcsValue {
+  return walkJcs<JcsValue>(value, path, depth, {
+    leaf: normalizeLeaf,
+    array: (items) => [...items],
+    object: (entries) => fromEntries(entries),
+  });
 }
 
 export const canonicalizeJcs = (value: unknown): string => encodeNode(value, [], 0);
@@ -69,6 +93,11 @@ export function parseJcs(raw: string): JcsValue {
 
 export function parseJcsTrusted(raw: string): JcsValue {
   return parseJsonNormalized(raw);
+}
+
+export function parseJcsObjectCore(raw: string, label: string): JcsObject {
+  const doc = parseJcs(raw);
+  return isJcsObject(doc) ? doc : jcsFail(`${label} must be a JSON object`);
 }
 
 export function computeViewResultHashCore(

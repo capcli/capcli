@@ -6,29 +6,25 @@ import {
   FROZEN_LIMITS,
   type SchemaNode,
   type SystemLimits,
-  type TurnInputEnvelope,
   type TurnOutputEnvelope,
-  type TurnViewData,
   canonicalizeJcs,
   createCapcliError,
   parseJcs,
 } from "@capcli/protocol";
+import type { SecretLeakConfidence } from "@capcli/protocol";
 import { hmacSha256Hex, nowMs, stderrLog } from "@capcli/runtime";
 import { redactPrefetchedViews } from "./dispatch-claim.wire.js";
-import { planTurnCommitCore, planTurnFaultCore, validateTurnOutputEffects } from "./dispatch-commit.core.js";
-import type { ClaimedTurnContext, EngineHandleOptions, EngineRegistry } from "./driver.types.js";
+import { planTurnCommitCore, planTurnFaultCore } from "./dispatch-commit.core.js";
+import { validateTurnOutputEffects } from "./dispatch-exec.core.js";
+import type { EngineHandleOptions, PreparedTurnContext } from "./driver.types.js";
 import { loadExecutionContext, redactVaultText } from "./execution-context.wire.js";
-import { type SecretLeakConfidence, redactSecrets } from "./schema-redact.core.js";
+import { redactSecrets } from "./schema-redact.core.js";
 import type { EngineStore, SignalRow } from "./store.types.js";
 import { commitTurnFaultPlan, commitTurnPlan } from "./turn-commit.wire.js";
 
-interface FinalizeTurnInput {
+interface FinalizeTurnInput extends PreparedTurnContext {
   readonly store: EngineStore;
   readonly sig: SignalRow;
-  readonly turnCtx: ClaimedTurnContext;
-  readonly turnInput: TurnInputEnvelope;
-  readonly prefetched: Readonly<Record<string, TurnViewData>>;
-  readonly registry: EngineRegistry | null;
   readonly output: TurnOutputEnvelope;
   readonly turnStart: number;
   readonly durationMs: number;

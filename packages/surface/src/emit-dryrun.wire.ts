@@ -1,4 +1,6 @@
+import type { EngineStore } from "@capcli/engine";
 import { simulateTurn } from "@capcli/engine";
+import type { EmitCommandOptions, VerbResult } from "@capcli/protocol";
 import {
   type AuthenticatedPermit,
   DiagCode,
@@ -14,10 +16,10 @@ import { type ResolvedFixtureTarget, fixtureViewIds } from "./emit-fixture.wire.
 import { engineOptionsFor } from "./engine-options.wire.js";
 import { projectDryRunMatch } from "./inspect-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
-import { type SurfaceStore, hydrateBundleDir } from "./store.wire.js";
-import type { EmitCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
+import { hydrateBundleDir } from "./store.wire.js";
+import type { SurfaceContext } from "./surface.types.js";
 
-export function resolveInputValue(rawInput: string, ctx: SurfaceContext, scopeKey: string, store: SurfaceStore, upload: boolean): JcsValue {
+export function resolveInputValue(rawInput: string, ctx: SurfaceContext, scopeKey: string, store: EngineStore, upload: boolean): JcsValue {
   if (ctx.mode === "remote") {
     if (rawInput.startsWith("@"))
       throw createCapcliError({
@@ -30,14 +32,14 @@ export function resolveInputValue(rawInput: string, ctx: SurfaceContext, scopeKe
   return resolveClientPayloadInput(rawInput, ctx.workspaceDir, upload ? (bytes) => uploadWorkspaceBlob(store, scopeKey, bytes) : undefined);
 }
 
-export function ensureActiveBundleDir(store: SurfaceStore, stateDir: string, bundleSha: string): string {
+export function ensureActiveBundleDir(store: EngineStore, stateDir: string, bundleSha: string): string {
   const bundleDir = `${stateDir}/public/bundles/${bundleSha}`;
   hydrateBundleDir(store, bundleSha, bundleDir);
   return bundleDir;
 }
 
 export interface EmitContext {
-  readonly store: SurfaceStore;
+  readonly store: EngineStore;
   readonly ctx: SurfaceContext;
   readonly auth: AuthenticatedPermit;
   readonly bundleSha: string;

@@ -14,9 +14,9 @@ import { deleteArchivedJournalRows, readColdJournalRows } from "./journal.wire.j
 import { buildMirrorArchiveKeyCore } from "./mirror.core.js";
 import { s3PutObject } from "./s3.wire.js";
 import { buildJournalArchiveFilenameCore } from "./store-policy.core.js";
-import { bumpWriteSeq, inImmediateTxn } from "./store-txn.core.js";
+import { bumpMutationSeq, inImmediateTxn } from "./store-txn.wire.js";
 import type { EngineStore } from "./store.types.js";
-import { readActiveRegistry } from "./store.wire.js";
+import { assertMirrorNotFenced, latchMirrorFenceOnError, readActiveRegistry } from "./store.wire.js";
 
 export async function runLifecycleSweep(
   store: EngineStore,
@@ -25,6 +25,7 @@ export async function runLifecycleSweep(
   mirror?: MirrorBinding,
   maxJournalHotDays?: number,
 ): Promise<LifecycleSweepResult> {
+  assertMirrorNotFenced(store);
   let archived_journal_rows = 0;
   if (journalArchiveDir !== null) {
     const hotDays =
@@ -37,7 +38,13 @@ export async function runLifecycleSweep(
       writeAtomicBytes(`${journalArchiveDir}/${assertSafeRelativePath(archiveName)}`, archiveBytes, { mode: 0o600 });
       if (mirror !== undefined) {
         const url = buildMirrorArchiveKeyCore(mirror.config.uri, archiveName);
-        const etag = await s3PutObject(url, {}, archiveBytes, mirror.s3);
+        let etag: string | null;
+        try {
+          etag = await s3PutObject(url, {}, archiveBytes, mirror.s3);
+        } catch (err) {
+          latchMirrorFenceOnError(store, err);
+          throw err;
+        }
         if (etag === null || etag.length === 0)
           throw createCapcliError({
             code: DiagCode.E_MIRROR_IO,
@@ -60,7 +67,7 @@ function sweepLifecycleRows(store: EngineStore, nowMs: number): { readonly tombs
     const blobs_deleted = db.run("DELETE FROM blobs WHERE created_at <= ? AND sha256 NOT IN (SELECT sha256 FROM blob_refs)", [
       nowMs - FROZEN_LIMITS.BLOB_GC_GRACE_MS,
     ]).changes;
-    if (tombstones_deleted + blobs_deleted > 0) bumpWriteSeq(db);
+    if (tombstones_deleted + blobs_deleted > 0) bumpMutationSeq(db, "meta");
     return { tombstones_deleted, blobs_deleted };
   });
 }

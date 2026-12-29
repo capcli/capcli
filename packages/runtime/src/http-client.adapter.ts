@@ -5,15 +5,16 @@ import { isIP } from "node:net";
 import {
   CapcliDomainError,
   DiagCode,
+  type RawHttpResponse,
   type UrlLike,
   assertSafeEgressUrl,
-  collectCappedBytes,
   createCapcliError,
   extractErrCode,
   isBlockedIp,
   isLoopbackAddress,
   isLoopbackHost,
 } from "@capcli/protocol";
+import type { AfterMsFn, CollectCappedBytesFn } from "./runtime.types.js";
 
 export interface PinnedHttpRequest {
   readonly url: string;
@@ -117,6 +118,7 @@ const resolvePinnedAddresses = async (
 };
 
 const requestAtAddress = (
+  afterMs: AfterMsFn,
   req: PinnedHttpRequest,
   url: UrlLike,
   address: string,
@@ -162,7 +164,7 @@ const requestAtAddress = (
           chunks.push(new Uint8Array(chunk));
         });
         res.on("end", () => {
-          clearTimeout(timer);
+          timer.cancel();
           const headers: Record<string, string> = {};
           for (const name of Object.keys(res.headers)) {
             const value = res.headers[name];
@@ -179,24 +181,28 @@ const requestAtAddress = (
         res.on("error", rejectPromise);
       },
     );
-    const timer = setTimeout(() => {
+    const timer = afterMs(timeoutMs, () => {
       client.destroy(Object.assign(new Error(`egress request timed out after ${timeoutMs}ms`), { code: "ETIMEDOUT" }));
-    }, timeoutMs);
+    });
     client.on("error", (err) => {
-      clearTimeout(timer);
+      timer.cancel();
       rejectPromise(err);
     });
     if (req.body !== undefined && req.body.byteLength > 0) client.write(req.body);
     client.end();
   });
 
-export async function pinnedHttpRequest(req: PinnedHttpRequest, opts: PinnedTransportOptions = {}): Promise<PinnedHttpResponse> {
+export async function pinnedHttpRequestWithDeps(
+  afterMs: AfterMsFn,
+  req: PinnedHttpRequest,
+  opts: PinnedTransportOptions = {},
+): Promise<PinnedHttpResponse> {
   const timeoutMs = Math.min(Math.max(req.timeoutMs, 1), EGRESS_FETCH_TIMEOUT_MS);
   const { url, addresses } = await resolvePinnedAddresses(req, opts);
   let lastError: Error | null = null;
   for (const entry of addresses) {
     try {
-      return await requestAtAddress(req, url, entry.address, entry.family, timeoutMs);
+      return await requestAtAddress(afterMs, req, url, entry.address, entry.family, timeoutMs);
     } catch (err) {
       if (err instanceof CapcliDomainError) throw err;
       lastError = err instanceof Error ? err : new Error(String(err));
@@ -215,11 +221,9 @@ export interface OperatorHttpTls {
   readonly rejectUnauthorized?: boolean | undefined;
 }
 
-export interface OperatorHttpRequest {
+export interface OperatorHttpRequest extends Pick<RawHttpResponse, "headers" | "body"> {
   readonly url: string;
   readonly method: string;
-  readonly headers?: Readonly<Record<string, string>> | undefined;
-  readonly body?: string | Uint8Array | undefined;
   readonly timeoutMs?: number | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly tls?: OperatorHttpTls | undefined;
@@ -279,7 +283,7 @@ const operatorTls = (tls: OperatorHttpTls | undefined): OperatorFetchTls | undef
 const operatorBody = (body: OperatorHttpRequest["body"]): string | Uint8Array<ArrayBuffer> | undefined =>
   body === undefined || typeof body === "string" ? body : new Uint8Array(body);
 
-const readOperatorBody = async (res: Response, req: OperatorHttpRequest): Promise<Uint8Array> => {
+const readOperatorBody = async (collectCappedBytes: CollectCappedBytesFn, res: Response, req: OperatorHttpRequest): Promise<Uint8Array> => {
   const overflow = req.overflowMessage ?? `response from ${new URL(req.url).origin} exceeded ${req.maxBytes} bytes`;
   const declaredLen = Number(res.headers.get("content-length"));
   if (Number.isFinite(declaredLen) && declaredLen > req.maxBytes) {
@@ -290,7 +294,10 @@ const readOperatorBody = async (res: Response, req: OperatorHttpRequest): Promis
   return collectCappedBytes(res.body.getReader(), req.maxBytes, overflow);
 };
 
-export async function operatorHttpRequest(req: OperatorHttpRequest): Promise<OperatorHttpResponse> {
+export async function operatorHttpRequestWithDeps(
+  collectCappedBytes: CollectCappedBytesFn,
+  req: OperatorHttpRequest,
+): Promise<OperatorHttpResponse> {
   const signal = operatorSignal(req);
   const tls = operatorTls(req.tls);
   const requestBody = operatorBody(req.body);
@@ -309,7 +316,7 @@ export async function operatorHttpRequest(req: OperatorHttpRequest): Promise<Ope
   }
   let body: Uint8Array;
   try {
-    body = await readOperatorBody(res, req);
+    body = await readOperatorBody(collectCappedBytes, res, req);
   } catch (err) {
     if (err instanceof CapcliDomainError) throw err;
     throw new OperatorHttpError("body", err instanceof Error ? err : new Error(String(err)));

@@ -2,15 +2,16 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ServerSupervisor, bumpCommitSeq, withEngineDb } from "@capcli/engine";
+import type { EngineStore } from "@capcli/engine";
+import { type ServerSupervisor, bumpMutationSeq, withEngineDb } from "@capcli/engine";
+import { openEngineStore } from "@capcli/engine";
 import type { JcsObject, QueryRouteResult } from "@capcli/protocol";
 import { utf8Bytes } from "@capcli/protocol";
 import { zstdCompressBytes } from "@capcli/runtime";
 import { handleDaemonControlVerb } from "../src/daemon-control.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
 import { dispatchVerb } from "../src/lifecycle.wire.js";
-import { openSurfaceStore } from "../src/store.wire.js";
-import type { SurfaceStore } from "../src/store.wire.js";
+
 import type { LocalSurfaceContext, SurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];
@@ -141,7 +142,7 @@ const PENDING_VIEW = "SELECT id, status FROM pending_applies WHERE (:cursor IS N
 
 let ws = "";
 let ctx: SurfaceContext;
-let store: SurfaceStore | undefined;
+let store: EngineStore | undefined;
 let rootToken = "";
 let journalToken = "";
 let emitOnlyToken = "";
@@ -173,7 +174,7 @@ const docState = (id: string, title: string, secret: string): Record<string, unk
   tags: ["t1"],
 });
 
-const seedRows = (target: SurfaceStore): void => {
+const seedRows = (target: EngineStore): void => {
   const rows: readonly SeedRow[] = [
     {
       cellType: "doc",
@@ -270,7 +271,7 @@ const seedRows = (target: SurfaceStore): void => {
     let n = 0;
     for (const row of rows) {
       n += 1;
-      const seq = bumpCommitSeq(db);
+      const seq = bumpMutationSeq(db, "state");
       db.run(
         "INSERT INTO journal (turn_id, signal_id, corr_id, target, cell_type, partition_key, scope_key, permit_id, audit_meta_json, input_json, pre_state_json, prefetched_json, ctx_ts, outcome, duration_ms, attempts, budget_spent, error_code, state_diff_json, effects_json, logs_json, ingest_ts, commit_seq, state_epoch, schema_ver, taint, deleted_at, post_state_zst) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, '{}', NULL, NULL, ?, 'committed', 1, 1, 1, NULL, NULL, '[]', '[]', ?, ?, ?, 1, ?, ?, ?)",
         [
@@ -325,8 +326,8 @@ const grant = async (rights: readonly string[], scopeKey: string): Promise<strin
   return token;
 };
 
-const openStore = (): SurfaceStore =>
-  openSurfaceStore({ dbPath: ctx.storePath, mustExist: true, policy: "existing", workspaceDir: ws, stateDir: ctx.stateDir });
+const openStore = (): EngineStore =>
+  openEngineStore({ dbPath: ctx.storePath, mustExist: true, policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir } });
 
 beforeAll(async () => {
   setEnv("CAPCLI_SECRET_V2_6170695F736B", "testsecret");
@@ -570,12 +571,10 @@ describe("bundle.schema control verb", () => {
     const init = await runInitVerb(freshCtx, { seed: true }, [], noRpc);
     expect(init.ok).toBe(true);
     const freshRoot = readFileSync(join(freshWs, ".capcli", "private", "keys", "root.key"), "utf8").trim();
-    const freshStore = openSurfaceStore({
+    const freshStore = openEngineStore({
       dbPath: freshCtx.storePath,
       mustExist: true,
-      policy: "existing",
-      workspaceDir: freshWs,
-      stateDir: freshCtx.stateDir,
+      policy: { kind: "existing", workspaceDir: freshWs, stateDir: freshCtx.stateDir },
     });
     try {
       const result = await handleDaemonControlVerb({

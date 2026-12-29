@@ -1,4 +1,6 @@
+import { fromEntries, isArrayOf, isJcsObject, objectEntries } from "./object.core.js";
 import type { SchemaNode } from "./schema.types.js";
+import type { JcsValue } from "./wire.types.js";
 
 export function unwrapSchema(node: SchemaNode): SchemaNode {
   return node.kind === "optional" || node.kind === "nullable" ? unwrapSchema(node.inner) : node;
@@ -56,4 +58,35 @@ export function unwrapSchemaTracked(node: SchemaNode): SchemaLookupCore {
     cur = cur.inner;
   }
   return { node: cur, wrapped };
+}
+
+export function secretPathsCore(node: SchemaNode, path: string): readonly string[] {
+  const self = node.meta.secret === true ? [path] : [];
+  const unwrapped = unwrapSchema(node);
+  if (unwrapped !== node) return [...self, ...secretPathsCore(unwrapped, path)];
+  if (node.kind === "object")
+    return [...self, ...objectEntries(node.properties).flatMap(([key, prop]) => secretPathsCore(prop, `${path}.${key}`))];
+  if (node.kind === "array") return [...self, ...secretPathsCore(node.items, `${path}[]`)];
+  return self;
+}
+
+export type SchemaValueTransform = (value: JcsValue, schema: SchemaNode, unwrapped: SchemaNode, path: string) => JcsValue | undefined;
+
+export function mapValueWithSchemaCore(value: JcsValue, schema: SchemaNode | null, transform: SchemaValueTransform, path = "$"): JcsValue {
+  if (schema === null || value === null) return value;
+  const unwrapped = unwrapSchema(schema);
+  const transformed = transform(value, schema, unwrapped, path);
+  if (transformed !== undefined) return transformed;
+  if (unwrapped.kind === "array" && isArrayOf(value))
+    return value.map((item, index) => mapValueWithSchemaCore(item, unwrapped.items, transform, `${path}[${index}]`));
+  if (unwrapped.kind === "object" && isJcsObject(value)) {
+    const fields = objectFields(schema);
+    return fromEntries(
+      objectEntries(value).map(([key, entry]) => [
+        key,
+        mapValueWithSchemaCore(entry, Object.hasOwn(fields, key) ? (fields[key] ?? null) : null, transform, `${path}.${key}`),
+      ]),
+    );
+  }
+  return value;
 }

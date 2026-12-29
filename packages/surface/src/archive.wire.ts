@@ -1,15 +1,16 @@
+import type { EngineStore } from "@capcli/engine";
+import { readActiveRegistry } from "@capcli/engine";
 import { putBlob } from "@capcli/engine";
 import { DEFAULT_SYSTEM_BLOBS, type SystemBlobConfig, assertBlobMimeMatches } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
 import { validateBundleExportFilesCore } from "./archive.core.js";
 import { writeBundleFiles } from "./materialize.wire.js";
-import { type SurfaceStore, readActiveRegistryJson } from "./store.wire.js";
 
-export function readWorkspaceBlobPolicy(store: SurfaceStore): SystemBlobConfig {
-  return readActiveRegistryJson(store)?.blobs ?? DEFAULT_SYSTEM_BLOBS;
+export function readWorkspaceBlobPolicy(store: EngineStore): SystemBlobConfig {
+  return readActiveRegistry(store)?.blobs ?? DEFAULT_SYSTEM_BLOBS;
 }
 
-export function uploadWorkspaceBlob(store: SurfaceStore, scopeKey: string, bytes: Uint8Array, mime = "application/octet-stream"): string {
+export function uploadWorkspaceBlob(store: EngineStore, scopeKey: string, bytes: Uint8Array, mime = "application/octet-stream"): string {
   assertBlobMimeMatches(bytes, mime);
   const policy = readWorkspaceBlobPolicy(store);
   return putBlob({

@@ -1,10 +1,7 @@
-import { utf8Bytes } from "@capcli/protocol";
-import type { SchemaNode } from "@capcli/protocol";
 import { isAlias, isMap, isScalar, parseDocument, stringify, visit } from "yaml";
 import type { Node } from "yaml";
-import type { CodecOptions } from "./codec-json.core.js";
-import { assertValidValue, checkedDoc, decodeUtf8OrInvalid, invalid } from "./codec.core.js";
-import type { FsCodec } from "./codec.types.js";
+import { defineTextCodec, invalid } from "./codec.core.js";
+import type { CodecOptions, FsCodec } from "./codec.types.js";
 
 const documentValue = (document: { toJS(): unknown }): unknown => document.toJS();
 
@@ -35,23 +32,15 @@ function assertPlainYamlTree(contents: Node | null): void {
 }
 
 export function yamlCodec<Doc = unknown>(options: CodecOptions = {}): FsCodec<Doc> {
-  const validate = options.validate;
-  return {
+  return defineTextCodec<Doc>(options, {
     id: "yaml",
-    ext: "yaml",
-    mode: "rw",
-    encode(input: Doc | readonly Doc[], schema: SchemaNode): Uint8Array {
-      const value = assertValidValue(schema, input, validate);
-      const text = stringify(value, { schema: "core", sortMapEntries: true });
-      return utf8Bytes(text.endsWith("\n") ? text : `${text}\n`);
-    },
-    decode(bytes: Uint8Array, schema: SchemaNode): Doc {
-      const text = decodeUtf8OrInvalid(bytes);
+    render: (value) => stringify(value, { schema: "core", sortMapEntries: true }),
+    parse: (text) => {
       const document = parseDocument(text, { schema: "core", uniqueKeys: true, strict: true });
       const problem = document.errors[0] ?? document.warnings[0];
       if (problem !== undefined) return invalid(`malformed YAML: ${problem.message.split("\n")[0] ?? problem.code}`);
       assertPlainYamlTree(document.contents);
-      return checkedDoc<Doc>(assertValidValue(schema, documentValue(document), validate));
+      return documentValue(document);
     },
-  };
+  });
 }

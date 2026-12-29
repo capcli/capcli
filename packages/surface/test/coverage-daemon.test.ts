@@ -4,10 +4,15 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readActiveRegistry } from "@capcli/engine";
 import { type ServerSupervisor, startServerSupervisor } from "@capcli/engine";
+import { openEngineStore } from "@capcli/engine";
+import { busSocketPath, readBusToken, writeBusToken } from "@capcli/engine";
 import type { JcsObject, QueryRouteResult } from "@capcli/protocol";
+import { extractErrCode } from "@capcli/protocol";
+import { createIpcSocketTransport, kernelSocketTransport } from "@capcli/runtime";
+import { createWireClient } from "@capcli/wire";
 import { resolveRequestPermit } from "../src/auth.wire.js";
-import { createBusClient, createKernelBusClient, ipcErrorCode, readBusToken, writeBusToken } from "../src/bus-client.wire.js";
 import { handleDaemonControlVerb } from "../src/daemon-control.wire.js";
 import { loadDaemonRuntime } from "../src/daemon-runtime.wire.js";
 import { engineOptionsFor } from "../src/engine-options.wire.js";
@@ -25,13 +30,7 @@ import {
 } from "../src/rpc-server.wire.js";
 import type { RpcTransportHandler } from "../src/rpc-server.wire.js";
 import { isStaleSocketCleanupAllowed, normalizeRpcSocketPath, startRpcSocketServer } from "../src/rpc-socket.wire.js";
-import {
-  hydrateBundleDir,
-  listPendingAppliesForSurface,
-  openSurfaceStore,
-  readActiveRegistryJson,
-  readAttentionForSurface,
-} from "../src/store.wire.js";
+import { hydrateBundleDir, listPendingAppliesForSurface, readAttentionForSurface } from "../src/store.wire.js";
 import type { LocalSurfaceContext, SurfaceContext } from "../src/surface.types.js";
 import { buildSyncCryptoProvider, openSyncCacheDb } from "../src/sync-cache.wire.js";
 import { loadOrCreateHmacKey } from "../src/sync-key.wire.js";
@@ -186,54 +185,58 @@ beforeAll(async () => {
 }, 60_000);
 
 describe("daemon up/down over unix rpc", () => {
-  test("ready line, transport emit/query/approve, control down", async () => {
-    const lines: string[] = [];
-    const up = runUpCommand(
-      ctx,
-      { permit: rootToken },
-      "json",
-      { webhookAddr: "127.0.0.1:0" },
-      {
-        render: (result) => JSON.stringify(result.data),
-        writeLine: (text) => lines.push(text),
-      },
-    );
-    await waitFor("daemon ready", () => lines.length > 0);
-    const ready: { rpc: string; webhook: string } = JSON.parse(lines[0] ?? "{}");
-    expect(ready.rpc).toContain("capcli.sock");
-    expect(ready.webhook).toContain("127.0.0.1:");
-    const status = await rpcLine(ready.rpc, transportLine("status", { caps: true }, rootToken));
-    expect(status).toContain("order");
-    const emit = await rpcLine(
-      ready.rpc,
-      transportLine("emit", { target: "order:o1.open", payload: JSON.stringify({ id: "o1", amount: 5 }), wait: true }, rootToken),
-    );
-    expect(emit).toContain("OK");
-    const query = await rpcLine(ready.rpc, transportLine("query", { view: "orders" }, rootToken));
-    expect(query).toContain("o1");
-    const approve = await rpcLine(
-      ready.rpc,
-      transportLine("permit", { sub: "approve", arg: "gate-1", wait: true, note: "cov" }, rootToken),
-    );
-    expect(approve).toContain("OK");
-    const queryAfter = await rpcLine(ready.rpc, transportLine("query", { view: "orders" }, rootToken));
-    expect(queryAfter).toContain("approved");
-    const denied = await rpcLine(ready.rpc, transportLine("status", { caps: true }, "bogus-token"));
-    expect(denied).toContain("ERROR");
-    const down = await dispatchVerb(
-      ctxFor(ws, { endpoint: ready.rpc, permitToken: rootToken }),
-      { verb: "down", positional: [], options: {} },
-      {
-        invokeControlVerb: async (endpoint, verb, payload, token) => {
-          const line = await rpcLine(endpoint, JSON.stringify({ kind: "control", verb, payload, permit_token: token }));
-          return JSON.parse(line);
+  test.serial(
+    "ready line, transport emit/query/approve, control down",
+    async () => {
+      const lines: string[] = [];
+      const up = runUpCommand(
+        ctx,
+        { permit: rootToken },
+        "json",
+        { webhookAddr: "127.0.0.1:0" },
+        {
+          render: (result) => JSON.stringify(result.data),
+          writeLine: (text) => lines.push(text),
         },
-      },
-    );
-    expect(down.data["stopped"]).toBe(true);
-    const stopped = await up;
-    expect(stopped.data["stopped"]).toBe(true);
-  }, 60_000);
+      );
+      await waitFor("daemon ready", () => lines.length > 0);
+      const ready: { rpc: string; webhook: string } = JSON.parse(lines[0] ?? "{}");
+      expect(ready.rpc).toContain("capcli.sock");
+      expect(ready.webhook).toContain("127.0.0.1:");
+      const status = await rpcLine(ready.rpc, transportLine("status", { caps: true }, rootToken));
+      expect(status).toContain("order");
+      const emit = await rpcLine(
+        ready.rpc,
+        transportLine("emit", { target: "order:o1.open", payload: JSON.stringify({ id: "o1", amount: 5 }), wait: true }, rootToken),
+      );
+      expect(emit).toContain("OK");
+      const query = await rpcLine(ready.rpc, transportLine("query", { view: "orders" }, rootToken));
+      expect(query).toContain("o1");
+      const approve = await rpcLine(
+        ready.rpc,
+        transportLine("permit", { sub: "approve", arg: "gate-1", wait: true, note: "cov" }, rootToken),
+      );
+      expect(approve).toContain("OK");
+      const queryAfter = await rpcLine(ready.rpc, transportLine("query", { view: "orders" }, rootToken));
+      expect(queryAfter).toContain("approved");
+      const denied = await rpcLine(ready.rpc, transportLine("status", { caps: true }, "bogus-token"));
+      expect(denied).toContain("ERROR");
+      const down = await dispatchVerb(
+        ctxFor(ws, { endpoint: ready.rpc, permitToken: rootToken }),
+        { verb: "down", positional: [], options: {} },
+        {
+          invokeControlVerb: async (endpoint, verb, payload, token) => {
+            const line = await rpcLine(endpoint, JSON.stringify({ kind: "control", verb, payload, permit_token: token }));
+            return JSON.parse(line);
+          },
+        },
+      );
+      expect(down.data["stopped"]).toBe(true);
+      const stopped = await up;
+      expect(stopped.data["stopped"]).toBe(true);
+    },
+    60_000,
+  );
 
   test("http rpc bind + compact ready text + quiet", async () => {
     const httpWs = tempWs();
@@ -295,13 +298,11 @@ describe("daemon up/down over unix rpc", () => {
 });
 
 describe("daemon control + permit-secret seams", () => {
-  test("control verb validation, blob_put, worktree_sync, down gates", async () => {
-    const store = openSurfaceStore({
+  test.serial("control verb validation, blob_put, worktree_sync, down gates", async () => {
+    const store = openEngineStore({
       dbPath: ctx.storePath,
       mustExist: true,
-      policy: "existing",
-      workspaceDir: ws,
-      stateDir: ctx.stateDir,
+      policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir },
     });
     try {
       const base = { activeStore: store, ctx: ctxFor(ws, { mode: "remote" }), stopFn: undefined };
@@ -336,13 +337,11 @@ describe("daemon control + permit-secret seams", () => {
     }
   });
 
-  test("permit secret reload/set via fake supervisor; gates without supervisor", async () => {
-    const store = openSurfaceStore({
+  test.serial("permit secret reload/set via fake supervisor; gates without supervisor", async () => {
+    const store = openEngineStore({
       dbPath: ctx.storePath,
       mustExist: true,
-      policy: "existing",
-      workspaceDir: ws,
-      stateDir: ctx.stateDir,
+      policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir },
     });
     const calls: string[] = [];
     const secretStateDir = join(tempWs(), ".capcli");
@@ -376,20 +375,18 @@ describe("daemon control + permit-secret seams", () => {
     expect(calls.some((c) => c.startsWith("reload:"))).toBe(true);
   });
 
-  test("engine options vault scan + sql view query; store helpers", async () => {
+  test.serial("engine options vault scan + sql view query; store helpers", async () => {
     const fakeStateDir = join(tempWs(), ".capcli");
-    const store = openSurfaceStore({
+    const store = openEngineStore({
       dbPath: ctx.storePath,
       mustExist: true,
-      policy: "existing",
-      workspaceDir: ws,
-      stateDir: ctx.stateDir,
+      policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir },
     });
     try {
-      expect(readActiveRegistryJson(store)?.cells["order"]?.schema_ver).toBeGreaterThanOrEqual(1);
+      expect(readActiveRegistry(store)?.cells["order"]?.schema_ver).toBeGreaterThanOrEqual(1);
       expect(listPendingAppliesForSurface(store)).toEqual([]);
       expect(readAttentionForSurface(store, "*").quarantined).toBe(0);
-      const sha = readActiveRegistryJson(store)?.bundle_sha256 ?? "";
+      const sha = readActiveRegistry(store)?.bundle_sha256 ?? "";
       const dest = join(tempWs(), "bundle");
       expect(hydrateBundleDir(store, sha, dest)).toBe(dest);
       expect(existsSync(join(dest, "registry.json"))).toBe(true);
@@ -483,7 +480,13 @@ describe("server supervisor (engine) with injected vault handler", () => {
     try {
       expect(supervisor.stateDir).toBe(stateDir);
       expect(readBusToken(stateDir)).toBe(supervisor.token);
-      const bus = createKernelBusClient(stateDir, supervisor.token);
+      const bus = createWireClient(
+        kernelSocketTransport({
+          kernelSocketPath: busSocketPath(stateDir),
+          dataDir: join(stateDir, "private", "servers", "surface"),
+          token: supervisor.token,
+        }),
+      );
       expect((await bus.health({})).ok).toBe(true);
       expect((await bus.vaultScan({ text: "clean" })).leaked).toBe(false);
       expect((await bus.vaultScan({ text: "a secret" })).leaked).toBe(true);
@@ -493,9 +496,15 @@ describe("server supervisor (engine) with injected vault handler", () => {
       expect(await codeOf(bus.serverRegister({ id: "graph", kind: "view" }))).toContain("E_");
       expect(await codeOf(bus.queryRoute({ provider: "graph", view: "impact", scope_key: "*", params: {} }))).toContain("E_");
       expect(await codeOf(bus.repair({ provider: "graph" }))).toContain("E_");
-      const wrong = createKernelBusClient(stateDir, "wrong-token");
+      const wrong = createWireClient(
+        kernelSocketTransport({
+          kernelSocketPath: busSocketPath(stateDir),
+          dataDir: join(stateDir, "private", "servers", "surface"),
+          token: "wrong-token",
+        }),
+      );
       expect(await codeOf(wrong.health({}))).toContain("E_");
-      expect(ipcErrorCode(new Error("plain"))).toBeUndefined();
+      expect(extractErrCode(new Error("plain"))).toBeUndefined();
       const projections = await supervisor.projections();
       expect(projections).toEqual([]);
       expect(supervisor.serverConfig("graph")).toBeUndefined();
@@ -777,7 +786,7 @@ describe("sync cache db + hmac key", () => {
           authz_identity: "perm_1:*",
           schema_hash: "hash1",
         },
-        { scope: "scope_aaa", stateDigest: "state_111", cas: "cas1", entities: [{ id: "o1" }], readEpoch: 1, bundleSha: "sha1" },
+        { scope: "scope_aaa", state_digest: "state_111", cas: "cas1", entities: [{ id: "o1" }], read_epoch: 1, bundle_sha: "sha1" },
       );
       expect(db.getBaseline("scope_aaa", "state_111")?.entities).toEqual([{ id: "o1" }]);
       expect(db.getBaseline("scope_aa", "state_11")?.cas).toBe("cas1");
@@ -828,7 +837,9 @@ describe("sync cache db + hmac key", () => {
     writeBusToken(dir, "bus-token-1");
     expect(readBusToken(dir)).toBe("bus-token-1");
     expect(readBusToken(join(dir, "missing"))).toBeUndefined();
-    const client = createBusClient({ socketPath: join(dir, "nope.sock"), dataDir: dir, token: "t", timeoutMs: 500 });
+    const client = createWireClient(
+      createIpcSocketTransport({ kernelSocketPath: join(dir, "nope.sock"), dataDir: dir, token: "t", timeoutMs: 500 }),
+    );
     expect(typeof client.health).toBe("function");
     expect(typeof client.queryRoute).toBe("function");
   });

@@ -1,6 +1,8 @@
 import { DiagCode, type WireTransport, concatBytes, createCapcliError, decodeIpcFrames, encodeIpcFrame, utf8Bytes } from "@capcli/protocol";
+import { writeAtomicBytes } from "./compose.wire.js";
 import { timingSafeTokenEq } from "./crypto.adapter.js";
-import { appendTextFile, ensureDir, readOptionalTextFile, unlinkFile, writeAtomicBytes } from "./fs.adapter.js";
+import { appendTextFile, ensureDir, readOptionalTextFile, unlinkFile } from "./fs.adapter.js";
+import { dirname } from "./path.adapter.js";
 import { afterMs, sleepMs } from "./process.adapter.js";
 import { type RuntimeSocket, connectSocket, ensurePrivateSocketDir, listenSocket } from "./socket.adapter.js";
 
@@ -17,14 +19,6 @@ export interface IpcServeHandle {
 }
 
 const upstream = (remedy: string): Error => createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy, culprit: "engine", retryable: true });
-
-const parentDirOf = (socketPath: string): string => {
-  const slash = Math.max(socketPath.lastIndexOf("/"), socketPath.lastIndexOf("\\"));
-  if (slash < 0) return ".";
-  if (slash === 0) return socketPath.slice(0, 1);
-  if (slash === 2 && /^[a-zA-Z]:$/.test(socketPath.slice(0, 2))) return socketPath.slice(0, 3);
-  return socketPath.slice(0, slash);
-};
 
 export function ipcSocketRequest(socketPath: string, frame: Uint8Array, timeoutMs = 10_000): Promise<Uint8Array> {
   return new Promise<Uint8Array>((resolvePromise, rejectPromise) => {
@@ -82,7 +76,7 @@ export function ipcSocketRequest(socketPath: string, frame: Uint8Array, timeoutM
 }
 
 export function serveIpcSocket(socketPath: string, handler: (frame: Uint8Array) => Promise<Uint8Array>): Promise<IpcServeHandle> {
-  ensurePrivateSocketDir(parentDirOf(socketPath));
+  ensurePrivateSocketDir(dirname(socketPath));
   try {
     unlinkFile(socketPath);
   } catch {

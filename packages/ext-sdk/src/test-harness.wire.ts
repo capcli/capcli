@@ -11,16 +11,20 @@ import {
   type SchemaMetaMap,
   type ServerHealth,
   createCapcliError,
-  decodeIpcFrame,
-  decodeIpcRequestFrame,
-  encodeIpcFrame,
+  fromEntries,
   isJcsObject,
-  numParamOfCore,
-  strArrayParamOfCore,
-  strParamOfCore,
+  matchesMetaTagsCore,
+  objectEntries,
+  optBool,
+  optEnum,
+  optInt,
+  optStr,
+  optStrArr,
+  reqStr,
   toJcsValue,
   validateSchemaNode,
 } from "@capcli/protocol";
+import { handleIpcFrame } from "@capcli/wire";
 import type {
   ExtensionHarness,
   ExtensionRunner,
@@ -49,17 +53,39 @@ const assertHarness = (condition: boolean, message: string): void => {
     });
 };
 
-const matchesMeta = (meta: SchemaMetaMap | undefined, tags: SchemaMetaMap | undefined): boolean =>
-  tags === undefined || (meta !== undefined && Object.entries(tags).every(([key, value]) => meta[key] === value));
-
 const metaTagsOf = (value: JcsValue | undefined): SchemaMetaMap | undefined => {
-  if (!isJcsObject(value)) return undefined;
+  if (value === undefined) return undefined;
+  if (!isJcsObject(value))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "meta_tags must be an object", culprit: "caller" });
   const entries: (readonly [string, string | number | boolean])[] = [];
-  for (const [key, item] of Object.entries(value)) {
-    if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") entries.push([key, item]);
+  for (const [key, item] of objectEntries(value)) {
+    if (typeof item !== "string" && typeof item !== "number" && typeof item !== "boolean")
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `meta_tags.${key} must be a string, number, or boolean`,
+        culprit: "caller",
+      });
+    entries.push([key, item]);
   }
-  return Object.fromEntries(entries);
+  return fromEntries(entries);
 };
+
+interface LogFilter {
+  readonly cellTypes: readonly string[] | undefined;
+  readonly scopeKeys: readonly string[] | undefined;
+  readonly metaTags: SchemaMetaMap | undefined;
+}
+
+const logFilterOf = (params: JcsObject): LogFilter => ({
+  cellTypes: optStrArr(params, "cell_types"),
+  scopeKeys: optStrArr(params, "scope_keys"),
+  metaTags: metaTagsOf(params["meta_tags"]),
+});
+
+const entryMatchesLogFilter = (entry: ChangefeedRowEntry, filter: LogFilter): boolean =>
+  (filter.cellTypes === undefined || filter.cellTypes.includes(entry.cell_type)) &&
+  (filter.scopeKeys === undefined || filter.scopeKeys.includes(entry.scope_key)) &&
+  matchesMetaTagsCore(entry.meta, filter.metaTags);
 
 export function createMemoryWireTransport(options: MemoryTransportOptions = {}): MemoryWireTransport {
   let seq = 0;
@@ -128,27 +154,20 @@ export function createMemoryWireTransport(options: MemoryTransportOptions = {}):
 
   const snapshotResult = (params: JcsObject): JcsValue => {
     snapshotCallCount += 1;
-    const mode = params["mode"] === "history" ? "history" : "state";
-    const cellTypes = strArrayParamOfCore(params, "cell_types");
-    const scopeKeys = strArrayParamOfCore(params, "scope_keys");
-    const metaTags = metaTagsOf(params["meta_tags"]);
+    const mode = optEnum(params, "mode", ["state", "history"]) ?? "state";
+    const filter = logFilterOf(params);
     const source: readonly ChangefeedRowEntry[] =
       mode === "history"
         ? journal.flatMap((item) => (item.entry.kind === "row" ? [item.entry] : []))
         : [...stateRows.values()].map((entry) => ({ ...entry, commit_seq: seq, seq }));
-    const entries = source.filter(
-      (entry) =>
-        (cellTypes === undefined || cellTypes.includes(entry.cell_type)) &&
-        (scopeKeys === undefined || scopeKeys.includes(entry.scope_key)) &&
-        matchesMeta(entry.meta, metaTags),
-    );
+    const entries = source.filter((entry) => entryMatchesLogFilter(entry, filter));
     return toJcsValue({ entries, snapshot_commit_seq: seq, bundle_sha: bundleSha });
   };
 
   const tailResult = (params: JcsObject): JcsValue => {
     tailCallCount += 1;
-    const afterSeq = numParamOfCore(params, "after_seq", 0);
-    const limit = Math.max(1, Math.trunc(numParamOfCore(params, "limit", 100)));
+    const afterSeq = optInt(params, "after_seq", { min: 0 }) ?? 0;
+    const limit = optInt(params, "limit", { min: 1 }) ?? 100;
     if (afterSeq > 0 && ((minRetainedSeq !== null && afterSeq < minRetainedSeq - 1) || afterSeq > seq)) {
       throw createCapcliError({
         code: DiagCode.E_CURSOR_EXPIRED,
@@ -156,20 +175,12 @@ export function createMemoryWireTransport(options: MemoryTransportOptions = {}):
         culprit: "engine",
       });
     }
-    const cellTypes = strArrayParamOfCore(params, "cell_types");
-    const scopeKeys = strArrayParamOfCore(params, "scope_keys");
-    const outcomes = strArrayParamOfCore(params, "outcomes");
-    const metaTags = metaTagsOf(params["meta_tags"]);
+    const filter = logFilterOf(params);
+    const outcomes = optStrArr(params, "outcomes");
     const matching = journal.filter((item) => {
       if (item.entry.commit_seq <= afterSeq) return false;
       if (item.entry.kind === "bundle_changed") return true;
-      const entry = item.entry;
-      return (
-        (outcomes === undefined || outcomes.includes(item.outcome)) &&
-        (cellTypes === undefined || cellTypes.includes(entry.cell_type)) &&
-        (scopeKeys === undefined || scopeKeys.includes(entry.scope_key)) &&
-        matchesMeta(entry.meta, metaTags)
-      );
+      return (outcomes === undefined || outcomes.includes(item.outcome)) && entryMatchesLogFilter(item.entry, filter);
     });
     const entries = matching.slice(0, limit).map((item) => item.entry);
     const exhausted = matching.length <= limit;
@@ -184,10 +195,11 @@ export function createMemoryWireTransport(options: MemoryTransportOptions = {}):
     methodLog.push(method);
     if (method === "server.register") {
       const healthRaw = params["health"];
+      const views = optStrArr(params, "views");
       const record: RegistrationRecord = {
-        id: strParamOfCore(params, "id"),
-        kind: strParamOfCore(params, "kind"),
-        ...(strArrayParamOfCore(params, "views") !== undefined ? { views: strArrayParamOfCore(params, "views") } : {}),
+        id: reqStr(params, "id"),
+        kind: reqStr(params, "kind"),
+        ...(views !== undefined ? { views } : {}),
         ...(isJcsObject(healthRaw) ? { health: healthOf(healthRaw) } : {}),
       };
       registrationLog.push(record);
@@ -211,25 +223,7 @@ export function createMemoryWireTransport(options: MemoryTransportOptions = {}):
   };
 
   const transport: MemoryWireTransport = {
-    request: async (frame: Uint8Array): Promise<Uint8Array> => {
-      const decoded = decodeIpcFrame(frame);
-      if (decoded === null)
-        throw createCapcliError({
-          code: DiagCode.E_IO_UPSTREAM,
-          remedy: "memory transport received a partial frame",
-          culprit: "engine",
-        });
-      const request = decodeIpcRequestFrame(decoded.value);
-      try {
-        const result = await dispatch(request.method, request.params);
-        return encodeIpcFrame({ id: request.id, ok: true, result });
-      } catch (err) {
-        const code = err instanceof CapcliDomainError ? err.diagnostic.code : DiagCode.E_IO_UPSTREAM;
-        const message = err instanceof Error ? err.message : String(err);
-        const retryable = err instanceof CapcliDomainError ? err.diagnostic.retryable === true : false;
-        return encodeIpcFrame({ id: request.id, ok: false, error: { code, message, retryable } });
-      }
-    },
+    request: (frame: Uint8Array): Promise<Uint8Array> => handleIpcFrame(frame, (request) => dispatch(request.method, request.params)),
     serve: async (handler: (frame: Uint8Array) => Promise<Uint8Array>) => {
       serveCalls += 1;
       serveHandler = handler;
@@ -294,15 +288,22 @@ export function createMemoryWireTransport(options: MemoryTransportOptions = {}):
   return Object.freeze(transport);
 }
 
-const healthOf = (raw: JcsObject): ServerHealth => ({
-  ...(typeof raw["id"] === "string" ? { id: raw["id"] } : {}),
-  ok: raw["ok"] === true,
-  high_water_commit_seq: typeof raw["high_water_commit_seq"] === "number" ? raw["high_water_commit_seq"] : 0,
-  ...(typeof raw["lag_commit_seq"] === "number" ? { lag_commit_seq: raw["lag_commit_seq"] } : {}),
-  ...(typeof raw["quarantined_count"] === "number" ? { quarantined_count: raw["quarantined_count"] } : {}),
-  ...(typeof raw["degraded"] === "boolean" ? { degraded: raw["degraded"] } : {}),
-  ...(typeof raw["rebuilding"] === "boolean" ? { rebuilding: raw["rebuilding"] } : {}),
-});
+const healthOf = (raw: JcsObject): ServerHealth => {
+  const id = optStr(raw, "id");
+  const lag = optInt(raw, "lag_commit_seq", { min: 0 });
+  const quarantined = optInt(raw, "quarantined_count", { min: 0 });
+  const degraded = optBool(raw, "degraded");
+  const rebuilding = optBool(raw, "rebuilding");
+  return {
+    ...(id !== undefined ? { id } : {}),
+    ok: optBool(raw, "ok") ?? false,
+    high_water_commit_seq: optInt(raw, "high_water_commit_seq", { min: 0 }) ?? 0,
+    ...(lag !== undefined ? { lag_commit_seq: lag } : {}),
+    ...(quarantined !== undefined ? { quarantined_count: quarantined } : {}),
+    ...(degraded !== undefined ? { degraded } : {}),
+    ...(rebuilding !== undefined ? { rebuilding } : {}),
+  };
+};
 
 export async function testExtension(spec: ExtensionSpec<string, unknown>, options: TestExtensionOptions = {}): Promise<ExtensionHarness> {
   const transport = options.transport ?? createMemoryWireTransport({ manualSleep: options.manualSleep });
@@ -343,23 +344,23 @@ export async function testExtension(spec: ExtensionSpec<string, unknown>, option
     });
   let runner = await startRunner();
 
+  const viewDefOf = (view: string) => (spec.kind === "view" ? spec.views[view] : undefined);
+
+  const assertSchemaValid = (schema: Parameters<typeof validateSchemaNode>[0], value: JcsValue, label: string): void => {
+    const errs = validateSchemaNode(schema, value);
+    assertHarness(errs.length === 0, `${label} invalid: ${errs.join("; ")}`);
+  };
+
   const assertQueryParams = (view: string, params: JcsObject): void => {
-    if (spec.kind !== "view") return;
-    const def = spec.views[view];
-    if (def === undefined) return;
-    const errs = validateSchemaNode(def.params, params);
-    assertHarness(errs.length === 0, `query ${spec.id}.${view} params invalid: ${errs.join("; ")}`);
+    const def = viewDefOf(view);
+    if (def !== undefined) assertSchemaValid(def.params, params, `query ${spec.id}.${view} params`);
   };
 
   const assertQueryRows = (view: string, result: QueryRouteResult): void => {
     assertHarness(!("result_sha256" in result) && !("view_sha256" in result), `query ${spec.id}.${view} must not return result/view sha`);
-    if (spec.kind !== "view") return;
-    const def = spec.views[view];
+    const def = viewDefOf(view);
     if (def === undefined) return;
-    for (const [index, item] of result.items.entries()) {
-      const errs = validateSchemaNode(def.row, item);
-      assertHarness(errs.length === 0, `query ${spec.id}.${view} row ${index} invalid: ${errs.join("; ")}`);
-    }
+    for (const [index, item] of result.items.entries()) assertSchemaValid(def.row, item, `query ${spec.id}.${view} row ${index}`);
   };
 
   const query = async (view: string, params: JcsObject, opts: HarnessQueryOptions = {}): Promise<QueryRouteResult> => {
@@ -376,6 +377,11 @@ export async function testExtension(spec: ExtensionSpec<string, unknown>, option
     });
     assertQueryRows(view, result);
     return result;
+  };
+
+  const assertTaintRejected = (err: unknown, message: string): void => {
+    const code = err instanceof CapcliDomainError ? err.diagnostic.code : undefined;
+    assertHarness(code === DiagCode.E_TAINT_REJECTED, message);
   };
 
   const harness: ExtensionHarness = {
@@ -410,8 +416,7 @@ export async function testExtension(spec: ExtensionSpec<string, unknown>, option
         const result = await query(view, params, { ...opts, max_taint: "clean" });
         assertHarness(result.taint === "clean", `view ${spec.id}.${view} returned untrusted taint above max_taint clean`);
       } catch (err) {
-        const code = err instanceof CapcliDomainError ? err.diagnostic.code : undefined;
-        assertHarness(code === DiagCode.E_TAINT_REJECTED, `view ${spec.id}.${view} taint wall failed with ${String(err)}`);
+        assertTaintRejected(err, `view ${spec.id}.${view} taint wall failed with ${String(err)}`);
       }
     },
     assertCleanOnlyEvictsOnTaintFlip: async (input): Promise<void> => {
@@ -436,8 +441,7 @@ export async function testExtension(spec: ExtensionSpec<string, unknown>, option
       try {
         after = await query(input.view, input.params);
       } catch (err) {
-        const code = err instanceof CapcliDomainError ? err.diagnostic.code : undefined;
-        assertHarness(code === DiagCode.E_TAINT_REJECTED, `taint flip query failed with ${String(err)}`);
+        assertTaintRejected(err, `taint flip query failed with ${String(err)}`);
         return;
       }
       assertHarness(

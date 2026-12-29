@@ -1,5 +1,6 @@
-import { type OpenApiOpLock, assertEntityId, cmpLex, objectEntries } from "@capcli/protocol";
+import { type OpenApiOpLock, assertEntityId, cmpLex } from "@capcli/protocol";
 import { assertResourceEntityIdCore } from "./openapi-parse.core.js";
+import { sortedEntriesCore } from "./sorted-entries.core.js";
 
 const SCHEMA_DSL_MAP: Readonly<Record<OpenApiOpLock["req"]["kind"], (node: OpenApiOpLock["req"]) => string>> = {
   primitive: (n) => (n.kind === "primitive" ? `s.${n.primitive}()` : ""),
@@ -13,12 +14,9 @@ const SCHEMA_DSL_MAP: Readonly<Record<OpenApiOpLock["req"]["kind"], (node: OpenA
   object: (n) => {
     if (n.kind !== "object") return "";
     const req = new Set(n.required);
-    const fields = objectEntries(n.properties)
-      .sort(([a], [b]) => cmpLex(a, b))
-      .map(
-        ([k, v]) =>
-          `${JSON.stringify(k)}: ${req.has(k) || v.kind === "optional" ? renderSchemaDsl(v) : `s.optional(${renderSchemaDsl(v)})`}`,
-      );
+    const fields = sortedEntriesCore(n.properties).map(
+      ([k, v]) => `${JSON.stringify(k)}: ${req.has(k) || v.kind === "optional" ? renderSchemaDsl(v) : `s.optional(${renderSchemaDsl(v)})`}`,
+    );
     return `s.object({ ${fields.join(", ")} })`;
   },
 };

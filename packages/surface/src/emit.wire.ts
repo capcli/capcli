@@ -1,3 +1,5 @@
+import { readActiveRegistry } from "@capcli/engine";
+import type { EngineStore } from "@capcli/engine";
 import {
   assertAgentIntent,
   assertEnvMatch,
@@ -7,7 +9,7 @@ import {
   readInstanceConfig,
   upcastFixtureInput,
 } from "@capcli/engine";
-import { parseRegistryJsonCore } from "@capcli/governance";
+import type { EmitCommandOptions, VerbResult } from "@capcli/protocol";
 import {
   DiagCode,
   type JcsValue,
@@ -18,13 +20,13 @@ import {
   createNoActiveBundleError,
   parseSignalTarget,
 } from "@capcli/protocol";
+import { admitOptionsOf, runAdmitVerb } from "./admit-signal.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
-import { admitAndMaybeWait, projectAdmitData } from "./emit-admit.wire.js";
 import { type EmitContext, ensureActiveBundleDir, resolveInputValue, runDryRunEmit } from "./emit-dryrun.wire.js";
 import { type ResolvedFixtureTarget, resolveFixtureTarget } from "./emit-fixture.wire.js";
 import { runReplayDlq } from "./replay-dlq.wire.js";
-import type { SurfaceStore } from "./store.wire.js";
-import type { EmitCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
+
+import type { SurfaceContext } from "./surface.types.js";
 
 function resolveEmitTarget(
   registry: RegistryJson | null,
@@ -75,32 +77,31 @@ async function runLiveEmit(emit: LiveEmitContext): Promise<VerbResult> {
     });
     admittedPayload = upcasted.payload;
   }
-  const res = await admitAndMaybeWait(store, ctx, opts, {
-    target: effectiveTarget,
-    payload: admittedPayload,
-    schema: targetSpec.schema,
-    permitId: auth.id,
-    taint: auth.taint,
-    requireClean: targetSpec.requireClean,
-    scopeKey,
-    expectedEpoch: opts.expectedEpoch,
-    viewFence: ctx.viewFence,
-    corrId: opts.corrId,
-    dedupKey: opts.dedupKey,
-    offlineMsg: "daemon offline; start capcli up before emit --wait",
-    timeoutMs: registry.limits.timeout_ms,
-  });
-  const base = {
-    verb: "emit" as const,
-    stateModified: res.state_modified,
-    data: projectAdmitData(res, { state_modified: res.state_modified }),
-    nextCommand: res.failure?.nextCommand ?? "capcli status --caps",
-  };
-  return res.failure !== undefined ? { ...base, ok: false, failure: res.failure } : { ...base, ok: true };
+  return runAdmitVerb(
+    store,
+    ctx,
+    admitOptionsOf(opts),
+    {
+      target: effectiveTarget,
+      payload: admittedPayload,
+      schema: targetSpec.schema,
+      permitId: auth.id,
+      taint: auth.taint,
+      requireClean: targetSpec.requireClean,
+      scopeKey,
+      expectedEpoch: opts.expectedEpoch,
+      viewFence: ctx.viewFence,
+      corrId: opts.corrId,
+      dedupKey: opts.dedupKey,
+      offlineMsg: "daemon offline; start capcli up before emit --wait",
+      timeoutMs: registry.limits.timeout_ms,
+    },
+    { verb: "emit", extra: {}, nextCommand: "capcli status --caps", includeStateModified: true },
+  );
 }
 
 function resolveEmitRequest(input: {
-  readonly store: SurfaceStore;
+  readonly store: EngineStore;
   readonly ctx: SurfaceContext;
   readonly registry: RegistryJson;
   readonly target: string;
@@ -132,15 +133,7 @@ function resolveEmitRequest(input: {
   return { fixResolved, effectiveTarget, payload };
 }
 
-export async function runEmitVerb(
-  store: SurfaceStore,
-  target: string,
-  rawPayload: string,
-  ctx: SurfaceContext,
-  opts: EmitCommandOptions,
-): Promise<VerbResult> {
-  const auth = resolveRequestPermit(store, ctx, opts);
-  const env = assertEnvMatch(store, opts.env);
+function assertEmitOptionCombos(opts: EmitCommandOptions): void {
   if (opts.wait && opts.dryRun)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "--wait is invalid with --dry-run", culprit: "caller" });
   if (opts.replayDlq !== undefined && (opts.fixture !== undefined || opts.state !== undefined || opts.wait))
@@ -149,12 +142,25 @@ export async function runEmitVerb(
       remedy: "--replay-dlq cannot combine with --fixture/--state/--wait",
       culprit: "caller",
     });
-  if (opts.replayDlq !== undefined) return runReplayDlq(store, auth, opts);
   if (opts.state !== undefined && !opts.dryRun)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "--state requires --dry-run" });
+}
+
+export async function runEmitVerb(
+  store: EngineStore,
+  target: string,
+  rawPayload: string,
+  ctx: SurfaceContext,
+  opts: EmitCommandOptions,
+): Promise<VerbResult> {
+  const auth = resolveRequestPermit(store, ctx, opts);
+  const env = assertEnvMatch(store, opts.env);
+  assertEmitOptionCombos(opts);
+  if (opts.replayDlq !== undefined) return runReplayDlq(store, auth, opts);
   const { bundle: activeBundle } = readActiveBundle(store);
   if (activeBundle === null) throw createNoActiveBundleError("emit");
-  const registry = parseRegistryJsonCore(activeBundle.registry_json);
+  const registry = readActiveRegistry(store);
+  if (registry === null) throw createNoActiveBundleError("emit");
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const { fixResolved, effectiveTarget, payload } = resolveEmitRequest({ store, ctx, registry, target, rawPayload, scopeKey, opts });
   const emit: EmitContext = {

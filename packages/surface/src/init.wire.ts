@@ -1,16 +1,21 @@
 import {
   authenticatePermit,
   narrowScopeKey,
+  openEngineStore,
   readActiveRegistry,
+  readInstanceConfig,
   readInstanceFileConfig,
   readJournalByCorrScoped,
   redactSecrets,
+  syncInstanceConfigFromFile,
   synthesizePii,
 } from "@capcli/engine";
 import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
-import { DiagCode, assertSafeId, decodeUtf8, isArrayOf } from "@capcli/protocol";
+import type { InitCommandOptions, VerbResult } from "@capcli/protocol";
+import { DiagCode, assertSafeId, canonicalizeJcs, decodeUtf8, isArrayOf } from "@capcli/protocol";
 import {
   FROZEN_LIMITS,
+  type JcsObject,
   type JcsValue,
   type SchemaNode,
   createCapcliError,
@@ -37,10 +42,33 @@ import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
 import { renderScaffoldFromCorr, renderScaffoldTarget, renderWorktreeTsconfig } from "./scaffold.core.js";
 import { syncSkillMd } from "./skill.wire.js";
-import { openSurfaceStore } from "./store.wire.js";
+import { openExistingSurfaceStore, openReadonlySurfaceStore } from "./store.wire.js";
 import { assertKnownSlice } from "./surface-policy.core.js";
-import type { RemoteControlRpc, VerbResult } from "./surface.types.js";
-import type { InitCommandOptions, SurfaceContext } from "./surface.types.js";
+import type { RemoteControlRpc } from "./surface.types.js";
+import type { SurfaceContext } from "./surface.types.js";
+
+function readFetchProfile(ctx: SurfaceContext): string | undefined {
+  if (!fileExists(ctx.storePath)) return readInstanceFileConfig(ctx.stateDir)?.profile;
+  const store = openExistingSurfaceStore(ctx);
+  try {
+    return readInstanceConfig(store).profile;
+  } finally {
+    store.close();
+  }
+}
+
+function readLocalOpenApiSpec(ctx: SurfaceContext, openapi: string): string {
+  const localPath = isAbsolutePath(openapi) ? openapi : join(ctx.workspaceDir, openapi);
+  if (!fileExists(localPath)) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `openapi spec file not found: ${openapi}` });
+  if (!isPathInsideDir(localPath, ctx.workspaceDir))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `openapi spec path escapes workspace: ${openapi}`,
+      culprit: "caller",
+    });
+  const confinedRel = relative(resolveCanonicalPath(ctx.workspaceDir), resolveCanonicalPath(localPath)).replaceAll("\\", "/");
+  return decodeUtf8(readConfinedBytes(ctx.workspaceDir, confinedRel, FROZEN_LIMITS.MAX_RPC_BYTES));
+}
 
 async function runInitResourceVerb(
   ctx: SurfaceContext,
@@ -48,9 +76,8 @@ async function runInitResourceVerb(
   openapi: string,
   options: InitCommandOptions,
 ): Promise<VerbResult> {
-  const workspaceDir = ctx.workspaceDir;
   const safeId = assertSafeId(resourceId, "resource_id");
-  if (options.fetchRemote && readInstanceFileConfig(ctx.stateDir)?.profile === "isolated")
+  if (options.fetchRemote && readFetchProfile(ctx) === "isolated")
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
       remedy:
@@ -58,21 +85,10 @@ async function runInitResourceVerb(
       culprit: "caller",
     });
   const input = { resource_id: safeId, source: openapi, ops: options.ops ?? [], fetch_remote: Boolean(options.fetchRemote) };
-  const localPath = isAbsolutePath(openapi) ? openapi : join(workspaceDir, openapi);
-  if (!options.fetchRemote && !fileExists(localPath))
-    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `openapi spec file not found: ${openapi}` });
-  if (!options.fetchRemote && !isPathInsideDir(localPath, workspaceDir))
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `openapi spec path escapes workspace: ${openapi}`,
-      culprit: "caller",
-    });
-  const confinedRel = options.fetchRemote
-    ? ""
-    : relative(resolveCanonicalPath(workspaceDir), resolveCanonicalPath(localPath)).replaceAll("\\", "/");
-  const rawLocal = options.fetchRemote ? null : decodeUtf8(readConfinedBytes(workspaceDir, confinedRel, FROZEN_LIMITS.MAX_RPC_BYTES));
-  const synced = rawLocal !== null ? syncOpenApiResource(input, rawLocal) : await fetchAndSyncOpenApiResource(input);
-  writeTextFile(join(workspaceDir, "resources", `${synced.resource_id}.ts`), synced.generated_ts);
+  const synced = options.fetchRemote
+    ? await fetchAndSyncOpenApiResource(input)
+    : syncOpenApiResource(input, readLocalOpenApiSpec(ctx, openapi));
+  writeTextFile(join(ctx.workspaceDir, "resources", `${synced.resource_id}.ts`), synced.generated_ts);
   return {
     ok: true,
     verb: "init",
@@ -108,13 +124,7 @@ const effectKindsOf = (effects: JcsValue): readonly string[] =>
 
 function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: InitCommandOptions): VerbResult {
   if (fromCorr.length === 0) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "missing --from-corr value" });
-  const store = openSurfaceStore({
-    dbPath: ctx.storePath,
-    mustExist: true,
-    policy: "existing",
-    workspaceDir: ctx.workspaceDir,
-    stateDir: ctx.stateDir,
-  });
+  const store = openReadonlySurfaceStore(ctx);
   try {
     const auth = authenticatePermit(store, { bearerToken: options.permit ?? ctx.permitToken, hostUid: ctx.hostUid }, nowMs());
     const registry = readActiveRegistry(store);
@@ -172,7 +182,28 @@ function initScaffoldKind(positional: readonly string[], opts: InitCommandOption
   return opts.toKind === "scenario" ? "scenario" : "cell";
 }
 
+function reloadInstanceConfig(ctx: SurfaceContext): JcsObject {
+  if (!fileExists(ctx.storePath)) return { instance_config_reloaded: false };
+  const fileConfig = readInstanceFileConfig(ctx.stateDir);
+  const probe = openReadonlySurfaceStore({ ...ctx, allowDrift: true });
+  try {
+    const pinned = readInstanceConfig(probe);
+    if (fileConfig === null || canonicalizeJcs(fileConfig) === canonicalizeJcs(pinned))
+      return { instance_config_reloaded: true, env: pinned.env, sim_mode: pinned.sim.mode, servers: pinned.servers.length };
+  } finally {
+    probe.close();
+  }
+  const store = openEngineStore({ dbPath: ctx.storePath, mustExist: true, policy: { kind: "bootstrap" } });
+  try {
+    const config = syncInstanceConfigFromFile(store, ctx.stateDir);
+    return { instance_config_reloaded: true, env: config.env, sim_mode: config.sim.mode, servers: config.servers.length };
+  } finally {
+    store.close();
+  }
+}
+
 function runInitSurfaceRefreshVerb(ctx: SurfaceContext): VerbResult {
+  const reloaded = reloadInstanceConfig(ctx);
   ensureBundleSigningKey(ctx.stateDir);
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
   const active = activeContracts(ctx);
@@ -186,7 +217,7 @@ function runInitSurfaceRefreshVerb(ctx: SurfaceContext): VerbResult {
     ok: true,
     verb: "init",
     stateModified: true,
-    data: { tsconfig, worktree: worktreeDir, slice: null },
+    data: { tsconfig, worktree: worktreeDir, slice: null, ...reloaded },
     nextCommand: "capcli status",
   };
 }

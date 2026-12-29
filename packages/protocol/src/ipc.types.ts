@@ -1,7 +1,7 @@
-import type { AdmissionEmitInput, AdmissionEmitResult, ResolvedViewEntry, ViewEnvelope, ViewQueryInput } from "./engine.types.js";
+import type { AdmissionEmitInput, AdmissionEmitResult, ViewEnvelope, ViewQueryInput } from "./engine.types.js";
 import type { IoReply, VaultRef } from "./resource.types.js";
 import type { SchemaMetaMap } from "./schema.types.js";
-import type { ServerKind, VaultBackend } from "./system.types.js";
+import type { ResolvedViewSpec, ServerKind, VaultBackend } from "./system.types.js";
 import type { DiagnosticCode, JcsObject, JcsValue, JournalOutcome, Taint } from "./wire.types.js";
 
 export type ServerStatus = "up" | "down" | "degraded" | "rebuilding";
@@ -39,13 +39,16 @@ export interface ChangefeedRowEntry {
   readonly meta?: SchemaMetaMap | undefined;
 }
 
-export interface ChangefeedBundleChangedEntry {
-  readonly kind: "bundle_changed";
-  readonly commit_seq: number;
-  readonly from_sha: string | null;
+interface BundleSwapCore {
   readonly to_sha: string;
   readonly direction: "forward" | "rollback";
   readonly schema_hash: string;
+}
+
+export interface ChangefeedBundleChangedEntry extends BundleSwapCore {
+  readonly kind: "bundle_changed";
+  readonly commit_seq: number;
+  readonly from_sha: string | null;
 }
 
 export type ChangefeedEntry = ChangefeedRowEntry | ChangefeedBundleChangedEntry;
@@ -119,18 +122,22 @@ export interface OutboxCompleteResponse {
   readonly settled: boolean;
 }
 
-export interface BundleSwapRequest {
-  readonly bundle_sha256: string;
-  readonly direction: "forward" | "rollback";
-  readonly schema_hash: string;
+export interface OutboxAuthorizeRequest {
+  readonly io_id: string;
 }
 
-export interface BundleSwapResponse {
+export interface OutboxAuthorizeResponse {
+  readonly authorized: boolean;
+  readonly error_code?: DiagnosticCode | undefined;
+}
+
+export type BundleSwapRequest = Pick<BundleSwapCore, "direction" | "schema_hash"> & {
+  readonly bundle_sha256: string;
+};
+
+export interface BundleSwapResponse extends BundleSwapCore {
   readonly commit_seq: number;
   readonly from_sha: string | null;
-  readonly to_sha: string;
-  readonly direction: "forward" | "rollback";
-  readonly schema_hash: string;
 }
 
 export interface ServerRegisterRequest {
@@ -151,7 +158,7 @@ export type QueryRouteRequest = ViewQueryInput & {
   readonly max_taint?: Taint | undefined;
   readonly min_commit_seq?: number | undefined;
   readonly cursor?: string | undefined;
-  readonly def?: ResolvedViewEntry | undefined;
+  readonly def?: ResolvedViewSpec | undefined;
 };
 
 export type QueryRouteResult = Omit<ViewEnvelope, "view_sha256" | "result_sha256" | "taint"> & {
@@ -163,8 +170,6 @@ export type QueryRouteResult = Omit<ViewEnvelope, "view_sha256" | "result_sha256
 export interface HealthRequest {
   readonly server_id?: string | undefined;
 }
-
-export type HealthResponse = ServerHealth;
 
 export interface RepairRequest {
   readonly provider: string;
@@ -222,13 +227,12 @@ export type WebhookAdmitRequest = Pick<AdmissionEmitInput, "target" | "payload" 
   readonly now_ms: number;
 };
 
-export type WebhookAdmitResponse = AdmissionEmitResult;
-
 export type IpcMethod =
   | "log.snapshot"
   | "log.tail"
   | "outbox.claim"
   | "outbox.complete"
+  | "outbox.authorize"
   | "bundle.swap"
   | "server.register"
   | "query.route"
@@ -245,6 +249,7 @@ export interface IpcRequestMap {
   readonly "log.tail": LogTailRequest;
   readonly "outbox.claim": OutboxClaimRequest;
   readonly "outbox.complete": OutboxCompleteRequest;
+  readonly "outbox.authorize": OutboxAuthorizeRequest;
   readonly "bundle.swap": BundleSwapRequest;
   readonly "server.register": ServerRegisterRequest;
   readonly "query.route": QueryRouteRequest;
@@ -262,16 +267,17 @@ export interface IpcResponseMap {
   readonly "log.tail": LogTailResponse;
   readonly "outbox.claim": OutboxClaimResponse;
   readonly "outbox.complete": OutboxCompleteResponse;
+  readonly "outbox.authorize": OutboxAuthorizeResponse;
   readonly "bundle.swap": BundleSwapResponse;
   readonly "server.register": ServerRegisterResponse;
   readonly "query.route": QueryRouteResult;
-  readonly health: HealthResponse;
+  readonly health: ServerHealth;
   readonly repair: RepairResponse;
   readonly "vault.scan": VaultScanResponse;
   readonly "vault.secret_set": VaultSecretSetResponse;
   readonly "vault.reload": VaultReloadResponse;
   readonly "vault.check": VaultCheckResponse;
-  readonly "webhook.admit": WebhookAdmitResponse;
+  readonly "webhook.admit": AdmissionEmitResult;
 }
 
 export interface IpcRequestFrame {
@@ -295,14 +301,17 @@ export interface WireServerHandle {
   readonly stop: () => Promise<void>;
 }
 
-export interface WireTransport {
+export interface WireQuarantineSleep<TEntry> {
+  readonly appendQuarantine: (entry: TEntry) => Promise<void>;
+  readonly countQuarantine: () => Promise<number>;
+  readonly sleep: (ms: number) => Promise<void>;
+}
+
+export interface WireTransport extends WireQuarantineSleep<string> {
   readonly request: (frame: Uint8Array) => Promise<Uint8Array>;
   readonly serve: (handler: (frame: Uint8Array) => Promise<Uint8Array>) => Promise<WireServerHandle>;
   readonly loadCursor: () => Promise<string | null>;
   readonly saveCursorAtomic: (text: string) => Promise<void>;
-  readonly appendQuarantine: (line: string) => Promise<void>;
-  readonly countQuarantine: () => Promise<number>;
-  readonly sleep: (ms: number) => Promise<void>;
   readonly token?: string | undefined;
   readonly compareToken?: ((expected: string, presented: string) => boolean) | undefined;
 }

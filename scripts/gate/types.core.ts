@@ -1,3 +1,4 @@
+import { relative } from "node:path";
 import type ts from "typescript";
 
 export interface GateIssue {
@@ -219,6 +220,7 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
   "@capcli/cli": [
     "@capcli/protocol",
     "@capcli/runtime",
+    "@capcli/wire",
     "@capcli/client",
     "@capcli/surface",
     "@capcli/io-server",
@@ -229,7 +231,7 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
 
 export const SINGLE_OWNER_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   "bun:sqlite": ["packages/runtime/src/sqlite.adapter.ts"],
-  "bun:ffi": ["packages/runtime/src/socket.adapter.ts"],
+  "bun:ffi": ["packages/runtime/src/socket.adapter.ts", "packages/runtime/src/lock.adapter.ts"],
   crypto: ["packages/runtime/src/crypto.adapter.ts"],
   "node:crypto": ["packages/runtime/src/crypto.adapter.ts"],
   "node:dns": ["packages/runtime/src/http-client.adapter.ts"],
@@ -320,4 +322,8 @@ export function lineColAt(content: string, offset: number): { line: number; col:
 export function addNodeIssue(sf: ts.SourceFile, relPath: string, node: ts.Node, rule: string, message: string, issues: GateIssue[]): void {
   const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
   issues.push({ file: relPath, line: pos.line + 1, col: pos.character + 1, rule, message });
+}
+
+export function relPosix(rootDir: string, filePath: string): string {
+  return relative(rootDir, filePath).replaceAll("\\", "/");
 }

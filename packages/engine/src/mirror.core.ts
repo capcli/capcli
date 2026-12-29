@@ -13,6 +13,7 @@ import {
   reqNonNegInt,
   utf8Bytes,
 } from "@capcli/protocol";
+import { errMessageCore } from "./fault.core.js";
 
 const trimSlash = (prefix: string): string => prefix.replace(/\/+$/, "");
 
@@ -56,7 +57,7 @@ function decodeMirrorHeadCore(bytes: Uint8Array): MirrorHead {
   } catch (err) {
     throw createCapcliError({
       code: DiagCode.E_MIRROR_IO,
-      remedy: `corrupt mirror head: ${err instanceof Error ? err.message : String(err)}`,
+      remedy: `corrupt mirror head: ${errMessageCore(err)}`,
       culprit: "engine",
     });
   }

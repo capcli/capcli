@@ -83,19 +83,20 @@ function collectDtos(activeSfs: readonly SourceEntry[]): DtoEntry[] {
     if (!isProductSrc(rel) || rel.endsWith("/src/index.ts")) continue;
     for (const stmt of sf.statements) {
       if (!isExported(stmt)) continue;
+      let members: ts.NodeArray<ts.TypeElement> | null = null;
+      let name = "";
       if (ts.isInterfaceDeclaration(stmt)) {
-        const props = extractProps(stmt.members);
-        if (props.size < 2) continue;
-        const line = sf.getLineAndCharacterOfPosition(stmt.getStart(sf)).line + 1;
-        dtos.push({ rel, line, name: stmt.name.text, baseName: stmt.name.text.replace(DTO_SUFFIX_RE, ""), props });
-        continue;
+        members = stmt.members;
+        name = stmt.name.text;
+      } else if (ts.isTypeAliasDeclaration(stmt) && ts.isTypeLiteralNode(stmt.type)) {
+        members = stmt.type.members;
+        name = stmt.name.text;
       }
-      if (ts.isTypeAliasDeclaration(stmt) && ts.isTypeLiteralNode(stmt.type)) {
-        const props = extractProps(stmt.type.members);
-        if (props.size < 2) continue;
-        const line = sf.getLineAndCharacterOfPosition(stmt.getStart(sf)).line + 1;
-        dtos.push({ rel, line, name: stmt.name.text, baseName: stmt.name.text.replace(DTO_SUFFIX_RE, ""), props });
-      }
+      if (members === null) continue;
+      const props = extractProps(members);
+      if (props.size < 2) continue;
+      const line = sf.getLineAndCharacterOfPosition(stmt.getStart(sf)).line + 1;
+      dtos.push({ rel, line, name, baseName: name.replace(DTO_SUFFIX_RE, ""), props });
     }
   }
   return dtos;

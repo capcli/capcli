@@ -9,8 +9,8 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import { decodeBase64, writeAtomicBytes, writeConfinedClientFile } from "@capcli/runtime";
+import type { TransportInvocationInput } from "@dyffr/contracts";
 import { writeRequestedOutFile } from "./output-delivery.wire.js";
-import type { TransportInvocationInput } from "./transport.types.js";
 
 type InvokeControlVerb = (endpoint: string, verb: string, payload: JcsObject, permitToken?: string) => Promise<RpcRemoteResult>;
 

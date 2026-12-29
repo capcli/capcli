@@ -1,3 +1,4 @@
+import { resolveWorkerSandboxMode } from "@capcli/engine";
 import { DiagCode, cmpLex, createCapcliError, decodeUtf8Lossy, objectEntries, utf8Bytes } from "@capcli/protocol";
 import {
   chmodPath,
@@ -51,7 +52,7 @@ const scrubbedEnv = (home: string): Record<string, string> => {
 };
 
 const assertLoaderSandboxPolicy = (): void => {
-  if (readEnvVar("CAPCLI_ENV") === "prod" || readEnvVar("CAPCLI_WORKER_SANDBOX") === "required")
+  if (resolveWorkerSandboxMode(undefined, undefined) === "required")
     throw createCapcliError({
       code: DiagCode.E_SANDBOX_UNAVAILABLE,
       remedy: "descriptor/scenario loader sandbox required but unavailable; refusing unsandboxed staged-code execution in prod",

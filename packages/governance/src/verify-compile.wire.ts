@@ -37,13 +37,18 @@ export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOpt
   return { stage: "ast_purity", ok: diagnostics.length === 0, duration_ms: nowMs() - startMs, diagnostics };
 }
 
+interface CompileStageResult {
+  readonly stage: VerifyStageResult;
+  readonly inferredRights: Readonly<Record<string, readonly string[]>>;
+}
+
 export function runCompileStage(
   stagingDir: string,
   sources: StagedSourceTexts,
   artifacts: ExtractedBundleArtifacts,
   options: VerifyOptions,
   startMs: number,
-): { readonly stage: VerifyStageResult; readonly inferredRights: Readonly<Record<string, readonly string[]>> } {
+): CompileStageResult {
   const results = objectEntries(artifacts.cellModules).map(([cellId, cellEntry]) => {
     const supportTexts = sources.cellSupportSources.filter((s) => s.cell_id === cellId).map((s) => s.source_text);
     const complexities = [cellEntry.source_text, ...supportTexts].flatMap(computeModuleComplexitiesCore);
@@ -107,7 +112,7 @@ export function mergedCompileStageOf(
   archive: SourceArchive,
   staged: StagedBundleArtifact,
   options: VerifyOptions,
-  compiled: ReturnType<typeof runCompileStage>,
+  compiled: CompileStageResult,
 ): VerifyStageResult {
   const diagnostics = options.contractsOnly
     ? compiled.stage.diagnostics

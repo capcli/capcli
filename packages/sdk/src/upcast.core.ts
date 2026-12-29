@@ -7,13 +7,15 @@ import {
   type UpcastOutputEnvelope,
   type UpcastStepFn,
   assertStrictJcs,
+  contractFail,
   createCapcliError,
   optStr,
+  reqEnum,
   reqNum,
+  reqObjValue,
 } from "@capcli/protocol";
 import type { MessageUpcastStep } from "./builder.phase.types.js";
-import { reqObj } from "./cell-runtime.core.js";
-import { assertPosIntCore, checkedSchemaValue, fail, isUnknownFn } from "./fail.core.js";
+import { assertPosIntCore, checkedSchemaValue, isUnknownFn } from "./fail.core.js";
 import { isSchemaNodeCarrier } from "./schema.core.js";
 
 export interface UpcastStep {
@@ -24,7 +26,7 @@ export interface UpcastStep {
 export const finalizeSteps = (steps: readonly UpcastStep[], label: string): readonly UpcastStep[] => {
   const seen = new Set<number>();
   for (const step of steps) {
-    if (seen.has(step.fromVer)) return fail(`duplicate ${label} upcast fromVer ${step.fromVer}`);
+    if (seen.has(step.fromVer)) return contractFail(`duplicate ${label} upcast fromVer ${step.fromVer}`);
     seen.add(step.fromVer);
   }
   return Object.freeze([...steps].sort((a, b) => a.fromVer - b.fromVer));
@@ -48,22 +50,21 @@ export const makeUpcastFrom =
   ): (<TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => JcsValue) => MessageUpcastStep) =>
   <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => JcsValue): MessageUpcastStep => {
     assertPosIntCore(fromVer, "upcast fromVer");
-    if (!isSchemaNodeCarrier(schema) || !isUnknownFn(fn)) return fail("upcast requires SchemaDef and function");
+    if (!isSchemaNodeCarrier(schema) || !isUnknownFn(fn)) return contractFail("upcast requires SchemaDef and function");
     const upcast: UpcastStepFn = (value) => assertStrictJcs(fn(checkedSchemaValue(schema, value, "upcast input")));
     const steps = Object.freeze([...prevSteps, { fromVer, upcast }]);
     return Object.freeze({ fromVer, schema: { node: schema.node }, upcast, steps, from: makeUpcastFrom(steps) });
   };
 
 const parseUpcastInput = (raw: JcsValue): UpcastInputEnvelope => {
-  const obj = reqObj(raw, "upcast input");
-  const kind = obj["kind"];
-  if (kind !== "state" && kind !== "signal") return fail("upcast kind must be state or signal");
+  const obj = reqObjValue(raw, "upcast input");
+  const kind = reqEnum(obj, "kind", ["state", "signal"] as const, { fail: () => contractFail("upcast kind must be state or signal") });
   const fromVer = assertPosIntCore(reqNum(obj, "from_ver"), "from_ver");
   const toVer = assertPosIntCore(reqNum(obj, "to_ver"), "to_ver");
-  if (toVer < fromVer) return fail("upcast to_ver < from_ver");
+  if (toVer < fromVer) return contractFail("upcast to_ver < from_ver");
   const message = optStr(obj, "message");
-  if (kind === "signal" && (message === undefined || message.length === 0)) return fail("signal upcast requires message");
-  if (obj["value"] === undefined) return fail("upcast input missing value");
+  if (kind === "signal" && (message === undefined || message.length === 0)) return contractFail("signal upcast requires message");
+  if (obj["value"] === undefined) return contractFail("upcast input missing value");
   return { kind, from_ver: fromVer, to_ver: toVer, value: obj["value"] ?? null, ...(message !== undefined ? { message } : {}) };
 };
 

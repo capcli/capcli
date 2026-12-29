@@ -15,7 +15,7 @@ import {
   parseBindAddr,
   strictBearerToken,
 } from "@capcli/protocol";
-import { startPolicyHttpServer, timingSafeTokenEq } from "@capcli/runtime";
+import { formatTypedHttpError, startPolicyHttpServer, timingSafeTokenEq } from "@capcli/runtime";
 
 export interface WebhookServerOptions {
   readonly tls?: TlsOptions | undefined;
@@ -33,12 +33,6 @@ const metricsAuthorized = (req: RawHttpRequest, loopbackBind: boolean, opts: Web
   return given !== null && timingSafeTokenEq(given, expected);
 };
 
-const typedHttpError = (status: number, message: string): RawHttpResponse => ({
-  status,
-  headers: { "content-type": "application/json", ...(status === 401 ? { "www-authenticate": "Bearer" } : {}) },
-  body: JSON.stringify({ error: message }),
-});
-
 type OnWebhook = (resourceId: string, input: WebhookIngressInput) => Promise<WebhookIngressResult>;
 async function handleWebhookPost(
   req: RawHttpRequest,
@@ -47,13 +41,13 @@ async function handleWebhookPost(
   deps: WebhookServerDeps,
 ): Promise<RawHttpResponse> {
   const resourceId = req.path.slice("/webhooks/".length);
-  if (resourceId.length === 0 || resourceId.includes("/")) return typedHttpError(400, "bad resource");
-  if (req.body.byteLength > getMaxWebhookBytes()) return typedHttpError(413, "payload too large");
+  if (resourceId.length === 0 || resourceId.includes("/")) return formatTypedHttpError(400, "bad resource");
+  if (req.body.byteLength > getMaxWebhookBytes()) return formatTypedHttpError(413, "payload too large");
   let rawBody: string;
   try {
     rawBody = decodeUtf8(req.body);
   } catch {
-    return typedHttpError(400, "invalid UTF-8 webhook payload");
+    return formatTypedHttpError(400, "invalid UTF-8 webhook payload");
   }
   const out = await onWebhook(resourceId, { headers: req.headers, raw_body: rawBody, now_ms: deps.nowMs() });
   return {
@@ -91,10 +85,10 @@ export async function startWebhookHttpServer(input: {
       maxConnections: 32,
     },
     async ({ req, serverPort }) => {
-      if (!hostHeaderOk(req.headers["host"], hostname, serverPort)) return typedHttpError(403, "host header rejected");
-      if (req.headers["origin"] !== undefined) return typedHttpError(403, "browser origin rejected");
+      if (!hostHeaderOk(req.headers["host"], hostname, serverPort)) return formatTypedHttpError(403, "host header rejected");
+      if (req.headers["origin"] !== undefined) return formatTypedHttpError(403, "browser origin rejected");
       if (req.method === "GET" && req.path === "/metrics") {
-        if (!metricsAuthorized(req, loopbackBind, opts)) return typedHttpError(401, "unauthorized");
+        if (!metricsAuthorized(req, loopbackBind, opts)) return formatTypedHttpError(401, "unauthorized");
         return { status: 200, headers: { "content-type": "text/plain; version=0.0.4" }, body: onMetrics() };
       }
       if (req.method === "POST" && req.path.startsWith("/webhooks/")) {
@@ -102,14 +96,14 @@ export async function startWebhookHttpServer(input: {
           return await handleWebhookPost(req, onWebhook, getMaxWebhookBytes, deps);
         } catch (err) {
           if (err instanceof CapcliDomainError && err.diagnostic.code === DiagCode.E_EGRESS_OVERFLOW) {
-            return typedHttpError(413, "payload too large");
+            return formatTypedHttpError(413, "payload too large");
           }
           throw err;
         }
       }
-      return typedHttpError(404, "not found");
+      return formatTypedHttpError(404, "not found");
     },
-    (status, message) => typedHttpError(status, message),
+    (status, message) => formatTypedHttpError(status, message),
   );
   return { addr: `${server.hostname}:${server.port}`, stop: () => server.stop() };
 }

@@ -1,4 +1,4 @@
-import { DiagCode, createCapcliError } from "@capcli/protocol";
+import { DiagCode, createCapcliError, hexOfBytesCore, readU32BeCore, readU32LeCore, writeU32BeCore } from "@capcli/protocol";
 
 type WalScanStatus = "empty" | "ok" | "partial" | "corrupt";
 
@@ -24,20 +24,11 @@ const WAL_MAGIC_BE = 0x377f0683;
 const WAL_HEADER_BYTES = 32;
 const WAL_FRAME_HEADER_BYTES = 24;
 
-const u32 = (bytes: Uint8Array, offset: number): number =>
-  (((bytes[offset] ?? 0) << 24) | ((bytes[offset + 1] ?? 0) << 16) | ((bytes[offset + 2] ?? 0) << 8) | (bytes[offset + 3] ?? 0)) >>> 0;
+const walSaltOfCore = (salt1: number, salt2: number): string =>
+  `${hexOfBytesCore(writeU32BeCore(salt1))}-${hexOfBytesCore(writeU32BeCore(salt2))}`;
 
-const hex32 = (n: number): string => n.toString(16).padStart(8, "0");
-
-const walSaltOfCore = (salt1: number, salt2: number): string => `${hex32(salt1)}-${hex32(salt2)}`;
-
-const wordAt = (bytes: Uint8Array, offset: number, bigEndian: boolean): number => {
-  const a = bytes[offset] ?? 0;
-  const b = bytes[offset + 1] ?? 0;
-  const c = bytes[offset + 2] ?? 0;
-  const d = bytes[offset + 3] ?? 0;
-  return (bigEndian ? (a << 24) | (b << 16) | (c << 8) | d : a | (b << 8) | (c << 16) | (d << 24)) >>> 0;
-};
+const wordAt = (bytes: Uint8Array, offset: number, bigEndian: boolean): number =>
+  bigEndian ? readU32BeCore(bytes, offset) : readU32LeCore(bytes, offset);
 
 const checksumRange = (
   bytes: Uint8Array,
@@ -68,21 +59,25 @@ export function parseWalHeaderCore(bytes: Uint8Array): WalHeaderCore | null {
   if (bytes.byteLength === 0) return null;
   if (bytes.byteLength < WAL_HEADER_BYTES)
     throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "truncated WAL header", culprit: "engine" });
-  const magic = u32(bytes, 0);
+  const magic = readU32BeCore(bytes, 0);
   if (magic !== WAL_MAGIC_BE && magic !== WAL_MAGIC_LE)
-    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: `bad WAL magic ${hex32(magic)}`, culprit: "engine" });
+    throw createCapcliError({
+      code: DiagCode.E_MIRROR_IO,
+      remedy: `bad WAL magic ${hexOfBytesCore(writeU32BeCore(magic))}`,
+      culprit: "engine",
+    });
   const bigEndianChecksums = magic === WAL_MAGIC_BE;
-  const pageSizeRaw = u32(bytes, 8);
+  const pageSizeRaw = readU32BeCore(bytes, 8);
   const pageSize = pageSizeRaw === 1 ? 65_536 : pageSizeRaw;
   if (pageSize < 512 || pageSize > 65_536 || (pageSize & (pageSize - 1)) !== 0) {
     throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: `bad WAL page size ${pageSizeRaw}`, culprit: "engine" });
   }
   const checksum = checksumRange(bytes, 0, 24, bigEndianChecksums, [0, 0]);
-  if (checksum[0] !== u32(bytes, 24) || checksum[1] !== u32(bytes, 28)) {
+  if (checksum[0] !== readU32BeCore(bytes, 24) || checksum[1] !== readU32BeCore(bytes, 28)) {
     throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "WAL header checksum mismatch", culprit: "engine" });
   }
-  const salt1 = u32(bytes, 16);
-  const salt2 = u32(bytes, 20);
+  const salt1 = readU32BeCore(bytes, 16);
+  const salt2 = readU32BeCore(bytes, 20);
   return { salt: walSaltOfCore(salt1, salt2), salt1, salt2, pageSize, bigEndianChecksums, checksum };
 }
 
@@ -144,15 +139,15 @@ const stepFrame = (
   checksum: readonly [number, number],
   seenFrames: number,
 ): FrameStep => {
-  if (u32(bytes, offset + 8) !== ctx.salt1 || u32(bytes, offset + 12) !== ctx.salt2) {
+  if (readU32BeCore(bytes, offset + 8) !== ctx.salt1 || readU32BeCore(bytes, offset + 12) !== ctx.salt2) {
     return { ok: false, status: seenFrames === 0 ? "corrupt" : "partial", checksum, isCommit: false };
   }
   const afterHeader = checksumRange(bytes, offset, 8, ctx.bigEndian, checksum);
   const afterPage = checksumRange(bytes, offset + WAL_FRAME_HEADER_BYTES, ctx.pageSize, ctx.bigEndian, afterHeader);
-  if (afterPage[0] !== u32(bytes, offset + 16) || afterPage[1] !== u32(bytes, offset + 20)) {
+  if (afterPage[0] !== readU32BeCore(bytes, offset + 16) || afterPage[1] !== readU32BeCore(bytes, offset + 20)) {
     return { ok: false, status: "corrupt", checksum, isCommit: false };
   }
-  return { ok: true, status: "ok", checksum: afterPage, isCommit: u32(bytes, offset + 4) !== 0 };
+  return { ok: true, status: "ok", checksum: afterPage, isCommit: readU32BeCore(bytes, offset + 4) !== 0 };
 };
 
 export function scanWalCore(bytes: Uint8Array, init?: WalScanInitCore): WalScanResultCore {

@@ -4,13 +4,8 @@ import { createConnection } from "node:net";
 import { sha256Hex } from "@capcli/runtime";
 import { resolveIoTargetUrlCore } from "../src/io.core.js";
 import { startWebhookHttpServer } from "../src/webhook-http.wire.js";
-import {
-  type WebhookCryptoDeps,
-  assertWebhookSignatureCore,
-  buildWebhookSignaturePayloadCore,
-  deriveWebhookDedupKeyCore,
-  isWebhookJsonContentTypeCore,
-} from "../src/webhook.core.js";
+import { buildWebhookSignaturePayloadCore, deriveWebhookDedupKeyCore, isWebhookJsonContentTypeCore } from "../src/webhook-parse.core.js";
+import { type WebhookCryptoDeps, assertWebhookSignature } from "../src/webhook-verify.wire.js";
 
 describe("webhook ingress law", () => {
   const cryptoDeps: WebhookCryptoDeps = {
@@ -33,7 +28,7 @@ describe("webhook ingress law", () => {
       const headers = stripeHeaders(1_700_000_300 + offset, body, "whsec_x");
       const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
       await expect(
-        assertWebhookSignatureCore({
+        assertWebhookSignature({
           scheme: "stripe_v1",
           headers,
           signedPayload: signed,
@@ -48,7 +43,7 @@ describe("webhook ingress law", () => {
       const headers = stripeHeaders(1_700_000_300 + offset, body, "whsec_x");
       const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
       await expect(
-        assertWebhookSignatureCore({
+        assertWebhookSignature({
           scheme: "stripe_v1",
           headers,
           signedPayload: signed,
@@ -70,7 +65,7 @@ describe("webhook ingress law", () => {
           const headers = stripeHeaders(Math.floor(clientMs / 1_000) + offset, body, "whsec_x");
           const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
           await expect(
-            assertWebhookSignatureCore({
+            assertWebhookSignature({
               scheme: "stripe_v1",
               headers,
               signedPayload: signed,
@@ -85,7 +80,7 @@ describe("webhook ingress law", () => {
           const headers = stripeHeaders(Math.floor(clientMs / 1_000) + offset, body, "whsec_x");
           const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
           await expect(
-            assertWebhookSignatureCore({
+            assertWebhookSignature({
               scheme: "stripe_v1",
               headers,
               signedPayload: signed,

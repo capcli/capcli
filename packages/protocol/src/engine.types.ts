@@ -1,7 +1,6 @@
 import type { AppliedBundleInput } from "./engine-lifecycle.types.js";
 import type { IoReply } from "./resource.types.js";
 import type { SchemaNode } from "./schema.types.js";
-import type { RegistryViewColumn, RegistryViewParam } from "./system.types.js";
 import type { DiagnosticCode, JcsObject, JcsValue, SignalPrecondition, SignalPriority, Taint } from "./wire.types.js";
 
 export interface EngineStoreHandle {
@@ -130,28 +129,10 @@ export interface WebhookServerHandle {
   readonly stop: () => Promise<void>;
 }
 
-export interface EngineRegistryView {
-  readonly keyCol: string;
-  readonly keyCell?: string | undefined;
-  readonly priorityCol?: string | undefined;
-  readonly optionalParams: readonly string[];
-  readonly params?: readonly RegistryViewParam[] | undefined;
-  readonly columns: readonly RegistryViewColumn[];
-  readonly fenceCols: readonly string[];
-  readonly volatileCols: readonly string[];
-  readonly secretCols: readonly string[];
-  readonly rootOnly: boolean;
-}
-
-export interface ResolvedViewEntry extends EngineRegistryView {
-  readonly id: string;
-  readonly sql: string;
-}
-
 export interface ReadonlyViewRows {
   readonly items: readonly JcsObject[];
-  readonly readEpoch: number;
-  readonly staleSnapshot: boolean;
+  readonly read_epoch: number;
+  readonly stale_snapshot: boolean;
 }
 
 export interface HttpTransportResponse {

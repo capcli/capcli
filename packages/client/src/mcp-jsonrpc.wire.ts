@@ -7,15 +7,15 @@ import {
   canonicalizeJcs,
   contractError,
   isJcsObject,
-  optObjectValueCore,
-  optStrField,
+  optObjValue,
+  optStr,
   parseJcs,
-  reqStrField,
+  reqNonEmptyStr,
   suggestionSuffix,
 } from "@capcli/protocol";
+import type { TransportApp } from "@dyffr/contracts";
 import { mcpErrorPayload, prepareMcpToolCall, transformMcpTools } from "./mcp-tools.core.js";
 import type { ServeMcpOptions } from "./mcp.types.js";
-import type { TransportApp } from "./transport.types.js";
 
 type McpId = string | number | null;
 type Reply = (resultJson: string) => string;
@@ -24,7 +24,7 @@ const mcpErrorLine = (id: McpId, code: number, message: string): string =>
   canonicalizeJcs({ jsonrpc: "2.0", id, error: { code, message, data: { code: DiagCode.E_CONTRACT_VIOLATION, retryable: false } } });
 
 function assertMetaObject(params: JcsObject): void {
-  optObjectValueCore(params["_meta"], "_meta");
+  optObjValue(params["_meta"], "_meta");
 }
 
 function toolErrorReply(reply: Reply, err: unknown): string {
@@ -86,7 +86,7 @@ async function handleMcpToolCall(
       style: "key-suggest",
     });
     assertMetaObject(params);
-    const name = reqStrField(params, "name", "tools/call name", { nonEmpty: true });
+    const name = reqNonEmptyStr(params, "name", { label: "tools/call name" });
     const cmd = app.commands.find((candidate) => candidate.name === name);
     if (cmd === undefined)
       throw contractError(
@@ -95,7 +95,7 @@ async function handleMcpToolCall(
           app.commands.map((candidate) => candidate.name),
         )}`,
       );
-    const rawArgs = optObjectValueCore(params["arguments"], "tools/call arguments");
+    const rawArgs = optObjValue(params["arguments"], "tools/call arguments");
     const prepared = prepareMcpToolCall(cmd, rawArgs ?? {});
     const result = await app.invoke({
       command: name,
@@ -112,9 +112,9 @@ async function handleMcpToolCall(
 }
 
 function assertClientInfo(raw: JcsValue | undefined): void {
-  const clientInfo = optObjectValueCore(raw, "initialize clientInfo");
+  const clientInfo = optObjValue(raw, "initialize clientInfo");
   if (clientInfo === undefined) return;
-  for (const key of ["name", "version", "title"]) optStrField(clientInfo, key, `initialize clientInfo.${key}`);
+  for (const key of ["name", "version", "title"]) optStr(clientInfo, key, { label: `initialize clientInfo.${key}` });
 }
 
 function assertInitializeParams(params: JcsObject): string {
@@ -123,8 +123,8 @@ function assertInitializeParams(params: JcsObject): string {
     style: "key-suggest",
   });
   assertMetaObject(params);
-  const protocolVersion = optStrField(params, "protocolVersion", "initialize protocolVersion", { nonEmpty: true });
-  optObjectValueCore(params["capabilities"], "initialize capabilities");
+  const protocolVersion = optStr(params, "protocolVersion", { label: "initialize protocolVersion", nonEmpty: true });
+  optObjValue(params["capabilities"], "initialize capabilities");
   assertClientInfo(params["clientInfo"]);
   return protocolVersion ?? "2024-11-05";
 }

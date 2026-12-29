@@ -5,6 +5,7 @@ import type {
   HttpMethod,
   IoDeliveryMode,
   JcsValue,
+  PatchPhase,
   ResourceSpec,
   ScenarioHarness,
   ScenarioIoFault,
@@ -76,19 +77,12 @@ export type InitialResourcePhase = {
   readonly hasWebhook: false;
 };
 
-type SetResourcePhase<TPhase extends ResourceBuildPhase, TPatch extends Partial<ResourceBuildPhase>> = {
-  readonly hasHttp: TPatch["hasHttp"] extends boolean ? TPatch["hasHttp"] : TPhase["hasHttp"];
-  readonly hasLock: TPatch["hasLock"] extends boolean ? TPatch["hasLock"] : TPhase["hasLock"];
-  readonly hasOps: TPatch["hasOps"] extends boolean ? TPatch["hasOps"] : TPhase["hasOps"];
-  readonly hasWebhook: TPatch["hasWebhook"] extends boolean ? TPatch["hasWebhook"] : TPhase["hasWebhook"];
-};
-
 export interface ResourceBuilder<TPhase extends ResourceBuildPhase = InitialResourcePhase> {
   readonly http: TPhase["hasHttp"] extends false
-    ? (spec: HttpTransportInput) => ResourceBuilder<SetResourcePhase<TPhase, { readonly hasHttp: true }>>
+    ? (spec: HttpTransportInput) => ResourceBuilder<Omit<TPhase, "hasHttp"> & PatchPhase<ResourceBuildPhase, { readonly hasHttp: true }>>
     : never;
   readonly openapiLock: TPhase["hasLock"] extends false
-    ? (spec: OpenApiLockInput) => ResourceBuilder<SetResourcePhase<TPhase, { readonly hasLock: true }>>
+    ? (spec: OpenApiLockInput) => ResourceBuilder<Omit<TPhase, "hasLock"> & PatchPhase<ResourceBuildPhase, { readonly hasLock: true }>>
     : never;
   readonly operations: TPhase["hasOps"] extends false
     ? <
@@ -97,10 +91,10 @@ export interface ResourceBuilder<TPhase extends ResourceBuildPhase = InitialReso
         },
       >(
         ops: TOps,
-      ) => ResourceBuilder<SetResourcePhase<TPhase, { readonly hasOps: true }>>
+      ) => ResourceBuilder<Omit<TPhase, "hasOps"> & PatchPhase<ResourceBuildPhase, { readonly hasOps: true }>>
     : never;
   readonly webhook: TPhase["hasWebhook"] extends false
-    ? (spec: WebhookInput) => ResourceBuilder<SetResourcePhase<TPhase, { readonly hasWebhook: true }>>
+    ? (spec: WebhookInput) => ResourceBuilder<Omit<TPhase, "hasWebhook"> & PatchPhase<ResourceBuildPhase, { readonly hasWebhook: true }>>
     : never;
   readonly build: TPhase["hasHttp"] extends true ? (TPhase["hasOps"] extends true ? () => ResourceSpec : never) : never;
 }
@@ -132,66 +126,40 @@ export interface TypedScenarioScopeView {
   ) => ScenarioQueryResult<QueryableViewsMap[V]["row"]>;
 }
 
-export type TypedScenarioHarness = Omit<
-  ScenarioHarness,
-  | "nowMs"
-  | "emit"
-  | "emitUntrusted"
-  | "drain"
-  | "advanceClockMs"
-  | "mockIo"
-  | "mockIoSequence"
-  | "mockIoFault"
-  | "reconcileIo"
-  | "injectWebhook"
-  | "assertCell"
-  | "assertDenied"
-  | "assert"
-  | "query"
-  | "asScope"
-> & {
-  readonly nowMs: () => number;
-  readonly emit: <const TTarget extends ScenarioEmitTarget>(target: TTarget, payload: ScenarioEmitPayload<TTarget>) => void;
-  readonly emitUntrusted: <const TTarget extends ScenarioEmitTarget>(target: TTarget, payload: ScenarioEmitPayload<TTarget>) => void;
+type IoPayload<R extends keyof ContractIoMap & string, O extends keyof ContractIoMap[R] & string, TKind> = TKind extends "steps"
+  ? readonly ScenarioIoSequenceStep<ContractIoRes<R, O>>[]
+  : TKind extends "fail"
+    ? DiagnosticCode
+    : TKind extends "fault"
+      ? ScenarioIoFault
+      : ContractIoRes<R, O>;
+
+type IoCallArgs<R extends keyof ContractIoMap & string, O extends keyof ContractIoMap[R] & string, TKind> = TKind extends "ok" | "fail"
+  ? readonly [resolution: TKind, payload?: IoPayload<R, O, TKind>]
+  : readonly [payload: IoPayload<R, O, TKind>];
+
+type ContractIoFn<TKind> = <R extends keyof ContractIoMap & string, O extends keyof ContractIoMap[R] & string>(
+  resourceId: R,
+  op: O,
+  ...args: IoCallArgs<R, O, TKind>
+) => void;
+
+type ScenarioEmitFn = <const TTarget extends ScenarioEmitTarget>(target: TTarget, payload: ScenarioEmitPayload<TTarget>) => void;
+
+export type TypedScenarioHarness = Pick<ScenarioHarness, "nowMs" | "advanceClockMs" | "assertDenied" | "assert"> & {
+  readonly emit: ScenarioEmitFn;
+  readonly emitUntrusted: ScenarioEmitFn;
   readonly drain: (opts?: { readonly holdIo?: readonly ScenarioIoPair[] | undefined }) => Promise<void>;
-  readonly advanceClockMs: (ms: number) => void;
-  readonly mockIo: <R extends keyof ContractIoMap & string, O extends keyof ContractIoMap[R] & string>(
-    resourceId: R,
-    op: O,
-    body: ContractIoRes<R, O>,
-  ) => void;
-  readonly mockIoSequence: <R extends keyof ContractIoMap & string, O extends keyof ContractIoMap[R] & string>(
-    resourceId: R,
-    op: O,
-    steps: readonly ScenarioIoSequenceStep<ContractIoRes<R, O>>[],
-  ) => void;
-  readonly mockIoFault: <R extends keyof ContractIoMap & string, O extends keyof ContractIoMap[R] & string>(
-    resourceId: R,
-    op: O,
-    fault: ScenarioIoFault,
-  ) => void;
-  readonly reconcileIo: {
-    <R extends keyof ContractIoMap & string, O extends keyof ContractIoMap[R] & string>(
-      resourceId: R,
-      op: O,
-      resolution: "ok",
-      payload?: ContractIoRes<R, O>,
-    ): void;
-    <R extends keyof ContractIoMap & string, O extends keyof ContractIoMap[R] & string>(
-      resourceId: R,
-      op: O,
-      resolution: "fail",
-      errorCode?: DiagnosticCode,
-    ): void;
-  };
+  readonly mockIo: ContractIoFn<"res">;
+  readonly mockIoSequence: ContractIoFn<"steps">;
+  readonly mockIoFault: ContractIoFn<"fault">;
+  readonly reconcileIo: ContractIoFn<"ok"> & ContractIoFn<"fail">;
   readonly injectWebhook: (resourceId: keyof ContractIoMap & string, body: JcsValue) => void;
   readonly assertCell: <C extends keyof ContractCellStates & string>(
     cellId: C,
     partitionKey: string,
     pred: (state: ContractCellStates[C] | null) => boolean,
   ) => void;
-  readonly assertDenied: (fn: () => void, expectedCode: DiagnosticCode) => void;
-  readonly assert: (cond: boolean, message: string) => void;
   readonly query: TypedScenarioScopeView["query"];
   readonly asScope: (scopeKey: string, fn: (scope: TypedScenarioScopeView) => void) => void;
 };

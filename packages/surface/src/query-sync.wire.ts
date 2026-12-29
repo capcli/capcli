@@ -1,11 +1,12 @@
+import { readActiveRegistry } from "@capcli/engine";
 import { readRuntimeMeta } from "@capcli/engine";
+import type { VerbResult } from "@capcli/protocol";
 import {
   type CapcliTransportVerb,
   DiagCode,
   FROZEN_LIMITS,
   type JcsObject,
   RESERVED_VIEW_PARAMS,
-  TOKEN_CAGE,
   assertJcsObject,
   createCapcliError,
   fromEntries,
@@ -13,15 +14,14 @@ import {
   parseExternalViewTargetCore,
   parseJcs,
 } from "@capcli/protocol";
-import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
+import type { JsonObject } from "@dyffr/contracts";
 import { assertFieldsKnownCore } from "./args.core.js";
 import { runExternalQueryCycle } from "./external-query.wire.js";
-import { readActiveRegistryJson } from "./store.wire.js";
-import type { VerbResult } from "./surface.types.js";
+
 import { resolveRegisteredViewEntryCore } from "./sync-entity-policy.core.js";
-import { runEntitySyncCycle } from "./sync-entity.wire.js";
-import type { CapcliTransportDeps } from "./transport.types.js";
-import { executeWorkspaceView, workspaceSnapshotPayload } from "./view-exec.wire.js";
+import { runQueryEntitySyncCycle } from "./sync-entity.wire.js";
+import type { SyncCycleActor } from "./transport.types.js";
+import { loadWorkspaceSnapshot } from "./view-exec.wire.js";
 const RESERVED_PARAM_REMEDIES: Readonly<Record<string, string>> = {
   cursor: "view param cursor is reserved; paginate with --after <next_cursor>",
   cursor_priority: "view param cursor_priority is reserved; paginate with --after <next_cursor>",
@@ -67,16 +67,10 @@ function resolveQueryParams(
   return { params: fromEntries(objectEntries(explicitParams).filter(([key]) => key !== "limit")), limit: rawLimit };
 }
 
-interface QueryCycleInput {
-  readonly deps: CapcliTransportDeps;
-  readonly input: TransportInvocationInput;
+interface QueryCycleInput extends SyncCycleActor {
   readonly verb: Extract<CapcliTransportVerb, "query" | "inspect">;
   readonly viewId: string;
   readonly inspectParams: JcsObject;
-  readonly principal: string;
-  readonly scopeKey: string;
-  readonly effectiveTty: boolean;
-  readonly limit?: number | undefined;
 }
 
 export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult> {
@@ -113,24 +107,21 @@ export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult>
     });
   }
   const meta = readRuntimeMeta(deps.store);
-  const registry = readActiveRegistryJson(deps.store);
+  const registry = readActiveRegistry(deps.store);
   const viewEntry = resolveRegisteredViewEntryCore(registry, viewId);
   assertFieldsKnownCore(viewId, input.sync.fields, viewEntry);
   const params: JsonObject = { ...resolved.params, ...inspectParams };
-  return runEntitySyncCycle(deps, input, {
+  return runQueryEntitySyncCycle(deps, input, {
     verb,
     viewId,
     viewEntry,
     params,
     principal,
     scopeKey,
-    writeSeq: meta.write_seq,
     effectiveTty,
-    activeBundleSha: meta.active_bundle_sha ?? "",
-    maxBudgetDefault: TOKEN_CAGE.L3_LEAF_TOKENS,
-    nextCommand: `capcli query ${viewId}`,
-    loadSnapshot: async () => {
-      const snap = await executeWorkspaceView({
+    meta,
+    loadSnapshot: () =>
+      loadWorkspaceSnapshot({
         store: deps.store,
         stateDir: deps.stateDir,
         viewId,
@@ -141,9 +132,7 @@ export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult>
         activeBundleSha: meta.active_bundle_sha,
         limit: resolved.limit,
         supervisor: deps.supervisor,
-      });
-      return workspaceSnapshotPayload(snap);
-    },
+      }),
     buildData: (viewSha256, pagination) => ({ view: viewId, view_sha256: viewSha256, pagination: { ...pagination } }),
   });
 }

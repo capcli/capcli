@@ -1,0 +1,140 @@
+import { assertClosedKeys, reqObjValue } from "./decode.core.js";
+import { contractFail } from "./diagnostics.core.js";
+import { assertEntityId } from "./ids.core.js";
+import { parseJcsObjectCore } from "./jcs.core.js";
+import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, FROZEN_LIMITS, SYSTEM_MANIFEST_VERSION } from "./limits.core.js";
+import { isArrayOf } from "./object.core.js";
+import type { SystemBlobConfig, SystemLimits, SystemManifest } from "./system.types.js";
+import type { JcsObject, JcsValue } from "./wire.types.js";
+
+export const STARTER_CONTRACTS_DTS: string = `declare module "@capcli/sdk" {
+  interface CellMessages {}
+  interface CellStates {}
+  interface TopicMessages {}
+  interface IoOperations {}
+  interface Views {}
+  interface ExternalViews {}
+}
+
+export {};
+`;
+
+const RFC_MIME_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
+
+const expectPosNum = (raw: JcsObject, key: string): number => {
+  const value = raw[key];
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0)
+    contractFail(`system.manifest limits.${key} must be a positive number`);
+  return value;
+};
+
+const expectPosInt = (raw: JcsObject, key: string): number => {
+  const value = raw[key];
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0)
+    contractFail(`system.manifest limits.${key} must be a positive integer`);
+  return value;
+};
+
+const expectBoundedBytes = (raw: JcsObject, section: string, key: string): number => {
+  const value = raw[key];
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > FROZEN_LIMITS.MAX_RPC_BYTES) {
+    contractFail(`system.manifest ${section}.${key} must be an integer 1..${FROZEN_LIMITS.MAX_RPC_BYTES}`);
+  }
+  return value;
+};
+
+const LIMIT_KEYS: readonly string[] = [
+  "timeout_ms",
+  "lease_ttl_ms",
+  "max_attempts",
+  "max_prefetch_bytes",
+  "max_call_egress_bytes",
+  "max_indexes",
+  "max_webhook_payload_bytes",
+  "dedup_ttl_ms",
+  "max_pending_applies",
+  "max_journal_hot_days",
+];
+const BLOB_KEYS: readonly string[] = ["max_upload_bytes", "allowed_mime", "strict_blob_isolation"];
+
+function parseLimits(raw: JcsValue): SystemLimits {
+  const obj = reqObjValue(raw, "system.manifest limits");
+  assertClosedKeys(obj, LIMIT_KEYS, "system.manifest limits");
+  return Object.freeze({
+    timeout_ms: expectPosNum(obj, "timeout_ms"),
+    lease_ttl_ms: expectPosNum(obj, "lease_ttl_ms"),
+    max_attempts: expectPosInt(obj, "max_attempts"),
+    max_prefetch_bytes: expectPosNum(obj, "max_prefetch_bytes"),
+    max_call_egress_bytes: expectPosNum(obj, "max_call_egress_bytes"),
+    max_indexes: expectPosInt(obj, "max_indexes"),
+    max_webhook_payload_bytes: expectBoundedBytes(obj, "limits", "max_webhook_payload_bytes"),
+    dedup_ttl_ms: expectPosNum(obj, "dedup_ttl_ms"),
+    max_pending_applies: expectPosInt(obj, "max_pending_applies"),
+    max_journal_hot_days: expectPosInt(obj, "max_journal_hot_days"),
+  });
+}
+
+const parseMaxUploadBytes = (raw: JcsObject): number => expectBoundedBytes(raw, "blobs", "max_upload_bytes");
+
+const parseAllowedMime = (raw: JcsObject): readonly string[] => {
+  const rawMime = raw["allowed_mime"];
+  if (
+    !isArrayOf(rawMime) ||
+    rawMime.length === 0 ||
+    !rawMime.every((item): item is string => typeof item === "string" && RFC_MIME_RE.test(item))
+  ) {
+    contractFail("system.manifest blobs.allowed_mime must be a non-empty RFC MIME list");
+  }
+  return Object.freeze([...new Set(rawMime.map((mime) => mime.toLowerCase()))]);
+};
+
+function parseBlobs(raw: JcsValue): SystemBlobConfig {
+  const obj = reqObjValue(raw, "system.manifest blobs");
+  assertClosedKeys(obj, BLOB_KEYS, "system.manifest blobs");
+  const maxUpload = parseMaxUploadBytes(obj);
+  const allowedMime = parseAllowedMime(obj);
+  const strictIsolation = obj["strict_blob_isolation"];
+  if (typeof strictIsolation !== "boolean") contractFail("system.manifest blobs.strict_blob_isolation must be boolean");
+  return Object.freeze({
+    max_upload_bytes: maxUpload,
+    allowed_mime: allowedMime,
+    strict_blob_isolation: strictIsolation,
+  });
+}
+
+function parseViewProviders(raw: JcsValue | undefined): readonly string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!isArrayOf(raw) || !raw.every((item): item is string => typeof item === "string"))
+    contractFail("system.manifest view_providers must be a string array");
+  const providers = raw.map((provider) => assertEntityId(provider, "system.manifest view_providers entry"));
+  if (new Set(providers).size !== providers.length) contractFail("system.manifest view_providers must be unique");
+  return Object.freeze(providers);
+}
+
+export function parseSystemManifest(rawJson: string | null): SystemManifest {
+  if (rawJson === null) {
+    return Object.freeze({
+      capcli_version: SYSTEM_MANIFEST_VERSION,
+      limits: DEFAULT_SYSTEM_LIMITS,
+      blobs: DEFAULT_SYSTEM_BLOBS,
+    });
+  }
+  if (rawJson.length === 0 || rawJson.length > FROZEN_LIMITS.MAX_RPC_BYTES)
+    contractFail(`system.manifest must be 1..${FROZEN_LIMITS.MAX_RPC_BYTES} bytes`);
+  const doc = parseJcsObjectCore(rawJson, "system.manifest");
+  assertClosedKeys(doc, ["capcli_version", "view_providers", "limits", "blobs"], "system.manifest");
+  const version = doc["capcli_version"];
+  if (typeof version !== "string" || version.length === 0) contractFail("system.manifest capcli_version must be a non-empty string");
+  if (version !== SYSTEM_MANIFEST_VERSION)
+    contractFail(`system.manifest capcli_version ${JSON.stringify(version)} does not match supported ${SYSTEM_MANIFEST_VERSION}`);
+  const limitsRaw = doc["limits"];
+  const blobsRaw = doc["blobs"];
+  if (limitsRaw === undefined || blobsRaw === undefined) contractFail("system.manifest requires limits and blobs");
+  const viewProviders = parseViewProviders(doc["view_providers"]);
+  return Object.freeze({
+    capcli_version: version,
+    ...(viewProviders !== undefined ? { view_providers: viewProviders } : {}),
+    limits: parseLimits(limitsRaw),
+    blobs: parseBlobs(blobsRaw),
+  });
+}

@@ -8,7 +8,7 @@ import {
   type VerifyStageResult,
   canonicalizeJcs,
   createCapcliError,
-  resolveTargetPartition,
+  resolveFixturePartition,
   toPrefetchedViewsMap,
 } from "@capcli/protocol";
 import { nowMs, sha256Hex } from "@capcli/runtime";
@@ -21,8 +21,7 @@ const fixturePartitionKey = (
   fix: CellFixtureTurn,
   upcasted: { readonly payload: JcsValue; readonly state: JcsValue },
 ): string =>
-  resolveTargetPartition({
-    policy: "fixture",
+  resolveFixturePartition({
     targetCell: mod.manifest.id,
     concurrency: mod.manifest.concurrency,
     payload: upcasted.payload,
@@ -69,20 +68,16 @@ async function runFixtureDeterminism(
         signal_id: fix.name,
       },
     };
-    const runA = await runColdCellWorker({
-      workerFile,
-      input,
-      timeoutMs: limits.timeout_ms,
-      maxEgressBytes: limits.max_call_egress_bytes,
-      opts: workerOpts,
-    });
-    const runB = await runColdCellWorker({
-      workerFile,
-      input,
-      timeoutMs: limits.timeout_ms,
-      maxEgressBytes: limits.max_call_egress_bytes,
-      opts: workerOpts,
-    });
+    const runCold = () =>
+      runColdCellWorker({
+        workerFile,
+        input,
+        timeoutMs: limits.timeout_ms,
+        maxEgressBytes: limits.max_call_egress_bytes,
+        opts: workerOpts,
+      });
+    const runA = await runCold();
+    const runB = await runCold();
     if (canonicalizeJcs(runA) !== canonicalizeJcs(runB)) {
       return [
         createCapcliError({

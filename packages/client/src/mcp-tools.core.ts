@@ -7,15 +7,15 @@ import {
   type JsonSchemaObject,
   type JsonSchemaProperty,
   type OutputFormat,
-  type TransportCommandSpec,
   allowedSyncWireKeysCore,
   contractError,
   extractErrCode,
   isArrayOf,
   resolveCommandSpec,
   validateMcpArgsCore,
+  wireStr,
 } from "@capcli/protocol";
-import type { AxisFlags } from "./transport.types.js";
+import type { AxisFlags, TransportCommandSpec } from "@dyffr/contracts";
 
 interface McpToolShape {
   readonly name: string;
@@ -66,21 +66,18 @@ export function transformMcpTools(commands: readonly TransportCommandSpec[]): re
   });
 }
 
-const syncStr = (sync: Readonly<Record<string, JcsValue>>, key: string): string | undefined =>
-  typeof sync[key] === "string" ? sync[key] : undefined;
-
 function axisFlagsOf(sync: Readonly<Record<string, JcsValue>>, format: OutputFormat): AxisFlags {
   const fieldsRaw = sync["fields"];
   const budgetRaw = sync["budget"];
   return {
     format,
-    ...(syncStr(sync, "since") !== undefined ? { since: syncStr(sync, "since") } : {}),
-    ...(syncStr(sync, "have") !== undefined ? { have: syncStr(sync, "have") } : {}),
-    ...(syncStr(sync, "repair") !== undefined ? { repair: syncStr(sync, "repair") } : {}),
+    ...(wireStr(sync, "since") !== undefined ? { since: wireStr(sync, "since") } : {}),
+    ...(wireStr(sync, "have") !== undefined ? { have: wireStr(sync, "have") } : {}),
+    ...(wireStr(sync, "repair") !== undefined ? { repair: wireStr(sync, "repair") } : {}),
     ...(isArrayOf<JcsValue>(fieldsRaw) ? { fields: fieldsRaw.filter((f): f is string => typeof f === "string") } : {}),
     ...(typeof budgetRaw === "number" ? { budget: budgetRaw } : {}),
-    ...(syncStr(sync, "after") !== undefined ? { after: syncStr(sync, "after") } : {}),
-    ...(syncStr(sync, "ifState") !== undefined ? { ifState: syncStr(sync, "ifState") } : {}),
+    ...(wireStr(sync, "after") !== undefined ? { after: wireStr(sync, "after") } : {}),
+    ...(wireStr(sync, "ifState") !== undefined ? { ifState: wireStr(sync, "ifState") } : {}),
   };
 }
 

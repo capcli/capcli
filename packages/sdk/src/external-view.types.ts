@@ -1,4 +1,4 @@
-import type { ExternalViewSpec, JcsObject, SchemaDef, TaintPolicy } from "@capcli/protocol";
+import type { ExternalViewSpec, JcsObject, PatchPhase, SchemaDef, TaintPolicy } from "@capcli/protocol";
 
 export interface ExternalViewBuildPhase {
   readonly hasDoc: boolean;
@@ -14,26 +14,25 @@ export type InitialExternalViewPhase = {
   readonly hasSimMock: false;
 };
 
-type SetExternalViewPhase<TPhase extends ExternalViewBuildPhase, TPatch extends Partial<ExternalViewBuildPhase>> = {
-  readonly hasDoc: TPatch["hasDoc"] extends boolean ? TPatch["hasDoc"] : TPhase["hasDoc"];
-  readonly hasParams: TPatch["hasParams"] extends boolean ? TPatch["hasParams"] : TPhase["hasParams"];
-  readonly hasRow: TPatch["hasRow"] extends boolean ? TPatch["hasRow"] : TPhase["hasRow"];
-  readonly hasSimMock: TPatch["hasSimMock"] extends boolean ? TPatch["hasSimMock"] : TPhase["hasSimMock"];
-};
-
 export interface ExternalViewBuilder<TPhase extends ExternalViewBuildPhase = InitialExternalViewPhase> {
   readonly doc: TPhase["hasDoc"] extends false
-    ? (text: string) => ExternalViewBuilder<SetExternalViewPhase<TPhase, { readonly hasDoc: true }>>
+    ? (text: string) => ExternalViewBuilder<Omit<TPhase, "hasDoc"> & PatchPhase<ExternalViewBuildPhase, { readonly hasDoc: true }>>
     : never;
   readonly taintPolicy: (policy: TaintPolicy) => ExternalViewBuilder<TPhase>;
   readonly params: TPhase["hasParams"] extends false
-    ? <TParams>(schema: SchemaDef<TParams>) => ExternalViewBuilder<SetExternalViewPhase<TPhase, { readonly hasParams: true }>>
+    ? <TParams>(
+        schema: SchemaDef<TParams>,
+      ) => ExternalViewBuilder<Omit<TPhase, "hasParams"> & PatchPhase<ExternalViewBuildPhase, { readonly hasParams: true }>>
     : never;
   readonly row: TPhase["hasRow"] extends false
-    ? <TRow>(schema: SchemaDef<TRow>) => ExternalViewBuilder<SetExternalViewPhase<TPhase, { readonly hasRow: true }>>
+    ? <TRow>(
+        schema: SchemaDef<TRow>,
+      ) => ExternalViewBuilder<Omit<TPhase, "hasRow"> & PatchPhase<ExternalViewBuildPhase, { readonly hasRow: true }>>
     : never;
   readonly simMock: TPhase["hasSimMock"] extends false
-    ? (rows: readonly JcsObject[]) => ExternalViewBuilder<SetExternalViewPhase<TPhase, { readonly hasSimMock: true }>>
+    ? (
+        rows: readonly JcsObject[],
+      ) => ExternalViewBuilder<Omit<TPhase, "hasSimMock"> & PatchPhase<ExternalViewBuildPhase, { readonly hasSimMock: true }>>
     : never;
   readonly build: TPhase["hasDoc"] extends true
     ? TPhase["hasParams"] extends true

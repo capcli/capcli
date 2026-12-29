@@ -1,16 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { generateEd25519KeyPairSync } from "@capcli/runtime";
-import { localBundleSigningKeyPath } from "../src/bundle-fs.wire.js";
+import { generateEd25519KeyPairSync, writePrivateKeyFileAtomic } from "@capcli/runtime";
+import { localBundleSigningKeyPath } from "../src/bundle-env.wire.js";
 import {
   type TrustBundleFilesInput,
   assertUnsignedBundleAllowed,
+  resolveBundlePublicKeyPin,
   resolveBundleTrust,
   signBundleFiles,
   verifyBundleFiles,
-  writeBundleSigningKeyAtomic,
 } from "../src/bundle-trust.wire.js";
 
 const enc = new TextEncoder();
@@ -38,11 +38,11 @@ const withTrustEnv = (vars: Readonly<Record<string, string>>, fn: () => void): v
   }
 };
 
-const makeStateDir = (env: string | null): string => {
+const makeStateDir = (diskEnv: string | null = null): string => {
   const stateDir = mkdtempSync(join(tmpdir(), "capcli-bundle-trust-"));
-  if (env !== null) {
+  if (diskEnv !== null) {
     mkdirSync(join(stateDir, "private"), { recursive: true });
-    writeFileSync(join(stateDir, "private", "instance.json"), JSON.stringify({ env }));
+    writeFileSync(join(stateDir, "private", "instance.json"), JSON.stringify({ env: diskEnv }));
   }
   return stateDir;
 };
@@ -63,10 +63,27 @@ describe("bundle trust policy resolution", () => {
     try {
       const pair = generateEd25519KeyPairSync();
       withTrustEnv({ CAPCLI_BUNDLE_PUBKEY: pair.publicKeyBase64 }, () => {
-        const trust = resolveBundleTrust(stateDir, "apply");
+        const trust = resolveBundleTrust(stateDir, "apply", "dev");
         expect(trust.anchor).toEqual({ mode: "pinned", publicKey: pair.publicKeyBase64 });
         expect(trust.pinnedPublicKey).toBe(pair.publicKeyBase64);
         expect(trust.unsigned).toBeNull();
+      });
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  test("public key pin derives from the local signing key without exposing it", () => {
+    const stateDir = makeStateDir("dev");
+    try {
+      const pair = generateEd25519KeyPairSync();
+      withTrustEnv({}, () => {
+        expect(resolveBundlePublicKeyPin(stateDir)).toBeUndefined();
+        writePrivateKeyFileAtomic(localBundleSigningKeyPath(stateDir), pair.privateKeyPem);
+        expect(resolveBundlePublicKeyPin(stateDir)).toBe(pair.publicKeyBase64);
+      });
+      withTrustEnv({ CAPCLI_BUNDLE_PUBKEY: pair.publicKeyBase64 }, () => {
+        expect(resolveBundlePublicKeyPin(stateDir)).toBe(pair.publicKeyBase64);
       });
     } finally {
       rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -78,7 +95,7 @@ describe("bundle trust policy resolution", () => {
     try {
       const keyPath = join(stateDir, "explicit.key");
       withTrustEnv({ CAPCLI_BUNDLE_SIGNING_KEY: keyPath }, () => {
-        const trust = resolveBundleTrust(stateDir, "apply");
+        const trust = resolveBundleTrust(stateDir, "apply", "dev");
         expect(trust.anchor).toEqual({ mode: "local_key", keyPath, custody: "explicit" });
         expect(trust.signKey).toEqual({ mode: "local_key", keyPath, custody: "explicit" });
         expect(() => signBundleFiles(files(), trust)).toThrow("bundle signing key not found at CAPCLI_BUNDLE_SIGNING_KEY path");
@@ -92,7 +109,7 @@ describe("bundle trust policy resolution", () => {
     const stateDir = makeStateDir("dev");
     try {
       withTrustEnv({}, () => {
-        const trust = resolveBundleTrust(stateDir, "apply");
+        const trust = resolveBundleTrust(stateDir, "apply", "dev");
         expect(trust.anchor).toEqual({ mode: "local_key", keyPath: localBundleSigningKeyPath(stateDir), custody: "default" });
         expect(trust.unsigned).toBeNull();
         expect(trust.unsignedRejection).toContain("CAPCLI_ALLOW_UNSIGNED_BUNDLE=1");
@@ -107,7 +124,7 @@ describe("bundle trust policy resolution", () => {
       const stateDir = makeStateDir(env);
       try {
         withTrustEnv({ CAPCLI_ALLOW_UNSIGNED_BUNDLE: "1" }, () => {
-          const trust = resolveBundleTrust(stateDir, "hydrate");
+          const trust = resolveBundleTrust(stateDir, "hydrate", env);
           expect(trust.unsigned).toEqual({ mode: "allow_unsigned", env, context: "hydrate" });
           expect(verifyBundleFiles({ ...files(), sigText: null }, trust)).toEqual({ unsigned: true });
         });
@@ -118,7 +135,7 @@ describe("bundle trust policy resolution", () => {
     const prodDir = makeStateDir("prod");
     try {
       withTrustEnv({ CAPCLI_ALLOW_UNSIGNED_BUNDLE: "1" }, () => {
-        const trust = resolveBundleTrust(prodDir, "apply");
+        const trust = resolveBundleTrust(prodDir, "apply", "prod");
         expect(trust.unsigned).toBeNull();
         expect(trust.unsignedRejection).toContain("not honored in prod");
         expect(() => verifyBundleFiles({ ...files(), sigText: null }, trust)).toThrow("not honored in prod");
@@ -130,11 +147,28 @@ describe("bundle trust policy resolution", () => {
     }
   });
 
+  test("runtimeEnv is authoritative; disk instance.json env is ignored both ways", () => {
+    const diskDev = makeStateDir("dev");
+    const diskProd = makeStateDir("prod");
+    try {
+      withTrustEnv({ CAPCLI_ALLOW_UNSIGNED_BUNDLE: "1" }, () => {
+        const prodTrust = resolveBundleTrust(diskDev, "apply", "prod");
+        expect(prodTrust.unsigned).toBeNull();
+        expect(prodTrust.unsignedRejection).toContain("not honored in prod");
+        const devTrust = resolveBundleTrust(diskProd, "apply", "dev");
+        expect(devTrust.unsigned).toEqual({ mode: "allow_unsigned", env: "dev", context: "apply" });
+      });
+    } finally {
+      rmSync(diskDev, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(diskProd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
   test("unsigned rejected without opt-in", () => {
     const stateDir = makeStateDir("dev");
     try {
       withTrustEnv({}, () => {
-        const trust = resolveBundleTrust(stateDir, "apply");
+        const trust = resolveBundleTrust(stateDir, "apply", "dev");
         expect(() => verifyBundleFiles({ ...files(), sigText: null }, trust)).toThrow("unsigned bundle rejected");
       });
     } finally {
@@ -148,7 +182,7 @@ describe("bundle trust sign/verify", () => {
     const stateDir = makeStateDir("dev");
     try {
       withTrustEnv({}, () => {
-        const trust = resolveBundleTrust(stateDir, "apply");
+        const trust = resolveBundleTrust(stateDir, "apply", "dev");
         const sigText = signBundleFiles(files(), trust);
         const keyPath = localBundleSigningKeyPath(stateDir);
         expectSigningKeyMode(keyPath);
@@ -159,13 +193,13 @@ describe("bundle trust sign/verify", () => {
     }
   });
 
-  test("writeBundleSigningKeyAtomic writes the key (mode 0600 on POSIX)", () => {
-    const stateDir = makeStateDir(null);
+  test("writePrivateKeyFileAtomic writes the key (mode 0600 on POSIX)", () => {
+    const stateDir = makeStateDir();
     try {
       const pair = generateEd25519KeyPairSync();
       const keyPath = join(stateDir, "private", "keys", "bundle-signing.key");
-      const written = writeBundleSigningKeyAtomic(keyPath, pair.privateKeyPem);
-      expect(written).toBe(pair.privateKeyPem);
+      writePrivateKeyFileAtomic(keyPath, pair.privateKeyPem);
+      expect(readFileSync(keyPath, "utf8")).toBe(pair.privateKeyPem);
       expectSigningKeyMode(keyPath);
     } finally {
       rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -178,11 +212,11 @@ describe("bundle trust sign/verify", () => {
     try {
       let sigText = "";
       withTrustEnv({}, () => {
-        sigText = signBundleFiles(files(), resolveBundleTrust(signerDir, "apply"));
-        signBundleFiles(files(), resolveBundleTrust(verifierDir, "apply"));
+        sigText = signBundleFiles(files(), resolveBundleTrust(signerDir, "apply", "dev"));
+        signBundleFiles(files(), resolveBundleTrust(verifierDir, "apply", "dev"));
       });
       withTrustEnv({ CAPCLI_ALLOW_UNSIGNED_BUNDLE: "1" }, () => {
-        const trust = resolveBundleTrust(verifierDir, "apply");
+        const trust = resolveBundleTrust(verifierDir, "apply", "dev");
         expect(trust.unsigned).not.toBeNull();
         expect(() => verifyBundleFiles({ ...files(), sigText }, trust)).toThrow("bundle signed by unpinned key");
       });
@@ -196,7 +230,7 @@ describe("bundle trust sign/verify", () => {
     const stateDir = makeStateDir("dev");
     try {
       withTrustEnv({}, () => {
-        const trust = resolveBundleTrust(stateDir, "apply");
+        const trust = resolveBundleTrust(stateDir, "apply", "dev");
         const sigText = signBundleFiles(files(), trust);
         const tampered = files();
         const bad: TrustBundleFilesInput = {

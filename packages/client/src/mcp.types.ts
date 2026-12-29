@@ -15,8 +15,11 @@ export interface McpHttpServerHandle {
   stop(): Promise<void>;
 }
 
-export interface ServeMcpOptions extends McpHttpOptions {
-  readonly transport?: "stdio" | "http" | undefined;
+export interface TransportAuthOptions {
   readonly authHeader?: string | undefined;
   readonly headers?: Readonly<Record<string, string>> | undefined;
+}
+
+export interface ServeMcpOptions extends McpHttpOptions, TransportAuthOptions {
+  readonly transport?: "stdio" | "http" | undefined;
 }

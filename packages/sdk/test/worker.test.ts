@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { deriveTurnUuid, hmacSha256HexPure, isJcsArray, isJcsObject, parseJcs, sha256HexPure } from "@capcli/protocol";
+import { deriveTurnUuid, hmacSha256HexPure, isArrayOf, isJcsObject, parseJcs, sha256HexPure } from "@capcli/protocol";
 import { cell, int, resource, runSerializedTurn, runWorkerEntrypoint, s, scenario } from "../src/worker.wire.js";
 
 const buildUpcastCell = () =>
@@ -112,7 +112,7 @@ describe("worker IO injection and HMAC turn uuid", () => {
       ctx: { ts: 1, scope_key: "k", taint: "clean", corr_id: "c", epoch: 1, partition_key: "", permit_id: "permit_1", signal_id: "sig_1" },
     });
     const out = parseJcs(runSerializedTurn(built, "turn", raw));
-    if (!isJcsObject(out) || !isJcsArray(out["effects"])) throw new Error("turn output must carry an effects array");
+    if (!isJcsObject(out) || !isArrayOf(out["effects"])) throw new Error("turn output must carry an effects array");
     const first = out["effects"][0];
     const terminalReason = isJcsObject(first) ? first["terminal_reason"] : undefined;
     expect(terminalReason).toBe(deriveTurnUuid("permit_1", "sig_1", 0, hmacSha256HexPure));

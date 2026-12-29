@@ -5,7 +5,9 @@ import {
   type RegistryViewParam,
   type SchemaMeta,
   type SchemaNode,
+  type ViewSpec,
   assertEntityId,
+  canonicalizeJcs,
   cmpLex,
   createCapcliError,
   fromEntries,
@@ -42,6 +44,14 @@ import {
 } from "./sql-parse.core.js";
 
 const unwrap = (e: Expr): Expr => (e.k === "paren" ? unwrap(e.expr) : e);
+const unwrapCast = (e: Expr): Expr => {
+  const u = unwrap(e);
+  return u.k === "cast" ? unwrap(u.expr) : u;
+};
+const eqOperands = (e: Expr): readonly [Expr, Expr] | null => {
+  const u = unwrap(e);
+  return u.k === "bin" && u.op === "=" ? [unwrap(u.left), unwrap(u.right)] : null;
+};
 const conjuncts = (e: Expr): readonly Expr[] => {
   const u = unwrap(e);
   return u.k === "bin" && u.op === "and" ? [...conjuncts(u.left), ...conjuncts(u.right)] : [u];
@@ -87,21 +97,13 @@ const isScopeCol = (e: Expr, alias: string | null, single: boolean): boolean => 
   const u = unwrap(e);
   return u.k === "col" && u.name === "scope_key" && (single ? u.tbl === null || u.tbl === alias : u.tbl === alias);
 };
-const isWildcardEq = (e: Expr): boolean => {
-  const u = unwrap(e);
-  if (u.k !== "bin" || u.op !== "=") return false;
-  const l = unwrap(u.left);
-  const r = unwrap(u.right);
-  return (isParam(l, "scope_key") && r.k === "str" && r.val === "*") || (isParam(r, "scope_key") && l.k === "str" && l.val === "*");
+const eqPairMatches = (e: Expr, pred: (l: Expr, r: Expr) => boolean): boolean => {
+  const pair = eqOperands(e);
+  return pair !== null && (pred(pair[0], pair[1]) || pred(pair[1], pair[0]));
 };
-const isScopeEq = (e: Expr, alias: string | null, single: boolean): boolean => {
-  const u = unwrap(e);
-  if (u.k !== "bin" || u.op !== "=") return false;
-  return (
-    (isScopeCol(u.left, alias, single) && isParam(u.right, "scope_key")) ||
-    (isScopeCol(u.right, alias, single) && isParam(u.left, "scope_key"))
-  );
-};
+const isWildcardEq = (e: Expr): boolean => eqPairMatches(e, (l, r) => isParam(l, "scope_key") && r.k === "str" && r.val === "*");
+const isScopeEq = (e: Expr, alias: string | null, single: boolean): boolean =>
+  eqPairMatches(e, (l, r) => isScopeCol(l, alias, single) && isParam(r, "scope_key"));
 const isScopeGuard = (e: Expr, alias: string | null, single: boolean): boolean => {
   const u = unwrap(e);
   if (isScopeEq(u, alias, single)) return true;
@@ -252,8 +254,7 @@ function assertJsonExtractPathsCore(viewId: string, ast: SelectAst, cellId: stri
 const exprHasColumn = (e: Expr): boolean => exprNodes(e).some((node) => node.k === "col" || node.k === "star");
 
 const assertProjAlias = (viewId: string, proj: Proj, keyDirective: string | undefined): void => {
-  const u = unwrap(proj.expr);
-  const inner = u.k === "cast" ? unwrap(u.expr) : u;
+  const inner = unwrapCast(proj.expr);
   const path = jsonExtractPath(inner);
   if (path !== null) {
     const segments = path.replace(/^\$\./, "").split(".");
@@ -353,11 +354,7 @@ function assertNoWholeJsonColsCore(viewId: string, ast: SelectAst): void {
   for (const expr of astExprs(ast)) assertNoWholeJsonCol(viewId, expr, null);
 }
 
-interface SourceEnv {
-  readonly single: boolean;
-  readonly srcMap: ReadonlyMap<string | null, Readonly<Record<string, ColType>>>;
-  readonly allCols: Readonly<Record<string, ColType>>;
-}
+type SourceEnv = Omit<CheckEnv, "viewId" | "aliases">;
 
 const buildSourceEnv = (viewId: string, ast: SelectAst): SourceEnv => {
   const single = ast.sources.length === 1;
@@ -630,17 +627,17 @@ const assertRestTypes = (ast: SelectAst, env: CheckEnv, aliasEnv: CheckEnv): voi
   if (ast.limit !== null) checkExprType(ast.limit, env);
 };
 
-const cellTypeOf = (whereConj: readonly Expr[]): string | undefined =>
+const sqlCellTypeOf = (whereConj: readonly Expr[]): string | undefined =>
   whereConj.reduce<string | undefined>((hit, c) => {
-    if (hit !== undefined || c.k !== "bin" || c.op !== "=") return hit;
-    const l = unwrap(c.left);
-    const r = unwrap(c.right);
+    if (hit !== undefined) return hit;
+    const pair = eqOperands(c);
+    if (pair === null) return undefined;
+    const [l, r] = pair;
     return l.k === "col" && l.name === "cell_type" && r.k === "str" ? r.val : undefined;
   }, undefined);
 
 const jsonLookupFor = (proj: Proj, cellSchema: SchemaNode | undefined): SchemaPathLookup | null => {
-  const u = unwrap(proj.expr);
-  const inner = u.k === "cast" ? unwrap(u.expr) : u;
+  const inner = unwrapCast(proj.expr);
   if (cellSchema === undefined || inner.k !== "call" || inner.name !== "json_extract") return null;
   const pathArg = inner.args[1];
   return pathArg?.k === "str" ? schemaLookupAt(cellSchema, pathArg.val) : null;
@@ -706,7 +703,7 @@ function proveSelectAt(input: {
   assertRestTypes(ast, env, aliasEnv);
   const cteList = ast.sources.flatMap((s) => (s.kind === "cte" ? [s.sub] : []));
   const cteCols = new Map(cteList.flatMap((c) => c.cols.map((col): readonly [string, RegistryViewColumn] => [col.name, col])));
-  const cellTypeVal = cellTypeOf(whereConj) ?? cteList.find((c) => c.keyCell !== undefined)?.keyCell ?? directives["cell"];
+  const cellTypeVal = sqlCellTypeOf(whereConj) ?? cteList.find((c) => c.keyCell !== undefined)?.keyCell ?? directives["cell"];
   const keyCell = cellTypeVal !== undefined && hasOwn(stateSchemas, cellTypeVal) ? cellTypeVal : undefined;
   const cellSchema = keyCell !== undefined ? stateSchemas[keyCell] : undefined;
   assertNoWholeJsonColsCore(viewId, ast);
@@ -743,16 +740,19 @@ function proveSelectAt(input: {
   };
 }
 
-export function parseAndProveViewSqlDetailedCore(
+const comparableViewSpecCore = (
+  entry: ViewSpec & { readonly canonical_sql?: string | undefined; readonly distinct?: boolean | undefined },
+): string => {
+  const { key_cell, priority_col, params, canonical_sql: _canonical_sql, distinct: _distinct, ...rest } = entry;
+  return canonicalizeJcs({ ...rest, key_cell: key_cell ?? null, priority_col: priority_col ?? null, params: params ?? [] });
+};
+
+export function proveViewEntryCore(
   viewId: string,
   sqlText: string,
   stateSchemas: Readonly<Record<string, SchemaNode>>,
-): {
-  readonly entry: ProvenViewEntry;
-  readonly distinct: boolean;
-  readonly rootOnly: boolean;
-  readonly canonicalSql: string;
-} {
+  expected?: ViewSpec,
+): ProvenViewEntry {
   assertEntityId(viewId, "view id");
   const toks = tokenizeSql(viewId, sqlText);
   if (toks.length === 0) sqlFail(viewId, "empty SQL");
@@ -772,17 +772,21 @@ export function parseAndProveViewSqlDetailedCore(
     optional_params: resolved.optionalParams,
     params: resolved.params,
     fence_cols: resolved.fenceCols.length > 0 ? resolved.fenceCols : [resolved.keyCol],
+    volatile_cols: proven.value.cols.filter((c) => c.field_class === "volatile").map((c) => c.name),
+    secret_cols: proven.value.cols.filter((c) => c.field_class === "secret").map((c) => c.name),
     root_only: proven.value.rootOnly,
     columns: proven.value.cols,
     canonical_sql: canonicalSql,
+    distinct: proven.value.distinct,
   };
-  return { entry, distinct: proven.value.distinct, rootOnly: proven.value.rootOnly, canonicalSql };
+  if (expected !== undefined && comparableViewSpecCore(entry) !== comparableViewSpecCore(expected)) {
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `registry view ${viewId} does not match re-proven view SQL`,
+      culprit: "engine",
+    });
+  }
+  return entry;
 }
-
-export const parseAndProveViewSqlCore = (
-  viewId: string,
-  sqlText: string,
-  stateSchemas: Readonly<Record<string, SchemaNode>>,
-): ProvenViewEntry => parseAndProveViewSqlDetailedCore(viewId, sqlText, stateSchemas).entry;
 
 export const SQL_PROOF_TABLES: Readonly<Record<string, Readonly<Record<string, ColType>>>> = { ...SQL_TABLES };

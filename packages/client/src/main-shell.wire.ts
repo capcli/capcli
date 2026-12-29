@@ -1,11 +1,12 @@
 import { type CapcliVerb, type ExitCode, TRANSPORT_HEADERS, resolveSessionId } from "@capcli/protocol";
+import { wireStr } from "@capcli/protocol";
 import { registerShutdownHook } from "@capcli/runtime";
-import { type ShellInvocation, parseMetaAction, rejectBannedFlags, scanOutputFormat, wireStr } from "./cli-parse.core.js";
+import type { TransportApp } from "@dyffr/contracts";
+import { type ShellInvocation, parseMetaAction, parseShellInvocation, rejectBannedFlags, scanOutputFormat } from "./cli-parse.core.js";
 import { emitHelp, emitVersion, handleShellFailure } from "./control-emit.wire.js";
-import { extractCapcliShellArgs, parseMcpHttpAddr } from "./flag-values.core.js";
+import { parseMcpHttpAddr } from "./flag-values.core.js";
 import { serveMcpHttp } from "./mcp-http.wire.js";
 import { serveMcpStdio } from "./mcp-stdio.wire.js";
-import type { TransportApp } from "./transport.types.js";
 
 export function resolveShellHeaders(
   shell: ShellInvocation,
@@ -57,9 +58,9 @@ export async function runShellMain(argv: readonly string[], spec: ShellMainSpec)
     const meta = parseMetaAction(argv);
     if (meta.kind === "help") return emitHelp(spec.helpText, meta.verb, meta.format);
     if (meta.kind === "version") return emitVersion(meta.format);
-    const lenient = extractCapcliShellArgs(meta.argv, { allowMissingRequired: true });
+    const lenient = parseShellInvocation(meta.argv, { allowMissingRequired: true });
     if (lenient.wireArgs["help"] === true) return emitHelp(spec.helpText, lenient.verb, lenient.format);
-    return await spec.dispatch(extractCapcliShellArgs(meta.argv), meta.argv);
+    return await spec.dispatch(parseShellInvocation(meta.argv), meta.argv);
   } catch (error) {
     return handleShellFailure(error instanceof Error ? error : null, scanOutputFormat(argv));
   }

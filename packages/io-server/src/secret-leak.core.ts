@@ -1,4 +1,4 @@
-import { DiagCode, createCapcliError, encodeBase64Pure, utf8Bytes } from "@capcli/protocol";
+import { DiagCode, type SecretLeakConfidence, createCapcliError, encodeBase64Pure, hexOfBytesCore, utf8Bytes } from "@capcli/protocol";
 
 const MIN_SECRET_SCAN_LEN = 8;
 const HIGH_CONFIDENCE_SECRET_LEN = 16;
@@ -19,8 +19,6 @@ type SecretLeakKind =
   | "utf16le_hex"
   | "utf16le_base64";
 
-export type SecretLeakConfidence = "high" | "low";
-
 interface SecretLeakMatch {
   readonly kind: SecretLeakKind;
   readonly confidence: SecretLeakConfidence;
@@ -30,11 +28,6 @@ interface SecretForm {
   readonly kind: SecretLeakKind;
   readonly text: string;
 }
-
-const hexOfBytes = (bytes: Uint8Array, upper: boolean): string => {
-  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return upper ? hex.toUpperCase() : hex;
-};
 
 const utf16leBytes = (sec: string): Uint8Array => {
   const out = new Uint8Array(sec.length * 2);
@@ -89,8 +82,8 @@ const encodedForms = (sec: string, bytes: Uint8Array): readonly SecretForm[] => 
   return [
     { kind: "reversed", text: [...sec].reverse().join("") },
     { kind: "json_escaped", text: JSON.stringify(sec).slice(1, -1) },
-    { kind: "hex", text: hexOfBytes(bytes, false) },
-    { kind: "hex", text: hexOfBytes(bytes, true) },
+    { kind: "hex", text: hexOfBytesCore(bytes) },
+    { kind: "hex", text: hexOfBytesCore(bytes, true) },
     { kind: "base64", text: b64 },
     { kind: "base64", text: b64.replace(/=+$/, "") },
     { kind: "base64url", text: b64Url },
@@ -100,8 +93,8 @@ const encodedForms = (sec: string, bytes: Uint8Array): readonly SecretForm[] => 
     { kind: "form_encoded", text: new URLSearchParams([["x", sec]]).toString().slice(2) },
     ...unicodeEscapedForms(sec).map((text): SecretForm => ({ kind: "unicode_escaped", text })),
     ...htmlEntityForms(sec).map((text): SecretForm => ({ kind: "html_entity", text })),
-    { kind: "utf16le_hex", text: hexOfBytes(utf16, false) },
-    { kind: "utf16le_hex", text: hexOfBytes(utf16, true) },
+    { kind: "utf16le_hex", text: hexOfBytesCore(utf16) },
+    { kind: "utf16le_hex", text: hexOfBytesCore(utf16, true) },
     { kind: "utf16le_base64", text: encodeBase64Pure(utf16) },
     { kind: "utf16le_base64", text: base64UrlOf(utf16) },
   ];
@@ -141,8 +134,8 @@ const wrappedEncodingMatch = (payloadText: string, sec: string): SecretLeakMatch
   if (compact === payloadText) return null;
   const bytes = utf8Bytes(sec);
   const forms: readonly SecretForm[] = [
-    { kind: "hex", text: hexOfBytes(bytes, false) },
-    { kind: "hex", text: hexOfBytes(bytes, true) },
+    { kind: "hex", text: hexOfBytesCore(bytes) },
+    { kind: "hex", text: hexOfBytesCore(bytes, true) },
     { kind: "base64", text: encodeBase64Pure(bytes).replace(/=+$/, "") },
     { kind: "base64url", text: base64UrlOf(bytes).replace(/=+$/, "") },
   ];

@@ -1,6 +1,6 @@
-import { concatBytes } from "./bytes.core.js";
-import { assertClosedKeys, optIntField, optStr, reqBool, reqPlainObj, reqStr } from "./decode.core.js";
-import { DiagCode, createCapcliError } from "./diagnostics.core.js";
+import { concatBytes, readU32BeCore, writeU32BeCore } from "./bytes.core.js";
+import { assertClosedKeys, optInt, optStr, reqBool, reqNonEmptyStr, reqObj, reqStr } from "./decode.core.js";
+import { contractFail } from "./diagnostics.core.js";
 import type { IoExecutionResult, IoOutboxQuotaRecord } from "./engine.types.js";
 import type { IpcMethod, IpcOutboxLease, IpcRequestFrame, IpcResponseFrame, OutboxCompleteRequest, ServerHealth } from "./ipc.types.js";
 import { canonicalizeJcs, parseJcs } from "./jcs.core.js";
@@ -14,6 +14,7 @@ export const IPC_METHODS: readonly IpcMethod[] = Object.freeze([
   "log.tail",
   "outbox.claim",
   "outbox.complete",
+  "outbox.authorize",
   "bundle.swap",
   "server.register",
   "query.route",
@@ -27,10 +28,11 @@ export const IPC_METHODS: readonly IpcMethod[] = Object.freeze([
 ]);
 
 export const IPC_REQUEST_KEYS: Readonly<Record<IpcMethod, readonly string[]>> = Object.freeze({
-  "log.snapshot": Object.freeze(["cell_types", "scope_keys", "meta_tags", "mode"]),
-  "log.tail": Object.freeze(["after_seq", "limit", "outcomes", "cell_types", "meta_tags", "scope_keys", "mode"]),
+  "log.snapshot": Object.freeze(["cell_types", "scope_keys", "meta_tags", "mode", "limit", "after_key", "max_taint"]),
+  "log.tail": Object.freeze(["after_seq", "limit", "outcomes", "cell_types", "meta_tags", "scope_keys", "mode", "max_taint"]),
   "outbox.claim": Object.freeze(["resource_ids", "limit"]),
   "outbox.complete": Object.freeze(["io_id", "status", "http_status", "error_code", "next_deliver_at", "reply_payload"]),
+  "outbox.authorize": Object.freeze(["io_id"]),
   "bundle.swap": Object.freeze(["bundle_sha256", "direction", "schema_hash"]),
   "server.register": Object.freeze(["id", "kind", "views", "health"]),
   "query.route": Object.freeze([
@@ -55,18 +57,14 @@ export const IPC_REQUEST_KEYS: Readonly<Record<IpcMethod, readonly string[]>> = 
   "webhook.admit": Object.freeze(["resource_id", "target", "payload", "signal_id", "scope_key", "dedup_key", "now_ms"]),
 });
 
-const HEADER_BYTES = 4;
+export const STATE_EPOCH_SEMANTICS = "post_write_live_partition_epoch" as const;
 
-const codecFail = (message: string): never => {
-  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: message, culprit: "caller" });
-};
+const HEADER_BYTES = 4;
 
 export function encodeIpcFrame(value: JcsValue): Uint8Array {
   const payload = utf8Bytes(canonicalizeJcs(value));
-  if (payload.byteLength > FROZEN_LIMITS.MAX_RPC_BYTES) return codecFail(`ipc frame exceeds ${FROZEN_LIMITS.MAX_RPC_BYTES} bytes`);
-  const header = new Uint8Array(HEADER_BYTES);
-  new DataView(header.buffer).setUint32(0, payload.byteLength, false);
-  return concatBytes([header, payload]);
+  if (payload.byteLength > FROZEN_LIMITS.MAX_RPC_BYTES) return contractFail(`ipc frame exceeds ${FROZEN_LIMITS.MAX_RPC_BYTES} bytes`);
+  return concatBytes([writeU32BeCore(payload.byteLength), payload]);
 }
 
 export interface IpcFrameDecode {
@@ -76,16 +74,15 @@ export interface IpcFrameDecode {
 
 export function decodeIpcFrame(bytes: Uint8Array): IpcFrameDecode | null {
   if (bytes.byteLength < HEADER_BYTES) return null;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const length = view.getUint32(0, false);
-  if (length > FROZEN_LIMITS.MAX_RPC_BYTES) return codecFail(`ipc frame length ${length} exceeds ${FROZEN_LIMITS.MAX_RPC_BYTES}`);
+  const length = readU32BeCore(bytes, 0);
+  if (length > FROZEN_LIMITS.MAX_RPC_BYTES) return contractFail(`ipc frame length ${length} exceeds ${FROZEN_LIMITS.MAX_RPC_BYTES}`);
   if (bytes.byteLength < HEADER_BYTES + length) return null;
   const payload = bytes.subarray(HEADER_BYTES, HEADER_BYTES + length);
   let text: string;
   try {
     text = decodeUtf8(payload);
   } catch {
-    return codecFail("ipc frame payload is not valid UTF-8");
+    return contractFail("ipc frame payload is not valid UTF-8");
   }
   return { value: parseJcs(text), rest: bytes.subarray(HEADER_BYTES + length) };
 }
@@ -111,35 +108,32 @@ export function assertIpcRequestParams(method: IpcMethod, params: JcsObject): vo
 }
 
 export function decodeIpcRequestFrame(value: unknown): IpcRequestFrame {
-  if (!isJcsObject(value)) return codecFail("ipc request frame must be an object");
+  if (!isJcsObject(value)) return contractFail("ipc request frame must be an object");
   assertClosedKeys(value, ["id", "method", "token", "params"], "ipc request frame");
-  const id = reqStr(value, "id");
-  if (id.length === 0) return codecFail("ipc request frame id must be non-empty");
+  const id = reqNonEmptyStr(value, "id", { label: "ipc request frame id" });
   const methodRaw = reqStr(value, "method");
   const method = pickOneOf(IPC_METHODS, methodRaw);
-  if (method === undefined) return codecFail(`unknown ipc method ${JSON.stringify(methodRaw)}`);
+  if (method === undefined) return contractFail(`unknown ipc method ${JSON.stringify(methodRaw)}`);
   const token = optStr(value, "token");
-  const params = reqPlainObj(value, "params");
+  const params = reqObj(value, "params");
   assertIpcRequestParams(method, params);
   return Object.freeze({ id, method, ...(token !== undefined ? { token } : {}), params });
 }
 
 export function decodeIpcResponseFrame(value: unknown): IpcResponseFrame {
-  if (!isJcsObject(value)) return codecFail("ipc response frame must be an object");
+  if (!isJcsObject(value)) return contractFail("ipc response frame must be an object");
   assertClosedKeys(value, ["id", "ok", "result", "error"], "ipc response frame");
-  const id = reqStr(value, "id");
-  if (id.length === 0) return codecFail("ipc response frame id must be non-empty");
+  const id = reqNonEmptyStr(value, "id", { label: "ipc response frame id" });
   const ok = reqBool(value, "ok");
   if (ok) {
-    if (!Object.hasOwn(value, "result")) return codecFail("ipc response frame ok:true requires result");
-    if (Object.hasOwn(value, "error")) return codecFail("ipc response frame ok:true must not carry error");
+    if (!Object.hasOwn(value, "result")) return contractFail("ipc response frame ok:true requires result");
+    if (Object.hasOwn(value, "error")) return contractFail("ipc response frame ok:true must not carry error");
     return Object.freeze({ id, ok: true, result: value["result"] ?? null });
   }
-  if (Object.hasOwn(value, "result")) return codecFail("ipc response frame ok:false must not carry result");
-  const error = reqPlainObj(value, "error");
+  if (Object.hasOwn(value, "result")) return contractFail("ipc response frame ok:false must not carry result");
+  const error = reqObj(value, "error");
   assertClosedKeys(error, ["code", "message", "retryable"], "ipc response error");
-  const code = reqStr(error, "code");
-  if (code.length === 0) return codecFail("ipc response error code must be non-empty");
+  const code = reqNonEmptyStr(error, "code", { label: "ipc response error code" });
   return Object.freeze({
     id,
     ok: false,
@@ -174,8 +168,8 @@ export const outboxCompleteRequestCore = (ioId: string, result: IoExecutionResul
 });
 
 export const serverHealthOfRawCore = (id: string, raw: JcsObject): ServerHealth => {
-  const lastExitCode = optIntField(raw, "last_exit_code", "server health last_exit_code", Number.MIN_SAFE_INTEGER);
-  const lastCrashAt = optIntField(raw, "last_crash_at", "server health last_crash_at", 0);
+  const lastExitCode = optInt(raw, "last_exit_code", { label: "server health last_exit_code" });
+  const lastCrashAt = optInt(raw, "last_crash_at", { label: "server health last_crash_at", min: 0 });
   return {
     id,
     ok: raw["ok"] !== false,

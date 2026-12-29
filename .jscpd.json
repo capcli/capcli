@@ -1,7 +1,7 @@
 {
   "threshold": 0,
-  "minTokens": 50,
-  "minLines": 5,
+  "minTokens": 25,
+  "minLines": 3,
   "reporters": ["console"],
   "format": ["typescript", "javascript"],
   "ignore": [
@@ -12,6 +12,9 @@
     "**/docs/**",
     "**/packages/*/assets/**",
     "**/*.test.ts",
-    "**/*.spec.ts"
+    "**/*.spec.ts",
+    "**/examples/**",
+    "**/assets-src/**",
+    "**/contracts.d.ts"
   ]
 }

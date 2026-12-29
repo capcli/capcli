@@ -1,21 +1,23 @@
+import type { EngineStore } from "@capcli/engine";
+import { readActiveRegistry } from "@capcli/engine";
 import {
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
-  narrowScopeKey,
+  readInstanceConfig,
   readLastJournalRow,
   readRuntimeMeta,
   resolveWorkerSandboxMode,
-  syncInstanceConfigForStore,
 } from "@capcli/engine";
+import type { StatusCommandOptions, VerbResult } from "@capcli/protocol";
 import { DiagCode, assertCombos, createCapcliError } from "@capcli/protocol";
 import { detectStoreIsolation, nowMs, probeWorkerSandbox, registerShutdownHook } from "@capcli/runtime";
-import { resolveRequestPermit } from "./auth.wire.js";
+import { resolveScopedPermit } from "./auth.wire.js";
 import { startDispatchInterval } from "./dispatch-timer.wire.js";
 import { runCapsProjection, runDriftProjection } from "./registry-projection.wire.js";
-import { listPendingAppliesForSurface, readActiveRegistryJson, readAttentionForSurface } from "./store.wire.js";
-import type { SurfaceStore } from "./store.wire.js";
+import { listPendingAppliesForSurface, readAttentionForSurface } from "./store.wire.js";
+
 import { assertKnownSlice } from "./surface-policy.core.js";
-import type { StatusCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
+import type { SurfaceContext } from "./surface.types.js";
 
 const WATCH_INTERVAL_MS = 1_000;
 const HEARTBEAT_FRESH_MS = 2_500;
@@ -33,16 +35,15 @@ export function statusBlockingReasons(
   if (sandboxUnavailable) blockingReasons.push("sandbox_unavailable");
   return blockingReasons;
 }
-export async function runStatusVerb(store: SurfaceStore, ctx: SurfaceContext, opts: StatusCommandOptions): Promise<VerbResult> {
+export async function runStatusVerb(store: EngineStore, ctx: SurfaceContext, opts: StatusCommandOptions): Promise<VerbResult> {
   if (opts.watch && !ctx.isTty)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "--watch requires interactive TTY" });
   assertStatusCombos(opts);
   assertRuntimeEnvConfig();
-  const config = syncInstanceConfigForStore(store);
+  const config = readInstanceConfig(store);
   assertWorkspaceSystemManifest(ctx.workspaceDir);
-  if (opts.sliceCell !== undefined) assertKnownSlice(new Set(Object.keys(readActiveRegistryJson(store)?.cells ?? {})), opts.sliceCell);
-  const auth = resolveRequestPermit(store, ctx, opts);
-  const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
+  if (opts.sliceCell !== undefined) assertKnownSlice(new Set(Object.keys(readActiveRegistry(store)?.cells ?? {})), opts.sliceCell);
+  const { auth, scopeKey } = resolveScopedPermit(store, ctx, opts);
   const session = opts.session;
   if (opts.caps || opts.attention) {
     return runCapsProjection(store, auth, scopeKey, opts, ctx.supervisor);

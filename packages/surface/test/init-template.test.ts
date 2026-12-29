@@ -135,7 +135,7 @@ describe("init-template core", () => {
   test("merges view_providers into system.manifest", () => {
     const merged = JSON.parse(mergeSystemManifestCore(null, ["graph"]));
     expect(merged.view_providers).toEqual(["graph"]);
-    expect(merged.capcli_version).toBe("1");
+    expect(merged.capcli_version).toBe("1.0.0");
     const base = mergeSystemManifestCore(null, ["graph"]);
     expect(JSON.parse(mergeSystemManifestCore(base, ["graph", "audit"])).view_providers).toEqual(["audit", "graph"]);
     expect(JSON.parse(mergeSystemManifestCore(base, [])).view_providers).toEqual(["graph"]);

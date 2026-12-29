@@ -6,38 +6,42 @@ import {
   type SchemaMetaMap,
   type SchemaNode,
   type SchemaPrimitiveKind,
+  contractFail,
   fromEntries,
   hasOwn,
   isArrayOf,
+  isPlainRecord,
   objectEntries,
 } from "@capcli/protocol";
 import type { SchemaNodeCarrier } from "./builder.phase.types.js";
 import type { SchemaCompositeArg, SchemaDsl } from "./builder.types.js";
-import { assertNonEmptyCore, assertSafeEntityIdCore, fail, isRecord } from "./fail.core.js";
+import { assertNonEmptyCore, assertSafeEntityIdCore } from "./fail.core.js";
 
 const PRIMITIVES: readonly SchemaPrimitiveKind[] = ["string", "int", "number", "boolean"];
 const EMPTY_META: SchemaMeta = Object.freeze({});
 export const once = <T>(curr: T | undefined, label: string, next: T): T =>
-  curr === undefined ? next : fail(`${label} already configured`);
+  curr === undefined ? next : contractFail(`${label} already configured`);
 
 const isValidLit = (v: string | number | boolean): boolean =>
   typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v) && !Object.is(v, -0));
-const isNode = (v: unknown): v is SchemaNode => isRecord(v) && typeof v["kind"] === "string" && hasOwn(v, "meta") && isRecord(v["meta"]);
+const isNode = (v: unknown): v is SchemaNode =>
+  isPlainRecord(v) && typeof v["kind"] === "string" && hasOwn(v, "meta") && isPlainRecord(v["meta"]);
 const isIoReplyArg = (arg: unknown): arg is { readonly resource: string; readonly op: string } =>
-  isRecord(arg) && typeof arg["resource"] === "string" && typeof arg["op"] === "string";
-export const isSchemaNodeCarrier = (arg: unknown): arg is SchemaNodeCarrier => isRecord(arg) && !isIoReplyArg(arg) && isNode(arg["node"]);
+  isPlainRecord(arg) && typeof arg["resource"] === "string" && typeof arg["op"] === "string";
+export const isSchemaNodeCarrier = (arg: unknown): arg is SchemaNodeCarrier =>
+  isPlainRecord(arg) && !isIoReplyArg(arg) && isNode(arg["node"]);
 const isShapeRecord = (arg: SchemaCompositeArg): arg is Readonly<Record<string, SchemaNodeCarrier>> =>
-  isRecord(arg) && !isIoReplyArg(arg) && !isSchemaNodeCarrier(arg);
+  isPlainRecord(arg) && !isIoReplyArg(arg) && !isSchemaNodeCarrier(arg);
 const normalizeMetaEntry = (key: unknown, value: unknown, label: string): readonly [string, string | number | boolean] => {
-  if (typeof key !== "string") return fail(`${label} meta key must be a string`);
+  if (typeof key !== "string") return contractFail(`${label} meta key must be a string`);
   assertNonEmptyCore(key, `${label} meta key`);
-  if (key === "__proto__") return fail(`${label} meta key __proto__ is forbidden`);
+  if (key === "__proto__") return contractFail(`${label} meta key __proto__ is forbidden`);
   if (
     typeof value !== "string" &&
     typeof value !== "boolean" &&
     !(typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0))
   )
-    return fail(`${label} meta value for ${key} must be a string, finite number, or boolean`);
+    return contractFail(`${label} meta value for ${key} must be a string, finite number, or boolean`);
   return [key, value];
 };
 
@@ -48,7 +52,7 @@ export const mergeMeta = (current: SchemaMetaMap | undefined, key: unknown, valu
 
 const isOptionalNode = (node: SchemaNode): boolean => node.kind === "optional" || (node.kind === "nullable" && isOptionalNode(node.inner));
 const requireCarrier = (arg: SchemaCompositeArg, label: string): SchemaNodeCarrier =>
-  isSchemaNodeCarrier(arg) ? arg : fail(`${label} requires SchemaDef`);
+  isSchemaNodeCarrier(arg) ? arg : contractFail(`${label} requires SchemaDef`);
 const wrapInner = (kind: "optional" | "nullable", arg: SchemaCompositeArg): SchemaNode => {
   const inner = requireCarrier(arg, kind).node;
   return inner.kind === kind ? inner : { kind, inner, meta: EMPTY_META };
@@ -57,7 +61,7 @@ const wrapInner = (kind: "optional" | "nullable", arg: SchemaCompositeArg): Sche
 const COMPOSITES: Readonly<Record<string, (arg: SchemaCompositeArg) => SchemaNode>> = {
   enum: (arg): SchemaNode => {
     if (!isArrayOf(arg) || arg.length === 0 || !arg.every(isValidLit) || new Set(arg).size !== arg.length) {
-      return fail("enum requires non-empty unique primitives");
+      return contractFail("enum requires non-empty unique primitives");
     }
     const [first, ...rest] = arg;
     return { kind: "enum", values: Object.freeze([first, ...rest]), meta: EMPTY_META };
@@ -65,13 +69,13 @@ const COMPOSITES: Readonly<Record<string, (arg: SchemaCompositeArg) => SchemaNod
   literal: (arg) =>
     (typeof arg === "string" || typeof arg === "number" || typeof arg === "boolean") && isValidLit(arg)
       ? { kind: "literal", value: arg, meta: EMPTY_META }
-      : fail("invalid literal value"),
+      : contractFail("invalid literal value"),
   array: (arg) => ({ kind: "array", items: requireCarrier(arg, "array").node, meta: EMPTY_META }),
   object: (arg) => {
-    if (!isShapeRecord(arg)) return fail("object requires schema shape record");
+    if (!isShapeRecord(arg)) return contractFail("object requires schema shape record");
     const entries = objectEntries(arg).map(([k, v]): readonly [string, SchemaNode] => {
       assertNonEmptyCore(k, "object property");
-      return isSchemaNodeCarrier(v) ? [k, v.node] : fail(`invalid schema for property ${k}`);
+      return isSchemaNodeCarrier(v) ? [k, v.node] : contractFail(`invalid schema for property ${k}`);
     });
     const required = Object.freeze(entries.filter(([, n]) => !isOptionalNode(n)).map(([k]) => k));
     return {
@@ -85,7 +89,7 @@ const COMPOSITES: Readonly<Record<string, (arg: SchemaCompositeArg) => SchemaNod
   ref: (arg) =>
     typeof arg === "string"
       ? { kind: "primitive", primitive: "string", meta: Object.freeze({ refCell: assertSafeEntityIdCore(arg, "ref cellId") }) }
-      : fail("ref requires cellId string"),
+      : contractFail("ref requires cellId string"),
   io_reply: (arg) =>
     isIoReplyArg(arg)
       ? {
@@ -94,7 +98,7 @@ const COMPOSITES: Readonly<Record<string, (arg: SchemaCompositeArg) => SchemaNod
           op: assertSafeEntityIdCore(arg.op, "ioReply op"),
           meta: EMPTY_META,
         }
-      : fail("ioReply requires { resource, op }"),
+      : contractFail("ioReply requires { resource, op }"),
   optional: (arg) => wrapInner("optional", arg),
   nullable: (arg) => wrapInner("nullable", arg),
 };
@@ -119,14 +123,14 @@ function wrap<TOutput>(node: SchemaNode): SchemaDef<TOutput> {
 const createSchemaNodeCore = <TOutput>(primitive: SchemaPrimitiveKind): SchemaDef<TOutput> =>
   PRIMITIVES.includes(primitive)
     ? wrap<TOutput>({ kind: "primitive", primitive, meta: EMPTY_META })
-    : fail(`invalid primitive ${primitive}`);
+    : contractFail(`invalid primitive ${primitive}`);
 const isIntValue = (value: number): value is Int => Number.isSafeInteger(value) && !Object.is(value, -0);
-export const int = (value: number): Int => (isIntValue(value) ? value : fail(`int() requires a safe integer, got ${value}`));
+export const int = (value: number): Int => (isIntValue(value) ? value : contractFail(`int() requires a safe integer, got ${value}`));
 
 function createSchemaCompositeCore<TOutput>(kind: string, arg: SchemaCompositeArg): SchemaDef<TOutput> {
-  if (!hasOwn(COMPOSITES, kind)) return fail(`unknown schema kind ${kind}`);
+  if (!hasOwn(COMPOSITES, kind)) return contractFail(`unknown schema kind ${kind}`);
   const build = COMPOSITES[kind];
-  return build !== undefined ? wrap<TOutput>(build(arg)) : fail(`unknown schema kind ${kind}`);
+  return build !== undefined ? wrap<TOutput>(build(arg)) : contractFail(`unknown schema kind ${kind}`);
 }
 
 export const s: SchemaDsl = {

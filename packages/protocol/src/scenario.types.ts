@@ -1,11 +1,8 @@
 import type { ViewEnvelope } from "./engine.types.js";
+import type { HttpResponseShape } from "./http.types.js";
 import type { DiagnosticCode, JcsObject, JcsValue } from "./wire.types.js";
 
-export interface ScenarioIoSequenceStep<TBody = JcsValue> {
-  readonly status: number;
-  readonly headers?: Readonly<Record<string, string>> | undefined;
-  readonly body?: TBody | undefined;
-}
+export type ScenarioIoSequenceStep<TBody = JcsValue> = HttpResponseShape<TBody>;
 
 export interface ScenarioIoFault {
   readonly kind: "timeout_post_egress" | "network_error" | "upstream_status";

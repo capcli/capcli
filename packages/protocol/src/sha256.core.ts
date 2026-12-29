@@ -1,3 +1,4 @@
+import { hexOfBytesCore } from "./bytes.core.js";
 import { utf8Bytes } from "./utf8.core.js";
 
 const K: readonly number[] = [
@@ -76,10 +77,8 @@ function sha256Bytes(data: Uint8Array): Uint8Array {
   return out;
 }
 
-const hexOf = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-
 export function sha256HexPure(data: string): string {
-  return hexOf(sha256Bytes(utf8Bytes(data)));
+  return hexOfBytesCore(sha256Bytes(utf8Bytes(data)));
 }
 
 export function hmacSha256HexPure(key: string, message: string): string {
@@ -99,5 +98,5 @@ export function hmacSha256HexPure(key: string, message: string): string {
   const outerData = new Uint8Array(64 + 32);
   outerData.set(outer);
   outerData.set(sha256Bytes(innerData), 64);
-  return hexOf(sha256Bytes(outerData));
+  return hexOfBytesCore(sha256Bytes(outerData));
 }

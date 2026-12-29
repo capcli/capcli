@@ -1,8 +1,6 @@
 import { DiagCode, type VaultBackend, createCapcliError, utf8Bytes } from "@capcli/protocol";
 import type { VaultCache, VaultFileFingerprint } from "./driver.types.js";
 
-export type { VaultCache, VaultFileFingerprint } from "./driver.types.js";
-
 export const VAULT_MAGIC: Uint8Array = utf8Bytes("CAPVLT01");
 export const KEY_ID_BYTES = 16;
 export const NONCE_BYTES = 12;

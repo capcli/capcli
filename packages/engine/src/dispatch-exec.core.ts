@@ -1,21 +1,20 @@
+import type { RegistryJson } from "@capcli/protocol";
 import {
   CapcliDomainError,
   type CellMode,
   DiagCode,
-  type DiagnosticCode,
   type Effect,
   type JcsObject,
   type JcsValue,
   type PrefetchBindingSpec,
   type PrefetchParamBinding,
-  type ResolvedViewEntry,
+  type ResolvedViewSpec,
   type SchemaNode,
-  type SimulateTurnInput,
   type SystemLimits,
   type TransitionPair,
   type TurnInputEnvelope,
+  type TurnOutputEnvelope,
   type TurnViewData,
-  canonicalizeJcs,
   cellModeOf,
   cellTypeOf,
   createCapcliError,
@@ -27,22 +26,17 @@ import {
   objectEntries,
   parseJcs,
   parseSignalTarget,
-  resolveTargetPartition,
+  resolveTurnPartition,
+  validateSchemaNode,
 } from "@capcli/protocol";
-import { assertPreTurnPolicyCore, collectPreTurnDenialsCore, fenceDenialsCore } from "./dispatch-admit.core.js";
-import { parsePrecondition, resolveRegistry, resourceVaultRefsOf, statusOfJson } from "./dispatch-shared.core.js";
-import type {
-  AdmissionContext,
-  ClaimedPrefetchRequest,
-  ClaimedTurnContext,
-  EngineRegistry,
-  FaultInfo,
-  PreTurnPolicyInput,
-  RawTurnRows,
-} from "./driver.types.js";
+import { assertPreTurnPolicyCore } from "./dispatch-admit.core.js";
+import { ioResResolverOf, parsePrecondition, resourceVaultRefsOf, statusOfJson } from "./dispatch-shared.core.js";
+import type { ClaimedPrefetchRequest, ClaimedTurnContext, FaultInfo, PreTurnPolicyInput, RawTurnRows } from "./driver.types.js";
+import { errMessageCore } from "./fault.core.js";
 import { matchPermitRightCore, parseRightsJsonCore } from "./permit.core.js";
+import { resolveRegistry } from "./registry.core.js";
 import { redactSecrets } from "./schema-redact.core.js";
-import type { CellRow, SignalRow } from "./store.types.js";
+import type { SignalRow } from "./store.types.js";
 
 const parseSignalPayloadRefCore = (ref: string): JcsValue => {
   try {
@@ -52,14 +46,14 @@ const parseSignalPayloadRefCore = (ref: string): JcsValue => {
   }
 };
 
-const collectTopologyMaps = (reg: EngineRegistry | null) => {
+const collectTopologyMaps = (reg: RegistryJson | null) => {
   const outboundSchemas: Record<string, SchemaNode> = {};
   const ioRequestSchemas: Record<string, SchemaNode> = {};
   const topicSubscribers: Record<string, string[]> = {};
   const partitionedByCell: Record<string, string> = {};
   const cellSchemaVers: Record<string, number> = {};
   for (const [cid, entry] of objectEntries(reg?.cells ?? {})) {
-    cellSchemaVers[cid] = entry.schemaVer;
+    cellSchemaVers[cid] = entry.schema_ver;
     if (entry.concurrency.mode === "partitioned") partitionedByCell[cid] = entry.concurrency.partition_by;
     for (const [m, spec] of objectEntries(entry.messages)) outboundSchemas[`${cid}.${m}`] = spec.schema;
     for (const [topic, sub] of objectEntries(entry.subscribes)) {
@@ -99,7 +93,7 @@ const resolvePrefetchParamsCore = (slot: string, spec: PrefetchBindingSpec, payl
 
 const collectPrefetchDefs = (
   bindings: readonly (readonly [string, PrefetchBindingSpec])[],
-  resolveViewDef: (viewId: string) => ResolvedViewEntry | null,
+  resolveViewDef: (viewId: string) => ResolvedViewSpec | null,
   payload: JcsValue,
   state: JcsValue | null,
 ): readonly ClaimedPrefetchRequest[] => {
@@ -111,7 +105,7 @@ const collectPrefetchDefs = (
   return out;
 };
 
-const resolveTurnSpecs = (signal: SignalRow, parsed: ReturnType<typeof parseSignalTarget>, reg: EngineRegistry | null) => {
+const resolveTurnSpecs = (signal: SignalRow, parsed: ReturnType<typeof parseSignalTarget>, reg: RegistryJson | null) => {
   const cell = parsed.kind === "cell" ? reg?.cells[parsed.cellId] : undefined;
   const subCell = parsed.kind === "topic" && signal.target_cell !== null ? reg?.cells[signal.target_cell] : undefined;
   const activeCell = parsed.kind === "topic" ? subCell : cell;
@@ -123,16 +117,16 @@ const resolveTurnSpecs = (signal: SignalRow, parsed: ReturnType<typeof parseSign
 type TurnSpecs = ReturnType<typeof resolveTurnSpecs>;
 
 const cellContextFields = (specs: TurnSpecs, raw: RawTurnRows, preStateJson: string | null) => ({
-  requiredRights: specs.activeCell?.requiredRights ?? [],
+  requiredRights: specs.activeCell?.required_rights ?? [],
   requireClean: specs.msgSpec?.require_clean ?? specs.subSpec?.require_clean ?? false,
   inboundRequireRight: specs.msgSpec?.require_right,
   cellQuarantined: raw.cell?.status === "quarantined",
   cellTaint: raw.cell?.taint ?? "clean",
   cellLastTs: raw.cell?.last_ts ?? 0,
   preStateJson,
-  stateSchema: specs.activeCell?.stateSchema ?? null,
+  stateSchema: specs.activeCell?.state_schema ?? null,
   inputSchema: specs.msgSpec?.schema ?? specs.subSpec?.schema ?? null,
-  turnBudgetCeiling: specs.activeCell?.turnBudgetCeiling ?? null,
+  turnBudgetCeiling: specs.activeCell?.turn_budget_ceiling ?? null,
   liveEpoch: raw.liveEpoch ?? raw.cell?.state_epoch ?? 0,
 });
 
@@ -157,8 +151,8 @@ const turnRoutingFields = (input: {
   readonly parsed: ReturnType<typeof parseSignalTarget>;
   readonly specs: TurnSpecs;
   readonly pre: ReturnType<typeof parsePrecondition>;
-  readonly reg: EngineRegistry | null;
-  readonly resolveViewDef: (viewId: string) => ResolvedViewEntry | null;
+  readonly reg: RegistryJson | null;
+  readonly resolveViewDef: (viewId: string) => ResolvedViewSpec | null;
   readonly preStateJson: string | null;
 }) => {
   const { signal, parsed, specs, pre, reg, resolveViewDef, preStateJson } = input;
@@ -166,8 +160,7 @@ const turnRoutingFields = (input: {
   return {
     cellType: parsed.kind === "topic" ? (signal.target_cell ?? "") : cellTypeOf(parsed),
     partitionKey:
-      resolveTargetPartition({
-        policy: "turn",
+      resolveTurnPartition({
         parsed,
         concurrency: specs.activeCell?.concurrency,
         payload: () => parseSignalPayloadRefCore(signal.payload_ref),
@@ -187,10 +180,10 @@ const turnRoutingFields = (input: {
 
 export function buildClaimedTurnContextCore(
   signal: SignalRow,
-  registry: EngineRegistry | null,
+  registry: RegistryJson | null,
   raw: RawTurnRows,
   limits: Pick<SystemLimits, "max_attempts" | "max_call_egress_bytes">,
-  resolveViewDef: (viewId: string) => ResolvedViewEntry | null = () => null,
+  resolveViewDef: (viewId: string) => ResolvedViewSpec | null = () => null,
 ): ClaimedTurnContext {
   const reg = resolveRegistry(registry, raw.registryJson);
   const parsed = parseSignalTarget(signal.target);
@@ -235,11 +228,7 @@ export function buildTurnInputCore(
   };
 }
 
-export function validateDeclaredTransitionsCore(
-  preStatus: string | null,
-  nextStatus: string | null,
-  allowed: readonly TransitionPair[],
-): void {
+function validateDeclaredTransitionsCore(preStatus: string | null, nextStatus: string | null, allowed: readonly TransitionPair[]): void {
   if (nextStatus === null || allowed.length === 0 || preStatus === nextStatus) return;
   const ok = allowed.some(
     ([from, to]) =>
@@ -256,7 +245,7 @@ export function validateDeclaredTransitionsCore(
     });
 }
 
-export function extractMutatedStatusCore(effects: readonly Effect[]): string | null {
+function extractMutatedStatusCore(effects: readonly Effect[]): string | null {
   for (let i = effects.length - 1; i >= 0; i -= 1) {
     const e = effects[i];
     if (e?.kind === "Mutate" && e.mode === "set" && isJcsObject(e.next_state) && typeof e.next_state["status"] === "string") {
@@ -334,7 +323,7 @@ export function assertPreTurnPermitCore(ctx: ClaimedTurnContext, signal: SignalR
   assertPreTurnPolicyCore(preTurnPolicyInputCore(ctx, signal, nowMs), "permit");
 }
 
-export function extractEffectOutputChecksCore(
+function extractEffectOutputChecksCore(
   effects: readonly Effect[],
   stateSchema: SchemaNode | null,
   outboundSchemas: Readonly<Record<string, SchemaNode>>,
@@ -386,105 +375,30 @@ export function extractFaultInfoCore(err: CapcliDomainError | Error | null | und
   if (err instanceof CapcliDomainError) {
     return { code: err.diagnostic.code, culprit: err.diagnostic.culprit, reason: err.diagnostic.remedy, domainError: err };
   }
-  return { code: DiagCode.E_WORKER_CRASH, culprit: "cell", reason: err instanceof Error ? err.message : String(err), domainError: null };
+  return { code: DiagCode.E_WORKER_CRASH, culprit: "cell", reason: errMessageCore(err), domainError: null };
 }
 
-export function assertAllSettledCore<T>(settled: readonly PromiseSettledResult<T>[], label: string): void {
-  const reasons: readonly unknown[] = settled
-    .filter((r): r is PromiseRejectedResult => r.status === "rejected")
-    .map((r): unknown => r.reason);
-  if (reasons.length === 1) throw reasons[0];
-  if (reasons.length > 1) throw new AggregateError(reasons, `${reasons.length} ${label} failures`);
+export function validateTurnOutputEffects(
+  turnCtx: ClaimedTurnContext,
+  output: TurnOutputEnvelope,
+  registry: RegistryJson | null,
+): string | null {
+  assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights, turnCtx.cellType, turnCtx.partitionKey);
+  for (const check of extractEffectOutputChecksCore(
+    output.effects,
+    turnCtx.stateSchema,
+    turnCtx.outboundSchemas,
+    turnCtx.ioRequestSchemas,
+  )) {
+    const errors = validateSchemaNode(check.schema, check.value, ioResResolverOf(registry));
+    if (errors.length > 0)
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `${check.label}: ${errors[0] ?? "schema mismatch"}`,
+        culprit: "cell",
+      });
+  }
+  const nextStatus = extractMutatedStatusCore(output.effects);
+  validateDeclaredTransitionsCore(turnCtx.preStateStatus, nextStatus, turnCtx.allowedTransitions);
+  return nextStatus;
 }
-
-export function resolveDryRunMessageMetaCore(
-  registry: EngineRegistry | null,
-  target: string,
-): { readonly schema: SchemaNode; readonly cellSchemaVer: number; readonly msgName: string } {
-  const p = parseSignalTarget(target);
-  if (p.kind !== "cell")
-    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `unknown dry-run target ${target}`, culprit: "caller" });
-  const cell = registry?.cells[p.cellId];
-  const msg = cell?.messages[p.msgName];
-  if (cell === undefined || msg === undefined)
-    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `unknown dry-run target ${target}`, culprit: "caller" });
-  return { schema: msg.schema, cellSchemaVer: cell.schemaVer, msgName: p.msgName };
-}
-
-export function buildSyntheticDryRunSignalCore(input: SimulateTurnInput, cellSchemaVer: number, nowMs: number): SignalRow {
-  const pre =
-    input.expected_epoch !== undefined || input.view_fence !== undefined
-      ? canonicalizeJcs({
-          ...(input.expected_epoch !== undefined ? { expected_epoch: input.expected_epoch } : {}),
-          ...(input.view_fence !== undefined ? { view_fence: input.view_fence } : {}),
-        })
-      : null;
-  return {
-    id: "dry_run",
-    target: input.target,
-    target_cell: null,
-    partition_key: null,
-    payload_ref: canonicalizeJcs(input.payload),
-    permit_id: input.permit_id,
-    root_id: input.permit_id,
-    scope_key: input.scope_key,
-    corr_id: "dry_run",
-    causation_id: null,
-    cancel_key: null,
-    deliver_at: nowMs,
-    idempotency_key: "dry_run",
-    priority: "WORK",
-    schema_ver: cellSchemaVer,
-    precondition_json: pre,
-    taint: input.taint,
-    attempts: 1,
-    leased_until: null,
-    status: "leased",
-    audit_meta_json: null,
-  };
-}
-
-export function buildDryRunTurnContextCore(input: {
-  readonly signal: SignalRow;
-  readonly registry: EngineRegistry | null;
-  readonly raw: RawTurnRows;
-  readonly preStateOverride: JcsValue | null | undefined;
-  readonly limits: Pick<SystemLimits, "max_attempts" | "max_call_egress_bytes">;
-  readonly resolveViewDef?: (viewId: string) => ResolvedViewEntry | null | undefined;
-}): ClaimedTurnContext {
-  const { signal, registry, raw, preStateOverride, limits, resolveViewDef = () => null } = input;
-  const base = buildClaimedTurnContextCore(signal, registry, raw, limits, (viewId) => resolveViewDef(viewId) ?? null);
-  if (preStateOverride === undefined) return base;
-  const preStateJson = preStateOverride === null ? null : canonicalizeJcs(preStateOverride);
-  return { ...base, preStateJson, preStateStatus: statusOfJson(preStateJson) };
-}
-
-interface DryRunDenyInput {
-  readonly input: SimulateTurnInput;
-  readonly adm: AdmissionContext;
-  readonly turnCtx: ClaimedTurnContext;
-  readonly signal: SignalRow;
-  readonly rawCell: CellRow | null;
-  readonly fenceMatch: boolean;
-  readonly nowMs: number;
-}
-
-export const evaluateDryRunWouldDenyCore = (deny: DryRunDenyInput): readonly DiagnosticCode[] => {
-  const policyInput = {
-    ...preTurnPolicyInputCore(deny.turnCtx, deny.signal, deny.nowMs),
-    permitScopeKey: deny.adm.permitScopeKey,
-    scopeKey: deny.input.scope_key,
-    requiredRight: deny.adm.requiredRight,
-    taint: deny.input.taint,
-    target: deny.input.target,
-    cellQuarantined: deny.rawCell?.status === "quarantined",
-    expectedEpoch: deny.input.expected_epoch,
-    fenceViewId: deny.input.view_fence?.view_id,
-    fenceMatch: deny.fenceMatch,
-  };
-  const codes = [
-    ...collectPreTurnDenialsCore(policyInput, "permit").map((d) => d.code),
-    ...fenceDenialsCore(policyInput).flatMap((d) => (d === null ? [] : [d.code])),
-  ];
-  return [...new Set(codes)];
-};

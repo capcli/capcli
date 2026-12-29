@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { findAncestor } from "./ast-shared.core.js";
 import { resolvePackageContext } from "./resolve.wire.js";
 import { type GateIssue, MUTATING_METHODS, addNodeIssue, isProductSrc, isPureCoreTarget } from "./types.core.js";
 
@@ -9,19 +10,23 @@ function getRootIdent(expr: ts.Expression): ts.Identifier | null {
 }
 
 function enclosingFunction(node: ts.Node): ts.Node | null {
-  let curr: ts.Node | undefined = node.parent;
-  while (curr !== undefined) {
-    if (ts.isFunctionLike(curr)) return curr;
-    curr = curr.parent;
-  }
-  return null;
+  return findAncestor(node, (ancestor) => ts.isFunctionLike(ancestor));
 }
 
-function isLocalMutableBinding(ident: ts.Identifier, fnScope: ts.Node | null, checker: ts.TypeChecker): boolean {
+function declsAllInFn(
+  ident: ts.Identifier,
+  fnScope: ts.Node | null,
+  checker: ts.TypeChecker,
+  isDecl: (d: ts.Declaration) => boolean,
+): boolean {
   if (fnScope === null) return false;
   const decls = checker.getSymbolAtLocation(ident)?.getDeclarations();
   if (decls === undefined || decls.length === 0) return false;
-  return decls.every((d) => ts.isVariableDeclaration(d) && enclosingFunction(d) === fnScope);
+  return decls.every((d) => isDecl(d) && enclosingFunction(d) === fnScope);
+}
+
+function isLocalMutableBinding(ident: ts.Identifier, fnScope: ts.Node | null, checker: ts.TypeChecker): boolean {
+  return declsAllInFn(ident, fnScope, checker, (d) => ts.isVariableDeclaration(d));
 }
 
 function assignableRootOf(expr: ts.Expression): ts.Identifier | null {
@@ -30,50 +35,39 @@ function assignableRootOf(expr: ts.Expression): ts.Identifier | null {
   return null;
 }
 
-function checkAssignmentMutation(
-  sf: ts.SourceFile,
-  relPath: string,
-  node: ts.Node,
-  fnScope: ts.Node | null,
-  checker: ts.TypeChecker,
-  issues: GateIssue[],
-): void {
-  if (!ts.isBinaryExpression(node)) return;
-  const isAssignment = node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
-  if (!isAssignment) return;
-  const root = assignableRootOf(node.left);
-  if (root !== null && !isLocalMutableBinding(root, fnScope, checker))
-    addNodeIssue(sf, relPath, node, "pure-immutability", `non-local mutation of '${root.text}' forbidden`, issues);
+interface MutationCtx {
+  readonly sf: ts.SourceFile;
+  readonly relPath: string;
+  readonly fnScope: ts.Node | null;
+  readonly checker: ts.TypeChecker;
+  readonly issues: GateIssue[];
 }
 
-function checkMutatingCall(
-  sf: ts.SourceFile,
-  relPath: string,
-  node: ts.Node,
-  fnScope: ts.Node | null,
-  checker: ts.TypeChecker,
-  issues: GateIssue[],
-): void {
-  if (!ts.isCallExpression(node)) return;
-  if (!ts.isPropertyAccessExpression(node.expression)) return;
+function flagNonLocalMutation(ctx: MutationCtx, node: ts.Node, root: ts.Identifier | null, message: string): void {
+  if (root !== null && !isLocalMutableBinding(root, ctx.fnScope, ctx.checker))
+    addNodeIssue(ctx.sf, ctx.relPath, node, "pure-immutability", message, ctx.issues);
+}
+
+const isAssignmentOp = (node: ts.BinaryExpression): boolean =>
+  node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+
+function checkAssignmentMutation(ctx: MutationCtx, node: ts.Node): void {
+  if (!ts.isBinaryExpression(node) || !isAssignmentOp(node)) return;
+  const root = assignableRootOf(node.left);
+  flagNonLocalMutation(ctx, node, root, `non-local mutation of '${root?.text ?? ""}' forbidden`);
+}
+
+function checkMutatingCall(ctx: MutationCtx, node: ts.Node): void {
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return;
   if (!MUTATING_METHODS.has(node.expression.name.text)) return;
   const root = getRootIdent(node.expression.expression);
-  if (root !== null && !isLocalMutableBinding(root, fnScope, checker)) {
-    addNodeIssue(
-      sf,
-      relPath,
-      node,
-      "pure-immutability",
-      `mutating call '.${node.expression.name.text}' on non-local '${root.text}' forbidden`,
-      issues,
-    );
-  }
+  flagNonLocalMutation(ctx, node, root, `mutating call '.${node.expression.name.text}' on non-local '${root?.text ?? ""}' forbidden`);
 }
 
 function checkPureMutation(sf: ts.SourceFile, relPath: string, node: ts.Node, checker: ts.TypeChecker, issues: GateIssue[]): void {
-  const fnScope = enclosingFunction(node);
-  checkAssignmentMutation(sf, relPath, node, fnScope, checker, issues);
-  checkMutatingCall(sf, relPath, node, fnScope, checker, issues);
+  const ctx: MutationCtx = { sf, relPath, fnScope: enclosingFunction(node), checker, issues };
+  checkAssignmentMutation(ctx, node);
+  checkMutatingCall(ctx, node);
 }
 
 function checkModuleStateDecl(sf: ts.SourceFile, relPath: string, node: ts.VariableStatement, issues: GateIssue[]): void {
@@ -123,15 +117,12 @@ function unionFingerprint(type: ts.UnionType, checker: ts.TypeChecker): string {
 }
 
 function isParameterDecl(ident: ts.Identifier, fnScope: ts.Node, checker: ts.TypeChecker): boolean {
-  const decls = checker.getSymbolAtLocation(ident)?.getDeclarations();
-  if (decls === undefined || decls.length === 0) return false;
-  return decls.every((d) => ts.isParameter(d) && enclosingFunction(d) === fnScope);
+  return declsAllInFn(ident, fnScope, checker, (d) => ts.isParameter(d));
 }
 
 function recordBagMutation(node: ts.Node, relPath: string, state: PureState): void {
   if (!ts.isBinaryExpression(node) || !ts.isPropertyAccessExpression(node.left)) return;
-  const isAssignment = node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
-  if (!isAssignment) return;
+  if (!isAssignmentOp(node)) return;
   const root = getRootIdent(node.left);
   const fnScope = enclosingFunction(node);
   if (root === null || fnScope === null || !isParameterDecl(root, fnScope, state.checker)) return;
@@ -215,33 +206,33 @@ export function checkPureAndPolymorphism(sf: ts.SourceFile, relPath: string, sta
   visit(sf);
 }
 
-export function reportMultiFileUnionSwitches(unionSwitches: ReadonlyMap<string, ReadonlySet<string>>, issues: GateIssue[]): void {
-  for (const [sig, files] of unionSwitches) {
+function reportCrossFile(
+  entries: ReadonlyMap<string, ReadonlySet<string>>,
+  issues: GateIssue[],
+  rule: string,
+  messageOf: (sig: string, fileCount: number) => string,
+): void {
+  for (const [sig, files] of entries) {
     if (files.size < 2) continue;
     const first = [...files][0];
-    if (first !== undefined)
-      issues.push({
-        file: first,
-        line: 1,
-        col: 1,
-        rule: "prefer-polymorphism",
-        message: `union (${sig}) switched across ${files.size} files; use dispatch table`,
-      });
+    if (first !== undefined) issues.push({ file: first, line: 1, col: 1, rule, message: messageOf(sig, files.size) });
   }
 }
 
+export function reportMultiFileUnionSwitches(unionSwitches: ReadonlyMap<string, ReadonlySet<string>>, issues: GateIssue[]): void {
+  reportCrossFile(
+    unionSwitches,
+    issues,
+    "prefer-polymorphism",
+    (sig, n) => `union (${sig}) switched across ${n} files; use dispatch table`,
+  );
+}
+
 export function reportCrossFileBagMutations(bagMutations: ReadonlyMap<string, ReadonlySet<string>>, issues: GateIssue[]): void {
-  for (const [sig, files] of bagMutations) {
-    if (files.size < 2) continue;
-    const first = [...files][0];
-    if (first !== undefined) {
-      issues.push({
-        file: first,
-        line: 1,
-        col: 1,
-        rule: "no-shared-mutable-bag",
-        message: `parameter bag (${sig}) mutated across ${files.size} files; encapsulate in controller`,
-      });
-    }
-  }
+  reportCrossFile(
+    bagMutations,
+    issues,
+    "no-shared-mutable-bag",
+    (sig, n) => `parameter bag (${sig}) mutated across ${n} files; encapsulate in controller`,
+  );
 }

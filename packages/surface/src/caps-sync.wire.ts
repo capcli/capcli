@@ -1,3 +1,5 @@
+import { readActiveRegistry } from "@capcli/engine";
+import type { StatusCommandOptions, VerbResult } from "@capcli/protocol";
 import { type AuthenticatedPermit, TOKEN_CAGE } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
 import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
@@ -6,9 +8,9 @@ import { CAPS_VIEW_ENTRY, toCapsSyncEntitiesCore } from "./caps-sync.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { computeSnapshotSha } from "./receipt.core.js";
 import { buildCapsSnapshot } from "./registry-projection.wire.js";
-import { readActiveRegistryJson } from "./store.wire.js";
+
 import { assertKnownSlice } from "./surface-policy.core.js";
-import type { StatusCommandOptions, VerbResult } from "./surface.types.js";
+
 import { runEntitySyncCycle } from "./sync-entity.wire.js";
 import type { CapcliTransportDeps } from "./transport.types.js";
 
@@ -21,7 +23,7 @@ export async function runCapsSyncCycle(args: {
   readonly effectiveTty: boolean;
 }): Promise<VerbResult> {
   const { deps, input, auth, scopeKey, opts, effectiveTty } = args;
-  if (opts.sliceCell !== undefined) assertKnownSlice(new Set(Object.keys(readActiveRegistryJson(deps.store)?.cells ?? {})), opts.sliceCell);
+  if (opts.sliceCell !== undefined) assertKnownSlice(new Set(Object.keys(readActiveRegistry(deps.store)?.cells ?? {})), opts.sliceCell);
   const {
     caps: fullCaps,
     writeSeq,
@@ -49,8 +51,8 @@ export async function runCapsSyncCycle(args: {
     nextCommand: caps.cells[0] !== undefined ? `capcli inspect ${caps.cells[0].id}` : "capcli verify",
     loadSnapshot: async () => ({
       items: entities,
-      readEpoch: writeSeq,
-      viewSha256: computeSnapshotSha("caps", entities, sha256Hex),
+      read_epoch: writeSeq,
+      view_sha256: computeSnapshotSha("caps", entities, sha256Hex),
       pagination: { has_more: false, next_cursor: null },
     }),
     buildData: () => toJcsObjectCore(caps),

@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DiagCode } from "@capcli/protocol";
-import { normalizeIoReplyCore } from "../src/io.core.js";
+import { DiagCode, normalizeIoReplyCore } from "@capcli/protocol";
 
 describe("io reply normalization", () => {
   test("failure reply strips data, success strips error_code", () => {

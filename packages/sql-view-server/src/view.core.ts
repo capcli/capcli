@@ -1,15 +1,15 @@
 import {
   DiagCode,
-  type EngineRegistryView,
   type HashFn,
   type JcsObject,
   RESERVED_VIEW_PARAMS,
   type RegistryViewColumn,
   type RegistryViewParam,
-  type ResolvedViewEntry,
+  type ResolvedViewSpec,
   type SqlScalar,
   type ViewEnvelope,
   type ViewPagination,
+  type ViewSpec,
   canonicalizeJcs,
   createCapcliError,
   encodeBase64Pure,
@@ -19,11 +19,24 @@ import {
   rewriteSqlParams,
 } from "@capcli/protocol";
 
-export function buildViewDefinitionCore(viewId: string, sql: string, entry: EngineRegistryView): ResolvedViewEntry {
-  if (viewId.length === 0 || sql.length === 0 || entry.keyCol.length === 0) {
+export function buildViewDefinitionCore(viewId: string, sql: string, entry: ViewSpec): ResolvedViewSpec {
+  if (viewId.length === 0 || sql.length === 0 || entry.key_col.length === 0) {
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid view definition ${viewId}`, culprit: "engine" });
   }
-  return { id: viewId, sql, ...entry };
+  return {
+    id: viewId,
+    sql,
+    key_col: entry.key_col,
+    ...(entry.key_cell !== undefined ? { key_cell: entry.key_cell } : {}),
+    ...(entry.priority_col !== undefined ? { priority_col: entry.priority_col } : {}),
+    optional_params: entry.optional_params,
+    ...(entry.params !== undefined ? { params: entry.params } : {}),
+    fence_cols: entry.fence_cols,
+    volatile_cols: entry.volatile_cols,
+    secret_cols: entry.secret_cols,
+    root_only: entry.root_only,
+    columns: entry.columns,
+  };
 }
 
 const paramTypeOk = (type: string, v: string | number | boolean | null): boolean => {
@@ -36,7 +49,7 @@ const paramTypeOk = (type: string, v: string | number | boolean | null): boolean
 
 const assertViewParam = (
   viewId: string,
-  declared: ReadonlyMap<string, RegistryViewParam>,
+  declared: readonly RegistryViewParam[],
   strict: boolean,
   key: string,
   value: JcsObject[string],
@@ -48,11 +61,11 @@ const assertViewParam = (
       culprit: "caller",
     });
   }
-  const spec = declared.get(key);
+  const spec = declared.find((p) => p.name === key);
   if (strict && spec === undefined && !RESERVED_VIEW_PARAMS.includes(key)) {
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `view ${viewId} unknown param ${key}; declared params: ${[...declared.keys()].join(",") || "none"}`,
+      remedy: `view ${viewId} unknown param ${key}; declared params: ${declared.map((p) => p.name).join(",") || "none"}`,
       culprit: "caller",
     });
   }
@@ -68,15 +81,15 @@ const assertViewParam = (
 export function bindViewScopeParamsCore(
   sqlParams: JcsObject,
   scopeKey: string,
-  optionalParams: readonly string[],
+  optional_params: readonly string[],
   declaredParams?: readonly RegistryViewParam[],
   viewId = "view",
 ): JcsObject {
   if (Object.hasOwn(sqlParams, "__proto__"))
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "forbidden __proto__ view param", culprit: "caller" });
-  const declared = new Map((declaredParams ?? []).map((p) => [p.name, p]));
+  const declared = declaredParams ?? [];
   for (const [k, v] of objectEntries(sqlParams)) assertViewParam(viewId, declared, declaredParams !== undefined, k, v);
-  for (const spec of declaredParams ?? []) {
+  for (const spec of declared) {
     if (!spec.optional && !Object.hasOwn(sqlParams, spec.name)) {
       throw createCapcliError({
         code: DiagCode.E_CONTRACT_VIOLATION,
@@ -86,7 +99,7 @@ export function bindViewScopeParamsCore(
     }
   }
   return {
-    ...fromEntries(optionalParams.map((opt) => [opt, null])),
+    ...fromEntries(optional_params.map((opt) => [opt, null])),
     ...sqlParams,
     scope_key: scopeKey,
   };
@@ -102,8 +115,8 @@ const parseJsonColumn = (value: JcsObject[string]): JcsObject[string] => {
 };
 
 export function convertViewRowTypesCore(rows: readonly JcsObject[], columns: readonly RegistryViewColumn[]): readonly JcsObject[] {
-  const boolCols = (columns ?? []).filter((c) => c.type === "boolean").map((c) => c.name);
-  const jsonCols = (columns ?? []).filter((c) => c.type === "json").map((c) => c.name);
+  const boolCols = columns.filter((c) => c.type === "boolean").map((c) => c.name);
+  const jsonCols = columns.filter((c) => c.type === "json").map((c) => c.name);
   if (boolCols.length === 0 && jsonCols.length === 0) return rows;
   return rows.map((row) => {
     const out: Record<string, JcsObject[string]> = { ...row };
@@ -125,38 +138,38 @@ const formatCursor = (raw: JcsObject[string] | undefined): string | null => {
 export function buildViewPaginationCore(
   rows: readonly JcsObject[],
   limit: number,
-  keyCol: string,
-  priorityCol?: string,
+  key_col: string,
+  priority_col?: string,
 ): { readonly items: readonly JcsObject[]; readonly pagination: ViewPagination } {
   if (!Number.isInteger(limit) || limit <= 0)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "view limit must be positive int", culprit: "caller" });
   const hasMore = rows.length > limit;
   const items = hasMore ? rows.slice(0, limit) : rows;
   const last = hasMore ? items[items.length - 1] : undefined;
-  const key = formatCursor(last?.[keyCol]);
-  const priority = priorityCol !== undefined ? formatCursor(last?.[priorityCol]) : null;
+  const key = formatCursor(last?.[key_col]);
+  const priority = priority_col !== undefined ? formatCursor(last?.[priority_col]) : null;
   const nextCursor = key === null || priority === null ? key : `${priority}:${key}`;
   return { items, pagination: { has_more: hasMore, next_cursor: nextCursor } };
 }
 
 export function assembleViewEnvelopeCore(input: {
-  readonly def: ResolvedViewEntry;
+  readonly def: ResolvedViewSpec;
   readonly items: readonly JcsObject[];
   readonly pagination: ViewPagination;
-  readonly resultSha256: string;
-  readonly readEpoch: number;
-  readonly staleSnapshot: boolean;
+  readonly result_sha256: string;
+  readonly read_epoch: number;
+  readonly stale_snapshot: boolean;
   readonly sha256Hex: HashFn;
 }): ViewEnvelope {
-  const { def, items, pagination, resultSha256, readEpoch, staleSnapshot, sha256Hex } = input;
-  const view_sha256 = sha256Hex(canonicalizeJcs({ id: def.id, sql: def.sql, key_col: def.keyCol, result_sha256: resultSha256 }));
+  const { def, items, pagination, result_sha256, read_epoch, stale_snapshot, sha256Hex } = input;
+  const view_sha256 = sha256Hex(canonicalizeJcs({ id: def.id, sql: def.sql, key_col: def.key_col, result_sha256 }));
   return {
     items,
     pagination,
     view_sha256,
-    result_sha256: resultSha256,
-    read_epoch: readEpoch,
-    ...(staleSnapshot ? { stale_snapshot: true } : {}),
+    result_sha256,
+    read_epoch,
+    ...(stale_snapshot ? { stale_snapshot: true } : {}),
   };
 }
 

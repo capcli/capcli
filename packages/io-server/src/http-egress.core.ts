@@ -1,4 +1,4 @@
-import { DiagCode, type UrlParts, createCapcliError, fromEntries, objectEntries, parseUrl } from "@capcli/protocol";
+import { DiagCode, type UrlLike, createCapcliError, fromEntries, objectEntries, parseUrl } from "@capcli/protocol";
 import type { RedirectState } from "./driver.types.js";
 
 export const MAX_REDIRECTS = 3;
@@ -7,8 +7,8 @@ export const REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
 const CROSS_ORIGIN_STRIPPED_HEADERS: readonly string[] = "authorization cookie x-signature x-api-key idempotency-key".split(" ");
 
 export function assertRedirectAllowedCore(
-  parsed: UrlParts,
-  next: UrlParts,
+  parsed: UrlLike,
+  next: UrlLike,
   status: number,
   headers: Readonly<Record<string, string>>,
   body: string | undefined,
@@ -29,7 +29,7 @@ export function assertRedirectAllowedCore(
 }
 
 export function nextRedirectStateCore(input: {
-  readonly parsed: UrlParts;
+  readonly parsed: UrlLike;
   readonly loc: string;
   readonly status: number;
   readonly method: string;
