@@ -53,7 +53,14 @@ export {
   resolve,
   resolveWorkspaceDir,
 } from "./path.adapter.js";
-export { fileUrlToPath, isBunfsPath, pkgRootFromEntry, resolveEntryPath, resolvePkgRoot } from "./module-loader.adapter.js";
+export {
+  fileUrlToPath,
+  fileUrlToPathWithPlatform,
+  isBunfsPath,
+  pkgRootFromEntry,
+  resolveEntryPath,
+  resolvePkgRoot,
+} from "./module-loader.adapter.js";
 export {
   aes256GcmDecrypt,
   aes256GcmEncrypt,
@@ -101,6 +108,7 @@ export type { PolicyHttpContext, PolicyHttpHandler, PolicyHttpServerHandle, Poli
 export { readTlsEnvValues } from "./tls.adapter.js";
 export type { MaterializeTlsOptions, TlsEnvValues, TlsMaterialOptions } from "./tls.adapter.js";
 export {
+  SOCKET_PATH_MAX_BYTES,
   connectSocket,
   ensurePrivateSocketDir,
   isIP as ipAddressFamily,
@@ -139,6 +147,7 @@ export {
   processIds,
   readHostUid,
   readProcessArgv,
+  awaitShutdownStop,
   registerShutdownHook,
   sleepMs,
   sleepSyncMs,

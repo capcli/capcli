@@ -50,7 +50,7 @@ describe("kernel peerUid enforcement", () => {
   });
 
   test("unix socket handler receives the kernel peer uid, not a claimed one", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "capcli-a6-peeruid-"));
+    const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-a6-peeruid-"));
     roots.push(dir);
     const sockPath = join(dir, "rpc.sock");
     let captured: number | null | undefined;
@@ -120,7 +120,7 @@ describe("rpc socket path and stale cleanup", () => {
   });
 
   test("live socket is never unlinked; stale regular .sock handling is platform-exact", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "capcli-sock-live-"));
+    const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-sock-live-"));
     roots.push(dir);
     const sockPath = join(dir, "rpc.sock");
     const server = await startRpcSocketServer(sockPath, handler, formatError, deps);
@@ -141,7 +141,7 @@ describe("rpc socket path and stale cleanup", () => {
   }, 15_000);
 
   test("stale socket left by a killed daemon is cleaned and rebound", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "capcli-sock-stale-"));
+    const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-sock-stale-"));
     roots.push(dir);
     const sockPath = join(dir, "rpc.sock");
     const child = spawn(

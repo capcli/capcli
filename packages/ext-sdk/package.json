@@ -9,7 +9,9 @@
   "name": "@capcli/ext-sdk",
   "publishConfig": { "access": "public" },
   "repository": { "directory": "packages/ext-sdk", "type": "git", "url": "git+https://github.com/capcli/capcli.git" },
-  "scripts": { "prepack": "if [ -f ../../scripts/build-packages.wire.ts ]; then bun run ../../scripts/build-packages.wire.ts ext-sdk; fi" },
+  "scripts": {
+    "prepack": "node -e \"const fs=require('fs'),cp=require('child_process');const s='../../scripts/build-packages.wire.ts';if(fs.existsSync(s)){const r=cp.spawnSync('bun run '+s+' ext-sdk',{stdio:'inherit',shell:true});if(r.error)throw r.error;process.exit(r.status??1)}\""
+  },
   "sideEffects": false,
   "type": "module",
   "version": "1.0.0"

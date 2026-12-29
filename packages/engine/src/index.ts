@@ -192,7 +192,7 @@ export {
 export { createKernelBus, readBusToken, resolveServerBinCmd, writeBusToken } from "./bus.wire.js";
 export { domainOrWrapCore, errMessageCore, ipcErrorPayloadCore, secretLeakErrorCore, upstreamErrorCore } from "./fault.core.js";
 export type { IpcErrorPayloadCore } from "./fault.core.js";
-export { busSocketPath, busTokenPath } from "./bus-paths.core.js";
+export { assertSocketPathFitsCore, busSocketPath, busTokenPath, chanSocketPath } from "./bus-paths.core.js";
 export {
   assertServerDataDirCore,
   envForServerKind,
@@ -201,7 +201,7 @@ export {
   serverDataDirCore,
   spawnPolicyForServerKind,
 } from "./server-policy.core.js";
-export type { ServerSpawnPolicy } from "./server-policy.core.js";
+export type { ServerBinStat, ServerSpawnPolicy } from "./server-policy.core.js";
 export { startServerSupervisor } from "./supervisor.wire.js";
 export type { KernelBusHandler, ServerSupervisor, SupervisorInput, SupervisorWebhookInput } from "./supervisor.wire.js";
 export type { BusCallerContext, EmbeddedServerHandler, KernelBus, KernelBusOptions } from "./bus.wire.js";

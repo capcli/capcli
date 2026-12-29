@@ -1,4 +1,4 @@
-import { canonicalizeJcs, decodeUtf8, decodeUtf8Lossy, utf8Bytes } from "@capcli/protocol";
+import { canonicalizeJcs, cmpLex, decodeUtf8, decodeUtf8Lossy, utf8Bytes } from "@capcli/protocol";
 import type { JcsObject, SchemaNode } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
 import { jsonCodec } from "./codec-json.core.js";
@@ -76,13 +76,7 @@ const HANDLE_MAGIC = utf8Bytes("CFS1");
 const HANDLE_HASH_MAGIC = utf8Bytes("CFS1H");
 const MAX_HANDLE = 64;
 
-const compareText = (a: string, b: string): number => {
-  if (a < b) return -1;
-  if (a > b) return 1;
-  return 0;
-};
-
-const sortedNodes = (entries: FsNode[]): readonly FsNode[] => entries.sort((a, b) => compareText(a.name, b.name));
+const sortedNodes = (entries: FsNode[]): readonly FsNode[] => entries.sort((a, b) => cmpLex(a.name, b.name));
 
 const requireField = (value: string | undefined, field: string, path: string): string => {
   if (value === undefined) throw new FsNamespaceError(NFS3ERR_STALE, `stale node ${path}: missing ${field}`);
@@ -353,7 +347,7 @@ export class FsNamespace {
   }
 
   private liveRows(cellType: string): readonly IndexRow[] {
-    return [...this.index.list(cellType)].sort((a, b) => compareText(a.partitionKey, b.partitionKey));
+    return [...this.index.list(cellType)].sort((a, b) => cmpLex(a.partitionKey, b.partitionKey));
   }
 
   private cellNode(cellType: string): FsNode {

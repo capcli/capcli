@@ -12,7 +12,7 @@ afterAll(() => {
 
 describe("client wait deadline", () => {
   test("silent daemon past wait deadline rejects typed E_TXN_TIMEOUT promptly", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "capcli-waveb-rpc-"));
+    const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-waveb-rpc-"));
     roots.push(dir);
     const sockPath = join(dir, "rpc.sock");
     const listener = Bun.listen({

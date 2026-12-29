@@ -1,11 +1,22 @@
-import { DiagCode, canonicalizeJcs, isArrayOf, isJcsObject, isValidJcsValueCore } from "@capcli/protocol";
+import {
+  DiagCode,
+  canonicalizeJcs,
+  isArrayOf,
+  isJcsObject,
+  isPlainRecord,
+  isValidJcsValueCore,
+  reqEnum,
+  reqInt,
+  reqNonEmptyStr,
+  reqObjArr,
+  reqObjValue,
+} from "@capcli/protocol";
 import type { ChangefeedEntry, ChangefeedRowEntry, JcsObject, JcsValue, Taint } from "@capcli/protocol";
 import { everyMs } from "@capcli/runtime";
 import type { TimerHandle } from "@capcli/runtime";
-import { makeDecoder } from "./decode.core.js";
 import { decodeBundleSchema, projectDoc, projectViewRow } from "./schema.core.js";
 import type { BundleCellSchema, BundleSchema } from "./schema.core.js";
-import { FsTransportError, asTransportError } from "./transport.core.js";
+import { FsTransportError, asTransportError, failTransport as fail, decodeOpts as opts } from "./transport.core.js";
 import type { RpcInvoker } from "./transport.types.js";
 
 export interface IndexRow {
@@ -65,53 +76,49 @@ interface IndexState {
 
 const rowKey = (cellType: string, scopeKey: string, partitionKey: string): string => `${cellType}\0${scopeKey}\0${partitionKey}`;
 
-const { arrayOf, fail, isRecord, reqInt, reqRecord, reqString } = makeDecoder((path, detail) => `${path} ${detail}`);
+const intField = (record: JcsObject, key: string, path: string): number => reqInt(record, key, { ...opts(`${path}.${key}`), min: 0 });
 
-const failDetail: (detail: string) => never = (detail) => fail("state index", detail);
+const strField = (record: JcsObject, key: string, path: string): string => reqNonEmptyStr(record, key, opts(`${path}.${key}`));
 
 const reqLimit = (value: number, name: string): number =>
-  Number.isInteger(value) && value >= 1 && value <= 200 ? value : fail(name, "must be an integer 1..200");
+  Number.isInteger(value) && value >= 1 && value <= 200 ? value : fail(`${name} must be an integer 1..200`);
 
 function decodeRowEntry(value: unknown, path: string): ChangefeedRowEntry {
-  const record = reqRecord(value, path);
-  if (record["kind"] !== "row") return fail(`${path}.kind`, 'must be "row"');
-  const taint = record["taint"];
-  if (taint !== "clean" && taint !== "untrusted") return fail(`${path}.taint`, 'must be "clean" or "untrusted"');
+  const record = reqObjValue(value, path, { fail });
+  if (record["kind"] !== "row") return fail(`${path}.kind must be "row"`);
   const deletedAt = record["deleted_at"];
-  if (deletedAt !== null && typeof deletedAt !== "number") return fail(`${path}.deleted_at`, "must be a number or null");
+  if (deletedAt !== null && typeof deletedAt !== "number") return fail(`${path}.deleted_at must be a number or null`);
   const postState = record["post_state"];
-  if (postState === undefined) return fail(`${path}.post_state`, "is required");
-  if (!isValidJcsValueCore(postState)) return fail(`${path}.post_state`, "must be a JCS value or null");
+  if (postState === undefined) return fail(`${path}.post_state is required`);
+  if (!isValidJcsValueCore(postState)) return fail(`${path}.post_state must be a JCS value or null`);
   return {
     kind: "row",
-    commit_seq: reqInt(record["commit_seq"], `${path}.commit_seq`),
-    seq: reqInt(record["seq"], `${path}.seq`),
-    state_epoch: reqInt(record["state_epoch"], `${path}.state_epoch`),
-    schema_ver: reqInt(record["schema_ver"], `${path}.schema_ver`),
-    cell_type: reqString(record["cell_type"], `${path}.cell_type`),
-    partition_key: reqString(record["partition_key"], `${path}.partition_key`),
-    scope_key: reqString(record["scope_key"], `${path}.scope_key`),
-    taint,
+    commit_seq: intField(record, "commit_seq", path),
+    seq: intField(record, "seq", path),
+    state_epoch: intField(record, "state_epoch", path),
+    schema_ver: intField(record, "schema_ver", path),
+    cell_type: strField(record, "cell_type", path),
+    partition_key: strField(record, "partition_key", path),
+    scope_key: strField(record, "scope_key", path),
+    taint: reqEnum(record, "taint", ["clean", "untrusted"], opts(`${path}.taint`)),
     deleted_at: deletedAt,
-    ctx_ts: reqInt(record["ctx_ts"], `${path}.ctx_ts`),
+    ctx_ts: intField(record, "ctx_ts", path),
     post_state: postState,
   };
 }
 
 function decodeTailEntry(value: unknown, path: string): ChangefeedEntry {
-  const record = reqRecord(value, path);
+  const record = reqObjValue(value, path, { fail });
   if (record["kind"] !== "bundle_changed") return decodeRowEntry(record, path);
-  const direction = record["direction"];
-  if (direction !== "forward" && direction !== "rollback") return fail(`${path}.direction`, 'must be "forward" or "rollback"');
   const fromSha = record["from_sha"];
-  if (fromSha !== null && typeof fromSha !== "string") return fail(`${path}.from_sha`, "must be a string or null");
+  if (fromSha !== null && typeof fromSha !== "string") return fail(`${path}.from_sha must be a string or null`);
   return {
     kind: "bundle_changed",
-    commit_seq: reqInt(record["commit_seq"], `${path}.commit_seq`),
+    commit_seq: intField(record, "commit_seq", path),
     from_sha: fromSha,
-    to_sha: reqString(record["to_sha"], `${path}.to_sha`),
-    direction,
-    schema_hash: reqString(record["schema_hash"], `${path}.schema_hash`),
+    to_sha: strField(record, "to_sha", path),
+    direction: reqEnum(record, "direction", ["forward", "rollback"], opts(`${path}.direction`)),
+    schema_hash: strField(record, "schema_hash", path),
   };
 }
 
@@ -124,15 +131,17 @@ interface SnapshotPage {
 }
 
 function decodeSnapshotPage(value: unknown): SnapshotPage {
-  const record = reqRecord(value, "log.snapshot response");
+  const record = reqObjValue(value, "log.snapshot response", { fail });
   const bundleSha = record["bundle_sha"];
-  if (bundleSha !== null && typeof bundleSha !== "string") return fail("log.snapshot bundle_sha", "must be a string or null");
+  if (bundleSha !== null && typeof bundleSha !== "string") return fail("log.snapshot bundle_sha must be a string or null");
   const nextCursor = record["next_cursor"];
   if (nextCursor !== null && nextCursor !== undefined && typeof nextCursor !== "string")
-    return fail("log.snapshot next_cursor", "must be a string or null");
+    return fail("log.snapshot next_cursor must be a string or null");
   return {
-    entries: arrayOf(record["entries"], "log.snapshot entries", decodeRowEntry),
-    snapshotCommitSeq: reqInt(record["snapshot_commit_seq"], "log.snapshot snapshot_commit_seq"),
+    entries: reqObjArr(record, "entries", opts("log.snapshot entries")).map((entry, index) =>
+      decodeRowEntry(entry, `log.snapshot entries[${index}]`),
+    ),
+    snapshotCommitSeq: intField(record, "snapshot_commit_seq", "log.snapshot"),
     bundleSha,
     hasMore: record["has_more"] === true,
     nextCursor: typeof nextCursor === "string" ? nextCursor : null,
@@ -145,10 +154,12 @@ interface TailBatch {
 }
 
 function decodeTailBatch(value: unknown): TailBatch {
-  const record = reqRecord(value, "log.tail response");
+  const record = reqObjValue(value, "log.tail response", { fail });
   return {
-    entries: arrayOf(record["entries"], "log.tail entries", decodeTailEntry),
-    highWater: reqInt(record["high_water_commit_seq"], "log.tail high_water_commit_seq"),
+    entries: reqObjArr(record, "entries", opts("log.tail entries")).map((entry, index) =>
+      decodeTailEntry(entry, `log.tail entries[${index}]`),
+    ),
+    highWater: intField(record, "high_water_commit_seq", "log.tail"),
   };
 }
 
@@ -234,13 +245,13 @@ const defaultTimer: FsTimer = {
 
 const queryRows = (raw: unknown): readonly unknown[] => {
   if (isArrayOf<unknown>(raw)) return raw;
-  if (isRecord(raw)) {
+  if (isPlainRecord(raw)) {
     for (const key of ["items", "rows", "entities"]) {
       const rows = raw[key];
       if (isArrayOf<unknown>(rows)) return rows;
     }
   }
-  return failDetail("query response must carry an items array");
+  return fail("state index query response must carry an items array");
 };
 
 export class FsStateIndex {
@@ -319,8 +330,8 @@ export class FsStateIndex {
         if (update !== null) rows.set(update.key, update.row);
       }
       if (!page.hasMore) break;
-      if (page.nextCursor === null || page.nextCursor.length === 0) failDetail("log.snapshot has_more without next_cursor");
-      afterKey = page.nextCursor;
+      if (page.nextCursor === null || page.nextCursor.length === 0) fail("state index log.snapshot has_more without next_cursor");
+      afterKey = page.nextCursor ?? undefined;
     }
     return { schema, rows, cursor: pageOneSeq ?? 0, viewCache: new Map() };
   }
@@ -444,9 +455,9 @@ export class FsStateIndex {
   async queryView(viewId: string, params: JcsObject = {}): Promise<readonly JcsObject[]> {
     if (this.state === null) await this.bootstrap();
     const state = this.state;
-    if (state === null) return failDetail("state index is not bootstrapped");
+    if (state === null) return fail("state index is not bootstrapped");
     const view = state.schema.views[viewId];
-    if (view === undefined) failDetail(`view ${JSON.stringify(viewId)} is not in bundle.schema for this permit`);
+    if (view === undefined) return fail(`state index view ${JSON.stringify(viewId)} is not in bundle.schema for this permit`);
     const cacheKey = `${viewId}\0${canonicalizeJcs(params)}`;
     const cached = state.viewCache.get(cacheKey);
     if (cached !== undefined && cached.bundleSha256 === state.schema.bundle_sha256 && cached.cursor === state.cursor) return cached.rows;
@@ -454,7 +465,7 @@ export class FsStateIndex {
     const raw = await this.invoke("query", { view: viewId, params });
     if (this.state !== state) return this.queryView(viewId, params);
     const rows = queryRows(raw).map((row, index) => {
-      if (!isJcsObject(row)) return fail(`query rows[${index}]`, "must be an object");
+      if (!isJcsObject(row)) return fail(`state index query rows[${index}] must be an object`);
       return projectViewRow(view.columns, row);
     });
     state.viewCache.set(cacheKey, { bundleSha256: state.schema.bundle_sha256, cursor: cursorAtQuery, rows });

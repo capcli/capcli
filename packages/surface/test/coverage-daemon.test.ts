@@ -42,7 +42,7 @@ afterAll(() => {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 const tempWs = (): string => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-covdaemon-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-covdaemon-"));
   roots.push(dir);
   return dir;
 };

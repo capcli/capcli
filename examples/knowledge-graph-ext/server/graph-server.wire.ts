@@ -1,4 +1,5 @@
 import type { ChangefeedEntry } from "@capcli/protocol";
+import { extractErrCode, isJcsObject, reqStr, reqStrArr } from "@capcli/protocol";
 import { createIpcSocketTransport, readEnvVar } from "@capcli/runtime";
 import { createWireClient, createWireServer } from "@capcli/wire";
 
@@ -60,15 +61,8 @@ const upsertNode = (scope: string, id: string, deleted: boolean, state: unknown,
     bucket.delete(id);
     return;
   }
-  if (typeof state !== "object" || state === null || Array.isArray(state)) {
-    throw new Error("invalid_node_state");
-  }
-  const title = Reflect.get(state, "title");
-  const links = Reflect.get(state, "links");
-  if (typeof title !== "string" || !Array.isArray(links) || !links.every((l) => typeof l === "string")) {
-    throw new Error("invalid_node_fields");
-  }
-  bucket.set(id, { id, title, links, taint });
+  if (!isJcsObject(state)) throw new Error("invalid_node_state");
+  bucket.set(id, { id, title: reqStr(state, "title"), links: reqStrArr(state, "links"), taint });
 };
 
 const client = createWireClient(transport);
@@ -108,14 +102,7 @@ const bootstrapSnapshot = async (): Promise<void> => {
 
 const tailLoop = async (): Promise<never> => {
   quarantinedCount = await client.countQuarantine();
-  const saved = await client.loadCursor();
-  if (!saved) {
-    await bootstrapSnapshot();
-  } else {
-    highWaterCommitSeq = saved.after_seq;
-    activeBundleSha = saved.bundle_sha;
-    await bootstrapSnapshot();
-  }
+  await bootstrapSnapshot();
   for (;;) {
     try {
       const page = await client.logTail({
@@ -131,7 +118,7 @@ const tailLoop = async (): Promise<never> => {
       notifyWaiters();
       if (page.entries.length === 0) await client.sleep(25);
     } catch (err) {
-      const code = typeof err === "object" && err !== null && "code" in err ? String(Reflect.get(err, "code")) : "";
+      const code = extractErrCode(err) ?? "";
       const msg = err instanceof Error ? err.message : "";
       if (code === "E_CURSOR_EXPIRED" || msg === "BUNDLE_CHANGED_REBUILD") {
         await bootstrapSnapshot();

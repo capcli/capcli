@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DiagCode } from "../packages/protocol/src/index.js";
-import { ROOT_DIR, listPackageNames, makeTempDir, npmCommand, runSync, tarFileCommand } from "./shared.wire.js";
+import { ROOT_DIR, listPackageNames, makeTempDir, moveTree, npmCommand, removeTree, runSync, tarFileCommand } from "./shared.wire.js";
 
 type PackedJsonValue = string | number | boolean | null | readonly PackedJsonValue[] | { readonly [key: string]: PackedJsonValue };
 
@@ -75,10 +75,10 @@ export function checkBinImportFootgun(dir: string): void {
     join(dir, "import-bin.mjs"),
     `await import("./node_modules/@capcli/cli/dist/bin.wire.js");\nawait import("./node_modules/@capcli/cli/dist/remote-bin.wire.js");\nconsole.log("bin import inert");\n`,
   );
-  const inert = run(["bun", "run", "import-bin.mjs"], dir);
+  const inert = run([process.execPath, "run", "import-bin.mjs"], dir);
   if (inert.code !== 0 || !inert.out.includes("bin import inert")) fail(`importing bin files must be inert: ${inert.out}`);
   writeFileSync(join(dir, "import-bin-export.mjs"), `await import("@capcli/cli/bin");\n`);
-  const exported = run(["bun", "run", "import-bin-export.mjs"], dir);
+  const exported = run([process.execPath, "run", "import-bin-export.mjs"], dir);
   if (exported.code === 0) fail("@capcli/cli/bin export must not resolve");
 }
 
@@ -93,7 +93,7 @@ export function checkInstalledSeedVerify(installDir: string, bin: readonly strin
   checkSurfaceTamper(installDir, bin);
   checkTsLibCoTamper(installDir, bin, work, stateDir, rootKey);
   checkMissingTypescript(installDir, bin, work, stateDir, rootKey);
-  rmSync(work, { recursive: true, force: true });
+  removeTree(work);
 }
 
 function checkSurfaceTamper(installDir: string, bin: readonly string[]): void {
@@ -113,7 +113,7 @@ function checkSurfaceTamper(installDir: string, bin: readonly string[]): void {
     if (init.code === 0 || !init.out.includes(DiagCode.E_SCHEMA_DRIFT)) fail(`tampered surface asset must fail typed: ${init.out}`);
   } finally {
     writeFileSync(asset, original);
-    rmSync(work, { recursive: true, force: true });
+    removeTree(work);
   }
 }
 
@@ -140,7 +140,7 @@ function checkTsLibCoTamper(installDir: string, bin: readonly string[], work: st
 function checkMissingTypescript(installDir: string, bin: readonly string[], work: string, stateDir: string, rootKey: string): void {
   const tsDir = join(installDir, "node_modules", "typescript");
   if (!existsSync(tsDir)) fail("installed typescript missing before missing-dep probe");
-  renameSync(tsDir, `${tsDir}.bak`);
+  moveTree(tsDir, `${tsDir}.bak`);
   try {
     const version = run([...bin, "--version"], work);
     if (version.code !== 0 || !version.out.includes("capcli")) fail(`--version without typescript: ${version.out}`);
@@ -150,7 +150,7 @@ function checkMissingTypescript(installDir: string, bin: readonly string[], work
     if (verify.code === 0 || !verify.out.includes(DiagCode.E_IO_UPSTREAM) || !verify.out.includes("missing dependency"))
       fail(`verify without typescript must fail typed missing dependency: ${verify.out}`);
   } finally {
-    renameSync(`${tsDir}.bak`, tsDir);
+    moveTree(`${tsDir}.bak`, tsDir);
   }
 }
 
@@ -167,6 +167,6 @@ export function checkNpmPackManifests(destDir: string): void {
     for (const [dep, range] of Object.entries(manifest.dependencies ?? {})) {
       if (range.includes("workspace:")) fail(`npm pack ${pkg} dependency ${dep} still ${range}`);
     }
-    rmSync(join(destDir, tgz), { force: true });
+    removeTree(join(destDir, tgz));
   }
 }

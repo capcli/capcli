@@ -1,6 +1,6 @@
 import { type CapcliVerb, type ExitCode, TRANSPORT_HEADERS, resolveSessionId } from "@capcli/protocol";
 import { wireStr } from "@capcli/protocol";
-import { registerShutdownHook } from "@capcli/runtime";
+import { awaitShutdownStop } from "@capcli/runtime";
 import type { TransportApp } from "@dyffr/contracts";
 import { type ShellInvocation, parseMetaAction, parseShellInvocation, rejectBannedFlags, scanOutputFormat } from "./cli-parse.core.js";
 import { emitHelp, emitVersion, handleShellFailure } from "./control-emit.wire.js";
@@ -26,19 +26,7 @@ export function resolveShellHeaders(
 
 async function serveMcpHttpUntilStopped(app: TransportApp, mcpAddr: string, permitToken: string | undefined): Promise<void> {
   const handle = await serveMcpHttp(app, { ...parseMcpHttpAddr(mcpAddr), permitToken });
-  const { promise: stopped, resolve: resolveStopped } = Promise.withResolvers<void>();
-  const detach = registerShutdownHook(async () => {
-    try {
-      await handle.stop();
-    } finally {
-      resolveStopped();
-    }
-  });
-  try {
-    await stopped;
-  } finally {
-    detach();
-  }
+  await awaitShutdownStop(handle);
 }
 
 export async function runMcpWithApp(app: TransportApp, mcpAddr: string | undefined, permitToken: string | undefined): Promise<void> {

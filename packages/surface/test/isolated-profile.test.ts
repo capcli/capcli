@@ -49,7 +49,7 @@ const ctxFor = (ws: string): SurfaceContext => ({
 });
 
 const initWorkspace = async (profile: "embedded" | "isolated"): Promise<{ readonly ws: string; readonly ctx: SurfaceContext }> => {
-  const ws = mkdtempSync(join(tmpdir(), "capcli-iso-profile-"));
+  const ws = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-iso-profile-"));
   roots.push(ws);
   const ctx = ctxFor(ws);
   await runInitVerb(ctx, { env: "sim" }, [], noRpc);

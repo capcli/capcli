@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { relativePathEscapes } from "@capcli/protocol";
 
 export { dirname, isAbsolute, join, relative, resolve };
@@ -37,21 +37,27 @@ export function isPathInsideDir(candidatePath: string, rootDir: string): boolean
   }
 }
 
-const relOrTarget = (base: string, target: string): string => {
+const relOrTarget = (base: string, target: string, displayTarget: string): string => {
   const rel = relative(base, target);
-  return rel.length > 0 && !relativePathEscapes(rel, false) ? normPosix(rel) : target;
+  return rel.length > 0 && !relativePathEscapes(rel, false) ? normPosix(rel) : displayTarget;
+};
+
+const canonicalPath = (path: string): string => {
+  try {
+    return realpathSync(path);
+  } catch {
+    try {
+      return join(realpathSync(dirname(path)), basename(path));
+    } catch {
+      return resolve(path);
+    }
+  }
 };
 
 export function relativizeWorkspacePath(workspaceDir: string, target: string, opts?: { readonly realpathBase?: boolean }): string {
   if (!isAbsolute(target)) return target;
-  if (opts?.realpathBase === true) {
-    try {
-      return relOrTarget(realpathSync(workspaceDir), target);
-    } catch {
-      return target;
-    }
-  }
-  return relOrTarget(resolve(workspaceDir), resolve(target));
+  if (opts?.realpathBase === true) return relOrTarget(canonicalPath(workspaceDir), canonicalPath(target), target);
+  return relOrTarget(resolve(workspaceDir), resolve(target), target);
 }
 
 export function resolveWorkspaceDir(startDir: string = process.cwd()): string {

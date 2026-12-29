@@ -1,18 +1,15 @@
-import { isArrayOf, utf8Bytes } from "@capcli/protocol";
+import { isArrayOf, isPlainRecord, utf8Bytes } from "@capcli/protocol";
 import type { SchemaNode } from "@capcli/protocol";
 import { checkedDoc, invalid } from "./codec.core.js";
 import { CodecError } from "./codec.core.js";
 import type { FsCodec } from "./codec.types.js";
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 export function deepEqualStrict(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (isArrayOf<unknown>(a) && isArrayOf<unknown>(b)) {
     return a.length === b.length && a.every((item, index) => deepEqualStrict(item, b[index]));
   }
-  if (!isRecord(a) || !isRecord(b)) return false;
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return false;
   const aKeys = Object.keys(a);
   const bKeys = Object.keys(b);
   if (aKeys.length !== bKeys.length) return false;

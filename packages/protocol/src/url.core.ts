@@ -114,7 +114,7 @@ export const assertMirrorUri = (raw: string): string => {
 export const RPC_ADDR_HINT =
   "expected host:port[/path], http://host:port[/path], https://host:port[/path], unix://<socket-path>, <dir>/<name>.sock, or <drive>:\\<dir>\\<name>.sock; port 1..65535; no query, fragment, or credentials";
 
-const SOCKET_PATH_MAX_BYTES = 107;
+export const SOCKET_PATH_MAX_BYTES = 103;
 const DRIVE_ABS_PATH_RE = /^[A-Za-z]:[\\/]/;
 const WINDOWS_INVALID_PATH_CHARS_RE = /[<>"|*]/;
 

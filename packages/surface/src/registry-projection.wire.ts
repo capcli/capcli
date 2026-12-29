@@ -11,8 +11,15 @@ import {
   readRuntimeMeta,
 } from "@capcli/engine";
 import { loadStagedBundle } from "@capcli/governance";
-import type { StatusCommandOptions, VerbResult } from "@capcli/protocol";
-import { type AuthenticatedPermit, type CapsResult, DiagCode, type ServerProjection, createCapcliError } from "@capcli/protocol";
+import type { ServerProjection, StatusCommandOptions, VerbResult } from "@capcli/protocol";
+import {
+  type AuthenticatedPermit,
+  CapcliDomainError,
+  type CapsResult,
+  DiagCode,
+  createCapcliError,
+  extractErrCode,
+} from "@capcli/protocol";
 import { readLatestBundleSha } from "./bundle.wire.js";
 import { createSurfaceBusClient } from "./bus-client.wire.js";
 import { projectCaps, projectDrift, serverHealthFlagsCore } from "./caps-projection.core.js";
@@ -37,18 +44,48 @@ export function resolveForPermit(store: EngineStore, auth: AuthenticatedPermit, 
   return { id: row.id, principal: row.principal, taint: row.taint, scope_key: row.scope_key, rights: row.rights };
 }
 
-export async function readServerProjections(store: EngineStore, supervisor?: ServerSupervisor): Promise<readonly ServerProjection[]> {
-  if (supervisor !== undefined) return supervisor.projections();
-  const meta = readRuntimeMeta(store);
-  let configured: readonly { readonly id: string; readonly kind: string }[] = [];
+function healthErrorText(err: unknown): string {
+  const code = err instanceof CapcliDomainError ? err.diagnostic.code : extractErrCode(err);
+  const message = err instanceof Error ? err.message : String(err);
+  return code !== undefined && !message.startsWith(code) ? `${code}: ${message}` : message;
+}
+
+function degradedServerEntry(id: string, commitSeq: number, err: unknown): ServerProjection {
+  return {
+    id,
+    status: "down",
+    lag_commit_seq: commitSeq,
+    quarantined_count: 0,
+    degraded: true,
+    health_error: healthErrorText(err),
+  };
+}
+
+function configuredServerIds(store: EngineStore): { readonly ids: readonly string[]; readonly configError?: unknown } {
   try {
-    configured = readInstanceConfig(store).servers;
-  } catch {
-    configured = [];
+    const configured = readInstanceConfig(store).servers;
+    return { ids: [...new Set(["io", "sql_view", ...configured.map((server) => server.id)])] };
+  } catch (err) {
+    return { ids: ["io", "sql_view"], configError: err };
   }
-  const ids = [...new Set(["io", "sql_view", ...configured.map((server) => server.id)])];
-  const stateDir = deriveStateDirFromDbPathCore(store.dbPath);
-  const bus = createSurfaceBusClient(stateDir, 500);
+}
+
+export async function readServerProjections(store: EngineStore, supervisor?: ServerSupervisor): Promise<readonly ServerProjection[]> {
+  const meta = readRuntimeMeta(store);
+  if (supervisor !== undefined) {
+    try {
+      return await supervisor.projections();
+    } catch (err) {
+      return configuredServerIds(store).ids.map((id) => degradedServerEntry(id, meta.commit_seq, err));
+    }
+  }
+  const { ids, configError } = configuredServerIds(store);
+  let bus: ReturnType<typeof createSurfaceBusClient>;
+  try {
+    bus = createSurfaceBusClient(deriveStateDirFromDbPathCore(store.dbPath), 500);
+  } catch (err) {
+    return ids.map((id) => degradedServerEntry(id, meta.commit_seq, err));
+  }
   return Promise.all(
     ids.map(async (id): Promise<ServerProjection> => {
       try {
@@ -64,9 +101,10 @@ export async function readServerProjections(store: EngineStore, supervisor?: Ser
           degraded,
           ...(resolvedStatus === "down" && health.last_exit_code !== undefined ? { last_exit_code: health.last_exit_code } : {}),
           ...(resolvedStatus === "down" && health.last_crash_at !== undefined ? { last_crash_at: health.last_crash_at } : {}),
+          ...(configError !== undefined ? { health_error: healthErrorText(configError) } : {}),
         };
-      } catch {
-        return { id, status: "down", lag_commit_seq: meta.commit_seq, quarantined_count: 0, degraded: false };
+      } catch (err) {
+        return degradedServerEntry(id, meta.commit_seq, err);
       }
     }),
   );

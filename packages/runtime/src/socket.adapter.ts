@@ -2,10 +2,11 @@ import { FFIType, dlopen, ptr } from "bun:ffi";
 import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { type Server, type Socket, createConnection, createServer, isIP } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   DiagCode,
   FROZEN_LIMITS,
+  SOCKET_PATH_MAX_BYTES,
   createCapcliError,
   extractErrCode,
   ignoreEnoentCore,
@@ -54,8 +55,11 @@ export type RuntimeListenOptions = UnixSocketOptions | PipeSocketOptions | TcpSo
 export interface RuntimeListener {
   readonly hostname?: string | undefined;
   readonly port?: number | undefined;
+  readonly ready?: Promise<void> | undefined;
   readonly stop: (closeActiveConnections?: boolean) => Promise<void>;
 }
+
+export { SOCKET_PATH_MAX_BYTES };
 
 export { isIP };
 
@@ -101,7 +105,8 @@ function loadPeerUidFn(): PeerUidFn | null {
   return peerUidFn;
 }
 
-function peerUidOf(raw: Bun.Socket<undefined>): number | null {
+function peerUidOf(raw: Bun.Socket<undefined>, kind: "unix" | "tcp"): number | null {
+  if (kind !== "unix") return null;
   try {
     const fd: unknown = propertyValueCore(raw, "fd");
     if (typeof fd !== "number" || !Number.isInteger(fd) || fd < 0) return null;
@@ -115,7 +120,7 @@ function peerUidOf(raw: Bun.Socket<undefined>): number | null {
 
 const wrapped = new WeakMap<Bun.Socket<undefined>, RuntimeSocket>();
 
-function wrapSocket(raw: Bun.Socket<undefined>): RuntimeSocket {
+function wrapSocket(raw: Bun.Socket<undefined>, kind: "unix" | "tcp"): RuntimeSocket {
   const existing = wrapped.get(raw);
   if (existing !== undefined) return existing;
   const socket: RuntimeSocket = {
@@ -126,48 +131,49 @@ function wrapSocket(raw: Bun.Socket<undefined>): RuntimeSocket {
     terminate: () => {
       raw.terminate();
     },
-    peerUid: () => peerUidOf(raw),
+    peerUid: () => peerUidOf(raw, kind),
   };
   wrapped.set(raw, socket);
   return socket;
 }
 
-function definedHandlers(handlers: RuntimeSocketHandlers): Bun.SocketHandler<undefined> {
+function definedHandlers(handlers: RuntimeSocketHandlers, kind: "unix" | "tcp"): Bun.SocketHandler<undefined> {
   return {
-    ...(handlers.open !== undefined ? { open: (sock: Bun.Socket<undefined>) => handlers.open?.(wrapSocket(sock)) } : {}),
-    data: (sock: Bun.Socket<undefined>, chunk: Uint8Array) => handlers.data?.(wrapSocket(sock), chunk),
-    ...(handlers.drain !== undefined ? { drain: (sock: Bun.Socket<undefined>) => handlers.drain?.(wrapSocket(sock)) } : {}),
+    ...(handlers.open !== undefined ? { open: (sock: Bun.Socket<undefined>) => handlers.open?.(wrapSocket(sock, kind)) } : {}),
+    data: (sock: Bun.Socket<undefined>, chunk: Uint8Array) => handlers.data?.(wrapSocket(sock, kind), chunk),
+    ...(handlers.drain !== undefined ? { drain: (sock: Bun.Socket<undefined>) => handlers.drain?.(wrapSocket(sock, kind)) } : {}),
     ...(handlers.error !== undefined
-      ? { error: (sock: Bun.Socket<undefined>, error: Error) => handlers.error?.(wrapSocket(sock), error) }
+      ? { error: (sock: Bun.Socket<undefined>, error: Error) => handlers.error?.(wrapSocket(sock, kind), error) }
       : {}),
-    ...(handlers.close !== undefined ? { close: (sock: Bun.Socket<undefined>) => handlers.close?.(wrapSocket(sock)) } : {}),
+    ...(handlers.close !== undefined ? { close: (sock: Bun.Socket<undefined>) => handlers.close?.(wrapSocket(sock, kind)) } : {}),
   };
 }
 
 function assertUnixPathFits(path: string): void {
-  const limit = process.platform === "darwin" ? 103 : 107;
-  if (utf8Bytes(path).byteLength > limit)
+  if (utf8Bytes(path).byteLength > SOCKET_PATH_MAX_BYTES)
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `unix socket path exceeds ${limit} bytes: ${path}; use a shorter socket path`,
+      remedy: `unix socket path exceeds ${SOCKET_PATH_MAX_BYTES} bytes: ${path}; use a shorter socket path`,
       culprit: "caller",
     });
 }
 
 export async function connectSocket(options: RuntimeConnectOptions): Promise<RuntimeSocket> {
   if ("pipe" in options) return connectNamedPipe(options.pipe, options.socket);
-  const socket = definedHandlers(options.socket);
   if ("unix" in options) {
     assertUnixPathFits(options.unix);
-    return wrapSocket(await Bun.connect({ unix: options.unix, socket }));
+    return wrapSocket(await Bun.connect({ unix: options.unix, socket: definedHandlers(options.socket, "unix") }), "unix");
   }
-  return wrapSocket(await Bun.connect({ hostname: options.hostname, port: options.port, socket }));
+  return wrapSocket(
+    await Bun.connect({ hostname: options.hostname, port: options.port, socket: definedHandlers(options.socket, "tcp") }),
+    "tcp",
+  );
 }
 
 export function listenSocket(options: RuntimeListenOptions): RuntimeListener {
   if ("pipe" in options) return listenNamedPipe(options.pipe, options.socket);
   if ("hostname" in options) {
-    const listener = Bun.listen({ hostname: options.hostname, port: options.port, socket: definedHandlers(options.socket) });
+    const listener = Bun.listen({ hostname: options.hostname, port: options.port, socket: definedHandlers(options.socket, "tcp") });
     return {
       hostname: listener.hostname,
       port: listener.port,
@@ -178,7 +184,7 @@ export function listenSocket(options: RuntimeListenOptions): RuntimeListener {
   }
   const path = options.unix;
   assertUnixPathFits(path);
-  const listener = Bun.listen({ unix: path, socket: definedHandlers(options.socket) });
+  const listener = Bun.listen({ unix: path, socket: definedHandlers(options.socket, "unix") });
   if (!IS_WIN32) ignoreEnoentCore(() => chmodSync(path, 0o600));
   let boundIno: number | undefined;
   let boundDev: number | undefined;
@@ -203,6 +209,15 @@ export function listenSocket(options: RuntimeListenOptions): RuntimeListener {
 }
 
 const PROBE_TIMEOUT_MS = Math.min(FROZEN_LIMITS.RPC_TIMEOUT_MS, FROZEN_LIMITS.MIRROR_HEARTBEAT_MS);
+
+const PROBE_NOT_LIVE_CODES: readonly string[] = ["ENOENT", "ENOTDIR", "ECONNREFUSED", "ENOTSOCK", "EINVAL", "ECONNRESET", "EPIPE"];
+
+const probeNotLiveCore = (err: unknown): boolean => {
+  const rawCode: unknown = err instanceof Error ? propertyValueCore(err, "code") : undefined;
+  const code = typeof rawCode === "string" ? rawCode : extractErrCode(err instanceof Error ? err : undefined);
+  if (code !== undefined) return PROBE_NOT_LIVE_CODES.includes(code);
+  return err instanceof Error && err.message === "Failed to connect";
+};
 
 export async function probeUnixSocketWithDeps(afterMs: AfterMsFn, socketPath: string): Promise<boolean> {
   let timer: TimerHandle | undefined;
@@ -230,8 +245,7 @@ export async function probeUnixSocketWithDeps(afterMs: AfterMsFn, socketPath: st
     socket.end();
     return true;
   } catch (err) {
-    const code = extractErrCode(err instanceof Error ? err : undefined);
-    if (code === "ENOENT" || code === "ECONNREFUSED") return false;
+    if (probeNotLiveCore(err)) return false;
     if (err instanceof Error && err.name === "CapcliDomainError") throw err;
     throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: err instanceof Error ? err.message : String(err) });
   } finally {
@@ -241,16 +255,26 @@ export async function probeUnixSocketWithDeps(afterMs: AfterMsFn, socketPath: st
 
 const PIPE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
-export function namedPipePath(name: string): string {
+interface NamedPipePathDeps {
+  readonly platform?: string | undefined;
+  readonly tmpDir?: string | undefined;
+  readonly uid?: number | undefined;
+}
+
+export function namedPipePath(name: string, deps?: NamedPipePathDeps): string {
   if (!PIPE_NAME_RE.test(name) || name.includes(".."))
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
       remedy: `invalid pipe name ${JSON.stringify(name)}`,
       culprit: "caller",
     });
-  if (IS_WIN32) return `\\\\.\\pipe\\capcli-${name}`;
-  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  return join(tmpdir(), `capcli-pipes-${uid}`, `${name}.sock`);
+  if ((deps?.platform ?? process.platform) === "win32") return `\\\\.\\pipe\\capcli-${name}`;
+  const uid = deps?.uid ?? (typeof process.getuid === "function" ? process.getuid() : 0);
+  const bases = [deps?.tmpDir ?? tmpdir(), "/tmp"].filter((base, idx, all) => all.indexOf(base) === idx);
+  const candidates = bases.map((base) => join(base, `capcli-pipes-${uid}`, `${name}.sock`));
+  return (
+    candidates.find((candidate) => utf8Bytes(candidate).byteLength <= SOCKET_PATH_MAX_BYTES) ?? candidates[candidates.length - 1] ?? ""
+  );
 }
 
 export function ensurePrivateSocketDir(dir: string): void {
@@ -363,24 +387,36 @@ function applyOwnerOnlyPipeDacl(pipePath: string): void {
 function listenNamedPipe(name: string, handlers: RuntimeSocketHandlers): RuntimeListener {
   const pipePath = namedPipePath(name);
   if (!IS_WIN32) {
-    ensurePrivateSocketDir(join(tmpdir(), `capcli-pipes-${typeof process.getuid === "function" ? process.getuid() : 0}`));
+    ensurePrivateSocketDir(dirname(pipePath));
     return listenSocket({ unix: pipePath, socket: handlers });
   }
   const active = new Set<Socket>();
+  let daclApplied = false;
   const server: Server = createServer((raw) => {
+    if (!daclApplied) {
+      raw.destroy();
+      return;
+    }
     active.add(raw);
     raw.on("close", () => active.delete(raw));
     const socket = wireNetSocket(raw, handlers);
     handlers.open?.(socket);
   });
-  server.listen(pipePath);
-  try {
-    applyOwnerOnlyPipeDacl(pipePath);
-  } catch (err) {
-    server.close();
-    throw err;
-  }
+  const ready = new Promise<void>((resolvePromise, rejectPromise) => {
+    server.once("error", (err: Error) => rejectPromise(err));
+    server.listen(pipePath, () => {
+      try {
+        applyOwnerOnlyPipeDacl(pipePath);
+        daclApplied = true;
+        resolvePromise();
+      } catch (err) {
+        server.close();
+        rejectPromise(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  });
   return {
+    ready,
     stop: async (closeActiveConnections?: boolean): Promise<void> => {
       if (closeActiveConnections === true) for (const raw of active) raw.destroy();
       await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));

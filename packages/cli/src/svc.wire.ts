@@ -1,13 +1,13 @@
 import { createIoVaultContext, createIsolatedWebhookHost, resolveVaultSecrets, startIoServer } from "@capcli/io-server";
 import { DiagCode, EXIT_CODES, type ExitCode, FROZEN_LIMITS, WEBHOOK_ALLOW_PLAINTEXT_ENV, createCapcliError } from "@capcli/protocol";
 import {
+  awaitShutdownStop,
   createIpcSocketTransport,
   openSqliteDatabase,
   pathExists,
   readEnvVar,
   readFileSize,
   readFreeDiskPct,
-  sleepMs,
   writeStderrText,
 } from "@capcli/runtime";
 import { startSqlViewServer } from "@capcli/sql-view-server";
@@ -74,9 +74,9 @@ export function renderReadonlySvcMetrics(dbPath: string): string {
   }
 }
 
-const stayAlive = async (): Promise<never> => {
-  for (;;) await sleepMs(60_000);
-};
+interface SvcHandle {
+  readonly stop: () => Promise<void>;
+}
 
 const loadSvc = (env: SvcEnv) => {
   const chan = createIpcSocketTransport({
@@ -89,14 +89,14 @@ const loadSvc = (env: SvcEnv) => {
   return { runtime: loadSvcRuntime(env.stateDir), client, chan };
 };
 
-async function runIoSvc(env: SvcEnv): Promise<ExitCode> {
+async function startIoSvc(env: SvcEnv): Promise<SvcHandle> {
   const { runtime, client, chan } = loadSvc(env);
   const vault = createIoVaultContext({
     stateDir: env.stateDir,
     backend: runtime.vaultBackend,
     vaultRefs: () => runtime.vaultRefs,
   });
-  await startIoServer({
+  const server = await startIoServer({
     vault,
     resourcesOf: () => runtime.resources,
     endpointsOf: () => runtime.endpoints,
@@ -122,35 +122,47 @@ async function runIoSvc(env: SvcEnv): Promise<ExitCode> {
       },
     },
   });
-  await client.serverRegister({ id: env.serverId || "io", kind: "io" }).catch(() => undefined);
-  return stayAlive();
+  try {
+    await client.serverRegister({ id: env.serverId || "io", kind: "io" }).catch(() => undefined);
+  } catch (err) {
+    await server.stop().catch(() => undefined);
+    throw err;
+  }
+  return { stop: () => server.stop() };
 }
 
-async function runViewSvc(env: SvcEnv): Promise<ExitCode> {
+async function startViewSvc(env: SvcEnv): Promise<SvcHandle> {
   const { runtime, client, chan } = loadSvc(env);
-  await startSqlViewServer({
+  const server = await startSqlViewServer({
     dbPath: runtime.dbPath,
     defs: () => runtime.viewDefs,
     client,
     serverId: env.serverId || "view",
     chan,
   });
-  return stayAlive();
+  return { stop: () => server.stop() };
 }
 
-export async function runSvcMain(argv: readonly string[], ctx: SurfaceContext): Promise<ExitCode> {
+export async function startSvcMain(argv: readonly string[], ctx: SurfaceContext): Promise<{ readonly stop: () => Promise<void> } | null> {
   const name = argv[1] ?? "";
   if (!SVC_NAMES.includes(name)) {
     writeStderrText(
       `! err=E_CONTRACT_VIOLATION msg=${JSON.stringify(`unknown __svc ${name}; expected io|view|surface; governance runs embedded in the daemon (capcli up)`)}\n`,
     );
-    return EXIT_CODES.ERROR;
+    return null;
   }
   if (name === "surface") {
     writeStderrText(`! err=E_CONTRACT_VIOLATION msg=${JSON.stringify("__svc surface is capcli up")}\n`);
-    return EXIT_CODES.ERROR;
+    return null;
   }
   const env = readSvcEnv(ctx.stateDir);
-  if (name === "io") return runIoSvc(env);
-  return runViewSvc(env);
+  if (name === "io") return startIoSvc(env);
+  return startViewSvc(env);
+}
+
+export async function runSvcMain(argv: readonly string[], ctx: SurfaceContext): Promise<ExitCode> {
+  const handle = await startSvcMain(argv, ctx);
+  if (handle === null) return EXIT_CODES.ERROR;
+  await awaitShutdownStop(handle);
+  return EXIT_CODES.OK;
 }

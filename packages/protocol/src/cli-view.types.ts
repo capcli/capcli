@@ -31,6 +31,7 @@ export type ServerProjection = {
 } & {
   readonly last_exit_code?: number | undefined;
   readonly last_crash_at?: number | undefined;
+  readonly health_error?: string | undefined;
 };
 
 export interface CapsResult {

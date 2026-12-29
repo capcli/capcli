@@ -11,6 +11,7 @@ import {
   decodeIpcFrames,
   encodeIpcFrame,
 } from "@capcli/protocol";
+import { assertSocketPathFitsCore, busSocketPath, chanSocketPath } from "../src/bus-paths.core.js";
 import { type KernelBusOptions, createKernelBus } from "../src/bus.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
 import { serverBinCmdCore } from "../src/server-policy.core.js";
@@ -20,7 +21,7 @@ import { initRuntimeMeta } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-bus-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-bus-"));
   roots.push(dir);
   return dir;
 };
@@ -256,6 +257,50 @@ describe("kernel bus methods", () => {
     } finally {
       shaBad.store.close();
     }
+    const missingExe = makeBus([server("view1", "view", { bin: join(dir, "missing-entry.exe"), bin_sha256: "0".repeat(64) })]);
+    try {
+      await expect(missingExe.bus.start()).rejects.toThrow("bin not found");
+      await missingExe.bus.stop();
+    } finally {
+      missingExe.store.close();
+    }
+    const plainBin = join(dir, "plain-server");
+    writeFileSync(plainBin, "process.exit(0);\n");
+    chmodSync(plainBin, 0o644);
+    const plainSha = createHash("sha256").update(readFileSync(plainBin)).digest("hex");
+    const notExec = makeBus([server("view1", "view", { bin: plainBin, bin_sha256: plainSha })]);
+    try {
+      await expect(notExec.bus.start()).rejects.toThrow("not executable");
+      await notExec.bus.stop();
+    } finally {
+      notExec.store.close();
+    }
+  });
+});
+
+describe("socket path cap", () => {
+  test("bus and chan derivation fits short state dir, typed remedy over injected cap", () => {
+    expect(busSocketPath("/tmp/state")).toBe("/tmp/state/private/bus.sock");
+    expect(chanSocketPath("/tmp/state", "sql_view")).toBe("/tmp/state/private/servers/sql_view/chan.sock");
+    expect(() => assertSocketPathFitsCore(busSocketPath("/tmp/state"), 103)).not.toThrow();
+    const macTmpState = "/var/folders/ab/cdefghijklmnopqrstuvwxyz0123/T/capcli-test-abc123/state";
+    expect(() => assertSocketPathFitsCore(chanSocketPath(macTmpState, "sql_view"), 103)).toThrow("shorter state dir");
+    expect(() => assertSocketPathFitsCore(chanSocketPath(macTmpState, "sql_view"), 103)).toThrow("103-byte cap");
+    expect(() => assertSocketPathFitsCore("/tmp/state/private/bus.sock", 10)).toThrow("over the 10-byte cap");
+  });
+  test("bus start rejects long state dir before listener or spawn", async () => {
+    const { dir, store } = makeBus([]);
+    try {
+      const longBus = createKernelBus(store, {
+        stateDir: join(dir, "x".repeat(96)),
+        profile: "embedded",
+        servers: [server("view1", "view")],
+      });
+      await expect(longBus.start()).rejects.toThrow("shorter state dir");
+      await longBus.stop();
+    } finally {
+      store.close();
+    }
   });
 });
 
@@ -286,6 +331,45 @@ describe("serverBinCmdCore", () => {
   test("win32: extensionless and shell-script bins rejected typed", () => {
     for (const binPath of ["C:\\srv\\graph-server", "C:\\srv\\fake-server.sh", "C:\\srv\\graph.ps1"]) {
       expect(() => serverBinCmdCore({ binPath, selfExe: "C:\\bun\\bun.exe", platform: "win32" })).toThrow("not executable on win32");
+    }
+  });
+  test("existence precedes extension and executable checks on injected win32 and posix", () => {
+    const winSelf = "C:\\bun\\bun.exe";
+    const file = { isFile: true, isSymbolicLink: false, mode: 0o755 };
+    expect(() => serverBinCmdCore({ binPath: "C:\\srv\\missing-bin", selfExe: winSelf, platform: "win32", stat: null })).toThrow(
+      "bin not found",
+    );
+    expect(() => serverBinCmdCore({ binPath: "C:\\srv\\missing-bin", selfExe: winSelf, platform: "win32", stat: null })).not.toThrow(
+      "not executable",
+    );
+    expect(() => serverBinCmdCore({ binPath: "C:\\srv\\missing-entry.exe", selfExe: winSelf, platform: "win32", stat: null })).toThrow(
+      "bin not found",
+    );
+    expect(() => serverBinCmdCore({ binPath: "C:\\srv\\graph-server", selfExe: winSelf, platform: "win32", stat: file })).toThrow(
+      "not executable on win32",
+    );
+    expect(() => serverBinCmdCore({ binPath: "C:\\srv\\fake-server.sh", selfExe: winSelf, platform: "win32", stat: file })).toThrow(
+      "not executable on win32",
+    );
+    expect(
+      serverBinCmdCore({ binPath: "C:\\srv\\graph.exe", selfExe: winSelf, platform: "win32", stat: { ...file, mode: 0o644 } }),
+    ).toEqual(["C:\\srv\\graph.exe"]);
+    expect(() =>
+      serverBinCmdCore({ binPath: "C:\\srv\\graph-server", selfExe: winSelf, platform: "win32", stat: { ...file, isSymbolicLink: true } }),
+    ).toThrow("regular non-symlink");
+    for (const platform of ["linux", "darwin"]) {
+      expect(() => serverBinCmdCore({ binPath: "/srv/missing-bin", selfExe, platform, stat: null })).toThrow("bin not found");
+      expect(() => serverBinCmdCore({ binPath: "/srv/graph-server", selfExe, platform, stat: { ...file, mode: 0o644 } })).toThrow(
+        "is not executable",
+      );
+      expect(() => serverBinCmdCore({ binPath: "/srv/fake-server.sh", selfExe, platform, stat: { ...file, mode: 0o644 } })).toThrow(
+        "chmod +x",
+      );
+      expect(serverBinCmdCore({ binPath: "/srv/graph-server", selfExe, platform, stat: file })).toEqual(["/srv/graph-server"]);
+      expect(serverBinCmdCore({ binPath: "/srv/graph.mjs", selfExe, platform, stat: { ...file, mode: 0o644 } })).toEqual([
+        selfExe,
+        "/srv/graph.mjs",
+      ]);
     }
   });
 });

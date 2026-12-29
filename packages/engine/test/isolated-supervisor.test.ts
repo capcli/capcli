@@ -27,7 +27,7 @@ const CONFIG = JSON.stringify({
 });
 
 const openStore = (): { readonly dir: string; readonly store: ReturnType<typeof openEngineStore> } => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-iso-sup-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-iso-sup-"));
   roots.push(dir);
   const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
   initRuntimeMeta(store, "inst_iso", CONFIG);

@@ -1,32 +1,71 @@
-import { chmodSync, existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { join, posix, resolve, win32 } from "node:path";
 import ts from "typescript";
 
 export const IS_WINDOWS: boolean = process.platform === "win32";
+
+type Which = (name: string) => string | null;
+type Exists = (path: string) => boolean;
+
+const defaultWhich: Which = (name) => Bun.which(name);
 
 export function loadBaseTsConfig(rootDir: string): ts.ParsedCommandLine {
   const configSf = ts.readJsonConfigFile(resolve(rootDir, "tsconfig.base.json"), ts.sys.readFile);
   return ts.parseJsonSourceFileConfigFileContent(configSf, ts.sys, rootDir);
 }
 
-function spawnable(file: string): string[] {
-  return IS_WINDOWS && /\.(?:cmd|bat)$/i.test(file) ? ["cmd.exe", "/d", "/s", "/c", file] : [file];
+function spawnable(file: string, isWindows: boolean): string[] {
+  return isWindows && /\.(?:cmd|bat)$/i.test(file) ? ["cmd.exe", "/d", "/s", "/c", file] : [file];
 }
 
-export function binCommand(dir: string, name: string): string[] {
-  const candidates = IS_WINDOWS ? [`${name}.exe`, `${name}.cmd`, name] : [name];
-  const found = candidates.map((candidate) => join(dir, candidate)).find((file) => existsSync(file));
-  return spawnable(found ?? join(dir, candidates[0] ?? name));
+export function binCommand(dir: string, name: string, isWindows: boolean = IS_WINDOWS, exists: Exists = existsSync): string[] {
+  const path = isWindows ? win32 : posix;
+  const candidates = isWindows ? [`${name}.exe`, `${name}.cmd`, `${name}.bat`, name] : [name];
+  const found = candidates.map((candidate) => path.join(dir, candidate)).find((file) => exists(file));
+  return spawnable(found ?? path.join(dir, candidates[0] ?? name), isWindows);
 }
 
-export function npmCommand(): string[] {
-  if (!IS_WINDOWS) return ["npm"];
-  return spawnable(Bun.which("npm.cmd") ?? Bun.which("npm") ?? "npm.cmd");
+export function npmCommand(isWindows: boolean = IS_WINDOWS, which: Which = defaultWhich, exists: Exists = existsSync): string[] {
+  if (!isWindows) return ["npm"];
+  const npmShim = which("npm.cmd") ?? which("npm");
+  if (npmShim !== null) {
+    const dir = win32.dirname(npmShim);
+    const npmCli = win32.join(dir, "node_modules", "npm", "bin", "npm-cli.js");
+    const nodeExe = win32.join(dir, "node.exe");
+    if (exists(npmCli)) return [exists(nodeExe) ? nodeExe : (which("node.exe") ?? "node.exe"), npmCli];
+    if (/\.exe$/i.test(npmShim)) return [npmShim];
+  }
+  return ["cmd.exe", "/d", "/s", "/c", "npm.cmd"];
 }
 
-export function tarFileCommand(tgz: string, flags: string, extra: readonly string[] = []): { cmd: string[]; cwd: string } {
-  return { cmd: ["tar", flags, basename(tgz), ...extra], cwd: dirname(tgz) };
+export function nodeCommand(isWindows: boolean = IS_WINDOWS, which: Which = defaultWhich): string {
+  return isWindows ? (which("node.exe") ?? "node.exe") : "node";
+}
+
+export function tarFileCommand(
+  tgz: string,
+  flags: string,
+  extra: readonly string[] = [],
+  isWindows: boolean = IS_WINDOWS,
+): { cmd: string[]; cwd: string } {
+  const path = isWindows ? win32 : posix;
+  return { cmd: ["tar", flags, path.basename(tgz), ...extra], cwd: path.dirname(tgz) };
+}
+
+export { removeTree } from "../packages/runtime/src/fs.adapter.js";
+
+export function moveTree(src: string, dest: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(src, dest);
+      return;
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (attempt >= 9 || (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES")) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
 }
 
 export const ROOT_DIR: string = resolve(import.meta.dir, "..");

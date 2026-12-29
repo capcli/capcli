@@ -16,7 +16,7 @@ import { startServerSupervisor } from "../src/supervisor.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-ext-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-ext-"));
   roots.push(dir);
   return dir;
 };

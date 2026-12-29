@@ -1,13 +1,28 @@
 import type { SqlViewQueryInput } from "@capcli/engine";
-import { busSocketPath, readBusToken } from "@capcli/engine";
+import { busSocketPath, busTokenPath, readBusToken } from "@capcli/engine";
 import type { VaultRef, ViewEnvelope } from "@capcli/protocol";
 import { CapcliDomainError, DiagCode, createCapcliError, extractErrCode, viewEnvelopeOfQueryResultCore } from "@capcli/protocol";
 import { createIpcSocketTransport, join } from "@capcli/runtime";
 import type { WireClient } from "@capcli/wire";
 import { createWireClient } from "@capcli/wire";
 
+function throwIoUpstream(err: unknown, remedy: string): never {
+  throw createCapcliError({
+    code: DiagCode.E_IO_UPSTREAM,
+    remedy: `${remedy}: ${err instanceof Error ? err.message : String(err)}; run capcli up`,
+    culprit: "engine",
+    retryable: true,
+  });
+}
+
 export function createSurfaceBusClient(stateDir: string, timeoutMs?: number): WireClient {
-  const token = readBusToken(stateDir);
+  let token: string | undefined;
+  try {
+    token = readBusToken(stateDir);
+  } catch (err) {
+    if (err instanceof CapcliDomainError) throw err;
+    throwIoUpstream(err, `bus token unreadable at ${busTokenPath(stateDir)}`);
+  }
   return createWireClient(
     createIpcSocketTransport({
       kernelSocketPath: busSocketPath(stateDir),
@@ -21,12 +36,7 @@ export function createSurfaceBusClient(stateDir: string, timeoutMs?: number): Wi
 function throwPeerUnavailable(err: unknown, remedy: string): never {
   const code = extractErrCode(err);
   if (code !== undefined && code !== DiagCode.E_IO_UPSTREAM && err instanceof CapcliDomainError) throw err;
-  throw createCapcliError({
-    code: DiagCode.E_IO_UPSTREAM,
-    remedy: `${remedy}: ${err instanceof Error ? err.message : String(err)}; run capcli up`,
-    culprit: "engine",
-    retryable: true,
-  });
+  throwIoUpstream(err, remedy);
 }
 
 export function createBusVaultCheck(stateDir: string): (refs: readonly VaultRef[]) => Promise<void> {

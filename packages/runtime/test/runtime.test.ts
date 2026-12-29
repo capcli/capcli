@@ -29,7 +29,7 @@ import {
 
 const IS_WIN32 = process.platform === "win32";
 
-const root = mkdtempSync(join(tmpdir(), "capcli-runtime-test-"));
+const root = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-runtime-test-"));
 afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
 const modeOf = (path: string): number => statSync(path).mode & 0o777;

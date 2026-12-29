@@ -32,7 +32,7 @@ export function isJcsObject(value: unknown): value is JcsObject {
 
 export const frozen = <const T extends Record<string, unknown>>(value: T): Readonly<T> => Object.freeze(value);
 
-export type PatchPhase<TPhase, TPatch extends Partial<Record<keyof TPhase, unknown>>> = {
+export type PatchPhase<TPhase, TPatch extends Partial<Record<string, unknown>>> = {
   readonly [K in keyof TPhase]: K extends keyof TPatch ? TPatch[K] : TPhase[K];
 };
 

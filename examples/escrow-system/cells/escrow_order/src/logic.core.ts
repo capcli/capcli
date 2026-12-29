@@ -1,4 +1,5 @@
-import type { Effect, Int, JcsValue } from "@capcli/protocol";
+import type { Effect, Int, JcsObject } from "@capcli/protocol";
+import { reqNum, reqStr } from "@capcli/protocol";
 import type { CellMessages, CellStates, IoOperations, TopicMessages } from "@capcli/sdk";
 import { int } from "@capcli/sdk";
 import { computePlatformSplits } from "../../../lib/escrow_math.core.js";
@@ -9,7 +10,6 @@ export type EscrowDetails = NonNullable<EscrowOrderState["escrow"]>;
 export type CheckoutPayload = CellMessages["escrow_order.checkout_submitted"];
 export type SagaPhase = CellMessages["escrow_order.saga_timeout"]["phase"];
 export type EscrowSelfMsg = "ledger_reserved" | "stripe_intent_ready" | "stripe_captured" | "stripe_terminal_reply" | "saga_timeout";
-export type JcsRow = { readonly [key: string]: JcsValue };
 
 export interface BuyerRiskRow {
   readonly account_id: string;
@@ -22,21 +22,26 @@ export interface RiskPolicyRow {
   readonly freeze_captures: boolean;
 }
 
-export function readBuyerRisk(row: JcsRow | undefined): BuyerRiskRow | undefined {
+export function readBuyerRisk(row: JcsObject | undefined): BuyerRiskRow | undefined {
   if (!row) return undefined;
-  const accountId = row["account_id"];
-  const blocked = row["blocked"];
-  const manualReview = row["manual_review"];
-  if (typeof accountId !== "string" || typeof blocked !== "number" || typeof manualReview !== "number") return undefined;
-  return { account_id: accountId, blocked: blocked === 1, manual_review: manualReview === 1 };
+  try {
+    return {
+      account_id: reqStr(row, "account_id"),
+      blocked: reqNum(row, "blocked") === 1,
+      manual_review: reqNum(row, "manual_review") === 1,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
-export function readRiskPolicy(row: JcsRow | undefined): RiskPolicyRow | undefined {
+export function readRiskPolicy(row: JcsObject | undefined): RiskPolicyRow | undefined {
   if (!row) return undefined;
-  const threshold = row["high_value_cents"];
-  const freeze = row["freeze_captures"];
-  if (typeof threshold !== "number" || typeof freeze !== "number") return undefined;
-  return { high_value_cents: threshold, freeze_captures: freeze === 1 };
+  try {
+    return { high_value_cents: reqNum(row, "high_value_cents"), freeze_captures: reqNum(row, "freeze_captures") === 1 };
+  } catch {
+    return undefined;
+  }
 }
 
 export function isTerminalStatus(status: EscrowStatus): boolean {

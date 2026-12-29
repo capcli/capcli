@@ -39,8 +39,9 @@ function formatCapsCellLine(c: CapsResult["cells"][number], w: (s: string) => nu
 
 function formatCapsServerLine(server: CapsResult["servers"][number], w: (s: string) => number): string {
   const exitTag = server.status === "down" && server.last_exit_code !== undefined ? `  last_exit_code ${server.last_exit_code}` : "";
+  const healthTag = server.health_error !== undefined && server.health_error.length > 0 ? `  health_error ${server.health_error}` : "";
   return formatLine(
-    `  ${server.id}  ${server.status}  lag_commit_seq ${server.lag_commit_seq}  quarantined ${server.quarantined_count}${server.degraded ? "  degraded" : ""}${exitTag}`,
+    `  ${server.id}  ${server.status}  lag_commit_seq ${server.lag_commit_seq}  quarantined ${server.quarantined_count}${server.degraded ? "  degraded" : ""}${exitTag}${healthTag}`,
     w,
   );
 }

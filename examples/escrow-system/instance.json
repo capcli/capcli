@@ -1,15 +1,25 @@
 {
+  "endpoints": {
+    "slack_api": {
+      "base_url": "https://slack.com/api",
+      "egress_hosts": ["slack.com"]
+    },
+    "stripe_api": {
+      "base_url": "https://api.stripe.com/v1",
+      "egress_hosts": ["api.stripe.com"]
+    }
+  },
   "env": "sim",
+  "journal_archive_mode": "disabled",
+  "max_workers": 8,
+  "mirror_sync": false,
   "profile": "embedded",
   "servers": [],
-  "mirror_sync": false,
-  "topology_mode": "standalone",
-  "journal_archive_mode": "disabled",
-  "sim": { "mode": "mock" },
-  "endpoints": {
-    "stripe_api": { "base_url": "https://api.stripe.com/v1", "egress_hosts": ["api.stripe.com"] },
-    "slack_api": { "base_url": "https://slack.com/api", "egress_hosts": ["slack.com"] }
+  "sim": {
+    "mode": "mock"
   },
-  "vault": { "backend": "aes256gcm" },
-  "max_workers": 8
+  "topology_mode": "standalone",
+  "vault": {
+    "backend": "aes256gcm"
+  }
 }

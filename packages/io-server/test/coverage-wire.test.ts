@@ -22,7 +22,7 @@ import { deriveWebhookDedupKey, handleWebhookIngress, startWebhookServer } from 
 
 const roots: string[] = [];
 const makeDir = (): string => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-iocov-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-iocov-"));
   roots.push(dir);
   return dir;
 };

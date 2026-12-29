@@ -21,7 +21,7 @@ import {
 import { currentExecPath, ensureDir, isAbsolutePath, join, lstat, newTraceId, nowMs, readEnvMap } from "@capcli/runtime";
 import { createKernelBus, readBusToken, resolveServerBinCmd, writeBusToken } from "./bus.wire.js";
 import type { SqlViewQueryInput } from "./driver.types.js";
-import { assertServerDataDirCore } from "./server-policy.core.js";
+import { type ServerBinStat, assertServerDataDirCore } from "./server-policy.core.js";
 import { openEngineStore } from "./store-boot.wire.js";
 import { seedRuntimeMeta } from "./store-meta.wire.js";
 import type { EngineStore } from "./store.types.js";
@@ -84,7 +84,7 @@ function assertExactDataDir(config: ServerConfig): void {
   assertServerDataDirCore(config.id, config.data_dir);
 }
 
-function assertBinFile(config: ServerConfig, binPath: string): void {
+function assertBinFile(config: ServerConfig, binPath: string): ServerBinStat {
   let stat: ReturnType<typeof lstat>;
   try {
     stat = lstat(binPath);
@@ -92,14 +92,19 @@ function assertBinFile(config: ServerConfig, binPath: string): void {
     throw contractError(`server ${config.id} bin not found: ${binPath}`);
   }
   if (stat.isSymbolicLink || !stat.isFile) throw contractError(`server ${config.id} bin must be a regular non-symlink file: ${binPath}`);
+  return stat;
 }
 
-function assertExtensionBinConfined(input: SupervisorInput, config: ServerConfig, bin: string): string {
+function assertExtensionBinConfined(
+  input: SupervisorInput,
+  config: ServerConfig,
+  bin: string,
+): { readonly binPath: string; readonly stat: ServerBinStat } {
   const segments = bin.split("/");
   let cursor = input.stateDir;
+  let stat: ReturnType<typeof lstat> | undefined;
   for (const [index, segment] of segments.entries()) {
     cursor = join(cursor, segment);
-    let stat: ReturnType<typeof lstat>;
     try {
       stat = lstat(cursor);
     } catch {
@@ -110,24 +115,26 @@ function assertExtensionBinConfined(input: SupervisorInput, config: ServerConfig
     if (last ? !stat.isFile : !stat.isDirectory)
       throw contractError(`server ${config.id} bin path component is not a ${last ? "regular file" : "directory"}: ${cursor}`);
   }
-  return cursor;
+  if (stat === undefined) throw contractError(`server ${config.id} bin not found: ${join(input.stateDir, bin)}`);
+  return { binPath: cursor, stat };
 }
 
 function resolveBinCmd(input: SupervisorInput, config: ServerConfig, bin: string): readonly string[] {
   if ((input.profile === "isolated" || config.kind === "view" || config.kind === "sink") && !config.bin_sha256)
     throw contractError(`server ${config.id} bin requires bin_sha256 under profile isolated and for kind view|sink`);
   let binPath: string;
+  let stat: ServerBinStat;
   if (isAbsolutePath(bin)) {
     binPath = bin;
-    assertBinFile(config, binPath);
+    stat = assertBinFile(config, binPath);
   } else if (isExtensionBinPathCore(config.id, bin)) {
-    binPath = assertExtensionBinConfined(input, config, bin);
+    ({ binPath, stat } = assertExtensionBinConfined(input, config, bin));
   } else {
     throw contractError(
       `server ${config.id} bin ${JSON.stringify(bin)} must be an absolute path or strictly inside private/extensions/${config.id}/; bare package specifiers are rejected`,
     );
   }
-  return resolveServerBinCmd(binPath, input.selfExe);
+  return resolveServerBinCmd(binPath, input.selfExe, { serverId: config.id, stat });
 }
 
 function resolveServerCmd(input: SupervisorInput, config: ServerConfig): readonly string[] {

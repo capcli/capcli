@@ -1,21 +1,27 @@
 {
   "compilerOptions": {
-    "target": "ESNext",
+    "exactOptionalPropertyTypes": true,
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "strict": true,
-    "exactOptionalPropertyTypes": true,
-    "noUncheckedIndexedAccess": true,
     "noEmit": true,
-    "skipLibCheck": true,
+    "noUncheckedIndexedAccess": true,
     "paths": {
       "@capcli/protocol": [
         "./.capcli/worktree/protocol/index.ts",
         "./.capcli/public/protocol/index.ts",
         "../../packages/protocol/src/index.ts"
       ],
-      "@capcli/sdk": ["./.capcli/worktree/sdk/index.ts", "./.capcli/public/sdk/index.ts", "../../packages/sdk/src/index.ts"]
-    }
+      "@capcli/runtime": [
+        "./.capcli/worktree/runtime/index.ts",
+        "./.capcli/public/runtime/index.ts",
+        "../../packages/runtime/src/index.ts"
+      ],
+      "@capcli/sdk": ["./.capcli/worktree/sdk/index.ts", "./.capcli/public/sdk/index.ts", "../../packages/sdk/src/index.ts"],
+      "@capcli/wire": ["./.capcli/worktree/wire/index.ts", "./.capcli/public/wire/index.ts", "../../packages/wire/src/index.ts"]
+    },
+    "skipLibCheck": true,
+    "strict": true,
+    "target": "ESNext"
   },
-  "include": ["lib/**/*.ts", "cells/**/*.ts", "resources/**/*.ts", "scenarios/**/*.ts", "test/**/*.ts", "contracts.d.ts"]
+  "include": ["cells/**/*.ts", "contracts.d.ts", "lib/**/*.ts", "resources/**/*.ts", "scenarios/**/*.ts", "server/**/*.ts", "test/**/*.ts"]
 }

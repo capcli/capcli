@@ -10,7 +10,7 @@ import { runUpCommand } from "../src/up-command.wire.js";
 
 const roots: string[] = [];
 const tempWs = (): string => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-fsext-emit-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-fsext-emit-"));
   roots.push(dir);
   return dir;
 };

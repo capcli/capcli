@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import type { JcsObject } from "@capcli/protocol";
 import { runFsCli } from "../src/cli.wire.js";
 import { FsStateIndex } from "../src/index-state.wire.js";
@@ -103,7 +104,7 @@ const policyRow = (): unknown => ({
 class NfsClient {
   constructor(private readonly port: number) {}
 
-  private socket: Awaited<ReturnType<typeof Bun.connect>> | null = null;
+  private socket: Bun.Socket<undefined> | null = null;
   private readonly reassembler = new RecordReassembler();
   private readonly waiters: ((record: Uint8Array) => void)[] = [];
   private readonly queued: Uint8Array[] = [];
@@ -642,7 +643,8 @@ describe("fs cli", () => {
     const shutdownRef: { current: (() => Promise<void>) | null } = { current: null };
     const running = runFsCli(["--config", "fs.json", "--mountpoint", "/mnt/capcli"], {
       env: { CAPCLI_FS_PERMIT: "permit-token" },
-      readConfigText: () => '{"endpoint":"/state/public/capcli.sock","port":0,"scopeKey":"tenant_a"}',
+      platform: "linux",
+      readConfigText: () => '{"endpoint":"/state/public/capcli.sock","port":0,"scope_key":"tenant_a"}',
       createInvoker: () => makeInvoker(),
       writeStdout: (text) => {
         stdout += text;
@@ -664,12 +666,43 @@ describe("fs cli", () => {
     expect(stdout).toContain(
       `mount -t nfs -o vers=3,proto=tcp,port=${port},mountport=${port},ro,actimeo=0,noac,nolock 127.0.0.1:/ /mnt/capcli`,
     );
-    expect(stdout).toContain(
-      `mount_nfs -o vers=3,proto=tcp,port=${port},mountport=${port},ro,actimeo=0,noac,nolock 127.0.0.1:/ /mnt/capcli`,
-    );
+    expect(stdout).not.toContain("mount_nfs");
     if (shutdownRef.current === null) throw new Error("shutdown hook was not registered");
     await shutdownRef.current();
     expect(await running).toBe(0);
+  });
+
+  test("cli prints the mount command for the host platform only", async () => {
+    const boot = async (platform: string): Promise<string> => {
+      let stdout = "";
+      const shutdownRef: { current: (() => Promise<void>) | null } = { current: null };
+      const running = runFsCli([], {
+        env: { CAPCLI_FS_PERMIT: "permit-token", CAPCLI_FS_ENDPOINT: "/state/public/capcli.sock" },
+        platform,
+        createInvoker: () => makeInvoker(),
+        writeStdout: (text) => {
+          stdout += text;
+        },
+        writeStderr: () => {},
+        registerShutdown: (onSignal) => {
+          shutdownRef.current = onSignal;
+          return () => {};
+        },
+      });
+      for (let attempt = 0; attempt < 200 && shutdownRef.current === null; attempt += 1) await Bun.sleep(5);
+      if (shutdownRef.current === null) throw new Error("shutdown hook was not registered");
+      await shutdownRef.current();
+      expect(await running).toBe(0);
+      return stdout;
+    };
+    const darwin = await boot("darwin");
+    expect(darwin).toContain("mount_nfs -o vers=3,proto=tcp,port=");
+    expect(darwin).not.toContain("mount -t nfs");
+    const win32 = await boot("win32");
+    expect(win32).toContain("listening on 127.0.0.1:");
+    expect(win32).toContain("no kernel NFS mount command for platform win32");
+    expect(win32).not.toContain("mount -t nfs");
+    expect(win32).not.toContain("mount_nfs");
   });
 
   test("cli failure prints no mount command and exits nonzero", async () => {
@@ -706,11 +739,11 @@ describe("fs cli", () => {
     });
     expect(badCode).toBe(1);
     expect(badStdout).toBe("");
-    expect(badStderr).toContain('unknown key "bogus"');
+    expect(badStderr).toContain('unknown config key "bogus"');
   });
 
   test("cli bin entrypoint serves help and fails cleanly on unreachable rpc", async () => {
-    const cliPath = `${import.meta.dir}/../src/cli.wire.ts`;
+    const cliPath = join(import.meta.dir, "..", "src", "cli.wire.ts");
     const help = Bun.spawnSync([process.execPath, "run", cliPath, "--help"]);
     expect(help.exitCode).toBe(0);
     expect(new TextDecoder().decode(help.stdout)).toContain("usage: capcli-ext-fs");

@@ -11,7 +11,7 @@ import { writeVaultSecret } from "../src/vault.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-io-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-io-"));
   roots.push(dir);
   return dir;
 };

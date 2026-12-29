@@ -17,7 +17,7 @@ import { pickSourceOf, withSyncCacheRebuildOutcome } from "../src/transport.wire
 
 const roots: string[] = [];
 const makeDir = (label: string): string => {
-  const dir = mkdtempSync(join(tmpdir(), `capcli-waveb-${label}-`));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), `capcli-waveb-${label}-`));
   roots.push(dir);
   return dir;
 };

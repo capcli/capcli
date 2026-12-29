@@ -1,10 +1,10 @@
+import type { JcsObject } from "@capcli/protocol";
 import { bind, cell } from "@capcli/sdk";
 import { isValidWebhookReplayWindow } from "../../lib/escrow_math.core.js";
 import { fraudRefundFixture, highValueApprovalFixture, v1CheckoutFixture } from "./fixtures/turns.core.js";
 import {
   type BuyerRiskRow,
   type EscrowStatus,
-  type JcsRow,
   captureCommitEffects,
   failAndReleaseEffects,
   fraudFlaggedEffects,
@@ -17,25 +17,25 @@ import {
 } from "./src/logic.core.js";
 import { approvalReason, captureIntentEffects, checkoutEffects, createIntentEffects } from "./src/saga.core.js";
 import {
-  stewardApprovedSchema as approvedSchema,
-  stripeCapturedSchema as capturedSchema,
-  checkoutSubmittedSchema as checkoutSchema,
-  checkoutSubmittedV1Schema as checkoutV1Schema,
-  fraudFlaggedSchema as fraudSchema,
-  stripeIntentReadySchema as intentSchema,
-  reconcileWebhookSchema as reconcileSchema,
-  ledgerReservedSchema as reservedSchema,
-  escrowStateSchema as stateSchema,
-  escrowStateV1Schema as stateV1Schema,
-  stripeTerminalReplySchema as terminalSchema,
-  sagaTimeoutSchema as timeoutSchema,
-  stripeWebhookCapturedSchema as webhookSchema,
+  checkoutSubmittedSchema,
+  checkoutSubmittedV1Schema,
+  escrowStateSchema,
+  escrowStateV1Schema,
+  fraudFlaggedSchema,
+  ledgerReservedSchema,
+  reconcileWebhookSchema,
+  sagaTimeoutSchema,
+  stewardApprovedSchema,
+  stripeCapturedSchema,
+  stripeIntentReadySchema,
+  stripeTerminalReplySchema,
+  stripeWebhookCapturedSchema,
 } from "./src/schemas.core.js";
 
 type TransitionState = "null" | EscrowStatus;
 const tr = (to: EscrowStatus, froms: readonly TransitionState[]) => froms.map((from) => [from, to] as const);
 const pr = (from: TransitionState, tos: readonly EscrowStatus[]) => tos.map((to) => [from, to] as const);
-const findBuyerRisk = (items: readonly JcsRow[], accountId: string): BuyerRiskRow | undefined =>
+const findBuyerRisk = (items: readonly JcsObject[], accountId: string): BuyerRiskRow | undefined =>
   readBuyerRisk(items.find((r) => r["account_id"] === accountId));
 
 export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("escrow_order")
@@ -43,7 +43,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
   .summary("Escrow saga: high-value gate")
   .partitioned("order_id")
   .limits({ turnBudget: 14 })
-  .state(stateSchema, (st) => st.index(["status", "buyer.account_id"]).upcast(1, stateV1Schema, upcastV1State))
+  .state(escrowStateSchema, (st) => st.index(["status", "buyer.account_id"]).upcast(1, escrowStateV1Schema, upcastV1State))
   .rights([
     "io:stripe.create_intent",
     "io:stripe.capture",
@@ -59,7 +59,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
   ])
   .messages({
     checkout_submitted: {
-      schema: checkoutSchema,
+      schema: checkoutSubmittedSchema,
       prefetch: {
         risk: ["buyer_risk_profile", { account_id: bind.payload("buyer_account_id") }],
       },
@@ -69,15 +69,15 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
         ["awaiting_payment", "awaiting_payment"],
         ["reserved", "reserved"],
       ],
-      upcast: (u) => u.from(1, checkoutV1Schema, upcastV1Checkout),
+      upcast: (u) => u.from(1, checkoutSubmittedV1Schema, upcastV1Checkout),
     },
     ledger_reserved: {
-      schema: reservedSchema,
+      schema: ledgerReservedSchema,
       requireClean: true,
       transitions: pr("awaiting_payment", ["reserved", "failed"]),
     },
     stripe_intent_ready: {
-      schema: intentSchema,
+      schema: stripeIntentReadySchema,
       prefetch: {
         risk: ["buyer_risk_profile", { account_id: bind.state("buyer.account_id", "") }],
         policy: ["risk_policy_current", {}],
@@ -86,34 +86,34 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
       transitions: tr("awaiting_approval", ["reserved"]).concat(tr("failed", ["reserved"])),
     },
     steward_approved: {
-      schema: approvedSchema,
+      schema: stewardApprovedSchema,
       requireClean: true,
       requireRight: "approve:escrow.high_value",
       transitions: pr("awaiting_approval", ["reserved", "failed"]),
     },
     stripe_captured: {
-      schema: capturedSchema,
+      schema: stripeCapturedSchema,
       requireClean: false,
       transitions: [...pr("reserved", ["captured", "failed"]), ["webhook_received", "webhook_received"]],
     },
     stripe_webhook_captured: {
-      schema: webhookSchema,
+      schema: stripeWebhookCapturedSchema,
       requireClean: false,
       transitions: [["reserved", "webhook_received"]],
     },
     reconcile_webhook: {
-      schema: reconcileSchema,
+      schema: reconcileWebhookSchema,
       requireClean: true,
       transitions: pr("webhook_received", ["captured", "failed"]),
     },
-    stripe_terminal_reply: { schema: terminalSchema, requireClean: false, transitions: [] },
+    stripe_terminal_reply: { schema: stripeTerminalReplySchema, requireClean: false, transitions: [] },
     saga_timeout: {
-      schema: timeoutSchema,
+      schema: sagaTimeoutSchema,
       requireClean: true,
       transitions: tr("failed", ["awaiting_payment", "reserved", "awaiting_approval"]),
     },
     fraud_flagged: {
-      schema: fraudSchema,
+      schema: fraudFlaggedSchema,
       requireClean: true,
       requireRight: "approve:escrow.fraud",
       transitions: tr("disputed", ["awaiting_payment", "reserved", "awaiting_approval", "webhook_received", "captured"]),
@@ -203,7 +203,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
   })
   .subscribes({
     "topic.fraud_flagged": {
-      schema: fraudSchema,
+      schema: fraudFlaggedSchema,
       requireClean: true,
       handle: ({ state, payload, ctx }) => fraudFlaggedEffects(ctx, state, payload.order_id),
     },

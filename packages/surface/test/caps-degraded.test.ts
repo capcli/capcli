@@ -1,0 +1,190 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type EngineStore, type ServerSupervisor, initRuntimeMeta, openEngineStore } from "@capcli/engine";
+import { CapcliDomainError, DiagCode } from "@capcli/protocol";
+import { createSurfaceBusClient } from "../src/bus-client.wire.js";
+import { runPermitSecretReloadVerb } from "../src/permit-secret.wire.js";
+import { readServerProjections } from "../src/registry-projection.wire.js";
+import type { SurfaceContext } from "../src/surface.types.js";
+
+const roots: string[] = [];
+afterAll(() => {
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+const CONFIG = JSON.stringify({
+  env: "sim",
+  mirror_sync: false,
+  topology_mode: "standalone",
+  journal_archive_mode: "disabled",
+  sim: { mode: "mock" },
+  endpoints: {},
+  vault: { backend: "plaintext" },
+  max_workers: 2,
+  profile: "embedded",
+  servers: [],
+});
+
+const openState = (): { readonly stateDir: string; readonly store: EngineStore } => {
+  const stateDir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-caps-degraded-"));
+  roots.push(stateDir);
+  const store = openEngineStore({ dbPath: join(stateDir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  initRuntimeMeta(store, "inst_caps_degraded", CONFIG);
+  return { stateDir, store };
+};
+
+const expectDegraded = (servers: Awaited<ReturnType<typeof readServerProjections>>, errorPart: string): void => {
+  expect(servers.map((server) => server.id)).toEqual(["io", "sql_view"]);
+  for (const server of servers) {
+    expect(server.status).toBe("down");
+    expect(server.degraded).toBe(true);
+    expect(server.health_error ?? "").toContain(errorPart);
+  }
+};
+
+describe("caps server projections degrade instead of throwing", () => {
+  test("missing bus token and dead bus socket return degraded entries carrying the health error", async () => {
+    const { store } = openState();
+    try {
+      const servers = await readServerProjections(store);
+      expect(servers.map((server) => server.id)).toEqual(["io", "sql_view"]);
+      for (const server of servers) {
+        expect(server.status).toBe("down");
+        expect(server.degraded).toBe(true);
+        expect((server.health_error ?? "").length).toBeGreaterThan(0);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  test("dead bus socket file with a token present returns degraded entries", async () => {
+    const { stateDir, store } = openState();
+    try {
+      writeFileSync(join(stateDir, "private", "bus.token"), "dead-bus-token\n");
+      writeFileSync(join(stateDir, "private", "bus.sock"), "not a socket");
+      const servers = await readServerProjections(store);
+      expect(servers.map((server) => server.id)).toEqual(["io", "sql_view"]);
+      for (const server of servers) {
+        expect(server.status).toBe("down");
+        expect(server.degraded).toBe(true);
+        expect((server.health_error ?? "").length).toBeGreaterThan(0);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  test("malformed bus token returns degraded entries and the bus client throws typed, never raw", async () => {
+    const { stateDir, store } = openState();
+    try {
+      writeFileSync(join(stateDir, "private", "bus.token"), new Uint8Array([0xff, 0xfe, 0xfd]));
+      expectDegraded(await readServerProjections(store), "bus token unreadable");
+      let thrown: unknown;
+      try {
+        createSurfaceBusClient(stateDir, 500);
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(CapcliDomainError);
+      expect(thrown instanceof CapcliDomainError ? thrown.diagnostic.code : "").toBe(DiagCode.E_IO_UPSTREAM);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("bus token path that is a directory returns degraded entries carrying the contract error", async () => {
+    const { stateDir, store } = openState();
+    try {
+      mkdirSync(join(stateDir, "private", "bus.token"));
+      const servers = await readServerProjections(store);
+      expect(servers.map((server) => server.id)).toEqual(["io", "sql_view"]);
+      for (const server of servers) {
+        expect(server.status).toBe("down");
+        expect(server.degraded).toBe(true);
+        expect(server.health_error ?? "").toContain("bus.token");
+      }
+      let thrown: unknown;
+      try {
+        createSurfaceBusClient(stateDir, 500);
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(CapcliDomainError);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("supervisor projections failure returns degraded entries instead of escaping caps", async () => {
+    const { stateDir, store } = openState();
+    const supervisor: ServerSupervisor = {
+      stateDir,
+      token: "tok",
+      projections: async () => {
+        throw new Error("bus health exploded");
+      },
+      queryRoute: async () => ({ items: [], pagination: { has_more: false, next_cursor: null }, read_epoch: 0, taint: "clean" }),
+      repair: async () => ({ rebuilt: true, high_water_commit_seq: 0, quarantined_count: 0 }),
+      vaultScan: async () => ({ leaked: false }),
+      vaultSecretSet: async () => ({}),
+      vaultReload: async () => ({}),
+      vaultCheck: async () => undefined,
+      serverConfig: () => undefined,
+      profile: "embedded",
+      sqlViewQuery: async () => ({
+        items: [],
+        pagination: { has_more: false, next_cursor: null },
+        view_sha256: "0".repeat(64),
+        result_sha256: "0".repeat(64),
+        read_epoch: 0,
+        taint: "clean" as const,
+      }),
+      restartServer: async () => undefined,
+      stop: async () => undefined,
+    };
+    try {
+      const servers = await readServerProjections(store, supervisor);
+      expect(servers.length).toBe(2);
+      expectDegraded(servers, "bus health exploded");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("permit secret reload with a malformed bus token fails typed naming the daemon, never raw", async () => {
+    const { stateDir, store } = openState();
+    try {
+      writeFileSync(join(stateDir, "private", "bus.token"), new Uint8Array([0xff, 0xfe, 0xfd]));
+      const ctx: SurfaceContext = {
+        mode: "local",
+        workspaceDir: stateDir,
+        stateDir,
+        storePath: join(stateDir, "private", "capcli.db"),
+        isTty: false,
+      };
+      const auth = {
+        id: "perm_root",
+        root_id: "root",
+        principal: "human" as const,
+        taint: "clean" as const,
+        scope_key: "*",
+        rights: ["*"],
+        turn_budget: 100,
+      };
+      let thrown: unknown;
+      try {
+        await runPermitSecretReloadVerb(store, auth, ctx, "");
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(CapcliDomainError);
+      expect(thrown instanceof CapcliDomainError ? thrown.diagnostic.code : "").toBe(DiagCode.E_IO_UPSTREAM);
+      expect(thrown instanceof Error ? thrown.message : "").toContain("capcli up");
+    } finally {
+      store.close();
+    }
+  });
+});

@@ -18,10 +18,10 @@ afterAll(() => {
     if (value === undefined) Reflect.deleteProperty(process.env, key);
     else process.env[key] = value;
   }
-  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 });
 const tempWs = (): string => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-covcli-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-covcli-"));
   roots.push(dir);
   return dir;
 };
@@ -90,7 +90,7 @@ describe("channel embedded lifecycle", () => {
       const apply = await cli(["apply", "--permit", rootToken]);
       expect(apply.code).toBe(0);
       const status = await cli(["status", "--caps", "--permit", rootToken, "--format", "json"]);
-      expect(status.code).toBe(0);
+      expect(status.code, `${status.stdout}\n${status.stderr}`).toBe(0);
       expect(status.stdout).toContain("starter");
       const query = await cli(["query", "starter", "--permit", rootToken, "--format", "json"]);
       expect(query.code).toBe(0);
@@ -127,9 +127,9 @@ describe("channel embedded lifecycle", () => {
 
   test.serial("tty root-key permit, state-dir override, mirror validation", async () => {
     const tty = await cli(["status", "--caps", "--format", "json"], { isTty: true });
-    expect(tty.code).toBe(0);
+    expect(tty.code, `${tty.stdout}\n${tty.stderr}`).toBe(0);
     const override = await cli(["status", "--caps", "--permit", rootToken, "--state-dir", ".capcli", "--format", "json"]);
-    expect(override.code).toBe(0);
+    expect(override.code, `${override.stdout}\n${override.stderr}`).toBe(0);
     const mirror = await cli(["status", "--caps", "--permit", rootToken, "--mirror", "not-a-mirror-uri"]);
     expect(mirror.code).not.toBe(0);
   });
@@ -140,24 +140,29 @@ describe("channel embedded lifecycle", () => {
       const out: string[] = [];
       const origOut = process.stdout.write.bind(process.stdout);
       process.stdout.write = captureWrite(out);
+      const up = runCliMain(["up", "--permit", rootToken, "--webhook-addr", "127.0.0.1:0", "--format", "json"], ctxFor(ws));
+      let stopped = false;
       try {
-        const up = runCliMain(["up", "--permit", rootToken, "--webhook-addr", "127.0.0.1:0", "--format", "json"], ctxFor(ws));
         const deadline = Date.now() + 20_000;
         while (!out.join("").includes("capcli.sock")) {
           if (Date.now() > deadline) throw new Error(`daemon ready timeout: ${out.join("")}`);
           await new Promise((resolve) => setTimeout(resolve, 50));
         }
-        const status = await runCliMain(["status", "--caps", "--permit", rootToken, "--format", "json"], ctxFor(ws));
-        expect(status).toBe(0);
-        const emitWait = await runCliMain(
-          ["emit", "starter:2.ping", JSON.stringify({ id: "2" }), "--wait", "--permit", rootToken],
-          ctxFor(ws),
+        const status = await capture(() => runCliMain(["status", "--caps", "--permit", rootToken, "--format", "json"], ctxFor(ws)));
+        expect(status.code, `${status.stdout}\n${status.stderr}`).toBe(0);
+        const emitWait = await capture(() =>
+          runCliMain(["emit", "starter:2.ping", JSON.stringify({ id: "2" }), "--wait", "--permit", rootToken], ctxFor(ws)),
         );
-        expect(emitWait).toBe(0);
+        expect(emitWait.code, `${emitWait.stdout}\n${emitWait.stderr}`).toBe(0);
         const down = await runCliMain(["down", "--permit", rootToken], ctxFor(ws));
         expect(down).toBe(0);
         expect(await up).toBe(0);
+        stopped = true;
       } finally {
+        if (!stopped) {
+          await capture(() => runCliMain(["down", "--permit", rootToken], ctxFor(ws))).catch(() => undefined);
+          await Promise.race([up.catch(() => undefined), Bun.sleep(10_000)]);
+        }
         process.stdout.write = origOut;
       }
     },
@@ -167,22 +172,30 @@ describe("channel embedded lifecycle", () => {
 
 describe("lock-held channel fail-closed", () => {
   test.serial(
-    "held daemon lock plus unreachable endpoint fails typed naming endpoint, never offline",
+    "held daemon lock: status reads readonly degraded without stealing, writes fail typed naming endpoint",
     async () => {
       const stateDir = join(ws, ".capcli");
       const discovery = join(stateDir, "public", "daemon.json");
       const endpoint = `unix://${join(stateDir, "public", "capcli.sock")}`;
       writeFileSync(discovery, JSON.stringify({ endpoint }));
-      const lock = acquireExclusiveFileLock(join(stateDir, "private", "capcli.lock"));
+      const lockPath = join(stateDir, "private", "capcli.lock");
+      const lock = acquireExclusiveFileLock(lockPath);
       try {
         const held = await cli(["status", "--caps", "--permit", rootToken, "--format", "json"]);
-        expect(held.code).not.toBe(0);
-        expect(`${held.stdout}\n${held.stderr}`).toContain("capcli.sock");
-        expect(`${held.stdout}\n${held.stderr}`).toContain("capcli.lock");
+        expect(held.code, `${held.stdout}\n${held.stderr}`).toBe(0);
+        expect(held.stdout).toContain("starter");
+        const plain = await cli(["status", "--permit", rootToken, "--format", "json"]);
+        expect(plain.code, `${plain.stdout}\n${plain.stderr}`).toBe(0);
+        expect(plain.stdout).toContain("dispatcher_offline");
+        expect(() => acquireExclusiveFileLock(lockPath)).toThrow();
+        const emit = await cli(["emit", "starter:9.ping", JSON.stringify({ id: "9" }), "--permit", rootToken, "--format", "json"]);
+        expect(emit.code).not.toBe(0);
+        expect(`${emit.stdout}\n${emit.stderr}`).toContain("capcli.sock");
+        expect(`${emit.stdout}\n${emit.stderr}`).toContain("capcli.lock");
         const deadSock = join(ws, "dead.sock");
         writeFileSync(deadSock, "not a socket");
         writeFileSync(discovery, JSON.stringify({ endpoint: `unix://${deadSock}` }));
-        const dead = await cli(["status", "--caps", "--permit", rootToken, "--format", "json"]);
+        const dead = await cli(["emit", "starter:9.ping", JSON.stringify({ id: "9" }), "--permit", rootToken, "--format", "json"]);
         expect(dead.code).not.toBe(0);
         expect(`${dead.stdout}\n${dead.stderr}`).toContain("dead.sock");
       } finally {

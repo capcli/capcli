@@ -16,10 +16,17 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { detectStoreIsolation, prepareServerSpawn, prepareWorkerSpawn, probeUnixSocket, probeWorkerSandbox } from "../src/index.js";
-import { type RuntimeSocket, connectSocket, ensurePrivateSocketDir, listenSocket, namedPipePath } from "../src/socket.adapter.js";
+import {
+  type RuntimeSocket,
+  SOCKET_PATH_MAX_BYTES,
+  connectSocket,
+  ensurePrivateSocketDir,
+  listenSocket,
+  namedPipePath,
+} from "../src/socket.adapter.js";
 import { fdIsOpen, readCappedStream, readFdText, writeFdText } from "../src/stream.adapter.js";
 
-const makeDir = (): string => mkdtempSync(join(tmpdir(), "capcli-rt2-"));
+const makeDir = (): string => mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-rt2-"));
 const cleanup = (dir: string): void => {
   rmSync(dir, { recursive: true, force: true });
 };
@@ -167,9 +174,13 @@ describe("probe and path validation", () => {
   test("overlong unix path rejected on listen, connect and probe", async () => {
     const dir = makeDir();
     const long = join(dir, `${"x".repeat(120)}.sock`);
-    expect(() => listenSocket({ unix: long, socket: {} })).toThrow("exceeds 107 bytes");
-    await expect(connectSocket({ unix: long, socket: {} })).rejects.toThrow("exceeds 107 bytes");
-    await expect(probeUnixSocket(long)).rejects.toThrow("exceeds 107 bytes");
+    expect(() => listenSocket({ unix: long, socket: {} })).toThrow(`exceeds ${SOCKET_PATH_MAX_BYTES} bytes`);
+    await expect(connectSocket({ unix: long, socket: {} })).rejects.toThrow(`exceeds ${SOCKET_PATH_MAX_BYTES} bytes`);
+    await expect(probeUnixSocket(long)).rejects.toThrow(`exceeds ${SOCKET_PATH_MAX_BYTES} bytes`);
+    const atCap = `/${"a".repeat(SOCKET_PATH_MAX_BYTES - 6)}.sock`;
+    expect(new TextEncoder().encode(atCap).byteLength).toBe(SOCKET_PATH_MAX_BYTES);
+    expect(await probeUnixSocket(atCap)).toBe(false);
+    await expect(probeUnixSocket(`/${atCap}`)).rejects.toThrow(`exceeds ${SOCKET_PATH_MAX_BYTES} bytes`);
     cleanup(dir);
   });
   test("probe of a directory reports not-live", async () => {
@@ -198,8 +209,20 @@ describe("probe and path validation", () => {
 describe("named pipe on posix and private dir", () => {
   test("namedPipePath validation and shape", () => {
     const path = namedPipePath("daemon-1.test_x");
-    expect(path.endsWith("daemon-1.test_x.sock")).toBe(true);
-    expect(path).toContain(`capcli-pipes-${process.getuid?.() ?? 0}`);
+    if (process.platform === "win32") {
+      expect(path).toBe("\\\\.\\pipe\\capcli-daemon-1.test_x");
+    } else {
+      expect(path.endsWith("daemon-1.test_x.sock")).toBe(true);
+      expect(path).toContain(`capcli-pipes-${process.getuid?.() ?? 0}`);
+    }
+    expect(namedPipePath("daemon-1", { platform: "win32" })).toBe("\\\\.\\pipe\\capcli-daemon-1");
+    const longTmp = "/var/folders/ab/cdefghijklmnopqrstuvwxyz012345/T";
+    const darwinPath = namedPipePath("x".repeat(64), { platform: "darwin", tmpDir: longTmp, uid: 501 });
+    expect(darwinPath).toBe(join("/tmp", "capcli-pipes-501", `${"x".repeat(64)}.sock`));
+    expect(new TextEncoder().encode(darwinPath).byteLength).toBeLessThanOrEqual(SOCKET_PATH_MAX_BYTES);
+    expect(namedPipePath("daemon-1", { platform: "darwin", tmpDir: longTmp, uid: 501 })).toBe(
+      join(longTmp, "capcli-pipes-501", "daemon-1.sock"),
+    );
     expect(() => namedPipePath("")).toThrow("invalid pipe name");
     expect(() => namedPipePath("../escape")).toThrow("invalid pipe name");
     expect(() => namedPipePath("a..b")).toThrow("invalid pipe name");
@@ -214,6 +237,7 @@ describe("named pipe on posix and private dir", () => {
       pipe: name,
       socket: { data: (sock, chunk) => sock.write(encoder.encode(`pipe:${decoder.decode(chunk)}`)) },
     });
+    await listener.ready;
     const client = await connectSocket({
       pipe: name,
       socket: { data: (_sock, chunk) => replies.push(decoder.decode(chunk)) },
@@ -309,16 +333,17 @@ describe("sandbox adapter", () => {
     cleanup(dir);
   });
   test("cooperative worker spawn plans turn and upcast", async () => {
-    const turn = await prepareWorkerSpawn("/tmp/cell.js", "turn", 5_000, "cooperative");
+    const cellPath = join(tmpdir(), "cell.js");
+    const turn = await prepareWorkerSpawn(cellPath, "turn", 5_000, "cooperative");
     expect(turn.sandboxed).toBe(false);
     expect(turn.cmd).toContain("run");
-    expect(turn.cmd).toContain("/tmp/cell.js");
+    expect(turn.cmd).toContain(cellPath);
     expect(turn.cmd).not.toContain("--upcast");
     expect(turn.env["HOME"]).toBe(turn.cwd);
     expect(existsSync(turn.cwd)).toBe(true);
     turn.cleanup();
     expect(existsSync(turn.cwd)).toBe(false);
-    const upcast = await prepareWorkerSpawn("/tmp/cell.js", "upcast", 1_500, "cooperative");
+    const upcast = await prepareWorkerSpawn(join(tmpdir(), "cell.js"), "upcast", 1_500, "cooperative");
     expect(upcast.cmd).toContain("--upcast");
     upcast.cleanup();
   });
@@ -326,17 +351,22 @@ describe("sandbox adapter", () => {
     const probe = await probeWorkerSandbox();
     expect(typeof probe).toBe("boolean");
     if (probe) {
-      const plan = await prepareWorkerSpawn("/tmp/cell.js", "turn", 5_000, "required");
+      const plan = await prepareWorkerSpawn(join(tmpdir(), "cell.js"), "turn", 5_000, "required");
       expect(plan.sandboxed).toBe(true);
-      expect(plan.cmd[0]).toContain("bwrap");
-      expect(plan.cmd).toContain("/cell.js");
-      expect(plan.cmd).toContain("--unshare-all");
+      if (process.platform === "darwin") {
+        expect(plan.cmd[0]).toContain("sandbox-exec");
+        expect(plan.cmd).toContain(join(tmpdir(), "cell.js"));
+      } else {
+        expect(plan.cmd[0]).toContain("bwrap");
+        expect(plan.cmd).toContain("/cell.js");
+        expect(plan.cmd).toContain("--unshare-all");
+      }
       plan.cleanup();
-      const upcast = await prepareWorkerSpawn("/tmp/cell.js", "upcast", 5_000, "required");
+      const upcast = await prepareWorkerSpawn(join(tmpdir(), "cell.js"), "upcast", 5_000, "required");
       expect(upcast.cmd).toContain("--upcast");
       upcast.cleanup();
     } else {
-      await expect(prepareWorkerSpawn("/tmp/cell.js", "turn", 5_000, "required")).rejects.toThrow("sandbox");
+      await expect(prepareWorkerSpawn(join(tmpdir(), "cell.js"), "turn", 5_000, "required")).rejects.toThrow("sandbox");
     }
   });
   test("server spawn embedded and input validation", async () => {
@@ -344,22 +374,24 @@ describe("sandbox adapter", () => {
     const embedded = await prepareServerSpawn({
       profile: "embedded",
       serverId: "io",
-      cmd: ["/bin/echo", "hi"],
+      cmd: [process.execPath, "hi"],
       cwd: dir,
       dataDir: dir,
       env: { FOO: "bar" },
     });
     expect(embedded.sandboxed).toBe(false);
-    expect(embedded.cmd).toEqual(["/bin/echo", "hi"]);
+    expect(embedded.cmd).toEqual([process.execPath, "hi"]);
     expect(embedded.env["FOO"]).toBe("bar");
     expect(embedded.env["HOME"]).toBe(dir);
     embedded.cleanup();
     const base = { profile: "embedded" as const, serverId: "io", cwd: dir, dataDir: dir, env: {} };
     await expect(prepareServerSpawn({ ...base, cmd: [] })).rejects.toThrow("non-empty");
     await expect(prepareServerSpawn({ ...base, cmd: [""] })).rejects.toThrow("non-empty");
-    await expect(prepareServerSpawn({ ...base, cmd: ["/bin/echo"], cwd: "relative" })).rejects.toThrow("cwd must be absolute");
-    await expect(prepareServerSpawn({ ...base, cmd: ["/bin/echo"], dataDir: "relative" })).rejects.toThrow("dataDir must be absolute");
-    await expect(prepareServerSpawn({ ...base, cmd: ["/bin/echo"], env: { "BAD-KEY": "x" } })).rejects.toThrow("invalid server env key");
+    await expect(prepareServerSpawn({ ...base, cmd: [process.execPath], cwd: "relative" })).rejects.toThrow("cwd must be absolute");
+    await expect(prepareServerSpawn({ ...base, cmd: [process.execPath], dataDir: "relative" })).rejects.toThrow("dataDir must be absolute");
+    await expect(prepareServerSpawn({ ...base, cmd: [process.execPath], env: { "BAD-KEY": "x" } })).rejects.toThrow(
+      "invalid server env key",
+    );
     cleanup(dir);
   });
   test("isolated server spawn binds shebang interpreter, ro paths and sockets", async () => {
@@ -379,6 +411,13 @@ describe("sandbox adapter", () => {
     const sockPath = join(dir, "bus.sock");
     writeFileSync(sockPath, "");
     const uid = process.getuid?.() ?? 0;
+    if (process.platform === "win32") {
+      await expect(
+        prepareServerSpawn({ profile: "isolated", serverId: "io", cmd: [envBin], cwd: workDir, dataDir, env: {}, uid, gid: uid }),
+      ).rejects.toThrow("sandbox");
+      cleanup(dir);
+      return;
+    }
     const plan = await prepareServerSpawn({
       profile: "isolated",
       serverId: "io",
@@ -401,6 +440,9 @@ describe("sandbox adapter", () => {
       expect(plan.cmd).toContain("--uid");
       expect(plan.cmd).toContain("CUSTOM");
       expect(plan.cmd).not.toContain(join(dir, "missing-ro"));
+    } else if (process.platform === "darwin") {
+      expect(plan.cmd[0]).toContain("sandbox-exec");
+      expect(plan.cmd.join(" ")).toContain(sockPath);
     } else {
       expect(plan.cmd[0]).toContain("setpriv");
     }

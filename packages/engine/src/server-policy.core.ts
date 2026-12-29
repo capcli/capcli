@@ -46,21 +46,58 @@ export const assertServerDataDirCore = (serverId: string, dataDir: string): read
   return segments;
 };
 
-interface ServerBinCmdInput {
+export interface ServerBinStat {
+  readonly isFile: boolean;
+  readonly isSymbolicLink: boolean;
+  readonly mode: number;
+}
+
+export interface ServerBinCmdInput {
   readonly binPath: string;
   readonly selfExe: string;
   readonly platform: string;
   readonly comspec?: string | undefined;
+  readonly serverId?: string | undefined;
+  readonly stat?: ServerBinStat | null | undefined;
 }
 
-export const serverBinCmdCore = (input: ServerBinCmdInput): readonly string[] => {
-  const { binPath, selfExe, platform } = input;
-  if (platform !== "win32") {
-    if (binPath.endsWith(".js") || binPath.endsWith(".mjs")) return [selfExe, binPath];
-    return [binPath];
-  }
+const assertServerBinStatCore = (input: ServerBinCmdInput): void => {
+  const { binPath, stat } = input;
+  if (stat === undefined) return;
+  const label = input.serverId === undefined ? "server" : `server ${input.serverId}`;
+  if (stat === null)
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `${label} bin not found: ${binPath}`,
+      culprit: "caller",
+      retryable: true,
+    });
+  if (stat.isSymbolicLink || !stat.isFile)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `${label} bin must be a regular non-symlink file: ${binPath}`,
+      culprit: "caller",
+    });
+};
+
+const isJsBinCore = (binPath: string): boolean => binPath.endsWith(".js") || binPath.endsWith(".mjs");
+
+const posixServerBinCmdCore = (input: ServerBinCmdInput): readonly string[] => {
+  const { binPath, selfExe } = input;
+  if (isJsBinCore(binPath)) return [selfExe, binPath];
+  if (input.stat !== undefined && input.stat !== null && (input.stat.mode & 0o111) === 0)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `server bin ${JSON.stringify(binPath)} is not executable; chmod +x it or use a .js or .mjs bin`,
+      culprit: "caller",
+    });
+  return [binPath];
+};
+
+const winServerBinCmdCore = (input: ServerBinCmdInput): readonly string[] => {
+  const { binPath, selfExe } = input;
   const lower = binPath.toLowerCase();
-  if (lower.endsWith(".js") || lower.endsWith(".mjs")) return [selfExe, binPath];
+  if (isJsBinCore(lower)) return [selfExe, binPath];
   if (lower.endsWith(".exe") || lower.endsWith(".com")) return [binPath];
   if (lower.endsWith(".cmd") || lower.endsWith(".bat")) return [input.comspec ?? "cmd.exe", "/c", binPath];
   throw createCapcliError({
@@ -68,6 +105,11 @@ export const serverBinCmdCore = (input: ServerBinCmdInput): readonly string[] =>
     remedy: `server bin ${JSON.stringify(binPath)} is not executable on win32; use a .exe, .com, .cmd, .bat, .js, or .mjs bin`,
     culprit: "caller",
   });
+};
+
+export const serverBinCmdCore = (input: ServerBinCmdInput): readonly string[] => {
+  assertServerBinStatCore(input);
+  return input.platform === "win32" ? winServerBinCmdCore(input) : posixServerBinCmdCore(input);
 };
 
 export const serverDataDirCore = (stateDir: string, config: ServerConfig): string =>

@@ -13,7 +13,7 @@ export function recordDenialForFailure(
   input: TransportInvocationInput,
   traceId: string,
 ): TransportInvocationResult | undefined {
-  if (!DENIAL_CODES.includes(code)) return undefined;
+  if (!DENIAL_CODES.includes(code) || deps.readonlyStore === true) return undefined;
   const target = typeof input.args["target"] === "string" ? input.args["target"] : input.command;
   const thrash = recordDenialAndCheckThrash(deps.store, permitId, target, code, nowMs());
   if (!thrash.blocked) return undefined;

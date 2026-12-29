@@ -17,6 +17,9 @@
     "extensions/capcli-ext-fs": {
       "name": "capcli-ext-fs",
       "version": "0.1.0",
+      "bin": {
+        "capcli-ext-fs": "./src/cli.wire.ts",
+      },
       "dependencies": {
         "@capcli/client": "1.0.0",
         "@capcli/protocol": "1.0.0",
@@ -38,6 +41,7 @@
         "@capcli/runtime": "1.0.0",
         "@capcli/sql-view-server": "1.0.0",
         "@capcli/surface": "1.0.0",
+        "@capcli/wire": "1.0.0",
       },
     },
     "packages/client": {

@@ -1,4 +1,5 @@
 import type { Int } from "@capcli/protocol";
+import { hasCtrlChar } from "@capcli/protocol";
 import { int } from "@capcli/sdk";
 
 export interface MerchantShareInput {
@@ -15,12 +16,6 @@ export interface ComputedSplit {
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_BPS = 10_000;
 const DEFAULT_FEE_BPS: Int = int(500);
-
-const hasCtrlChar = (value: string): boolean =>
-  [...value].some((ch) => {
-    const code = ch.charCodeAt(0);
-    return code <= 0x1f || code === 0x7f || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
-  });
 
 export function isValidBuyerEmail(value: string): boolean {
   if (value.length > 254 || hasCtrlChar(value) || /\s/.test(value)) return false;

@@ -65,3 +65,5 @@ jobs:
       - run: bun run verify:pack
       - run: bun run compile
       - run: bun run scripts/compile-smoke.wire.ts
+      - run: bun examples/escrow-system/server/e2e.wire.ts
+      - run: bun examples/knowledge-graph-ext/server/e2e.wire.ts

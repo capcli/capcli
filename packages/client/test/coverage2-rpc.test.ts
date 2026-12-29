@@ -71,7 +71,7 @@ afterEach(() => {
   savedTlsEnv.clear();
 });
 
-const makeDir = (): string => mkdtempSync(join(tmpdir(), "capcli-cov2rpc-"));
+const makeDir = (): string => mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-cov2rpc-"));
 const cleanupDirs = (dir: string): void => {
   rmSync(dir, { recursive: true, force: true });
 };

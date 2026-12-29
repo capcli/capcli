@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ALLOWED_WORKSPACE_DEPS, PACKAGE_TIER_RANK } from "./gate/types.core.js";
 import { packPackage } from "./pack-packages.wire.js";
-import { IS_WINDOWS, ROOT_DIR, binCommand, listPackageNames, makeTempDir, tarFileCommand } from "./shared.wire.js";
+import { IS_WINDOWS, ROOT_DIR, binCommand, listPackageNames, makeTempDir, nodeCommand, removeTree, tarFileCommand } from "./shared.wire.js";
 import {
   type PackedManifest,
   checkBinImportFootgun,
@@ -171,13 +171,13 @@ function checkInstalledImports(dir: string, tarballs: ReadonlyMap<string, string
     )
     .join("\n");
   writeFileSync(join(dir, "import-all.mjs"), `${importScript}\n`);
-  const imported = run(["bun", "run", "import-all.mjs"], dir);
+  const imported = run([process.execPath, "run", "import-all.mjs"], dir);
   if (imported.code !== 0) fail(`bun import installed: ${imported.out}`);
   writeFileSync(
     join(dir, "import-node.mjs"),
     `import "@capcli/protocol";\nimport "@capcli/sdk";\nimport "@capcli/wire";\nimport "@capcli/ext-sdk";\nconsole.log("node protocol+sdk+wire+ext-sdk ok");\n`,
   );
-  const nodeImported = run(["node", "import-node.mjs"], dir);
+  const nodeImported = run([nodeCommand(), "import-node.mjs"], dir);
   if (nodeImported.code !== 0) fail(`node import protocol/sdk/wire/ext-sdk: ${nodeImported.out}`);
 }
 
@@ -190,7 +190,7 @@ function writeSmokeManifest(dir: string, name: string, deps: Readonly<Record<str
 
 function installSmokeDeps(dir: string, label: string, deps: Readonly<Record<string, string>>): void {
   writeSmokeManifest(dir, label, deps);
-  const install = run(["bun", "install"], dir);
+  const install = run([process.execPath, "install"], dir);
   if (install.code !== 0) fail(`${label} install: ${install.out}`);
 }
 
@@ -211,7 +211,7 @@ function smokeInstall(tarballs: ReadonlyMap<string, string>): void {
   checkBinImportFootgun(dir);
   if (tarballs.has("engine")) checkEngineGraph(tarballs);
   if (tarballs.has("client")) checkClientGraph(tarballs);
-  rmSync(dir, { recursive: true, force: true });
+  removeTree(dir);
 }
 
 function checkRemoteHelp(dir: string, bin: readonly string[]): void {
@@ -244,7 +244,7 @@ function checkEngineGraph(tarballs: ReadonlyMap<string, string>): void {
   }
   if (existsSync(join(dir, "node_modules", "@dyffr")) && readdirSync(join(dir, "node_modules", "@dyffr")).length > 0)
     fail("engine install graph contains @dyffr/*");
-  rmSync(dir, { recursive: true, force: true });
+  removeTree(dir);
 }
 
 function checkClientGraph(tarballs: ReadonlyMap<string, string>): void {
@@ -257,11 +257,11 @@ function checkClientGraph(tarballs: ReadonlyMap<string, string>): void {
     if (existsSync(join(dir, "node_modules", "@dyffr", banned))) fail(`client install graph contains @dyffr/${banned}`);
   }
   if (existsSync(join(dir, "node_modules", "typescript"))) fail("client install graph contains typescript");
-  rmSync(dir, { recursive: true, force: true });
+  removeTree(dir);
 }
 
 function main(): void {
-  const build = run(["bun", "run", "scripts/build-packages.wire.ts"], rootDir);
+  const build = run([process.execPath, "run", "scripts/build-packages.wire.ts"], rootDir);
   if (build.code !== 0) fail(`build before pack: ${build.out}`);
   const destDir = makeTempDir("capcli-pack-");
   mkdirSync(destDir, { recursive: true });
@@ -269,7 +269,7 @@ function main(): void {
   const tarballs = packAll(destDir);
   for (const [pkg, tgz] of tarballs) checkTarball(pkg, tgz);
   smokeInstall(tarballs);
-  rmSync(destDir, { recursive: true, force: true });
+  removeTree(destDir);
   console.log(`verify-pack: ok (${tarballs.size} packages packed, installed outside monorepo, imported, bin run)`);
 }
 

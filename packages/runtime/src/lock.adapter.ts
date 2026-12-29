@@ -7,8 +7,24 @@ export interface FileLockHandle {
   readonly release: () => void;
 }
 
+export interface PosixLockLib {
+  readonly flock: (fd: number, operation: number) => number;
+  readonly errno: () => number;
+  readonly wouldBlock: number;
+}
+
+export interface WindowsLockLib {
+  readonly createFileW: (path: string) => bigint;
+  readonly lockFileEx: (handle: bigint) => number;
+  readonly unlockFileEx: (handle: bigint) => number;
+  readonly getLastError: () => number;
+  readonly closeHandle: (handle: bigint) => number;
+}
+
 export interface ExclusiveFileLockOptions {
   readonly platform?: string | undefined;
+  readonly posixLib?: PosixLockLib | undefined;
+  readonly windowsLib?: WindowsLockLib | undefined;
 }
 
 const LOCK_EX = 2;
@@ -39,12 +55,6 @@ function ensureLockDir(lockPath: string): void {
   }
 }
 
-interface PosixLockLib {
-  readonly flock: (fd: number, operation: number) => number;
-  readonly errno: () => number;
-  readonly wouldBlock: number;
-}
-
 let posixLockLib: { readonly platform: string; readonly lib: PosixLockLib } | undefined;
 
 const cachePosixLockLib = (
@@ -59,6 +69,7 @@ const cachePosixLockLib = (
       flock,
       errno: () => {
         const location = errnoLocation();
+        if (location === 0 || location === 0n) return -1;
         return typeof location === "number" || typeof location === "bigint" ? read.i32(location) : -1;
       },
       wouldBlock,
@@ -73,30 +84,39 @@ const POSIX_LOCK_SPECS: Readonly<Record<string, { readonly lib: string; readonly
 
 function loadPosixLockLib(lockPath: string, platform: string): PosixLockLib {
   if (posixLockLib !== undefined && posixLockLib.platform === platform) return posixLockLib.lib;
+  const spec = POSIX_LOCK_SPECS[platform];
+  if (spec === undefined) throw unavailableError(lockPath, platform, `unsupported platform ${platform}`);
+  let lib: ReturnType<typeof dlopen<{ flock: { args: [typeof FFIType.i32, typeof FFIType.i32]; returns: typeof FFIType.i32 } }>>;
   try {
-    const spec = POSIX_LOCK_SPECS[platform] ?? POSIX_LOCK_SPECS["darwin"];
-    if (spec === undefined) throw unavailableError(lockPath, platform, `unsupported platform ${platform}`);
-    const lib = dlopen(spec.lib, {
+    lib = dlopen(spec.lib, {
       flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
       [spec.errnoSymbol]: { args: [], returns: FFIType.ptr },
     });
-    const errnoValue = propertyValueCore(lib.symbols, spec.errnoSymbol);
-    const isErrnoFn = (value: unknown): value is () => unknown => typeof value === "function";
-    if (!isErrnoFn(errnoValue)) throw unavailableError(lockPath, platform, `missing ${spec.errnoSymbol} in ${spec.lib}`);
-    const errnoFn = errnoValue;
-    cachePosixLockLib(
-      platform,
-      (fd, operation) => lib.symbols.flock(fd, operation),
-      () => errnoFn(),
-      spec.wouldBlock,
-    );
   } catch (err) {
     throw unavailableError(lockPath, platform, err instanceof Error ? err.message : String(err));
   }
+  const errnoValue = propertyValueCore(lib.symbols, spec.errnoSymbol);
+  const isErrnoFn = (value: unknown): value is () => unknown => typeof value === "function";
+  if (!isErrnoFn(errnoValue)) throw unavailableError(lockPath, platform, `missing ${spec.errnoSymbol} in ${spec.lib}`);
+  const errnoFn = errnoValue;
+  cachePosixLockLib(
+    platform,
+    (fd, operation) => lib.symbols.flock(fd, operation),
+    () => errnoFn(),
+    spec.wouldBlock,
+  );
   const cached = posixLockLib;
-  if (cached === undefined) throw unavailableError(lockPath, platform, "flock library not loaded");
+  if (cached === undefined || cached.platform !== platform) throw unavailableError(lockPath, platform, "flock library not loaded");
   return cached.lib;
 }
+
+const bestEffort = (fn: () => void): void => {
+  try {
+    fn();
+  } catch {
+    return;
+  }
+};
 
 const makeLockHandle = (releaseFn: () => void): FileLockHandle => {
   let released = false;
@@ -104,13 +124,13 @@ const makeLockHandle = (releaseFn: () => void): FileLockHandle => {
     release: (): void => {
       if (released) return;
       released = true;
-      releaseFn();
+      bestEffort(releaseFn);
     },
   };
 };
 
-function acquirePosixLock(lockPath: string, platform: string): FileLockHandle {
-  const lib = loadPosixLockLib(lockPath, platform);
+function acquirePosixLock(lockPath: string, platform: string, injected: PosixLockLib | undefined): FileLockHandle {
+  const lib = injected ?? loadPosixLockLib(lockPath, platform);
   ensureLockDir(lockPath);
   let fd: number;
   try {
@@ -120,7 +140,7 @@ function acquirePosixLock(lockPath: string, platform: string): FileLockHandle {
   }
   if (lib.flock(fd, LOCK_EX | LOCK_NB) !== 0) {
     const errno = lib.errno();
-    closeSync(fd);
+    bestEffort(() => closeSync(fd));
     if (errno === lib.wouldBlock) throw heldError(lockPath);
     throw createCapcliError({
       code: DiagCode.E_IO_UPSTREAM,
@@ -137,11 +157,14 @@ function acquirePosixLock(lockPath: string, platform: string): FileLockHandle {
   });
 }
 
-interface WindowsLockLib {
-  readonly createFileW: (path: string) => bigint;
-  readonly getLastError: () => number;
-  readonly closeHandle: (handle: bigint) => number;
-}
+const GENERIC_READ_WRITE = 0xc0000000;
+const FILE_SHARE_READ_WRITE_DELETE = 0x00000007;
+const OPEN_ALWAYS = 4;
+const FILE_ATTRIBUTE_NORMAL = 0x00000080;
+const LOCKFILE_EXCLUSIVE_FAIL_IMMEDIATELY = 0x00000003;
+const ERROR_SHARING_VIOLATION = 32;
+const ERROR_LOCK_VIOLATION = 33;
+const INVALID_HANDLE_VALUE = 0xffffffffffffffffn;
 
 let windowsLockLib: WindowsLockLib | undefined;
 
@@ -150,16 +173,34 @@ function loadWindowsLockLib(lockPath: string): WindowsLockLib {
   try {
     const kernel32 = dlopen("kernel32.dll", {
       CreateFileW: {
-        args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr],
+        args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.u64],
         returns: FFIType.u64,
       },
+      LockFileEx: { args: [FFIType.u64, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
+      UnlockFileEx: { args: [FFIType.u64, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
       GetLastError: { args: [], returns: FFIType.u32 },
-      CloseHandle: { args: [FFIType.ptr], returns: FFIType.i32 },
+      CloseHandle: { args: [FFIType.u64], returns: FFIType.i32 },
     });
     windowsLockLib = {
       createFileW: (path) => {
         const utf16 = Buffer.from(`${path}\0`, "utf16le");
-        return kernel32.symbols.CreateFileW(ptr(utf16), 0xc0000000, 0, null, 4, 0x80, null);
+        return kernel32.symbols.CreateFileW(
+          ptr(utf16),
+          GENERIC_READ_WRITE,
+          FILE_SHARE_READ_WRITE_DELETE,
+          null,
+          OPEN_ALWAYS,
+          FILE_ATTRIBUTE_NORMAL,
+          0n,
+        );
+      },
+      lockFileEx: (handle) => {
+        const overlapped = new BigUint64Array(4);
+        return kernel32.symbols.LockFileEx(handle, LOCKFILE_EXCLUSIVE_FAIL_IMMEDIATELY, 0, 1, 0, ptr(overlapped));
+      },
+      unlockFileEx: (handle) => {
+        const overlapped = new BigUint64Array(4);
+        return kernel32.symbols.UnlockFileEx(handle, 0, 1, 0, ptr(overlapped));
       },
       getLastError: () => kernel32.symbols.GetLastError(),
       closeHandle: (handle) => kernel32.symbols.CloseHandle(handle),
@@ -172,32 +213,43 @@ function loadWindowsLockLib(lockPath: string): WindowsLockLib {
 
 const windowsLockPath = (lockPath: string): string => {
   const native = lockPath.replaceAll("/", "\\");
+  if (native.startsWith("\\\\?\\")) return native;
   if (/^[a-zA-Z]:\\/.test(native)) return `\\\\?\\${native}`;
   if (native.startsWith("\\\\")) return `\\\\?\\UNC\\${native.slice(2)}`;
   return native;
 };
 
-function acquireWindowsLock(lockPath: string): FileLockHandle {
-  const lib = loadWindowsLockLib(lockPath);
+const windowsFailure = (lockPath: string, operation: string, error: number): Error =>
+  error === ERROR_SHARING_VIOLATION || error === ERROR_LOCK_VIOLATION
+    ? heldError(lockPath)
+    : createCapcliError({
+        code: DiagCode.E_IO_UPSTREAM,
+        remedy: `${operation} ${lockPath} failed (error ${error}); refusing to run unlocked`,
+        culprit: "engine",
+      });
+
+function acquireWindowsLock(lockPath: string, injected: WindowsLockLib | undefined): FileLockHandle {
+  const lib = injected ?? loadWindowsLockLib(lockPath);
   ensureLockDir(lockPath);
   const handle = lib.createFileW(windowsLockPath(lockPath));
-  if (handle === 0n || handle === 0xffffffffffffffffn) {
+  if (handle === 0n || handle === INVALID_HANDLE_VALUE) throw windowsFailure(lockPath, "CreateFileW", lib.getLastError());
+  if (lib.lockFileEx(handle) === 0) {
     const error = lib.getLastError();
-    if (error === 32 || error === 33) throw heldError(lockPath);
-    throw createCapcliError({
-      code: DiagCode.E_IO_UPSTREAM,
-      remedy: `CreateFileW ${lockPath} failed (error ${error}); refusing to run unlocked`,
-      culprit: "engine",
-    });
+    bestEffort(() => lib.closeHandle(handle));
+    throw windowsFailure(lockPath, "LockFileEx", error);
   }
   return makeLockHandle(() => {
-    lib.closeHandle(handle);
+    try {
+      lib.unlockFileEx(handle);
+    } finally {
+      lib.closeHandle(handle);
+    }
   });
 }
 
 export function acquireExclusiveFileLock(lockPath: string, opts?: ExclusiveFileLockOptions): FileLockHandle {
   const platform = opts?.platform ?? process.platform;
-  if (platform === "win32") return acquireWindowsLock(lockPath);
-  if (platform === "linux" || platform === "darwin") return acquirePosixLock(lockPath, platform);
-  throw unavailableError(lockPath, platform, "no flock or share-none handle implementation");
+  if (platform === "win32") return acquireWindowsLock(lockPath, opts?.windowsLib);
+  if (platform === "linux" || platform === "darwin") return acquirePosixLock(lockPath, platform, opts?.posixLib);
+  throw unavailableError(lockPath, platform, "no flock or LockFileEx implementation");
 }

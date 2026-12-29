@@ -103,6 +103,7 @@ describe("named pipe channel", () => {
       },
     });
     try {
+      await listener.ready;
       const client = await connectSocket({ pipe: name, socket: { data: () => undefined } });
       client.write(new TextEncoder().encode("ping"));
       expect(await seen).toBe("ping");

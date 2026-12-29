@@ -204,7 +204,7 @@ class FakeBackend implements RpcInvoker {
 }
 
 class Client {
-  private socket: Awaited<ReturnType<typeof Bun.connect>> | null = null;
+  private socket: Bun.Socket<undefined> | null = null;
   private readonly reassembler = new RecordReassembler();
   private readonly waiters: ((record: Uint8Array) => void)[] = [];
   private readonly queued: Uint8Array[] = [];
@@ -413,6 +413,26 @@ const rename = async (h: Harness, fromDir: Uint8Array, from: string, toDir: Uint
   const reader = await h.client.nfs(14, new XdrWriter().opaqueVariable(fromDir).string(from).opaqueVariable(toDir).string(to));
   return reader.uint32();
 };
+
+describe("entry name validation", () => {
+  test("create rename remove reject separator, dot, empty, and overlong names", async () => {
+    const h = await makeHarness(policyMounts());
+    try {
+      const dir = await h.dir("policy");
+      for (const name of ["a/b", "a\\b", "..", ".", ""]) {
+        expect((await createFile(h, dir, name)).status).toBe(22);
+        expect(await rename(h, dir, "sedName123", dir, name)).toBe(22);
+        const removeReader = await h.client.nfs(12, new XdrWriter().opaqueVariable(dir).string(name));
+        expect(removeReader.uint32()).toBe(22);
+      }
+      expect((await createFile(h, dir, "x".repeat(256))).status).toBe(63);
+      expect((await h.lookup(dir, "a\\b")).status).toBe(22);
+      expect(h.backend.emits).toHaveLength(0);
+    } finally {
+      h.close();
+    }
+  });
+});
 
 describe("write plane flush flows", () => {
   test("sed -i flow: baseline, temp write, rename emits once with exact fence and dedup", async () => {

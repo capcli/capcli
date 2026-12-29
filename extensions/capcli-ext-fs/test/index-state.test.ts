@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { isPlainRecord } from "@capcli/protocol";
 import type { JcsObject } from "@capcli/protocol";
 import { FsStateIndex } from "../src/index-state.wire.js";
 import { createRpcInvoker } from "../src/rpc-client.wire.js";
@@ -7,8 +8,6 @@ import { FsTransportError } from "../src/transport.core.js";
 import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
 
 type Handler = (payload: JcsObject) => unknown;
-
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 class FakeInvoker implements RpcInvoker {
   readonly calls: { verb: RpcVerb; payload: JcsObject }[] = [];
@@ -224,10 +223,10 @@ describe("bundle.schema decode and projection", () => {
     expect(() => decodeBundleSchema({ bundle_sha256: null, cells: {}, views: {}, resources: {} })).toThrow(FsTransportError);
     expect(() => decodeBundleSchema({ bundle_sha256: null, cells: { x: { schema_ver: 1 } }, views: {} })).toThrow(/decode failed/);
     const bad = bundleSchema();
-    const cells = isRecord(bad) ? bad["cells"] : undefined;
-    const buyer = isRecord(cells) ? cells["buyer"] : undefined;
-    if (isRecord(buyer)) buyer["field_classes"] = { id: "bogus" };
-    expect(() => decodeBundleSchema(bad)).toThrow(/unknown field class/);
+    const cells = isPlainRecord(bad) ? bad["cells"] : undefined;
+    const buyer = isPlainRecord(cells) ? cells["buyer"] : undefined;
+    if (isPlainRecord(buyer)) Object.assign(buyer, { field_classes: { id: "bogus" } });
+    expect(() => decodeBundleSchema(bad)).toThrow(/field_classes\.id must be one of: key, identity, semantic, volatile, secret, noise/);
   });
 
   test("rpc adapter requires a permit token from the named env var", () => {

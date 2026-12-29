@@ -13,7 +13,6 @@
     "**/packages/*/assets/**",
     "**/*.test.ts",
     "**/*.spec.ts",
-    "**/examples/**",
     "**/assets-src/**",
     "**/contracts.d.ts"
   ]

@@ -182,6 +182,22 @@ export function registerShutdownHook(onSignal: () => Promise<void>): () => void 
   };
 }
 
+export async function awaitShutdownStop(handle: { readonly stop: () => Promise<void> }): Promise<void> {
+  const { promise: stopped, resolve: resolveStopped } = Promise.withResolvers<void>();
+  const detach = registerShutdownHook(async () => {
+    try {
+      await handle.stop();
+    } finally {
+      resolveStopped();
+    }
+  });
+  try {
+    await stopped;
+  } finally {
+    detach();
+  }
+}
+
 export function stderrLog(event: string, fields: Readonly<Record<string, string | number | boolean>>): void {
   process.stderr.write(`${JSON.stringify({ event, ...fields })}\n`);
 }

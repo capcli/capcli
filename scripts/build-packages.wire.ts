@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 import ts from "typescript";
-import { PACKAGE_BUILD_ORDER, ROOT_DIR, loadBaseTsConfig, normalizeModes, walkRelativeFiles } from "./shared.wire.js";
+import { PACKAGE_BUILD_ORDER, ROOT_DIR, loadBaseTsConfig, normalizeModes, removeTree, walkRelativeFiles } from "./shared.wire.js";
 
 const EXTRA_ENTRYPOINTS: Readonly<Record<string, readonly string[]>> = {
   sdk: ["worker.wire.ts"],
@@ -33,8 +33,8 @@ function writeAnchor(anchorPath: string, exportName: string, manifestText: strin
   chmodSync(anchorPath, 0o644);
 }
 
-function profileEntrySource(extPath: string): string {
-  return `import spec from ${JSON.stringify(extPath)};
+function profileEntrySource(): string {
+  return `import spec from "capcli-profile-ext";
 import { runExtension } from "@capcli/ext-sdk";
 import { createIpcSocketTransport, readEnvVar } from "@capcli/runtime";
 const chanSocketPath = readEnvVar("CAPCLI_CHAN_SOCKET");
@@ -53,7 +53,7 @@ await runExtension(spec, {
 async function bundleProfileEntry(rootDir: string, extPath: string, entryPath: string): Promise<void> {
   if (existsSync(entryPath))
     throw new Error(`build-packages: hand-maintained profile entry.js forbidden, delete it; entry.js is generated from ${extPath}`);
-  const source = profileEntrySource(extPath);
+  const source = profileEntrySource();
   const bundle = await Bun.build({
     entrypoints: ["capcli-profile-entry"],
     target: "bun",
@@ -64,6 +64,7 @@ async function bundleProfileEntry(rootDir: string, extPath: string, entryPath: s
         name: "capcli-profile-entry",
         setup(builder) {
           builder.onResolve({ filter: /^capcli-profile-entry$/ }, () => ({ path: "capcli-profile-entry", namespace: "capcli-entry" }));
+          builder.onResolve({ filter: /^capcli-profile-ext$/ }, () => ({ path: extPath }));
           builder.onLoad({ filter: /.*/, namespace: "capcli-entry" }, () => ({ contents: source, loader: "ts" }));
           builder.onResolve({ filter: /^@capcli\// }, (args) => ({
             path: join(rootDir, "packages", args.path.slice("@capcli/".length), "src", "index.ts"),
@@ -104,7 +105,7 @@ async function bundleProfileEntries(rootDir: string, profilesSrc: string, assets
 async function emitSurfaceAssets(rootDir: string): Promise<void> {
   const packagesRoot = resolve(rootDir, "packages");
   const assetsRoot = join(packagesRoot, "surface", "assets");
-  rmSync(assetsRoot, { recursive: true, force: true });
+  removeTree(assetsRoot);
   for (const pkg of ["protocol", "sdk", "wire", "ext-sdk"]) {
     const srcDir = join(packagesRoot, pkg, "src");
     if (!existsSync(srcDir)) throw new Error(`build-packages: missing ${srcDir} for surface assets`);
@@ -133,7 +134,7 @@ function emitGovernanceAssets(rootDir: string): void {
   const packagesRoot = resolve(rootDir, "packages");
   const tsLibDir = join(rootDir, "node_modules", "typescript", "lib");
   const tsLibAssets = join(packagesRoot, "governance", "assets", "ts-lib");
-  rmSync(tsLibAssets, { recursive: true, force: true });
+  removeTree(tsLibAssets);
   mkdirSync(tsLibAssets, { recursive: true });
   const files: Record<string, string> = {};
   const names = readdirSync(tsLibDir, { withFileTypes: true })
@@ -204,7 +205,7 @@ async function buildPackage(rootDir: string, pkgDir: string, baseOptions: ts.Com
   if (pkgName === "governance") emitGovernanceAssets(rootDir);
   const entrypoints = [join(srcDir, "index.ts"), ...(EXTRA_ENTRYPOINTS[pkgName] ?? []).map((name) => join(srcDir, name))];
 
-  rmSync(distDir, { recursive: true, force: true });
+  removeTree(distDir);
 
   const bundle = await Bun.build({
     entrypoints,

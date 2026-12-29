@@ -418,7 +418,17 @@ export class FsNfsServer {
 
   private readDirName(call: RpcCall): { readonly dir: FsNode; readonly name: string } {
     const dir = this.readHandleArg(call.args);
-    return { dir, name: call.args.string(4096) };
+    const name = call.args.string(4096);
+    if (utf8Bytes(name).length > 255)
+      this.failWrite(dir, NFS3ERR_NAMETOOLONG, DiagCode.E_CONTRACT_VIOLATION, `entry name in ${dir.path} exceeds 255 bytes`);
+    if (name.length === 0 || name === "." || name === ".." || name.includes("/") || name.includes("\\") || name.includes("\0"))
+      this.failWrite(
+        dir,
+        NFS3ERR_INVAL,
+        DiagCode.E_CONTRACT_VIOLATION,
+        `entry name ${JSON.stringify(name)} in ${dir.path} is not a single path component`,
+      );
+    return { dir, name };
   }
 
   private resolveOrReply(writer: XdrWriter, handle: Uint8Array): FsNode | Uint8Array {
@@ -469,7 +479,7 @@ export class FsNfsServer {
     if (nameBytes > 255) {
       return this.statusReply(writer, NFS3ERR_NAMETOOLONG, dirStat);
     }
-    if (name.length === 0 || name.includes("/") || name.includes("\0")) {
+    if (name.length === 0 || name.includes("/") || name.includes("\\") || name.includes("\0")) {
       return this.statusReply(writer, NFS3ERR_INVAL, dirStat);
     }
     try {
@@ -825,8 +835,4 @@ export class FsNfsServer {
     this.writeWccData(writer, secondStat);
     return writer.build();
   }
-}
-
-export function createNfsServer(index: FsStateIndex, options: NfsServerOptions = {}): FsNfsServer {
-  return new FsNfsServer(index, options);
 }

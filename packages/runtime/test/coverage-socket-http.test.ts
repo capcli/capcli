@@ -10,6 +10,7 @@ import {
   ensureDir,
   ensurePrivateSocketDir,
   fileUrlToPath,
+  fileUrlToPathWithPlatform,
   listenSocket,
   parseAnchoredManifest,
   pinnedHttpRequest,
@@ -35,7 +36,7 @@ const formatRawHttpErrorJson = (status: number, message: string) => ({
 
 const roots: string[] = [];
 const makeDir = (): string => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-rtcov2-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-rtcov2-"));
   roots.push(dir);
   return dir;
 };
@@ -111,9 +112,9 @@ describe("socket adapter", () => {
       listener.stop(true);
     }
     const longPath = join(makeDir(), `${"x".repeat(120)}.sock`);
-    await expect(probeUnixSocket(longPath)).rejects.toThrow("exceeds 107 bytes");
-    await expect(connectSocket({ unix: longPath, socket: {} })).rejects.toThrow("exceeds 107 bytes");
-    expect(() => listenSocket({ unix: longPath, socket: {} })).toThrow("exceeds 107 bytes");
+    await expect(probeUnixSocket(longPath)).rejects.toThrow("exceeds 103 bytes");
+    await expect(connectSocket({ unix: longPath, socket: {} })).rejects.toThrow("exceeds 103 bytes");
+    expect(() => listenSocket({ unix: longPath, socket: {} })).toThrow("exceeds 103 bytes");
   });
   test("ensurePrivateSocketDir guards", () => {
     const dir = makeDir();
@@ -412,6 +413,10 @@ describe("manifest anchor, module loader, worktree", () => {
   test("module loader helpers", () => {
     expect(fileUrlToPath("file:///tmp/x.js")).toBe(process.platform === "win32" ? "\\tmp\\x.js" : "/tmp/x.js");
     expect(fileUrlToPath("/tmp/x.js")).toBe("/tmp/x.js");
+    expect(fileUrlToPathWithPlatform("file:///tmp/x.js", "win32")).toBe("\\tmp\\x.js");
+    expect(fileUrlToPathWithPlatform("file:///C:/a%20b/x.js", "win32")).toBe("C:\\a b\\x.js");
+    expect(fileUrlToPathWithPlatform("file://host/share/x.js", "win32")).toBe("\\\\host\\share\\x.js");
+    expect(fileUrlToPathWithPlatform("file:///tmp/x.js", "darwin")).toBe("/tmp/x.js");
     expect(resolveEntryPath("node:path")).not.toBeNull();
     expect(resolveEntryPath("capcli-missing-pkg-xyz")).toBeNull();
     const dir = makeDir();

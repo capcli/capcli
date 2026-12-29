@@ -24,7 +24,7 @@ import { initRuntimeMeta } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-sup-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-sup-"));
   roots.push(dir);
   return dir;
 };

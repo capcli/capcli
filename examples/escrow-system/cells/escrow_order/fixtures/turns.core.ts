@@ -3,8 +3,7 @@ import type { Views } from "@capcli/sdk";
 import { int } from "@capcli/sdk";
 import type { EscrowOrderState } from "../src/logic.core.js";
 
-const emptyRiskRows = (): readonly Views["buyer_risk_profile"]["row"][] => [];
-const emptyPolicyRows = (): readonly Views["risk_policy_current"]["row"][] => [];
+const emptyRows = <TRow>(): readonly TRow[] => [];
 
 const orderState = (
   status: "reserved" | "captured",
@@ -41,7 +40,10 @@ export const highValueApprovalFixture = () => ({
   state: orderState("reserved", "acct_9", "", 150_000, 142_500, "corr_1", 2),
   message: "stripe_intent_ready" as const,
   payload: { ok: true as const, data: { id: "pi_999", client_secret: "sk_test_999" } },
-  prefetched: { risk: { items: emptyRiskRows() }, policy: { items: emptyPolicyRows() } },
+  prefetched: {
+    risk: { items: emptyRows<Views["buyer_risk_profile"]["row"]>() },
+    policy: { items: emptyRows<Views["risk_policy_current"]["row"]>() },
+  },
   expectEffects: mutateSendCancelSend("topic.escrow_event"),
 });
 

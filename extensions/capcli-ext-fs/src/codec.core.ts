@@ -16,8 +16,6 @@ export class CodecError extends Error {
   }
 }
 
-export const defaultSchemaValidator: SchemaValidator = validateSchemaNode;
-
 export function invalid(message: string, options: CodecErrorOptions = {}): never {
   throw new CodecError("EINVAL", message, options);
 }
@@ -31,7 +29,7 @@ export function checkedDoc(value: unknown): unknown {
   return value;
 }
 
-export function assertValidValue(schema: SchemaNode, value: unknown, validate: SchemaValidator = defaultSchemaValidator): JcsValue {
+export function assertValidValue(schema: SchemaNode, value: unknown, validate: SchemaValidator = validateSchemaNode): JcsValue {
   let strict: JcsValue;
   try {
     strict = assertStrictJcs(value);

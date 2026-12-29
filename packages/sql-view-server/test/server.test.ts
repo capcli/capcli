@@ -12,7 +12,7 @@ import { openSqlViewHandle, startSqlViewServer } from "../src/server.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-view-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-view-"));
   roots.push(dir);
   return dir;
 };

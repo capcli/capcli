@@ -25,7 +25,7 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "e2e:live": "CAPCLI_EXT_FS_LIVE=1 bun run scripts/live-daemon.wire.ts"
+    "e2e:live": "bun run scripts/live-daemon.wire.ts --live"
   },
   "dependencies": {
     "@capcli/client": "1.0.0",

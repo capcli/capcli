@@ -21,7 +21,7 @@ afterAll(async () => {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 const tempDir = (): string => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-covrpc-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-covrpc-"));
   roots.push(dir);
   return dir;
 };

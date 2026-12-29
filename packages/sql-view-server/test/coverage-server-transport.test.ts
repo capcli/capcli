@@ -12,7 +12,7 @@ import { bindViewScopeParamsCore, buildViewDefinitionCore, buildViewPaginationCo
 const roots: string[] = [];
 const closers: Array<() => void> = [];
 const makeDir = (): string => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-sqlcov-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-sqlcov-"));
   roots.push(dir);
   return dir;
 };

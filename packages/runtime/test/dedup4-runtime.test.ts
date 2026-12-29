@@ -338,6 +338,6 @@ describe("composed runtime surface", () => {
     expect(readFileSync(dst, "utf8")).toBe("hello");
     writeAtomicBytes(dst, utf8Bytes("world"), { mode: 0o600 });
     expect(readFileSync(dst, "utf8")).toBe("world");
-    if (!IS_WIN32) expect(await probeUnixSocket(join(root, "missing.sock"))).toBe(false);
+    expect(await probeUnixSocket(join(root, "missing.sock"))).toBe(false);
   });
 });

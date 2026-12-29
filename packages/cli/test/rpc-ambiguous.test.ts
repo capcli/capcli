@@ -6,23 +6,27 @@ import { type TransportInvocationInput, createRemoteTransportApp, invokeRpcSocke
 import { DiagCode } from "@capcli/protocol";
 
 const tmpRoots: string[] = [];
+const listeners: ReturnType<typeof Bun.listen>[] = [];
 
 const closingServer = (): string => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-rpc-amb-"));
+  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-rpc-amb-"));
   tmpRoots.push(dir);
   const socketPath = join(dir, "daemon.sock");
-  Bun.listen({
-    unix: socketPath,
-    socket: {
-      data(sock) {
-        sock.end();
+  listeners.push(
+    Bun.listen({
+      unix: socketPath,
+      socket: {
+        data(sock) {
+          sock.end();
+        },
       },
-    },
-  });
+    }),
+  );
   return socketPath;
 };
 
-afterAll(() => {
+afterAll(async () => {
+  for (const listener of listeners) await listener.stop(true);
   for (const dir of tmpRoots) rmSync(dir, { recursive: true, force: true });
 });
 

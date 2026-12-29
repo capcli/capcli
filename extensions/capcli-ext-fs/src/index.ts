@@ -1,4 +1,4 @@
-export { assertValidValue, defaultSchemaValidator, partialSchemaNode } from "./codec.core.js";
+export { assertValidValue, partialSchemaNode } from "./codec.core.js";
 export { CodecError } from "./codec.core.js";
 export type { CodecErrno, CodecErrorOptions, CodecMode, CodecOptions, FsCodec, SchemaValidator } from "./codec.types.js";
 export { jsonCodec } from "./codec-json.core.js";
@@ -22,7 +22,7 @@ export type {
   ConformanceOptions,
   ConformanceReport,
 } from "./conformance.core.js";
-export { asTransportError, transportError } from "./transport.core.js";
+export { asTransportError } from "./transport.core.js";
 export { FsTransportError } from "./transport.core.js";
 export type { RpcInvoker, RpcVerb } from "./transport.types.js";
 export { decodeBundleSchema, isPickFieldClass, isStripFieldClass, projectDoc, projectViewRow } from "./schema.core.js";
@@ -35,7 +35,7 @@ export type { RpcClientConfig } from "./rpc-client.wire.js";
 export { RecordReassembler, XdrError, XdrReader, XdrWriter, encodeRecord } from "./xdr.core.js";
 export { FsNamespace, FsNamespaceError } from "./namespace.wire.js";
 export type { CellFormat, FsNamespaceOptions, FsNode, FsNodeStat, LastError, NodeKind } from "./namespace.wire.js";
-export { FsNfsServer, createNfsServer } from "./nfs-server.wire.js";
+export { FsNfsServer } from "./nfs-server.wire.js";
 export type { NfsServerAddress, NfsServerOptions } from "./nfs-server.wire.js";
 export { validateMountConfig, resolveMapper, cellHasSecret } from "./mount-config.core.js";
 export type {

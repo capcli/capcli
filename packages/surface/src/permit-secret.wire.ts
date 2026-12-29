@@ -13,8 +13,9 @@ interface VaultOps {
 }
 
 async function daemonVaultOps(ctx: SurfaceContext): Promise<VaultOps | undefined> {
-  const client = createSurfaceBusClient(ctx.stateDir, 500);
+  let client: ReturnType<typeof createSurfaceBusClient>;
   try {
+    client = createSurfaceBusClient(ctx.stateDir, 500);
     await client.health({});
   } catch {
     return undefined;

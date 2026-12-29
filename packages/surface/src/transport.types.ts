@@ -78,6 +78,7 @@ export interface CapcliTransportDeps
   readonly syncDb: SurfaceSyncDbConfig;
   readonly syncDbHandle: SyncDbHandle;
   readonly mode: "local" | "remote";
+  readonly readonlyStore?: boolean | undefined;
   readonly renderText?: SurfaceTextRenderer | undefined;
 }
 

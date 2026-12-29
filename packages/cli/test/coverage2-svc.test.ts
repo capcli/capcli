@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { decodeIpcFrame, encodeIpcFrame, isJcsObject } from "@capcli/protocol";
 import { connectSocket, serveIpcSocket } from "@capcli/runtime";
 import { type SurfaceContext, runInitVerb } from "@capcli/surface";
-import { SVC_NAMES, readSvcEnv, renderReadonlySvcMetrics, runSvcMain } from "../src/svc.wire.js";
+import { SVC_NAMES, readSvcEnv, renderReadonlySvcMetrics, runSvcMain, startSvcMain } from "../src/svc.wire.js";
 
 const roots: string[] = [];
 let ws = "";
@@ -35,7 +35,7 @@ const restoreEnv = (): void => {
 };
 
 beforeAll(async () => {
-  ws = mkdtempSync(join(tmpdir(), "capcli-cov2svc-"));
+  ws = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-cov2svc-"));
   roots.push(ws);
   ctx = {
     mode: "local",
@@ -55,7 +55,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   restoreEnv();
-  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 });
 
 const waitForFile = async (path: string): Promise<void> => {
@@ -108,7 +108,7 @@ const callChan = async (socketPath: string, method: string, chanValue: string): 
   };
 };
 
-const startSvc = async (name: string): Promise<{ chanSocket: string; chanValue: string }> => {
+const startSvc = async (name: string): Promise<{ chanSocket: string; chanValue: string; stop: () => Promise<void> }> => {
   const chanSocket = join(ws, `${name}-chan.sock`);
   const dataDir = join(ws, `${name}-data`);
   mkdirSync(dataDir, { recursive: true });
@@ -117,7 +117,7 @@ const startSvc = async (name: string): Promise<{ chanSocket: string; chanValue: 
   setEnv("CAPCLI_CHAN_TOKEN", chanValue);
   setEnv("CAPCLI_SERVER_DATA_DIR", dataDir);
   const kernelSocket = join(ws, `${name}-kernel.sock`);
-  await serveIpcSocket(kernelSocket, async (frame) => {
+  const kernel = await serveIpcSocket(kernelSocket, async (frame) => {
     const decoded = decodeIpcFrame(frame);
     const id = decoded !== null && isJcsObject(decoded.value) && typeof decoded.value["id"] === "string" ? decoded.value["id"] : "1";
     return encodeIpcFrame({ id, ok: true, result: { registered: true, commit_seq: 0 } });
@@ -126,11 +126,30 @@ const startSvc = async (name: string): Promise<{ chanSocket: string; chanValue: 
   setEnv("CAPCLI_STATE_DIR", ctx.stateDir);
   setEnv("CAPCLI_SERVER_ID", name);
   setEnv("CAPCLI_WEBHOOK_ADDR", "127.0.0.1:0");
-  const running = runSvcMain(["__svc", name], ctx);
-  void running.catch(() => undefined);
+  let svc: Awaited<ReturnType<typeof startSvcMain>>;
+  try {
+    svc = await startSvcMain(["__svc", name], ctx);
+  } catch (err) {
+    await kernel.stop().catch(() => undefined);
+    throw err;
+  }
+  if (svc === null) {
+    await kernel.stop().catch(() => undefined);
+    throw new Error(`svc ${name} rejected at startup`);
+  }
+  const handle = svc;
   await waitForFile(chanSocket);
-  await Bun.sleep(150);
-  return { chanSocket, chanValue };
+  return {
+    chanSocket,
+    chanValue,
+    stop: async () => {
+      try {
+        await handle.stop();
+      } finally {
+        await kernel.stop();
+      }
+    },
+  };
 };
 
 describe("svc env and dispatch gates", () => {
@@ -182,20 +201,55 @@ describe("svc peers serve health on their channel", () => {
     expect(await runSvcMain(["__svc", "gov"], ctx)).not.toBe(0);
   });
   test("io peer health ok", async () => {
-    const { chanSocket, chanValue } = await startSvc("io");
+    const svc = await startSvc("io");
     try {
-      const health = await callChan(chanSocket, "health", chanValue);
-      expect(health.ok).toBe(true);
+      const health = await callChan(svc.chanSocket, "health", svc.chanValue);
+      expect(health.ok, health.errorMessage).toBe(true);
     } finally {
+      await svc.stop();
       restoreEnv();
     }
   });
   test("view peer health ok", async () => {
-    const { chanSocket, chanValue } = await startSvc("view");
+    const svc = await startSvc("view");
     try {
-      const health = await callChan(chanSocket, "health", chanValue);
-      expect(health.ok).toBe(true);
+      const health = await callChan(svc.chanSocket, "health", svc.chanValue);
+      expect(health.ok, health.errorMessage).toBe(true);
     } finally {
+      await svc.stop();
+      restoreEnv();
+    }
+  });
+  test("runSvcMain stops the peer and returns ok on SIGTERM", async () => {
+    const chanSocket = join(ws, "view-sigterm-chan.sock");
+    const dataDir = join(ws, "view-sigterm-data");
+    mkdirSync(dataDir, { recursive: true });
+    setEnv("CAPCLI_CHAN_SOCKET", chanSocket);
+    setEnv("CAPCLI_CHAN_TOKEN", "chan-view-sigterm-value");
+    setEnv("CAPCLI_SERVER_DATA_DIR", dataDir);
+    const kernelSocket = join(ws, "view-sigterm-kernel.sock");
+    const kernel = await serveIpcSocket(kernelSocket, async (frame) => {
+      const decoded = decodeIpcFrame(frame);
+      const id = decoded !== null && isJcsObject(decoded.value) && typeof decoded.value["id"] === "string" ? decoded.value["id"] : "1";
+      return encodeIpcFrame({ id, ok: true, result: { registered: true, commit_seq: 0 } });
+    });
+    setEnv("CAPCLI_KERNEL_SOCKET", kernelSocket);
+    setEnv("CAPCLI_STATE_DIR", ctx.stateDir);
+    setEnv("CAPCLI_SERVER_ID", "view");
+    try {
+      const sigtermListeners = process.listenerCount("SIGTERM");
+      const running = runSvcMain(["__svc", "view"], ctx);
+      await waitForFile(chanSocket);
+      const deadline = Date.now() + 10_000;
+      while (process.listenerCount("SIGTERM") <= sigtermListeners) {
+        if (Date.now() > deadline) throw new Error("timeout waiting for svc shutdown hook");
+        await Bun.sleep(10);
+      }
+      process.emit("SIGTERM");
+      expect(await running).toBe(0);
+      expect(existsSync(chanSocket)).toBe(false);
+    } finally {
+      await kernel.stop();
       restoreEnv();
     }
   });

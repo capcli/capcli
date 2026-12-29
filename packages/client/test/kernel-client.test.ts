@@ -15,7 +15,7 @@ const caps: CapsResult = {
   pending_applies: [],
   servers: [
     { id: "io", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false },
-    { id: "graph", status: "degraded", lag_commit_seq: 3, quarantined_count: 2, degraded: true },
+    { id: "graph", status: "degraded", lag_commit_seq: 3, quarantined_count: 2, degraded: true, health_error: "bus token unreadable" },
   ],
 };
 
@@ -26,6 +26,7 @@ describe("per-server caps format", () => {
     expect(text).toContain("lag_commit_seq 3");
     expect(text).toContain("quarantined 2");
     expect(text).toContain("degraded");
+    expect(text).toContain("health_error bus token unreadable");
   });
 
   test("formatSurfaceResult renders caps.servers from the presentation", () => {

@@ -7,6 +7,7 @@ import type {
   JcsValue,
   JournalOutcome,
   LogMode,
+  PatchPhase,
   QueryRouteRequest,
   QueryRouteResult,
   RepairResponse,
@@ -324,8 +325,6 @@ type SinkComplete<TPhase extends SinkPhase> = TPhase["hasDoc"] extends true
     : false
   : false;
 
-type SetPhase<TPhase, TPatch> = { readonly [K in keyof TPhase]: K extends keyof TPatch ? TPatch[K] : TPhase[K] };
-
 type SourceFor<TKind extends ExtKind> = TKind extends "view" ? ViewSourceInput : SinkSourceInput;
 type LimitsFor<TKind extends ExtKind> = TKind extends "view" ? ViewLimitsInput : SinkLimitsInput;
 type SpecFor<TKind extends ExtKind, TId extends string, THandle> = TKind extends "view"
@@ -352,10 +351,10 @@ type LifecycleGate<TKind extends ExtKind, TPhase extends ViewPhase | SinkPhase, 
 interface ViewOnlySlots<TId extends string, THandle, TPhase extends ViewPhase> {
   readonly mode: WhenFalse<
     TPhase["hasMode"],
-    (mode: LogMode) => NextBuilder<"view", TId, THandle, SetPhase<TPhase, { readonly hasMode: true }>>
+    (mode: LogMode) => NextBuilder<"view", TId, THandle, PatchPhase<TPhase, { readonly hasMode: true }>>
   >;
   readonly views: TPhase["hasLifecycle"] extends true
-    ? WhenFalse<TPhase["hasViews"], ViewsFn<THandle, NextBuilder<"view", TId, THandle, SetPhase<TPhase, { readonly hasViews: true }>>>>
+    ? WhenFalse<TPhase["hasViews"], ViewsFn<THandle, NextBuilder<"view", TId, THandle, PatchPhase<TPhase, { readonly hasViews: true }>>>>
     : never;
 }
 
@@ -376,18 +375,18 @@ type NextBuilder<TKind extends ExtKind, TId extends string, THandle, TPhase exte
 interface ExtensionBuilderCore<TKind extends ExtKind, TId extends string, THandle, TPhase extends ViewPhase | SinkPhase> {
   readonly doc: WhenFalse<
     TPhase["hasDoc"],
-    (text: string) => NextBuilder<TKind, TId, THandle, SetPhase<TPhase, { readonly hasDoc: true }>>
+    (text: string) => NextBuilder<TKind, TId, THandle, PatchPhase<TPhase, { readonly hasDoc: true }>>
   >;
   readonly source: WhenFalse<
     TPhase["hasSource"],
-    (input: SourceFor<TKind>) => NextBuilder<TKind, TId, THandle, SetPhase<TPhase, { readonly hasSource: true }>>
+    (input: SourceFor<TKind>) => NextBuilder<TKind, TId, THandle, PatchPhase<TPhase, { readonly hasSource: true }>>
   >;
   readonly limits: WhenFalse<
     TPhase["hasLimits"],
     TPhase["hasLifecycle"] extends false
       ? <TLimits extends LimitsFor<TKind>>(
           limits: TLimits,
-        ) => NextBuilder<TKind, TId, THandle, SetPhase<TPhase, { readonly hasLimits: true; readonly checkpoint: HasCheckpoint<TLimits> }>>
+        ) => NextBuilder<TKind, TId, THandle, PatchPhase<TPhase, { readonly hasLimits: true; readonly checkpoint: HasCheckpoint<TLimits> }>>
       : never
   >;
   readonly lifecycle: LifecycleGate<
@@ -395,7 +394,7 @@ interface ExtensionBuilderCore<TKind extends ExtKind, TId extends string, THandl
     TPhase,
     <TNextHandle>(
       input: LifecycleInput<TKind, TNextHandle, TId, TPhase["checkpoint"]>,
-    ) => NextBuilder<TKind, TId, TNextHandle, SetPhase<TPhase, { readonly hasLifecycle: true }>>
+    ) => NextBuilder<TKind, TId, TNextHandle, PatchPhase<TPhase, { readonly hasLifecycle: true }>>
   >;
   readonly build: CompleteFor<TKind, TPhase> extends true ? () => SpecFor<TKind, TId, THandle> : never;
 }

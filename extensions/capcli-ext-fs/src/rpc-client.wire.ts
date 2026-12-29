@@ -2,7 +2,7 @@ import { invokeRpcControlVerb, invokeRpcSocket } from "@capcli/client";
 import { DiagCode, buildWireEnvelopeCore, canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/protocol";
 import type { JcsObject, JcsValue } from "@capcli/protocol";
 import { newTraceId, readEnvMap } from "@capcli/runtime";
-import { FsTransportError, asTransportError } from "./transport.core.js";
+import { FsTransportError, asTransportError, strField as stringField } from "./transport.core.js";
 import type { RpcInvoker, RpcVerb } from "./transport.types.js";
 
 export interface RpcClientConfig {
@@ -24,10 +24,6 @@ interface EmitFields {
   readonly dedupKey: string;
   readonly intent: string;
 }
-
-const stringField = (record: JcsObject, key: string): string | undefined => (typeof record[key] === "string" ? record[key] : undefined);
-
-const numberField = (record: JcsObject, key: string): number | undefined => (typeof record[key] === "number" ? record[key] : undefined);
 
 async function transportCall(
   endpoint: string,
@@ -60,7 +56,7 @@ async function transportCall(
     const code = stringField(error, "code") ?? DiagCode.E_IO_UPSTREAM;
     const hint = stringField(error, "hint") ?? `${command} failed`;
     throw new FsTransportError(code, hint, hint, {
-      exitCode: numberField(record, "exitCode"),
+      exitCode: typeof record["exitCode"] === "number" ? record["exitCode"] : undefined,
       expected: stringField(error, "expected"),
       actual: stringField(error, "actual"),
     });

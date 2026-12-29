@@ -2,8 +2,30 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const decodeFileUrlPath = (url: string, platform: string): string => {
+  const parsed = new URL(url);
+  const pathname = decodeURIComponent(parsed.pathname);
+  if (platform !== "win32") return pathname;
+  if (parsed.hostname.length > 0 && parsed.hostname !== "localhost") return `\\\\${parsed.hostname}${pathname.replaceAll("/", "\\")}`;
+  const drive = /^\/([A-Za-z]:)(\/.*)?$/.exec(pathname);
+  if (drive !== null) return `${drive[1]}${(drive[2] ?? "\\").replaceAll("/", "\\")}`;
+  return pathname.replaceAll("/", "\\");
+};
+
+export function fileUrlToPathWithPlatform(url: string, platform: string): string {
+  if (!url.startsWith("file:")) return url;
+  if (platform === process.platform) {
+    try {
+      return fileURLToPath(url);
+    } catch {
+      return decodeFileUrlPath(url, platform);
+    }
+  }
+  return decodeFileUrlPath(url, platform);
+}
+
 export function fileUrlToPath(url: string): string {
-  return url.startsWith("file:") ? fileURLToPath(url) : url;
+  return fileUrlToPathWithPlatform(url, process.platform);
 }
 
 export function resolveEntryPath(pkgName: string): string | null {

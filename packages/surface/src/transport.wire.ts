@@ -20,22 +20,18 @@ import { decodeBase64, newTraceId, writeConfinedFile } from "@capcli/runtime";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { executeTransportCommand } from "./dispatch.wire.js";
 import { receiptOutResult } from "./receipt.core.js";
-import { openExistingSurfaceStore } from "./store.wire.js";
+import { openExistingSurfaceStore, openReadonlySurfaceStore } from "./store.wire.js";
 import type { SurfaceContext, SurfaceTextRenderer } from "./surface.types.js";
 import { openSyncCacheDb } from "./sync-cache.wire.js";
 import { classifySyncError } from "./sync-error.core.js";
 import { buildSyncDbConfig } from "./sync-options.core.js";
 import type { CapcliTransportDeps, SyncDbHandle } from "./transport.types.js";
 
-export function buildTransportDeps(input: {
-  readonly store: CapcliTransportDeps["store"];
-  readonly syncDbHandle: CapcliTransportDeps["syncDbHandle"];
-  readonly ctx: SurfaceContext;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly isTty: boolean;
-  readonly mode: "local" | "remote";
-  readonly renderText?: SurfaceTextRenderer | undefined;
-}): CapcliTransportDeps {
+export function buildTransportDeps(
+  input: Pick<CapcliTransportDeps, "store" | "syncDbHandle" | "headers" | "isTty" | "mode" | "readonlyStore" | "renderText"> & {
+    readonly ctx: SurfaceContext;
+  },
+): CapcliTransportDeps {
   const { store, syncDbHandle, ctx, headers, isTty, mode, renderText } = input;
   return {
     store,
@@ -49,6 +45,7 @@ export function buildTransportDeps(input: {
     syncDb: buildSyncDbConfig(ctx.stateDir),
     syncDbHandle,
     mode,
+    readonlyStore: input.readonlyStore,
     renderText,
     onWatchTick: ctx.onWatchTick,
     supervisor: ctx.supervisor,
@@ -62,11 +59,12 @@ export async function withLocalTransportApp<T>(
     readonly permitToken?: string | undefined;
     readonly headers: Readonly<Record<string, string>>;
     readonly isTty: boolean;
+    readonly readonlyStore?: boolean | undefined;
     readonly renderText?: SurfaceTextRenderer | undefined;
   },
   fn: (app: TransportApp) => Promise<T>,
 ): Promise<T> {
-  const store = openExistingSurfaceStore({ ...ctx, mustExist: true });
+  const store = channel.readonlyStore === true ? openReadonlySurfaceStore(ctx) : openExistingSurfaceStore({ ...ctx, mustExist: true });
   try {
     const syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
     try {
@@ -79,6 +77,7 @@ export async function withLocalTransportApp<T>(
             headers: channel.headers,
             isTty: channel.isTty,
             mode: "local",
+            readonlyStore: channel.readonlyStore,
             renderText: channel.renderText,
           }),
         ),

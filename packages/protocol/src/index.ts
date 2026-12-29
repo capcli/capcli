@@ -350,6 +350,7 @@ export { getDotPath, normalizeDotPath, pickJsonField } from "./dot-path.core.js"
 export { normalizeArchiveEntries, BUNDLE_FILE_RE, assertResolvedPayload, mapBlobRefs } from "./archive.core.js";
 export {
   RPC_ADDR_HINT,
+  SOCKET_PATH_MAX_BYTES,
   assertMirrorUri,
   isLoopbackAddress,
   isLoopbackHost,

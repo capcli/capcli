@@ -11,11 +11,17 @@
         "./.capcli/public/protocol/index.ts",
         "../../packages/protocol/src/index.ts"
       ],
-      "@capcli/sdk": ["./.capcli/worktree/sdk/index.ts", "./.capcli/public/sdk/index.ts", "../../packages/sdk/src/index.ts"]
+      "@capcli/runtime": [
+        "./.capcli/worktree/runtime/index.ts",
+        "./.capcli/public/runtime/index.ts",
+        "../../packages/runtime/src/index.ts"
+      ],
+      "@capcli/sdk": ["./.capcli/worktree/sdk/index.ts", "./.capcli/public/sdk/index.ts", "../../packages/sdk/src/index.ts"],
+      "@capcli/wire": ["./.capcli/worktree/wire/index.ts", "./.capcli/public/wire/index.ts", "../../packages/wire/src/index.ts"]
     },
     "skipLibCheck": true,
     "strict": true,
     "target": "ESNext"
   },
-  "include": ["cells/**/*.ts", "contracts/**/*.ts", "scenarios/**/*.ts", "contracts.d.ts"]
+  "include": ["cells/**/*.ts", "contracts/**/*.ts", "contracts.d.ts", "scenarios/**/*.ts", "server/**/*.ts"]
 }

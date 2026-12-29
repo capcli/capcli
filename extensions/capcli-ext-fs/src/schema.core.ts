@@ -1,4 +1,19 @@
-import { decodeSchemaNodeCore, isArrayOf, isJcsObject } from "@capcli/protocol";
+import {
+  assertClosedKeys,
+  decodeSchemaNodeCore,
+  isArrayOf,
+  isJcsObject,
+  optBool,
+  reqBool,
+  reqEnum,
+  reqInt,
+  reqNonEmptyStr,
+  reqObj,
+  reqObjArr,
+  reqObjValue,
+  reqStrArr,
+  viewColCore,
+} from "@capcli/protocol";
 import type {
   CellConcurrency,
   CellManifest,
@@ -13,7 +28,7 @@ import type {
   TransitionPair,
   ViewSpec,
 } from "@capcli/protocol";
-import { makeDecoder } from "./decode.core.js";
+import { failTransport } from "./transport.core.js";
 
 export type BundleMessageSchema = Omit<CellMessageManifest, "prefetch">;
 
@@ -41,123 +56,130 @@ export const isPickFieldClass = (fieldClass: RegistryFieldClass | undefined): bo
 export const isStripFieldClass = (fieldClass: RegistryFieldClass | undefined): boolean =>
   fieldClass !== undefined && STRIP_FIELD_CLASSES.includes(fieldClass);
 
-const { arrayOf, closedKeys, fail, optArrayOf, pickOf, reqBool, reqInt, reqRecord, reqScalar, reqString } = makeDecoder(
-  (path, detail) => `bundle.schema decode failed at ${path}: ${detail}`,
-);
+const fail = (message: string): never => failTransport(`bundle.schema decode failed: ${message}`);
 
-const stringArray = (value: unknown, path: string): readonly string[] => arrayOf(value, path, reqString);
+const opts = (label: string): { readonly label: string; readonly fail: (message: string) => never } => ({ label, fail });
 
-const metaMap = (value: unknown, path: string): SchemaMetaMap => {
-  const record = reqRecord(value, path);
+const scalarOf = (value: unknown, label: string): string | number | boolean =>
+  typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? value : fail(`${label} must be a scalar`);
+
+const metaMap = (value: JcsObject, key: string, path: string): SchemaMetaMap => {
+  const record = reqObj(value, key, opts(path));
   const out: Record<string, string | number | boolean> = {};
-  for (const [key, item] of Object.entries(record)) out[key] = reqScalar(item, `${path}.${key}`);
+  for (const [entryKey, item] of Object.entries(record)) out[entryKey] = scalarOf(item, `${path}.${entryKey}`);
   return out;
 };
 
 const schemaNode = (value: unknown, path: string): SchemaNode => {
-  if (!isJcsObject(value)) return fail(path, "expected schema node object");
-  return decodeSchemaNodeCore(value, path, (remedy) => fail(path, remedy), 0, { strictClosedObjects: true });
+  if (!isJcsObject(value)) return fail(`${path} must be a schema node object`);
+  return decodeSchemaNodeCore(value, path, (remedy) => fail(`${path}: ${remedy}`), 0, { strictClosedObjects: true });
 };
 
 const concurrency = (value: unknown, path: string): CellConcurrency => {
-  const record = reqRecord(value, path);
-  const mode = record["mode"];
-  if (mode === "stateless" || mode === "singleton") {
-    closedKeys(record, ["mode"], path);
+  const record = reqObjValue(value, path, { fail });
+  const mode = reqEnum(record, "mode", ["stateless", "singleton", "partitioned"], opts(`${path}.mode`));
+  if (mode !== "partitioned") {
+    assertClosedKeys(record, ["mode"], path, { fail });
     return { mode };
   }
-  if (mode === "partitioned") {
-    closedKeys(record, ["mode", "partition_by"], path);
-    return { mode, partition_by: reqString(record["partition_by"], `${path}.partition_by`) };
-  }
-  return fail(`${path}.mode`, "unknown concurrency mode");
+  assertClosedKeys(record, ["mode", "partition_by"], path, { fail });
+  return { mode, partition_by: reqNonEmptyStr(record, "partition_by", opts(`${path}.partition_by`)) };
 };
 
-const fieldClassOf = (value: unknown, path: string): RegistryFieldClass => pickOf(FIELD_CLASSES, value, path, "unknown field class");
-
-const fieldClasses = (value: unknown, path: string): Readonly<Record<string, RegistryFieldClass>> => {
-  const record = reqRecord(value, path);
+const fieldClasses = (record: JcsObject, path: string): Readonly<Record<string, RegistryFieldClass>> => {
+  const classesRecord = reqObj(record, "field_classes", opts(path));
   const out: Record<string, RegistryFieldClass> = {};
-  for (const [key, item] of Object.entries(record)) out[key] = fieldClassOf(item, `${path}.${key}`);
+  for (const key of Object.keys(classesRecord)) out[key] = reqEnum(classesRecord, key, FIELD_CLASSES, opts(`${path}.${key}`));
   return out;
 };
 
 const transitionPair = (value: unknown, path: string): TransitionPair => {
-  if (!isArrayOf<unknown>(value) || value.length !== 2) return fail(path, "expected pair");
-  return [reqString(value[0], `${path}[0]`), reqString(value[1], `${path}[1]`)];
+  if (!isArrayOf<unknown>(value) || value.length !== 2) return fail(`${path} must be a pair`);
+  const [from, to] = value;
+  if (typeof from !== "string" || from.length === 0 || typeof to !== "string" || to.length === 0)
+    return fail(`${path} must be a pair of non-empty strings`);
+  return [from, to];
 };
 
-const transitionsOf = (value: unknown, path: string): readonly TransitionPair[] | undefined => optArrayOf(value, path, transitionPair);
+const optArray = <Item>(
+  record: JcsObject,
+  key: string,
+  path: string,
+  item: (value: unknown, path: string) => Item,
+): readonly Item[] | undefined => {
+  const value = record[key];
+  if (value === undefined) return undefined;
+  if (!isArrayOf<unknown>(value)) return fail(`${path} must be an array`);
+  return value.map((entry, index) => item(entry, `${path}[${index}]`));
+};
+
+const transitionsOf = (record: JcsObject, path: string): readonly TransitionPair[] | undefined =>
+  optArray(record, "transitions", path, transitionPair);
 
 const messageSchema = (value: unknown, path: string): BundleMessageSchema => {
-  const record = reqRecord(value, path);
-  closedKeys(record, ["require_clean", "require_right", "transitions", "schema"], path);
-  const transitions = transitionsOf(record["transitions"], `${path}.transitions`);
+  const record = reqObjValue(value, path, { fail });
+  assertClosedKeys(record, ["require_clean", "require_right", "transitions", "schema"], path, { fail });
+  const transitions = transitionsOf(record, `${path}.transitions`);
+  const requireRight = record["require_right"];
   return {
-    require_clean: reqBool(record["require_clean"], `${path}.require_clean`),
-    ...(record["require_right"] !== undefined ? { require_right: reqString(record["require_right"], `${path}.require_right`) } : {}),
+    require_clean: reqBool(record, "require_clean", opts(`${path}.require_clean`)),
+    ...(requireRight !== undefined ? { require_right: reqNonEmptyStr(record, "require_right", opts(`${path}.require_right`)) } : {}),
     ...(transitions !== undefined ? { transitions } : {}),
     schema: schemaNode(record["schema"], `${path}.schema`),
   };
 };
 
 const cellSchema = (value: unknown, path: string): BundleCellSchema => {
-  const record = reqRecord(value, path);
-  closedKeys(record, ["schema_ver", "concurrency", "state_schema", "meta", "retired", "field_classes", "messages"], path);
-  const messagesRecord = reqRecord(record["messages"], `${path}.messages`);
+  const record = reqObjValue(value, path, { fail });
+  assertClosedKeys(record, ["schema_ver", "concurrency", "state_schema", "meta", "retired", "field_classes", "messages"], path, { fail });
+  const messagesRecord = reqObj(record, "messages", opts(`${path}.messages`));
   const messages: Record<string, BundleMessageSchema> = {};
   for (const [key, item] of Object.entries(messagesRecord)) messages[key] = messageSchema(item, `${path}.messages.${key}`);
   return {
-    schema_ver: reqInt(record["schema_ver"], `${path}.schema_ver`),
+    schema_ver: reqInt(record, "schema_ver", { ...opts(`${path}.schema_ver`), min: 0 }),
     concurrency: concurrency(record["concurrency"], `${path}.concurrency`),
     state_schema: record["state_schema"] === null ? null : schemaNode(record["state_schema"], `${path}.state_schema`),
-    ...(record["meta"] !== undefined ? { meta: metaMap(record["meta"], `${path}.meta`) } : {}),
-    retired: reqBool(record["retired"], `${path}.retired`),
-    field_classes: fieldClasses(record["field_classes"], `${path}.field_classes`),
+    ...(record["meta"] !== undefined ? { meta: metaMap(record, "meta", `${path}.meta`) } : {}),
+    retired: reqBool(record, "retired", opts(`${path}.retired`)),
+    field_classes: fieldClasses(record, `${path}.field_classes`),
     messages,
   };
 };
 
-const columnTypeOf = (value: unknown, path: string): RegistryColumnType => pickOf(COLUMN_TYPES, value, path, "unknown column type");
+const columnValues = (record: JcsObject, path: string): readonly (string | number | boolean)[] | undefined =>
+  optArray(record, "values", path, scalarOf);
 
-const columnValues = (value: unknown, path: string): readonly (string | number | boolean)[] | undefined =>
-  optArrayOf(value, path, reqScalar);
-
-const viewColumn = (value: unknown, path: string): RegistryViewColumn => {
-  const record = reqRecord(value, path);
-  closedKeys(record, ["name", "type", "field_class", "nullable", "values"], path);
-  const type = columnTypeOf(record["type"], `${path}.type`);
-  const fieldClass = fieldClassOf(record["field_class"], `${path}.field_class`);
-  const values = columnValues(record["values"], `${path}.values`);
-  return {
-    name: reqString(record["name"], `${path}.name`),
-    type,
-    field_class: fieldClass,
-    ...(record["nullable"] !== undefined ? { nullable: reqBool(record["nullable"], `${path}.nullable`) } : {}),
-    ...(values !== undefined ? { values } : {}),
-  };
+const viewColumn = (value: JcsObject, path: string): RegistryViewColumn => {
+  assertClosedKeys(value, ["name", "type", "field_class", "nullable", "values"], path, { fail });
+  return viewColCore(
+    reqNonEmptyStr(value, "name", opts(`${path}.name`)),
+    reqEnum(value, "type", COLUMN_TYPES, opts(`${path}.type`)),
+    reqEnum(value, "field_class", FIELD_CLASSES, opts(`${path}.field_class`)),
+    { nullable: optBool(value, "nullable", opts(`${path}.nullable`)), values: columnValues(value, `${path}.values`) },
+  );
 };
 
 const viewSchema = (value: unknown, path: string): BundleViewSchema => {
-  const record = reqRecord(value, path);
-  closedKeys(record, ["key_col", "key_cell", "optional_params", "columns"], path);
+  const record = reqObjValue(value, path, { fail });
+  assertClosedKeys(record, ["key_col", "key_cell", "optional_params", "columns"], path, { fail });
+  const keyCell = record["key_cell"];
   return {
-    key_col: reqString(record["key_col"], `${path}.key_col`),
-    ...(record["key_cell"] !== undefined ? { key_cell: reqString(record["key_cell"], `${path}.key_cell`) } : {}),
-    optional_params: stringArray(record["optional_params"], `${path}.optional_params`),
-    columns: arrayOf(record["columns"], `${path}.columns`, viewColumn),
+    key_col: reqNonEmptyStr(record, "key_col", opts(`${path}.key_col`)),
+    ...(keyCell !== undefined ? { key_cell: reqNonEmptyStr(record, "key_cell", opts(`${path}.key_cell`)) } : {}),
+    optional_params: reqStrArr(record, "optional_params", opts(`${path}.optional_params`)),
+    columns: reqObjArr(record, "columns", opts(`${path}.columns`)).map((column, index) => viewColumn(column, `${path}.columns[${index}]`)),
   };
 };
 
 export function decodeBundleSchema(value: unknown): BundleSchema {
-  const record = reqRecord(value, "$");
-  closedKeys(record, ["bundle_sha256", "cells", "views"], "$");
+  const record = reqObjValue(value, "$", { fail });
+  assertClosedKeys(record, ["bundle_sha256", "cells", "views"], "$", { fail });
   const sha = record["bundle_sha256"];
-  if (sha !== null && typeof sha !== "string") return fail("$.bundle_sha256", "expected string or null");
-  const cellsRecord = reqRecord(record["cells"], "$.cells");
+  if (sha !== null && typeof sha !== "string") return fail("$.bundle_sha256 must be a string or null");
+  const cellsRecord = reqObj(record, "cells", opts("$.cells"));
   const cells: Record<string, BundleCellSchema> = {};
   for (const [key, item] of Object.entries(cellsRecord)) cells[key] = cellSchema(item, `$.cells.${key}`);
-  const viewsRecord = reqRecord(record["views"], "$.views");
+  const viewsRecord = reqObj(record, "views", opts("$.views"));
   const views: Record<string, BundleViewSchema> = {};
   for (const [key, item] of Object.entries(viewsRecord)) views[key] = viewSchema(item, `$.views.${key}`);
   return { bundle_sha256: sha, cells, views };

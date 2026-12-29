@@ -150,7 +150,12 @@ const daemonLockHeld = (stateDir: string, endpoint: string): boolean => {
   }
 };
 
-async function resolveActiveEndpoint(ctx: SurfaceContext, envName?: string, explicitEndpoint?: string): Promise<string | undefined> {
+async function resolveActiveEndpoint(
+  ctx: SurfaceContext,
+  envName?: string,
+  explicitEndpoint?: string,
+  verb?: string,
+): Promise<string | undefined> {
   if (explicitEndpoint !== undefined && explicitEndpoint.length > 0) return normalizeRpcAddr(explicitEndpoint, "init");
   if (ctx.endpoint !== undefined) return normalizeRpcAddr(ctx.endpoint, "init");
   const configured = resolveRpcEndpoint(ctx.stateDir, undefined, ctx.workspaceDir, envName);
@@ -164,6 +169,7 @@ async function resolveActiveEndpoint(ctx: SurfaceContext, envName?: string, expl
     probeFailure = err instanceof Error ? err.message : String(err);
   }
   if (reachable) return configured;
+  if (verb === "status") return undefined;
   if (!daemonLockHeld(ctx.stateDir, configured)) return undefined;
   throw createCapcliError({
     code: DiagCode.E_IO_UPSTREAM,
@@ -192,7 +198,7 @@ async function runOfflineCli(
   if (shell.verb === "mcp") return runMcpVerb(ctx, undefined, localPermit, mcpAddr);
   return withLocalTransportApp(
     { ...ctx, endpoint: undefined, permitToken: localPermit, onWatchTick: onCliWatchTick },
-    { permitToken: localPermit, headers, isTty: effectiveTty },
+    { permitToken: localPermit, headers, isTty: effectiveTty, readonlyStore: shell.verb === "status" },
     (app) => serveTransportForShell(app, shell, effectiveTty, localPermit, headers),
   );
 }
@@ -212,7 +218,7 @@ async function dispatchCliCommand(
   if (shell.verb === "init" || shell.verb === "up")
     return runLifecycleCli(shell, { ...ctx, permitToken: localPermit }, effectiveTty, headers);
   const envName = wireStr(shell.wireArgs, "env");
-  const endpoint = await resolveActiveEndpoint(ctx, envName, wireStr(shell.wireArgs, "rpc_addr"));
+  const endpoint = await resolveActiveEndpoint(ctx, envName, wireStr(shell.wireArgs, "rpc_addr"), shell.verb);
   const mcpAddr = wireStr(shell.wireArgs, "mcp_addr");
   const permitForEndpoint =
     endpoint !== undefined && !sameSocketEndpoint(endpoint, `${ctx.stateDir}/public/capcli.sock`) ? explicitPermit : localPermit;

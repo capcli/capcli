@@ -41,6 +41,7 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import {
+  SOCKET_PATH_MAX_BYTES,
   type SpawnedProcess,
   currentExecPath,
   currentPlatform,
@@ -63,7 +64,7 @@ import {
   writeAtomicBytes,
 } from "@capcli/runtime";
 import { defaultBundleSwap, webhookAdmitMethod } from "./bus-admin.wire.js";
-import { busSocketPath, busTokenPath } from "./bus-paths.core.js";
+import { assertSocketPathFitsCore, busSocketPath, busTokenPath, chanSocketPath } from "./bus-paths.core.js";
 import {
   assertBusRightCore,
   checkQueryResultCore,
@@ -80,6 +81,8 @@ import { errMessageCore, ipcErrorPayloadCore, upstreamErrorCore } from "./fault.
 import { handleLogSnapshot, handleLogTail } from "./log.wire.js";
 import { authorizeOutbox, claimOutboxLeases, settleOutboxFromServer } from "./outbox.wire.js";
 import {
+  type ServerBinCmdInput,
+  type ServerBinStat,
   assertServerDataDirCore,
   envForServerKind,
   serverBinCmdCore,
@@ -196,12 +199,18 @@ interface PeerProcess {
 
 const STABLE_UPTIME_MS = 60_000;
 
-export function resolveServerBinCmd(binPath: string, selfExe?: string): readonly string[] {
+export function resolveServerBinCmd(
+  binPath: string,
+  selfExe?: string,
+  opts?: Partial<Pick<ServerBinCmdInput, "platform" | "serverId" | "stat">>,
+): readonly string[] {
   return serverBinCmdCore({
     binPath,
     selfExe: selfExe ?? currentExecPath(),
-    platform: currentPlatform(),
+    platform: opts?.platform ?? currentPlatform(),
     comspec: readEnvVar("COMSPEC"),
+    ...(opts?.serverId !== undefined ? { serverId: opts.serverId } : {}),
+    ...(opts?.stat !== undefined ? { stat: opts.stat } : {}),
   });
 }
 
@@ -227,7 +236,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   const serversRoot = `${options.stateDir}/private/servers`;
   const kernelSocketPath = busSocketPath(options.stateDir);
   const dataDirOf = (server: ServerConfig): string => serverDataDirCore(options.stateDir, server);
-  const chanSocketOf = (server: ServerConfig): string => `${dataDirOf(server)}/chan.sock`;
+  const chanSocketOf = (server: ServerConfig): string => chanSocketPath(options.stateDir, server.id);
 
   const assertDataDirContained = (server: ServerConfig): string => {
     const dir = dataDirOf(server);
@@ -638,8 +647,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     return encodeIpcFrame(response);
   };
 
-  const verifyBinSha = (server: ServerConfig, binPath: string): void => {
-    if (server.bin === undefined) return;
+  const statBin = (server: ServerConfig, binPath: string): ServerBinStat => {
     if ((options.profile === "isolated" || server.kind === "view" || server.kind === "sink") && server.bin_sha256 === undefined)
       throw contractError(`server ${server.id} bin requires bin_sha256 under profile isolated and for kind view|sink`);
     let stat: ReturnType<typeof lstat>;
@@ -649,23 +657,25 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       throw upstreamErrorCore(`server ${server.id} bin not found: ${binPath}`);
     }
     if (stat.isSymbolicLink || !stat.isFile) throw contractError(`server ${server.id} bin must be a regular non-symlink file: ${binPath}`);
-    if (server.bin_sha256 !== undefined) {
-      const actual = sha256Bytes(readFileBytes(binPath, { noFollow: false }));
-      if (!timingSafeTokenEq(actual, server.bin_sha256.toLowerCase()))
-        throw createCapcliError({
-          code: DiagCode.E_CONTRACT_VIOLATION,
-          remedy: `server ${server.id} bin_sha256 mismatch: configured ${server.bin_sha256}, actual ${actual}`,
-          culprit: "caller",
-        });
-    }
+    return stat;
   };
 
-  const resolveSpawnCmd = (server: ServerConfig): readonly string[] | null => {
+  const verifyBinSha = (server: ServerConfig, binPath: string): void => {
+    if (server.bin_sha256 === undefined) return;
+    const actual = sha256Bytes(readFileBytes(binPath, { noFollow: false }));
+    if (!timingSafeTokenEq(actual, server.bin_sha256.toLowerCase()))
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `server ${server.id} bin_sha256 mismatch: configured ${server.bin_sha256}, actual ${actual}`,
+        culprit: "caller",
+      });
+  };
+
+  const resolveSpawnCmd = (server: ServerConfig, binPath: string | null, stat: ServerBinStat | null): readonly string[] | null => {
     const fromDefault = options.defaultServerCmd?.(server) ?? null;
     if (fromDefault !== null) return fromDefault;
-    const binPath = serverBinPathCore(options.stateDir, server);
-    if (binPath === null) return null;
-    return resolveServerBinCmd(binPath, options.selfExe);
+    if (binPath === null || stat === null) return null;
+    return resolveServerBinCmd(binPath, options.selfExe, { serverId: server.id, stat });
   };
 
   const ensureServerDirs = (server: ServerConfig): void => {
@@ -689,9 +699,11 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
 
   const spawnServer = async (server: ServerConfig): Promise<void> => {
     if (stopped) return;
-    const cmd = resolveSpawnCmd(server);
+    const binPath = serverBinPathCore(options.stateDir, server);
+    const stat = binPath === null ? null : statBin(server, binPath);
+    const cmd = resolveSpawnCmd(server, binPath, stat);
     if (cmd === null) return;
-    verifyBinSha(server, cmd[cmd.length - 1] ?? "");
+    if (binPath !== null) verifyBinSha(server, binPath);
     const dataDir = assertDataDirContained(server);
     const token = [...randomBytes(32)].map((b) => b.toString(16).padStart(2, "0")).join("");
     ensureServerDirs(server);
@@ -790,6 +802,10 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
 
   const start = async (): Promise<void> => {
     stopped = false;
+    assertSocketPathFitsCore(kernelSocketPath, SOCKET_PATH_MAX_BYTES);
+    for (const entry of entries.values()) {
+      if (entry.config.kind !== "sink") assertSocketPathFitsCore(chanSocketOf(entry.config), SOCKET_PATH_MAX_BYTES);
+    }
     ensurePrivateSocketDir(`${options.stateDir}/private`);
     ensurePrivateSocketDir(serversRoot);
     for (const entry of entries.values()) assertDataDirContained(entry.config);

@@ -11,12 +11,16 @@ import { FsTransportError } from "../src/transport.core.js";
 import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
 import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.core.js";
 
-if (process.env["CAPCLI_EXT_FS_LIVE"] !== "1") {
-  process.stdout.write("live-daemon e2e SKIPPED: set CAPCLI_EXT_FS_LIVE=1 (and CAPCLI_BIN) to run against a real capcli daemon\n");
+if (process.env["CAPCLI_EXT_FS_LIVE"] !== "1" && !process.argv.includes("--live")) {
+  process.stdout.write(
+    "live-daemon e2e SKIPPED: run bun run e2e:live (or set CAPCLI_EXT_FS_LIVE=1 and CAPCLI_BIN) against a real capcli daemon\n",
+  );
   process.exit(0);
 }
 
-const bin = process.env["CAPCLI_BIN"] ?? resolve(import.meta.dir, "../../../dist/capcli");
+const bin = process.env["CAPCLI_BIN"] ?? resolve(import.meta.dir, "../../../dist", process.platform === "win32" ? "capcli.exe" : "capcli");
+const binCmd = (args: string[]): string[] =>
+  process.platform === "win32" && /\.(?:cmd|bat)$/i.test(bin) ? ["cmd.exe", "/d", "/s", "/c", bin, ...args] : [bin, ...args];
 if (!existsSync(bin)) {
   process.stderr.write(`live-daemon e2e FAILED: capcli binary not found at ${bin}; build capcli first (bun run compile)\n`);
   process.exit(1);
@@ -36,13 +40,19 @@ const mustObject = (value: unknown, label: string): JcsObject => {
   return value;
 };
 
-const work = mkdtempSync(join(tmpdir(), "capcli-ext-fs-live-"));
+const socketPathFits = (dir: string): boolean => join(dir, ".capcli", "public", "capcli.sock").length <= 100;
+const pickWorkDir = (): string => {
+  if (socketPathFits(join(tmpdir(), "capcli-ext-fs-live-XXXXXX"))) return mkdtempSync(join(tmpdir(), "capcli-ext-fs-live-"));
+  if (socketPathFits(join(tmpdir(), "capfs-XXXXXX")) || process.platform === "win32") return mkdtempSync(join(tmpdir(), "capfs-"));
+  return mkdtempSync("/tmp/capfs-");
+};
+const work = pickWorkDir();
 const stateDir = join(work, ".capcli");
 const sock = join(stateDir, "public", "capcli.sock");
 let daemon: Bun.Subprocess | null = null;
 
 const run = (args: string[], permit?: string): { rc: number; stdout: string; stderr: string } => {
-  const proc = Bun.spawnSync([bin, ...args], {
+  const proc = Bun.spawnSync(binCmd(args), {
     cwd: work,
     env: { ...process.env, CAPCLI_STATE_DIR: stateDir, ...(permit !== undefined ? { CAPCLI_PERMIT: permit } : {}) },
     stdout: "pipe",
@@ -59,17 +69,15 @@ const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(do
 
 async function startDaemon(root: string): Promise<void> {
   const log = Bun.file(join(work, "daemon.log"));
-  daemon = Bun.spawn([bin, "up", "--env", "sim"], {
+  daemon = Bun.spawn(binCmd(["up", "--env", "sim"]), {
     cwd: work,
     env: { ...process.env, CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: root },
     stdout: log,
     stderr: log,
   });
   for (let attempt = 0; attempt < 300; attempt += 1) {
-    if (existsSync(sock)) {
-      const status = run(["status", "--format", "json"], root);
-      if (status.rc === 0 && status.stdout.includes('"can_invoke_now":true')) return;
-    }
+    const status = run(["status", "--format", "json"], root);
+    if (status.rc === 0 && status.stdout.includes('"can_invoke_now":true')) return;
     await sleep(100);
   }
   throw liveError(`daemon did not become ready; log: ${readFileSync(join(work, "daemon.log"), "utf8")}`);
@@ -79,14 +87,17 @@ async function stopDaemon(root: string): Promise<void> {
   run(["down"], root);
   if (daemon !== null) {
     const exited = await Promise.race([daemon.exited.then(() => true), sleep(5000).then(() => false)]);
-    if (!exited) daemon.kill();
+    if (!exited) {
+      daemon.kill();
+      await Promise.race([daemon.exited.then(() => true), sleep(5000).then(() => false)]);
+    }
     daemon = null;
   }
   await sleep(300);
 }
 
 class Client {
-  private socket: Awaited<ReturnType<typeof Bun.connect>> | null = null;
+  private socket: Bun.Socket<undefined> | null = null;
   private readonly reassembler = new RecordReassembler();
   private readonly waiters: ((record: Uint8Array) => void)[] = [];
   private readonly queued: Uint8Array[] = [];
@@ -901,7 +912,7 @@ try {
     if (running !== null) running.kill();
   }
 } finally {
-  rmSync(work, { recursive: true, force: true });
+  rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 for (const line of results) process.stdout.write(`${line}\n`);
 process.stdout.write(
