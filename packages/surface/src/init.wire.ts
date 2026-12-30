@@ -26,7 +26,7 @@ import {
 import {
   fileExists,
   hmacSha256Hex,
-  isAbsolutePath,
+  isAbsolute,
   isPathInsideDir,
   join,
   nowMs,
@@ -58,7 +58,7 @@ function readFetchProfile(ctx: SurfaceContext): string | undefined {
 }
 
 function readLocalOpenApiSpec(ctx: SurfaceContext, openapi: string): string {
-  const localPath = isAbsolutePath(openapi) ? openapi : join(ctx.workspaceDir, openapi);
+  const localPath = isAbsolute(openapi) ? openapi : join(ctx.workspaceDir, openapi);
   if (!fileExists(localPath)) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `openapi spec file not found: ${openapi}` });
   if (!isPathInsideDir(localPath, ctx.workspaceDir))
     throw createCapcliError({
@@ -184,6 +184,13 @@ function initScaffoldKind(positional: readonly string[], opts: InitCommandOption
 
 function reloadInstanceConfig(ctx: SurfaceContext): JcsObject {
   if (!fileExists(ctx.storePath)) return { instance_config_reloaded: false };
+  if (fileExists(join(ctx.stateDir, "public", "daemon.json")))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: "stop the daemon with capcli down before capcli init --refresh-surface reloads instance.json into instance_config_json",
+      culprit: "caller",
+      nextCommand: "capcli down",
+    });
   const fileConfig = readInstanceFileConfig(ctx.stateDir);
   const probe = openReadonlySurfaceStore({ ...ctx, allowDrift: true });
   try {

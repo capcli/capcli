@@ -10,6 +10,7 @@ import {
   authorizeOutbox,
   claimOutboxLeases,
   markIoOutboxResult,
+  mirrorSyncEnabledForStore,
   readActiveBundle,
   readActiveRegistry,
   readEngineMetricsSnapshot,
@@ -19,6 +20,7 @@ import {
   reclaimDeadEpochLeases,
   reclaimExpiredLeases,
   runDispatchTick,
+  shipMirrorForWrite,
   startServerSupervisor,
   touchHeartbeat,
 } from "@capcli/engine";
@@ -318,11 +320,22 @@ export async function runUpDaemon(
           const leases = await claimOutboxLeases(activeStore, Object.keys(liveResources.current), limit, atMs, {
             deliveryOf: (resourceId, op) => resources[resourceId]?.operations[op]?.delivery,
             rateLimitOf: (resourceId) => resources[resourceId]?.http.rate_limit,
+            ...(mirrorSyncEnabledForStore(activeStore)
+              ? {
+                  flushMirror: async () => {
+                    await withMirrorLock(async () => {
+                      await shipMirrorForWrite(activeStore, mirror.activeMirror(mirrorUri), nowMs());
+                    });
+                  },
+                }
+              : {}),
           });
           return leases.map(quotaRecordOfLeaseCore);
         },
         host: {
-          settle: (ioId, result, atMs) => markIoOutboxResult(activeStore, ioId, result, atMs),
+          settle: (ioId, result, atMs, generation) => {
+            markIoOutboxResult(activeStore, ioId, result, atMs, generation);
+          },
           authorizeOutbox: async (ioId) => authorizeOutbox(activeStore, ioId, nowMs()),
         },
       });
@@ -356,14 +369,6 @@ export async function runUpDaemon(
         }
       };
     }
-    rpc =
-      opts.rpcAddr !== undefined && /^https?:\/\//.test(opts.rpcAddr)
-        ? await startDaemonRpcHttpListener(opts.rpcAddr, createDaemonRpcLineHandler(transportCb, controlCb), {
-            tls: opts.tls,
-            allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
-          })
-        : await startDaemonRpcListener(resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr), transportCb, controlCb);
-    writeDaemonDiscovery(opts.stateDir, rpc.endpoint);
     touchHeartbeat(activeStore, nowMs());
     if (opts.recovery !== true) {
       await runFirstDaemonTicks({
@@ -378,6 +383,14 @@ export async function runUpDaemon(
         supervisor: supervisorRef.current,
       });
     }
+    rpc =
+      opts.rpcAddr !== undefined && /^https?:\/\//.test(opts.rpcAddr)
+        ? await startDaemonRpcHttpListener(opts.rpcAddr, createDaemonRpcLineHandler(transportCb, controlCb), {
+            tls: opts.tls,
+            allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
+          })
+        : await startDaemonRpcListener(resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr), transportCb, controlCb);
+    writeDaemonDiscovery(opts.stateDir, rpc.endpoint);
     loop = startDaemonLoop({
       activeStore,
       supervisor: supervisorRef.current,

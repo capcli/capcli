@@ -1,18 +1,13 @@
 import { type BuiltCellModule, canonicalizeJcs, contractFail, parseJcsTrusted } from "@capcli/protocol";
-import { cell as cellDsl } from "./cell-builder.core.js";
 import { executeWorkerTurnCore } from "./cell-runtime.core.js";
-
-import { bind as bindDsl } from "./prefetch-bind.core.js";
-import { int as intDsl, s as sDsl } from "./schema.core.js";
 import { executeWorkerUpcastCore } from "./upcast.core.js";
 import type { WorkerIo, WorkerMode } from "./worker.types.js";
 
 export type { WorkerIo, WorkerMode } from "./worker.types.js";
 
-export const s: typeof sDsl = sDsl;
-export const int: typeof intDsl = intDsl;
-export const cell: typeof cellDsl = cellDsl;
-export const bind: typeof bindDsl = bindDsl;
+export { cell } from "./cell-builder.core.js";
+export { bind } from "./prefetch-bind.core.js";
+export { int, s } from "./schema.core.js";
 
 export const resource = (id: string): never => contractFail(`resource ${id} not available in worker bundle`);
 export const scenario = (id: string): never => contractFail(`scenario ${id} not available in worker bundle`);

@@ -92,7 +92,7 @@ describe("state_schema change without schema_ver bump", () => {
             kind: "object",
             properties: { a: strSchema, b: strSchema },
             required: ["a", "b"],
-            additionalProperties: false,
+            additional_properties: false,
             meta: {},
           },
         }),
@@ -103,7 +103,7 @@ describe("state_schema change without schema_ver bump", () => {
       {
         order: cellEntry({
           schema_ver: 2,
-          state_schema: { kind: "object", properties: { a: strSchema }, required: ["a"], additionalProperties: false, meta: {} },
+          state_schema: { kind: "object", properties: { a: strSchema }, required: ["a"], additional_properties: false, meta: {} },
         }),
       },
       SHA_B,

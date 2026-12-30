@@ -1,5 +1,5 @@
-import { assertNoDuplicateJsonKeys, parseJsonValue } from "./decode.core.js";
-import { createCapcliError } from "./diagnostics.core.js";
+import { parseJsonTrustedValue, parseJsonValue } from "./decode.core.js";
+import { CapcliDomainError, createCapcliError } from "./diagnostics.core.js";
 import type { ViewPagination } from "./engine.types.js";
 import { cmpLex, fromEntries, isArrayOf, isJcsObject, objectEntries } from "./object.core.js";
 import type { HashFn, JcsObject, JcsValue } from "./wire.types.js";
@@ -75,24 +75,24 @@ export const canonicalizeJcs = (value: unknown): string => encodeNode(value, [],
 
 export const assertStrictJcs = (value: unknown): JcsValue => normalizeNode(value, [], 0);
 
-const parseJsonNormalized = (raw: string): JcsValue => {
+const parseJsonNormalized = (raw: string, trusted: boolean): JcsValue => {
   if (typeof raw !== "string") return jcsFail("expected JSON string");
   let parsed: JcsValue;
   try {
-    parsed = parseJsonValue(raw);
-  } catch {
+    parsed = trusted ? parseJsonTrustedValue(raw) : parseJsonValue(raw);
+  } catch (err) {
+    if (err instanceof CapcliDomainError) throw err;
     return jcsFail("invalid JSON");
   }
   return normalizeNode(parsed, [], 0);
 };
 
 export function parseJcs(raw: string): JcsValue {
-  if (typeof raw === "string") assertNoDuplicateJsonKeys(raw);
-  return parseJsonNormalized(raw);
+  return parseJsonNormalized(raw, false);
 }
 
 export function parseJcsTrusted(raw: string): JcsValue {
-  return parseJsonNormalized(raw);
+  return parseJsonNormalized(raw, true);
 }
 
 export function parseJcsObjectCore(raw: string, label: string): JcsObject {

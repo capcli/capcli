@@ -165,7 +165,7 @@ describe("supervisor external view server", () => {
         kind: "object",
         properties: { id: { kind: "primitive", primitive: "string", meta: {} } },
         required: ["id"],
-        additionalProperties: false,
+        additional_properties: false,
         meta: {},
       };
       const admitted = await admitSignal(

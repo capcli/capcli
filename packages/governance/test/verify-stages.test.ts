@@ -156,7 +156,7 @@ describe("duplicate resource definitions", () => {
     let unlinkProtocol: () => void = () => undefined;
     try {
       const resourceSource =
-        'export default { id: "stripe", http: { base_url_ref: "endpoint://stripe", auth: { type: "bearer", vault_ref: "vault://stripe_sk" }, rate_limit: { calls_per_min: 60, calls_per_month: 1000 } }, operations: { charge: { method: "POST", path: "/charge", delivery: "idempotent", idempotency_header: "Idempotency-Key", req: { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} }, res: { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} } } }, vault_refs: ["vault://stripe_sk"] };\n';
+        'export default { id: "stripe", http: { base_url_ref: "endpoint://stripe", auth: { type: "bearer", vault_ref: "vault://stripe_sk" }, rate_limit: { calls_per_min: 60, calls_per_month: 1000 } }, operations: { charge: { method: "POST", path: "/charge", delivery: "idempotent", idempotency_header: "Idempotency-Key", req: { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} }, res: { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} } } }, vault_refs: ["vault://stripe_sk"] };\n';
       const entryPaths = ["resources/stripe.ts", "resources/stripe_copy.ts"].map((rel) => {
         const file_path = join(stagingDir, rel);
         mkdirSync(dirname(file_path), { recursive: true });

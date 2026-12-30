@@ -20,9 +20,9 @@ import {
   settleOutboxFromServer,
 } from "./outbox.wire.js";
 import { detachSignalBlobs, enqueueReplyInTxn, insertSignalInTxn } from "./signal-store.wire.js";
+import { assertMirrorNotFenced, assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import { bumpMutationSeq, inImmediateTxn } from "./store-txn.wire.js";
 import type { EngineStore, SignalRow } from "./store.types.js";
-import { assertMirrorNotFenced } from "./store.wire.js";
 
 const applyCellWrite = (db: SqliteSession, cw: TurnCellWritePlan): void => {
   if (cw.mode === "delete") {
@@ -111,7 +111,8 @@ export function stageIoProbeOutbox(store: EngineStore, signal: SignalRow, nowMs:
   return inImmediateTxn(store, (db) => {
     const parsed = parseSignalTarget(signal.target);
     if (parsed.kind !== "io") throw createOutboxError(`invalid io probe target ${signal.target}`);
-    db.run("UPDATE signals SET status = 'committed', leased_until = NULL WHERE id = ?", [signal.id]);
+    const staged = db.run("UPDATE signals SET status = 'committed', leased_until = NULL WHERE id = ? AND status = 'leased'", [signal.id]);
+    if (staged.changes !== 1) return { claimed: 0, committed: 0, failed: 0 };
     db.run(
       "INSERT OR IGNORE INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?)",
       [
@@ -159,18 +160,26 @@ export function stageIoProbeOutbox(store: EngineStore, signal: SignalRow, nowMs:
   });
 }
 
-export function markIoOutboxResult(store: EngineStore, outboxId: string, result: IoExecutionResult, nowMs: number): void {
-  settleOutboxFromServer(store, outboxCompleteRequestCore(outboxId, result), nowMs);
+export function markIoOutboxResult(
+  store: EngineStore,
+  outboxId: string,
+  result: IoExecutionResult,
+  nowMs: number,
+  generation: { readonly attempts: number; readonly leased_until: number },
+): boolean {
+  return settleOutboxFromServer(store, outboxCompleteRequestCore(outboxId, result, generation), nowMs);
 }
 
 export function reconcileAmbiguousIoRow(store: EngineStore, input: ReconcileIoInput, normalizedReply: IoReply, nowMs: number): boolean {
+  assertMirrorSyncVerifiableSync(store);
   return inImmediateTxn(store, (db) => {
     const raw = readOutboxReplyTargetInTxn(db, input.io_id, true);
     if (raw === null) return false;
-    db.run("UPDATE io_outbox SET status = ?, leased_until = NULL WHERE id = ? AND status = 'ambiguous'", [
+    const updated = db.run("UPDATE io_outbox SET status = ?, leased_until = NULL WHERE id = ? AND status = 'ambiguous'", [
       input.resolution === "ok" ? "done" : "failed",
       input.io_id,
     ]);
+    if (updated.changes !== 1) return false;
     if (raw.reply_to.length > 0)
       enqueueReplyInTxn({
         store,
@@ -196,10 +205,16 @@ export function settleScenarioOutboxItem(
   reply: IoReply | null,
   nowMs: number,
 ): void {
+  assertMirrorSyncVerifiableSync(store);
   inImmediateTxn(store, (db) => {
     const raw = readOutboxReplyTargetInTxn(db, outboxId);
     if (raw === null) throw createOutboxError(`io_outbox ${outboxId} not found`);
-    db.run("UPDATE io_outbox SET status = ?, leased_until = NULL, http_status = NULL, error_code = NULL WHERE id = ?", [status, outboxId]);
+    const updated = db.run(
+      "UPDATE io_outbox SET status = ?, leased_until = NULL, http_status = NULL, error_code = NULL WHERE id = ? AND status = 'in_flight'",
+      [status, outboxId],
+    );
+    if (updated.changes !== 1)
+      throw createOutboxError(`io_outbox ${outboxId} is not in_flight; refusing to settle a terminal or pending row`);
     if (status === "ambiguous") cancelAwaitTimeoutsInTxn(db, raw.signal_id);
     if (reply !== null && raw.reply_to.length > 0)
       enqueueReplyInTxn({

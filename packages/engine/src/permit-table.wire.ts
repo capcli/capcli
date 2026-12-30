@@ -2,6 +2,7 @@ import { DiagCode, type PermitGrantResult, type PermitSummary, createCapcliError
 import type { SqliteSession } from "@capcli/runtime";
 import { permitSummaryCore } from "./permit.core.js";
 import { decodePermitRow } from "./row-decode.core.js";
+import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import type { EngineStore, PermitRow, PermitSqlRow } from "./store.types.js";
 
 const insertPermitRowInTxn = (db: SqliteSession, row: PermitRow): void => {
@@ -107,6 +108,7 @@ export function readWebhookPermit(store: EngineStore, resourceId: string): Permi
 }
 
 export function recordDenialAndCount(store: EngineStore, permitId: string, target: string, errorCode: string, nowMs: number): number {
+  assertMirrorSyncVerifiableSync(store);
   return store.txn.inImmediate((db) => {
     db.run("DELETE FROM denial_events WHERE created_at <= ?", [nowMs - 60_000]);
     db.run("INSERT INTO denial_events (permit_id, target, error_code, created_at) VALUES (?, ?, ?, ?)", [
@@ -124,6 +126,7 @@ export function recordDenialAndCount(store: EngineStore, permitId: string, targe
   });
 }
 export function penalizePermit(store: EngineStore, permitId: string, penaltyUnits: number, pausedUntil: number): void {
+  assertMirrorSyncVerifiableSync(store);
   store.txn.inImmediate((db) => {
     const res = db.run(
       "UPDATE permits SET turn_budget = MAX(0, turn_budget - ?), paused_until = MAX(COALESCE(paused_until, 0), ?) WHERE id = ?",

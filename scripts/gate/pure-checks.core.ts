@@ -64,10 +64,25 @@ function checkMutatingCall(ctx: MutationCtx, node: ts.Node): void {
   flagNonLocalMutation(ctx, node, root, `mutating call '.${node.expression.name.text}' on non-local '${root?.text ?? ""}' forbidden`);
 }
 
+function checkUpdateMutation(ctx: MutationCtx, node: ts.Node): void {
+  if (ts.isDeleteExpression(node)) {
+    const root = assignableRootOf(node.expression);
+    flagNonLocalMutation(ctx, node, root, `non-local delete on '${root?.text ?? ""}' forbidden`);
+    return;
+  }
+  if (!ts.isPrefixUnaryExpression(node) && !ts.isPostfixUnaryExpression(node)) return;
+  const op = node.operator;
+  if (op === ts.SyntaxKind.PlusPlusToken || op === ts.SyntaxKind.MinusMinusToken) {
+    const root = assignableRootOf(node.operand);
+    flagNonLocalMutation(ctx, node, root, `non-local update of '${root?.text ?? ""}' forbidden`);
+  }
+}
+
 function checkPureMutation(sf: ts.SourceFile, relPath: string, node: ts.Node, checker: ts.TypeChecker, issues: GateIssue[]): void {
   const ctx: MutationCtx = { sf, relPath, fnScope: enclosingFunction(node), checker, issues };
   checkAssignmentMutation(ctx, node);
   checkMutatingCall(ctx, node);
+  checkUpdateMutation(ctx, node);
 }
 
 function checkModuleStateDecl(sf: ts.SourceFile, relPath: string, node: ts.VariableStatement, issues: GateIssue[]): void {
@@ -78,7 +93,7 @@ function checkModuleStateDecl(sf: ts.SourceFile, relPath: string, node: ts.Varia
       d.initializer !== undefined &&
       ts.isNewExpression(d.initializer) &&
       ts.isIdentifier(d.initializer.expression) &&
-      (d.initializer.expression.text === "Map" || d.initializer.expression.text === "Set")
+      ["Map", "Set", "WeakMap", "WeakSet"].includes(d.initializer.expression.text)
     ) {
       addNodeIssue(
         sf,

@@ -41,7 +41,7 @@ const WEBHOOK_CRYPTO: WebhookCryptoDeps = {
   timingSafeEqBuf: timingSafeEqBytes,
   decodeBase64: decodeBase64,
   decodeHex: decodeHex,
-  verifyEd25519: async (publicKey, signedPayload, signature) => verifyEd25519Sync(publicKey, signedPayload, encodeBase64(signature)),
+  verify_ed25519_sig: async (publicKey, signedPayload, signature) => verifyEd25519Sync(publicKey, signedPayload, encodeBase64(signature)),
 };
 
 function mapWebhookErrorStatus(err: unknown): 400 | 401 | 429 {
@@ -74,6 +74,7 @@ export async function handleWebhookIngress(args: {
     maxWebhookBytes = DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
   } = args;
   if (resource.webhook === undefined) return { http_status: 400 };
+  if (!Number.isSafeInteger(maxWebhookBytes) || maxWebhookBytes < 0) return { http_status: 413 };
   if (utf8Bytes(input.raw_body).byteLength > maxWebhookBytes) return { http_status: 413 };
   if (!isWebhookJsonContentTypeCore(input.headers)) return { http_status: 415 };
   try {
@@ -98,7 +99,7 @@ export async function handleWebhookIngress(args: {
         schema: targetSchema,
         permit_id: permitId,
         signal_id: newTraceId(),
-        dedup_key: deriveWebhookDedupKeyCore(resource.id, input.headers, input.raw_body, sha256Hex),
+        dedup_key: deriveWebhookDedupKeyCore(resource.id, input.headers, input.raw_body, sha256Hex, resource.webhook.scheme),
         dedup_global: true,
         taint: "untrusted",
         require_clean: requireClean,

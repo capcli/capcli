@@ -2,8 +2,9 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TransportInvocationInput, createRemoteTransportApp, invokeRpcSocket } from "@capcli/client";
+import { createRemoteTransportApp, invokeRpcSocket } from "@capcli/client";
 import { DiagCode } from "@capcli/protocol";
+type TransportInvocationInput = Parameters<ReturnType<typeof createRemoteTransportApp>["invoke"]>[0];
 
 const tmpRoots: string[] = [];
 const listeners: ReturnType<typeof Bun.listen>[] = [];
@@ -27,7 +28,7 @@ const closingServer = (): string => {
 
 afterAll(async () => {
   for (const listener of listeners) await listener.stop(true);
-  for (const dir of tmpRoots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of tmpRoots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 const invocation = (

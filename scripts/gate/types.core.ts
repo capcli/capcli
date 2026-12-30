@@ -1,4 +1,5 @@
-import { relative } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+import { join, relative } from "node:path";
 import type ts from "typescript";
 
 export interface GateIssue {
@@ -16,15 +17,23 @@ export interface PackageContext {
   isPure: boolean;
 }
 
+export function listFilesByExtension(dir: string, extension: string): string[] {
+  if (!existsSync(dir)) return [];
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...listFilesByExtension(full, extension));
+    else if (entry.isFile() && entry.name.endsWith(extension)) out.push(full);
+  }
+  return out;
+}
+
 export const PURE_PACKAGE_DIRS: ReadonlySet<string> = new Set(["protocol", "sdk", "ext-sdk"]);
 export const ZERO_EXT_DEP_PKGS: ReadonlySet<string> = new Set(["@capcli/protocol", "@capcli/sdk", "@capcli/runtime", "@capcli/ext-sdk"]);
 
 export const CODE_EXTS: ReadonlySet<string> = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 
-export const TRANSPORT_CONSOLE_ALLOW: ReadonlySet<string> = new Set([
-  "packages/sdk/src/stdio.adapter.ts",
-  "packages/runtime/src/terminal.adapter.ts",
-]);
+export const TRANSPORT_CONSOLE_ALLOW: ReadonlySet<string> = new Set(["packages/runtime/src/terminal.adapter.ts"]);
 
 export function isRuntimeAdapterPath(relPath: string): boolean {
   return /^packages\/runtime\/src\/[^/]+\.adapter\.ts$/.test(relPath);
@@ -47,6 +56,7 @@ export const FORBIDDEN_PURE_GLOBALS: ReadonlySet<string> = new Set([
   "globalThis",
   "performance",
   "process",
+  "queueMicrotask",
   "require",
   "setImmediate",
   "setInterval",
@@ -255,7 +265,8 @@ export const SINGLE_OWNER_CALLS: Readonly<Record<string, readonly string[]>> = {
 };
 
 export const SINGLE_OWNER_MEMBER_READS: Readonly<Record<string, readonly string[]>> = {
-  "process.argv": ["packages/cli/src/argv.adapter.ts"],
+  "process.argv": ["packages/runtime/src/process.adapter.ts"],
+  "Bun.argv": ["packages/runtime/src/process.adapter.ts"],
 };
 
 export const SINGLE_OWNER_LITERALS: Readonly<Record<string, readonly string[]>> = {

@@ -1,5 +1,5 @@
 import { DiagCode, utf8Bytes } from "@capcli/protocol";
-import { listenSocket, processIds } from "@capcli/runtime";
+import { listenSocket, processIds, randomBytes } from "@capcli/runtime";
 import type { RuntimeListener, RuntimeSocket } from "@capcli/runtime";
 import {
   NFS3ERR_BAD_COOKIE,
@@ -21,7 +21,7 @@ import { FsTransportError } from "./transport.core.js";
 import type { RpcInvoker } from "./transport.types.js";
 import { DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES, FsWriteError, FsWritePlane } from "./write-plane.wire.js";
 import type { WritePlaneOptions } from "./write-plane.wire.js";
-import { RecordReassembler, XdrError, XdrReader, XdrWriter, encodeRecord } from "./xdr.core.js";
+import { RecordReassembler, XdrError, XdrReader, XdrWriter, encodeRecord } from "./xdr.wire.js";
 
 const RPC_VERSION = 2;
 const MSG_CALL = 0;
@@ -60,6 +60,9 @@ export interface NfsServerOptions extends FsNamespaceOptions {
   readonly writePlane?: WritePlaneOptions | undefined;
   readonly ownerUid?: number | undefined;
   readonly ownerGid?: number | undefined;
+  readonly mountToken?: string | undefined;
+  readonly allowedUids?: readonly number[] | undefined;
+  readonly maxConnections?: number | undefined;
 }
 
 export interface NfsServerAddress {
@@ -68,6 +71,7 @@ export interface NfsServerAddress {
 }
 
 interface RpcCall {
+  readonly uid: number;
   readonly xid: number;
   readonly prog: number;
   readonly vers: number;
@@ -131,6 +135,9 @@ export class FsNfsServer {
   private readonly ownerUid: number;
   private readonly ownerGid: number;
   private readonly maxBufferBytes: number;
+  private readonly allowedUids: ReadonlySet<number>;
+  private readonly maxConnections: number;
+  readonly mountPath: string;
   private server: RuntimeListener | null = null;
 
   constructor(index: FsStateIndex, options: NfsServerOptions = {}) {
@@ -144,11 +151,37 @@ export class FsNfsServer {
       this.writePlane = null;
     }
     this.port = options.port ?? 0;
+    if (!Number.isInteger(this.port) || this.port < 0 || this.port > 65535)
+      throw new FsTransportError(DiagCode.E_CONTRACT_VIOLATION, "port must be an integer 0..65535");
+    if (
+      options.maxRecordSize !== undefined &&
+      (!Number.isInteger(options.maxRecordSize) || options.maxRecordSize < 65536 || options.maxRecordSize > 16777216)
+    )
+      throw new FsTransportError(DiagCode.E_CONTRACT_VIOLATION, "maxRecordSize must be an integer 65536..16777216");
     this.maxRecordSize = options.maxRecordSize;
     const ids = processIds();
+    if (options.ownerUid === undefined && options.allowedUids === undefined && ids?.uid === undefined)
+      throw new FsTransportError(
+        DiagCode.E_CONTRACT_VIOLATION,
+        "allowedUids or ownerUid is required on a platform without a process uid: AUTH_UNIX uid admission fails closed",
+      );
     this.ownerUid = ownerId(options.ownerUid, ids?.uid, "ownerUid");
     this.ownerGid = ownerId(options.ownerGid, ids?.gid, "ownerGid");
+    const allowedUids = options.allowedUids ?? [this.ownerUid];
+    if (allowedUids.length === 0) throw new FsTransportError(DiagCode.E_CONTRACT_VIOLATION, "allowedUids must not be empty");
+    for (const uid of allowedUids) ownerId(uid, undefined, "allowedUids entry");
+    this.allowedUids = new Set(allowedUids);
+    const mountToken = options.mountToken ?? [...randomBytes(24)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (!/^[A-Za-z0-9_-]{32,128}$/.test(mountToken))
+      throw new FsTransportError(DiagCode.E_CONTRACT_VIOLATION, "mountToken must be 32..128 path-safe characters");
+    this.mountPath = `/${mountToken}`;
+    const maxConnections = options.maxConnections ?? 64;
+    if (!Number.isInteger(maxConnections) || maxConnections < 1 || maxConnections > 1024)
+      throw new FsTransportError(DiagCode.E_CONTRACT_VIOLATION, "maxConnections must be an integer 1..1024");
+    this.maxConnections = maxConnections;
     this.maxBufferBytes = options.writePlane?.maxBufferBytes ?? DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES;
+    if (!Number.isInteger(this.maxBufferBytes) || this.maxBufferBytes < 1 || this.maxBufferBytes > 268435456)
+      throw new FsTransportError(DiagCode.E_CONTRACT_VIOLATION, "maxBufferBytes must be an integer 1..268435456");
   }
 
   private writeFattr(writer: XdrWriter, stat: FsNodeStat): void {
@@ -185,11 +218,17 @@ export class FsNfsServer {
     if (this.server !== null) return this.address();
     const reassemblers = new WeakMap<RuntimeSocket, RecordReassembler>();
     const queues = new WeakMap<RuntimeSocket, Promise<void>>();
+    const openSockets = new Set<RuntimeSocket>();
     this.server = listenSocket({
       hostname: "127.0.0.1",
       port: this.port,
       socket: {
         open: (socket: RuntimeSocket) => {
+          if (openSockets.size >= this.maxConnections) {
+            socket.end();
+            return;
+          }
+          openSockets.add(socket);
           reassemblers.set(socket, new RecordReassembler(this.maxRecordSize));
           queues.set(socket, Promise.resolve());
         },
@@ -218,6 +257,7 @@ export class FsNfsServer {
           );
         },
         close: (socket: RuntimeSocket) => {
+          openSockets.delete(socket);
           reassemblers.delete(socket);
           queues.delete(socket);
         },
@@ -256,19 +296,18 @@ export class FsNfsServer {
       const proc = reader.uint32();
       const credFlavor = reader.uint32();
       const credBody = reader.opaqueVariable(4096);
-      if (credFlavor === AUTH_UNIX) {
-        const cred = new XdrReader(credBody);
-        cred.uint32();
-        cred.string(255);
-        cred.uint32();
-        cred.uint32();
-        cred.array((item) => item.uint32(), 64);
-      } else if (credFlavor !== AUTH_NULL) {
-        return { reply: reply.deniedAuth() };
-      }
-      reader.uint32();
+      if (credFlavor !== AUTH_UNIX) return { reply: reply.deniedAuth() };
+      const cred = new XdrReader(credBody);
+      cred.uint32();
+      cred.string(255);
+      const uid = cred.uint32();
+      cred.uint32();
+      cred.array((item) => item.uint32(), 64);
+      if (!this.allowedUids.has(uid)) return { reply: reply.deniedAuth() };
+      const verifierFlavor = reader.uint32();
       reader.opaqueVariable(4096);
-      return { call: { xid, prog, vers, proc, args: reader } };
+      if (verifierFlavor !== AUTH_NULL) return { reply: reply.deniedAuth() };
+      return { call: { uid, xid, prog, vers, proc, args: reader } };
     } catch (error) {
       if (error instanceof XdrError) {
         const writer = reply.accepted(ACCEPT_GARBAGE_ARGS);
@@ -321,14 +360,14 @@ export class FsNfsServer {
         return writer.build();
       case 1: {
         const dirpath = call.args.string(1024);
-        if (dirpath !== "/") {
+        if (dirpath !== this.mountPath) {
           writer.uint32(2);
           return writer.build();
         }
         writer
           .uint32(0)
           .opaqueVariable(this.namespace.handleForPath("/"))
-          .array([AUTH_NULL, AUTH_UNIX], (item, flavor) => item.uint32(flavor));
+          .array([AUTH_UNIX], (item, flavor) => item.uint32(flavor));
         return writer.build();
       }
       case 2:
@@ -340,7 +379,7 @@ export class FsNfsServer {
       case 4:
         return writer.build();
       case 5:
-        writer.bool(true).string("/").bool(false).bool(false);
+        writer.bool(false);
         return writer.build();
       default:
         return procUnavail(call);

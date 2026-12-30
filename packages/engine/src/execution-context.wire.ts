@@ -1,6 +1,6 @@
-import type { RegistryJson } from "@capcli/protocol";
+import type { RegistryJson, VaultScanResponse } from "@capcli/protocol";
 import { DiagCode, type InstanceConfig, createCapcliError, objectValues } from "@capcli/protocol";
-import type { EngineHandleOptions, VaultScanResult, WorkerRunOptions } from "./driver.types.js";
+import type { EngineHandleOptions, WorkerRunOptions } from "./driver.types.js";
 
 import { errMessageCore, secretLeakErrorCore } from "./fault.core.js";
 import { deriveStateDirFromDbPathCore } from "./store-policy.core.js";
@@ -46,7 +46,7 @@ const scanUnavailable = (): Error =>
     culprit: "engine",
   });
 
-const scanFault = (exec: ExecutionContext, err: unknown): VaultScanResult => {
+const scanFault = (exec: ExecutionContext, err: unknown): VaultScanResponse => {
   if (exec.vaultScanRequired())
     throw createCapcliError({
       code: DiagCode.E_SECRET_LEAK,
@@ -56,13 +56,13 @@ const scanFault = (exec: ExecutionContext, err: unknown): VaultScanResult => {
   return { leaked: false };
 };
 
-const assertLeakFree = (result: VaultScanResult): void => {
+const assertLeakFree = (result: VaultScanResponse): void => {
   if (result.leaked) {
     throw secretLeakErrorCore(result);
   }
 };
 
-export async function scanVaultText(exec: ExecutionContext, text: string): Promise<VaultScanResult> {
+export async function scanVaultText(exec: ExecutionContext, text: string): Promise<VaultScanResponse> {
   const scan = exec.options.vaultScan;
   if (scan === undefined) {
     if (exec.vaultScanRequired()) throw scanUnavailable();

@@ -55,7 +55,7 @@ describe("diagnostic ABI", () => {
     expect(conflictCodes.sort()).toEqual(["E_CAS_DRIFT", "E_CURSOR_EXPIRED", "E_FIELD_MASKED", "E_HIDDEN_TARGET", "E_STALE_FENCE"]);
   });
 
-  test("canonical row shapes: SignalRecord 18, RuntimeMetaRow 9, SystemLimits without max_journal_bytes", () => {
+  test("canonical row shapes: SignalRecord 18, RuntimeMetaRow 10, SystemLimits without max_journal_bytes", () => {
     const signal: SignalRecord = {
       id: "sig_1",
       target: "cell.msg",
@@ -83,12 +83,13 @@ describe("diagnostic ABI", () => {
       write_seq: 0,
       commit_seq: 0,
       active_bundle_sha: null,
+      verified_bundle_sha: null,
       instance_config_json: "{}",
       mirror_epoch: 0,
       mirror_gen: 0,
       heartbeat_ts: 0,
     };
-    expect(Object.keys(meta)).toHaveLength(9);
+    expect(Object.keys(meta)).toHaveLength(10);
     const limits: SystemLimits = DEFAULT_SYSTEM_LIMITS;
     expect(Object.keys(limits)).not.toContain("max_journal_bytes");
     expect(limits.max_journal_hot_days).toBe(30);

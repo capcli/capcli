@@ -9,7 +9,7 @@ import {
   pickOneOf,
   suggestionSuffix,
 } from "@capcli/protocol";
-import { fileExists, isAbsolutePath, join, lstat, readConfinedBytes, resolve, sha256Bytes, writeConfinedFile } from "@capcli/runtime";
+import { fileExists, isAbsolute, join, lstat, readConfinedBytes, resolve, sha256Bytes, writeConfinedFile } from "@capcli/runtime";
 import { assertSurfaceAssetsIntegrity, embeddedAssetsDir } from "./assets-integrity.wire.js";
 import {
   type InitTemplatePlanCore,
@@ -72,7 +72,7 @@ function resolveTemplateDir(ctx: SurfaceContext, options: InitCommandOptions): {
   }
   if (options.template !== undefined) {
     const template = assertLocalTemplateDirCore(options.template);
-    const dir = isAbsolutePath(template) ? resolve(template) : resolve(join(ctx.workspaceDir, template));
+    const dir = isAbsolute(template) ? resolve(template) : resolve(join(ctx.workspaceDir, template));
     return { dir, label: template };
   }
   return contractFail("init template resolution requires --profile or --template");

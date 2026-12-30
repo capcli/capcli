@@ -1,6 +1,7 @@
 import {
   type ChangefeedEntry,
   type ChangefeedRowEntry,
+  DiagCode,
   type JcsValue,
   type LogSnapshotRequest,
   type LogSnapshotResponse,
@@ -8,6 +9,7 @@ import {
   type LogTailResponse,
   type SchemaMetaMap,
   type SchemaNode,
+  createCapcliError,
   decodeUtf8,
   matchesMetaTagsCore,
   parseJcs,
@@ -16,7 +18,7 @@ import { zstdDecompressBytesCapped } from "@capcli/runtime";
 import { readSnapshotCells } from "./cell.wire.js";
 import { type JournalTailFilter, readJournalTailRows, readMinRetainedCommitSeq } from "./journal.wire.js";
 import {
-  afterSnapshotCursorCore,
+  SNAPSHOT_PAGE_CAP,
   assertCursorLiveCore,
   assertMaxTaintCore,
   assertSnapshotLimitCore,
@@ -29,6 +31,7 @@ import {
 } from "./log.core.js";
 import { redactSecrets } from "./schema-redact.core.js";
 import { readRuntimeMeta } from "./store-meta.wire.js";
+import { inReadTxn } from "./store-txn.wire.js";
 import type { EngineStore, JournalRow } from "./store.types.js";
 import { readActiveRegistry } from "./store.wire.js";
 
@@ -87,9 +90,14 @@ const journalTailFilterOf = (
 });
 
 const historySnapshotEntries = (store: EngineStore, req: LogSnapshotRequest, snapshotCommitSeq: number): ChangefeedRowEntry[] => {
-  const rows = readJournalTailRows(store, journalTailFilterOf(req, 0, SNAPSHOT_HISTORY_LIMIT)).filter(
-    (row) => !isBundleChangedRowCore(row),
-  );
+  const fetched = readJournalTailRows(store, journalTailFilterOf(req, 0, SNAPSHOT_HISTORY_LIMIT + 1));
+  if (fetched.length > SNAPSHOT_HISTORY_LIMIT)
+    throw createCapcliError({
+      code: DiagCode.E_CURSOR_EXPIRED,
+      remedy: `log.snapshot history exceeds ${SNAPSHOT_HISTORY_LIMIT} journal rows; re-bootstrap via log.snapshot mode=state and follow log.tail`,
+      culprit: "caller",
+    });
+  const rows = fetched.filter((row) => !isBundleChangedRowCore(row));
   const entries: ChangefeedRowEntry[] = [];
   for (const row of rows) {
     if ((row.commit_seq ?? 0) > snapshotCommitSeq) continue;
@@ -104,15 +112,15 @@ const historySnapshotEntries = (store: EngineStore, req: LogSnapshotRequest, sna
 export function handleLogSnapshot(store: EngineStore, req: LogSnapshotRequest): LogSnapshotResponse {
   assertMaxTaintCore(req.max_taint);
   assertSnapshotLimitCore(req.limit);
+  return inReadTxn(store, () => handleLogSnapshotInTxn(store, req));
+}
+
+function handleLogSnapshotInTxn(store: EngineStore, req: LogSnapshotRequest): LogSnapshotResponse {
   const meta = readRuntimeMeta(store);
   const collected =
     req.mode === "state" ? stateSnapshotEntries(store, req, meta.commit_seq) : historySnapshotEntries(store, req, meta.commit_seq);
   const visible = req.max_taint === "clean" ? collected.filter((entry) => entry.taint !== "untrusted") : collected;
-  if (req.limit === undefined) {
-    const entries = req.after_key === undefined ? visible : afterSnapshotCursorCore(visible, req.after_key);
-    return { entries, snapshot_commit_seq: meta.commit_seq, bundle_sha: meta.active_bundle_sha };
-  }
-  const page = paginateSnapshotEntriesCore(visible, req.limit, req.after_key);
+  const page = paginateSnapshotEntriesCore(visible, req.limit ?? SNAPSHOT_PAGE_CAP, req.after_key);
   return {
     entries: page.entries,
     snapshot_commit_seq: meta.commit_seq,
@@ -144,9 +152,25 @@ const scanTailBatch = (
 
 export function handleLogTail(store: EngineStore, req: LogTailRequest): LogTailResponse {
   assertMaxTaintCore(req.max_taint);
+  if (!Number.isInteger(req.after_seq) || req.after_seq < 0)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `log.tail after_seq must be a non-negative integer, got ${JSON.stringify(req.after_seq)}`,
+      culprit: "caller",
+    });
+  if (!Number.isInteger(req.limit) || req.limit < 1 || req.limit > 10_000)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `log.tail limit must be an integer 1..10000, got ${JSON.stringify(req.limit)}`,
+      culprit: "caller",
+    });
+  return inReadTxn(store, () => handleLogTailInTxn(store, req));
+}
+
+function handleLogTailInTxn(store: EngineStore, req: LogTailRequest): LogTailResponse {
   const kernelCommitSeq = readRuntimeMeta(store).commit_seq;
   assertCursorLiveCore(req.after_seq, readMinRetainedCommitSeq(store), kernelCommitSeq);
-  const limit = Math.max(1, Math.min(10_000, Math.trunc(req.limit)));
+  const limit = req.limit;
   const entries: ChangefeedEntry[] = [];
   let afterSeq = req.after_seq;
   let lastScannedSeq: number | null = null;
@@ -154,7 +178,7 @@ export function handleLogTail(store: EngineStore, req: LogTailRequest): LogTailR
   while (entries.length < limit) {
     const batchLimit = req.meta_tags === undefined ? limit - entries.length : Math.max(limit, 100);
     const filter = journalTailFilterOf(req, afterSeq, batchLimit);
-    const rows = readJournalTailRows(store, filter);
+    const rows = readJournalTailRows(store, filter).filter((row) => (row.commit_seq ?? 0) <= kernelCommitSeq);
     if (rows.length === 0) {
       exhausted = true;
       break;

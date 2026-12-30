@@ -1,10 +1,9 @@
 import { DiagCode, type SnapshotBackupResult, assertSnapshotId, createCapcliError } from "@capcli/protocol";
-import { acquireExclusiveFileLock, newTraceId, rename, vacuumSqliteInto } from "@capcli/runtime";
+import { newTraceId, rename, unlinkFile, vacuumSqliteInto } from "@capcli/runtime";
 import type { MirrorTarget } from "./driver.types.js";
 import { pushRestoredMirrorSnapshot } from "./mirror.wire.js";
-import { readDbInstanceId, stageVerifiedSnapshotCopy, unlinkStaleWalSidecars } from "./sqlite-file.wire.js";
+import { acquireDbReplacementLocks, readDbInstanceId, stageVerifiedSnapshotCopy, unlinkStaleWalSidecars } from "./sqlite-file.wire.js";
 import { openEngineStore } from "./store-boot.wire.js";
-import { isLiveDbPathCore, liveDbLockPathCore } from "./store-policy.core.js";
 import type { EngineStore } from "./store.types.js";
 
 export function vacuumBackup(store: EngineStore, destDir: string, snapshotId: string): SnapshotBackupResult {
@@ -16,31 +15,34 @@ export function vacuumBackup(store: EngineStore, destDir: string, snapshotId: st
   return { snapshot_id: snapshotId, file_path: filePath };
 }
 
-const withLiveDbLock = async <T>(dbPath: string, run: () => Promise<T> | T): Promise<T> => {
-  if (!isLiveDbPathCore(dbPath)) return run();
-  const lock = acquireExclusiveFileLock(liveDbLockPathCore(dbPath));
+const beginSnapshotReplace = (
+  dbPath: string,
+  snapshotPath: string,
+  prepare?: (tmp: string) => void,
+): { readonly tmp: string; readonly release: () => void } => {
+  const tmp = `${dbPath}.restore-${newTraceId()}.tmp`;
   try {
-    return await run();
-  } finally {
-    lock.release();
+    stageVerifiedSnapshotCopy(snapshotPath, tmp);
+    prepare?.(tmp);
+    const locks = acquireDbReplacementLocks(dbPath, tmp);
+    try {
+      unlinkStaleWalSidecars(dbPath);
+      rename(tmp, dbPath);
+      unlinkStaleWalSidecars(tmp);
+    } catch (err) {
+      locks.release();
+      throw err;
+    }
+    return { tmp, release: () => locks.release() };
+  } catch (err) {
+    unlinkFile(tmp);
+    unlinkStaleWalSidecars(tmp);
+    throw err;
   }
 };
 
 export function restoreSnapshotFile(dbPath: string, snapshotPath: string): void {
-  const tmp = `${dbPath}.restore.tmp`;
-  stageVerifiedSnapshotCopy(snapshotPath, tmp);
-  if (!isLiveDbPathCore(dbPath)) {
-    unlinkStaleWalSidecars(dbPath);
-    rename(tmp, dbPath);
-    return;
-  }
-  const lock = acquireExclusiveFileLock(liveDbLockPathCore(dbPath));
-  try {
-    unlinkStaleWalSidecars(dbPath);
-    rename(tmp, dbPath);
-  } finally {
-    lock.release();
-  }
+  beginSnapshotReplace(dbPath, snapshotPath).release();
 }
 
 export function createBackupSnapshot(store: EngineStore, destDir: string, nowMs: number): SnapshotBackupResult {
@@ -49,14 +51,18 @@ export function createBackupSnapshot(store: EngineStore, destDir: string, nowMs:
 }
 
 export async function restoreFromSnapshot(dbPath: string, snapshotPath: string, nowMs: number, mirror?: MirrorTarget): Promise<void> {
-  const tmp = `${dbPath}.restore.tmp`;
-  stageVerifiedSnapshotCopy(snapshotPath, tmp);
-  openEngineStore({ dbPath: tmp, policy: { kind: "bootstrap" } }).close();
-  await withLiveDbLock(dbPath, async () => {
-    unlinkStaleWalSidecars(dbPath);
-    rename(tmp, dbPath);
+  const replace = beginSnapshotReplace(dbPath, snapshotPath, (tmp) =>
+    openEngineStore({ dbPath: tmp, policy: { kind: "bootstrap" } }).close(),
+  );
+  try {
     if (mirror !== undefined) {
       await pushRestoredMirrorSnapshot(mirror.config, dbPath, readDbInstanceId(dbPath), nowMs, mirror.s3);
     }
-  });
+  } catch (err) {
+    unlinkFile(replace.tmp);
+    unlinkStaleWalSidecars(replace.tmp);
+    throw err;
+  } finally {
+    replace.release();
+  }
 }

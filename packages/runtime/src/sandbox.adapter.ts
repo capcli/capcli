@@ -31,19 +31,58 @@ export interface SandboxDeps {
   readonly removeTree: RemoveTreeFn;
 }
 
-export function detectStoreIsolation(dbPath: string): IsolationLevel {
-  if (process.env["CAPCLI_CONFINED"] === "1" || existsSync("/.dockerenv")) return "host-confined";
+export interface StoreIsolationDeps {
+  readonly platform?: string | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly exists?: ((path: string) => boolean) | undefined;
+  readonly readText?: ((path: string) => string) | undefined;
+  readonly statUid?: ((path: string) => number) | undefined;
+  readonly getuid?: (() => number) | undefined;
+}
+
+interface ResolvedStoreIsolationDeps {
+  readonly platform: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly exists: (path: string) => boolean;
+  readonly readText: (path: string) => string;
+  readonly statUid: (path: string) => number;
+  readonly getuid: (() => number) | undefined;
+}
+
+const resolveStoreIsolationDeps = (deps: StoreIsolationDeps): ResolvedStoreIsolationDeps => {
+  const platform = deps.platform ?? process.platform;
+  const processGetuid = typeof process.getuid === "function" ? process.getuid.bind(process) : undefined;
+  return {
+    platform,
+    env: deps.env ?? process.env,
+    exists: deps.exists ?? ((path: string): boolean => existsSync(path)),
+    readText: deps.readText ?? ((path: string): string => readFileSync(path, "utf8")),
+    statUid: deps.statUid ?? ((path: string): number => statSync(path).uid),
+    getuid: platform === "win32" ? undefined : (deps.getuid ?? processGetuid),
+  };
+};
+
+const linuxContainerConfined = (deps: ResolvedStoreIsolationDeps): boolean =>
+  deps.platform === "linux" &&
+  (deps.exists("/.dockerenv") ||
+    (deps.exists("/proc/1/cgroup") && /(docker|containerd|kubepods|lxc)/.test(deps.readText("/proc/1/cgroup"))));
+
+const foreignOwnedStore = (dbPath: string, deps: ResolvedStoreIsolationDeps): boolean =>
+  deps.getuid !== undefined && deps.exists(dbPath) && deps.statUid(dbPath) !== deps.getuid();
+
+export function detectStoreIsolationWithDeps(dbPath: string, deps: StoreIsolationDeps): IsolationLevel {
+  const resolved = resolveStoreIsolationDeps(deps);
+  if (resolved.env["CAPCLI_CONFINED"] === "1") return "host-confined";
   try {
-    if (existsSync("/proc/1/cgroup") && /(docker|containerd|kubepods|lxc)/.test(readFileSync("/proc/1/cgroup", "utf8"))) {
-      return "host-confined";
-    }
-    if (typeof process.getuid === "function" && existsSync(dbPath) && statSync(dbPath).uid !== process.getuid()) {
-      return "host-confined";
-    }
+    if (linuxContainerConfined(resolved) || foreignOwnedStore(dbPath, resolved)) return "host-confined";
   } catch (err) {
     if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") return "host-confined";
   }
   return "cooperative";
+}
+
+export function detectStoreIsolation(dbPath: string): IsolationLevel {
+  return detectStoreIsolationWithDeps(dbPath, {});
 }
 
 const sandboxUnavailable = (reason: string): CapcliDomainError =>

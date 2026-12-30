@@ -39,17 +39,17 @@ const decodeRow = (row: RawRow): QueuedApplyRow => {
   };
 };
 
-const assertNowMs = (nowMs: number): void => {
-  if (!Number.isSafeInteger(nowMs) || nowMs < 0)
+const assertNowMs = (now_ms: number): void => {
+  if (!Number.isSafeInteger(now_ms) || now_ms < 0)
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `nowMs must be a non-negative integer (got ${nowMs})`,
+      remedy: `now_ms must be a non-negative integer (got ${now_ms})`,
       culprit: "caller",
     });
 };
 
-export function insertPendingApply(db: SqliteSession, row: QueuedApplyRow, nowMs: number): QueuedApplyRow {
-  assertNowMs(nowMs);
+export function insertPendingApply(db: SqliteSession, row: QueuedApplyRow, now_ms: number): QueuedApplyRow {
+  assertNowMs(now_ms);
   if (row.status !== "pending")
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
@@ -59,7 +59,7 @@ export function insertPendingApply(db: SqliteSession, row: QueuedApplyRow, nowMs
   return db.transaction(() => {
     db.run(
       "INSERT OR IGNORE INTO pending_applies (id, root_id, bundle_sha256, base_bundle_sha, env, change_class, proposed_by, created_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [row.id, row.root_id, row.bundle_sha256, row.base_bundle_sha, row.env, row.change_class, row.proposed_by, nowMs, row.status],
+      [row.id, row.root_id, row.bundle_sha256, row.base_bundle_sha, row.env, row.change_class, row.proposed_by, now_ms, row.status],
     );
     const stored = getPendingApply(db, row.id);
     if (stored === null)
@@ -96,8 +96,8 @@ export function countPendingAppliesForRoot(db: SqliteSession, rootId: string): n
   return reqSqlNum(row["cnt"], "cnt");
 }
 
-export function transitionPendingApply(db: SqliteSession, pendingId: string, to: QueuedApplyStatus, nowMs: number): QueuedApplyRow {
-  assertNowMs(nowMs);
+export function transitionPendingApply(db: SqliteSession, pendingId: string, to: QueuedApplyStatus, now_ms: number): QueuedApplyRow {
+  assertNowMs(now_ms);
   if (!TRANSITIONS.includes(to))
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
@@ -116,9 +116,36 @@ export function transitionPendingApply(db: SqliteSession, pendingId: string, to:
         culprit: "caller",
       });
     }
-    const row = getPendingApply(db, pendingId);
-    if (row === null)
-      throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `pending apply vanished ${pendingId}`, culprit: "engine" });
-    return row;
+    return requirePendingApplyRow(db, pendingId);
+  });
+}
+
+const requirePendingApplyRow = (db: SqliteSession, pendingId: string): QueuedApplyRow => {
+  const row = getPendingApply(db, pendingId);
+  if (row === null)
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `pending apply vanished ${pendingId}`, culprit: "engine" });
+  return row;
+};
+
+export function refreshPendingApplyBase(
+  db: SqliteSession,
+  pendingId: string,
+  baseBundleSha: string | null,
+  now_ms: number,
+): QueuedApplyRow {
+  assertNowMs(now_ms);
+  return db.transaction(() => {
+    const res = db.run("UPDATE pending_applies SET base_bundle_sha = ?, created_at = ? WHERE id = ? AND status = 'pending'", [
+      baseBundleSha,
+      now_ms,
+      pendingId,
+    ]);
+    if (res.changes === 0)
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `pending apply ${pendingId} is not pending; cannot refresh its base`,
+        culprit: "caller",
+      });
+    return requirePendingApplyRow(db, pendingId);
   });
 }

@@ -33,12 +33,13 @@ export function createMirrorController(initialLease: MirrorLease | undefined): M
     if (state.s3 === undefined) state.s3 = createS3Deps();
     return state.s3;
   };
+  const setLease = (lease: MirrorLease): void => {
+    state.lease = lease;
+  };
   return {
     lease: () => state.lease,
     failure: () => state.failure,
-    setLease: (lease) => {
-      state.lease = lease;
-    },
+    setLease,
     adoptLease: (lease) => {
       if (lease !== undefined) state.lease = lease;
     },
@@ -48,7 +49,14 @@ export function createMirrorController(initialLease: MirrorLease | undefined): M
     s3Deps,
     target: (mirrorUri) => ({ config: { uri: mirrorUri }, s3: s3Deps() }),
     activeMirror: (mirrorUri) =>
-      mirrorUri !== undefined && state.lease !== undefined ? { config: { uri: mirrorUri }, lease: state.lease, s3: s3Deps() } : undefined,
+      mirrorUri !== undefined && state.lease !== undefined
+        ? {
+            config: { uri: mirrorUri },
+            lease: state.lease,
+            s3: s3Deps(),
+            onLease: setLease,
+          }
+        : undefined,
     hasFatalFailure: () => isFatalMirrorFailure(state.failure),
   };
 }

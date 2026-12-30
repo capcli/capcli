@@ -51,8 +51,8 @@ export {
   validateUpTls,
   validateVerbArgs,
 } from "./cli-verbs.core.js";
-export { renderHelpTextCore } from "./cli-help.core.js";
-export type { RenderHelpOpts } from "./cli-help.core.js";
+export { pageHelpTextCore, renderHelpTextCore } from "./cli-help.core.js";
+export type { HelpPage, RenderHelpOpts } from "./cli-help.core.js";
 export {
   hasRequestedOutFileCore,
   parseDurationMsCore,
@@ -61,6 +61,7 @@ export {
   assertHelpOnlyWireCore,
   bannedFlagsInText,
   mergeSyncArgsCore,
+  parsedCommandOfWireCore,
   positionalKeysForCore,
   specForWireKeyCore,
   validateMcpArgsCore,
@@ -99,11 +100,13 @@ export {
   DiagCode,
   EXIT_CODES,
   UnimplementedError,
+  assertByteCapCore,
   contractError,
   bunExecutableNotFoundError,
   contractFail,
   createCapcliError,
   createDiagnostic,
+  errorMessageOfCore,
   extractErrCode,
   ignoreEnoentCore,
   ioUpstreamError,
@@ -249,8 +252,11 @@ export {
   isDiagnosticCode,
   buildDivergenceConflict,
   buildTransportOkResult,
+  capcliErrorPayloadCore,
   classifyErrorInstance,
+  decodeTransportErrorPayloadCore,
   mapTransportFailure,
+  rpcErrorOfTransportPayloadCore,
   mapWaitFailure,
 } from "./errors.core.js";
 export type { WaitFailureProjection } from "./errors.core.js";
@@ -261,6 +267,7 @@ export {
   assertNoDuplicateJsonKeys,
   optBool,
   optEnum,
+  optField,
   optInt,
   optNum,
   optObj,
@@ -460,11 +467,13 @@ export {
   decodeIpcResponseFrame,
   outboxCompleteRequestCore,
   quotaRecordOfLeaseCore,
+  decodeServerHealthCore,
   serverHealthOfRawCore,
+  serverHealthOptionalsCore,
   encodeIpcFrame,
 } from "./ipc-codec.core.js";
-export type { IpcFrameDecode, IpcFramesDecode } from "./ipc-codec.core.js";
-export { resolvedViewSpecOfJcsCore, viewColCore } from "./view-def.core.js";
+export type { IpcFrameDecode, IpcFramesDecode, OutboxGeneration } from "./ipc-codec.core.js";
+export { resolvedViewSpecOfJcsCore, viewColCore, viewKeyFieldsCore } from "./view-def.core.js";
 export { normalizeIoReplyCore } from "./io-reply.core.js";
 export { queryRouteRequestOfParamsCore, viewEnvelopeOfQueryResultCore } from "./query-route.core.js";
 export type {
@@ -556,6 +565,7 @@ export type {
   Culprit,
   Diagnostic,
   DiagnosticCode,
+  DiagnosticDetailFields,
   DiagnosticDomain,
   Effect,
   ExitCode,
@@ -591,6 +601,7 @@ export type {
   CaughtFailure,
   SnapshotFrame,
   SyncFrameShape,
+  ErrorDetailFields,
   TransportErrorPayload,
   TransportInvocationResult,
   TransportOutcome,

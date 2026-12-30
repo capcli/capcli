@@ -18,8 +18,8 @@ import {
   isJcsObject,
   viewEnvelopeOfQueryResultCore,
 } from "@capcli/protocol";
-import { currentExecPath, ensureDir, isAbsolutePath, join, lstat, newTraceId, nowMs, readEnvMap } from "@capcli/runtime";
-import { createKernelBus, readBusToken, resolveServerBinCmd, writeBusToken } from "./bus.wire.js";
+import { currentExecPath, ensureDir, isAbsolute, join, lstat, newTraceId, nowMs, readEnvMap } from "@capcli/runtime";
+import { createKernelBus, readBusToken, resolveServerBinCmd, verifyServerBinSha, writeBusToken } from "./bus.wire.js";
 import type { SqlViewQueryInput } from "./driver.types.js";
 import { type ServerBinStat, assertServerDataDirCore } from "./server-policy.core.js";
 import { openEngineStore } from "./store-boot.wire.js";
@@ -57,7 +57,12 @@ export interface ServerSupervisor {
   readonly queryRoute: (req: QueryRouteRequest) => Promise<QueryRouteResult>;
   readonly sqlViewQuery: (input: SqlViewQueryInput) => Promise<ViewEnvelope>;
   readonly repair: (req: RepairRequest) => Promise<RepairResponse>;
-  readonly vaultScan: (text: string) => Promise<{ readonly leaked: boolean; readonly redacted?: string | undefined }>;
+  readonly vaultScan: (text: string) => Promise<{
+    readonly leaked: boolean;
+    readonly redacted?: string | undefined;
+    readonly confidence?: "high" | "low" | undefined;
+    readonly kind?: string | undefined;
+  }>;
   readonly vaultSecretSet: (vaultRef: VaultRef, secret: string) => Promise<JcsObject>;
   readonly vaultReload: (vaultRefs: readonly VaultRef[]) => Promise<JcsObject>;
   readonly vaultCheck: (vaultRefs: readonly VaultRef[]) => Promise<void>;
@@ -124,7 +129,7 @@ function resolveBinCmd(input: SupervisorInput, config: ServerConfig, bin: string
     throw contractError(`server ${config.id} bin requires bin_sha256 under profile isolated and for kind view|sink`);
   let binPath: string;
   let stat: ServerBinStat;
-  if (isAbsolutePath(bin)) {
+  if (isAbsolute(bin)) {
     binPath = bin;
     stat = assertBinFile(config, binPath);
   } else if (isExtensionBinPathCore(config.id, bin)) {
@@ -134,6 +139,7 @@ function resolveBinCmd(input: SupervisorInput, config: ServerConfig, bin: string
       `server ${config.id} bin ${JSON.stringify(bin)} must be an absolute path or strictly inside private/extensions/${config.id}/; bare package specifiers are rejected`,
     );
   }
+  verifyServerBinSha(config, binPath);
   return resolveServerBinCmd(binPath, input.selfExe, { serverId: config.id, stat });
 }
 
@@ -322,6 +328,8 @@ export async function startServerSupervisor(input: SupervisorInput): Promise<Ser
       return {
         leaked: raw["leaked"] === true,
         ...(typeof raw["redacted"] === "string" ? { redacted: raw["redacted"] } : {}),
+        ...(raw["confidence"] === "high" || raw["confidence"] === "low" ? { confidence: raw["confidence"] } : {}),
+        ...(typeof raw["kind"] === "string" ? { kind: raw["kind"] } : {}),
       };
     },
     vaultSecretSet: async (vaultRef, secret) => vaultVia("vault.secret_set", { vault_ref: vaultRef, secret }),

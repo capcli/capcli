@@ -54,7 +54,7 @@ describe("opaque schema node", () => {
       kind: "object",
       properties: { props: { kind: "optional", inner: opaque, meta: {} }, id: { kind: "primitive", primitive: "string", meta: {} } },
       required: ["id"],
-      additionalProperties: false,
+      additional_properties: false,
       meta: {},
     };
     expect(schemaContainsOpaque(wrapped)).toBe(true);
@@ -88,7 +88,7 @@ describe("manifest + limits + command targets", () => {
     expect(parseSystemManifest(JSON.stringify(base)).view_providers).toEqual(["graph"]);
     expect(parseSystemManifest(null).view_providers).toBeUndefined();
     expect(() => parseSystemManifest(JSON.stringify({ ...base, view_providers: ["graph", "graph"] }))).toThrow("unique");
-    expect(() => parseSystemManifest(JSON.stringify({ ...base, view_providers: "graph" }))).toThrow("string array");
+    expect(() => parseSystemManifest(JSON.stringify({ ...base, view_providers: "graph" }))).toThrow("must be an array");
     expect(() => parseSystemManifest(JSON.stringify({ ...base, bogus: 1 }))).toThrow("unknown system.manifest key");
   });
   test("query accepts <provider>.<view>, data repair accepts <provider>", () => {

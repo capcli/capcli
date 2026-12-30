@@ -22,12 +22,20 @@ import {
   planMirrorWalClaimCore,
 } from "./mirror.core.js";
 import { s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire.js";
-import { checkpointSqliteTruncate, readDbInstanceId, unlinkStaleWalSidecars, vacuumDbFileInto, verifyDbFile } from "./sqlite-file.wire.js";
+import {
+  acquireDbReplacementLocks,
+  checkpointSqliteTruncate,
+  readDbInstanceId,
+  unlinkStaleWalSidecars,
+  vacuumDbFileInto,
+  verifyDbFile,
+} from "./sqlite-file.wire.js";
 import { openEngineStore } from "./store-boot.wire.js";
-import { isLiveDbPathCore } from "./store-policy.core.js";
 
+import { mirrorSyncEnabledForStore } from "./store-policy.core.js";
 import type { EngineStore } from "./store.types.js";
-import { assertMirrorNotFenced, latchMirrorFenceOnError, readInstanceConfig } from "./store.wire.js";
+import { latchMirrorFenceOnError } from "./store.wire.js";
+
 import { readWalSegment, writeWalFile } from "./wal-file.wire.js";
 import { parseWalHeaderCore, scanWalCore } from "./wal.core.js";
 const MAX_DB_SNAPSHOT_BYTES = 2 ** 31;
@@ -231,24 +239,29 @@ export async function claimMirrorOnBoot(cfg: MirrorConfig, db: string, id: strin
   if (baseObj === null)
     throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: `mirror base object gen ${head.gen} not found`, culprit: "engine" });
   const walBytes = await assembleClaimWal(cfg, head, s3);
-  const tmpPath = `${db}.claim-${now}.tmp`;
+  const tmpPath = `${db}.claim-${newTraceId()}.tmp`;
   try {
     writeAtomicBytes(tmpPath, zstdDecompressBytesCapped(baseObj.bytes, 2_147_483_647), { mode: 0o600 });
     writeWalFile(tmpPath, walBytes);
     openEngineStore({ dbPath: tmpPath, policy: { kind: "bootstrap" } }).close();
     verifyDbFile(tmpPath);
     assertMirrorIdentityCore(readDbInstanceId(tmpPath), id);
-    const acquired = await refreshMirrorHeartbeat(
-      cfg,
-      { head: { ...head, epoch: head.epoch + 1, holder_id: id }, etag: headObj.etag },
-      now,
-      s3,
-    );
-    unlinkStaleWalSidecars(db);
-    renameDbFile(tmpPath, db);
-    if (fileExists(`${tmpPath}-wal`)) renameDbFile(`${tmpPath}-wal`, `${db}-wal`);
-    unlinkStaleWalSidecars(tmpPath);
-    return flushMirrorCheckpoint(cfg, db, acquired, now, s3);
+    const locks = acquireDbReplacementLocks(db, tmpPath);
+    try {
+      const acquired = await refreshMirrorHeartbeat(
+        cfg,
+        { head: { ...head, epoch: head.epoch + 1, holder_id: id }, etag: headObj.etag },
+        now,
+        s3,
+      );
+      unlinkStaleWalSidecars(db);
+      renameDbFile(tmpPath, db);
+      if (fileExists(`${tmpPath}-wal`)) renameDbFile(`${tmpPath}-wal`, `${db}-wal`);
+      unlinkStaleWalSidecars(tmpPath);
+      return await flushMirrorCheckpoint(cfg, db, acquired, now, s3);
+    } finally {
+      locks.release();
+    }
   } catch (err) {
     unlinkFile(tmpPath);
     unlinkStaleWalSidecars(tmpPath);
@@ -282,19 +295,31 @@ export async function pushRestoredMirrorSnapshot(cfg: MirrorConfig, db: string, 
   return { head: nextHead, etag };
 }
 
-export async function verifyMirrorHeadFreshness(store: EngineStore, mirror: MirrorBinding): Promise<void> {
+const fenceMirror = (store: EngineStore, remedy: string): never => {
+  store.caches.markMirrorFenced();
+  throw createCapcliError({ code: DiagCode.E_MIRROR_FENCED, remedy, culprit: "engine" });
+};
+
+export async function verifyMirrorHeadFreshness(store: EngineStore, mirror: MirrorBinding, nowMs: number): Promise<MirrorLease> {
   const headObj = await s3GetObject(buildMirrorHeadKeyCore(mirror.config.uri), {}, mirror.s3);
-  const fenced = (remedy: string): never => {
-    store.caches.markMirrorFenced();
-    throw createCapcliError({ code: DiagCode.E_MIRROR_FENCED, remedy, culprit: "engine" });
-  };
+  const fenced = (remedy: string): never => fenceMirror(store, remedy);
   if (headObj === null) return fenced("mirror head.json missing; this holder is fenced, restart to re-claim before writing");
+  if (headObj.etag === null || headObj.etag.length === 0)
+    return fenced("mirror head GET missing etag; this holder is fenced, restart to re-claim before writing");
   const head = decodeMirrorHeadExtCore(headObj.bytes);
   const leaseHead = normalizeMirrorHeadCore(mirror.lease.head);
   if (head.epoch !== leaseHead.epoch || head.holder_id !== leaseHead.holder_id)
     fenced(
       `mirror head epoch/holder ${head.epoch}/${head.holder_id} != lease ${leaseHead.epoch}/${leaseHead.holder_id}; this holder is fenced, restart to re-claim before writing`,
     );
+  try {
+    const bumped = await refreshMirrorHeartbeat(mirror.config, { head, etag: headObj.etag }, nowMs, mirror.s3);
+    mirror.onLease?.(bumped);
+    return bumped;
+  } catch (err) {
+    latchMirrorFenceOnError(store, err);
+    throw err;
+  }
 }
 
 export async function withMirrorFenceLatch<T>(store: EngineStore, run: () => Promise<T>): Promise<T> {
@@ -306,35 +331,43 @@ export async function withMirrorFenceLatch<T>(store: EngineStore, run: () => Pro
   }
 }
 
-const mirrorSyncEnabled = (store: EngineStore): boolean => {
-  assertMirrorNotFenced(store);
-  if (!isLiveDbPathCore(store.dbPath)) return false;
-  try {
-    return readInstanceConfig(store).mirror_sync;
-  } catch {
-    return false;
-  }
+const requireMirrorBinding = (store: EngineStore, mirror: MirrorBinding | undefined, remedy: string): MirrorBinding | undefined => {
+  if (!mirrorSyncEnabledForStore(store)) return undefined;
+  if (mirror === undefined) return fenceMirror(store, remedy);
+  return mirror;
 };
 
-export async function assertMirrorFreshForWrite(store: EngineStore, mirror?: MirrorBinding): Promise<void> {
-  if (!mirrorSyncEnabled(store)) return;
-  if (mirror === undefined) {
-    store.caches.markMirrorFenced();
-    throw createCapcliError({
-      code: DiagCode.E_MIRROR_FENCED,
-      remedy: "mirror_sync is on for the live store but no mirror binding was supplied; head freshness is unverifiable, refusing to write",
-      culprit: "engine",
-    });
-  }
-  await withMirrorFenceLatch(store, () => verifyMirrorHeadFreshness(store, mirror));
+export async function assertMirrorFreshForWrite(
+  store: EngineStore,
+  mirror: MirrorBinding | undefined,
+  nowMs: number,
+): Promise<MirrorLease | undefined> {
+  const binding = requireMirrorBinding(
+    store,
+    mirror,
+    "mirror_sync is on but no mirror binding was supplied; head freshness is unverifiable, refusing to write",
+  );
+  if (binding === undefined) return undefined;
+  return withMirrorFenceLatch(store, () => verifyMirrorHeadFreshness(store, binding, nowMs));
 }
 
-export function assertMirrorSyncVerifiableSync(store: EngineStore): void {
-  if (!mirrorSyncEnabled(store)) return;
-  store.caches.markMirrorFenced();
-  throw createCapcliError({
-    code: DiagCode.E_MIRROR_FENCED,
-    remedy: "mirror_sync is on for the live store; synchronous admission cannot verify mirror head freshness, refusing to write",
-    culprit: "engine",
+export async function shipMirrorForWrite(
+  store: EngineStore,
+  mirror: MirrorBinding | undefined,
+  now: number,
+  lease?: MirrorLease,
+): Promise<MirrorLease | undefined> {
+  const binding = requireMirrorBinding(
+    store,
+    mirror,
+    "mirror_sync is on but no mirror binding was supplied; write cannot ship before ack, refusing to ack",
+  );
+  if (binding === undefined) return undefined;
+  const before = lease ?? binding.lease;
+  const shipped = await withMirrorFenceLatch(store, async () => {
+    const walShipped = await shipWalChunks(binding.config, store.dbPath, before, now, binding.s3);
+    return walShipped === before ? flushMirrorCheckpoint(binding.config, store.dbPath, before, now, binding.s3) : walShipped;
   });
+  binding.onLease?.(shipped);
+  return shipped;
 }

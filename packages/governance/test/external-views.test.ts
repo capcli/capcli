@@ -36,7 +36,7 @@ const obj = (properties: Readonly<Record<string, SchemaNode>>, required: readonl
   kind: "object",
   properties,
   required,
-  additionalProperties: false,
+  additional_properties: false,
   meta: {},
 });
 
@@ -117,8 +117,8 @@ describe("external view spec decode + validate (offline)", () => {
     const bad = (params: unknown) => () => decodeExternalViewSpecCore({ ...spec(), params });
     expect(bad({ kind: "nope", meta: {} })).toThrow(/schema kind/);
     expect(bad({ kind: "enum", values: [], meta: {} })).toThrow(/enum/);
-    expect(bad({ kind: "object", properties: {}, required: ["x"], additionalProperties: false, meta: {} })).toThrow(/required/);
-    expect(bad({ kind: "object", properties: {}, required: [], additionalProperties: true, meta: {} })).toThrow(/additionalProperties/);
+    expect(bad({ kind: "object", properties: {}, required: ["x"], additional_properties: false, meta: {} })).toThrow(/required/);
+    expect(bad({ kind: "object", properties: {}, required: [], additional_properties: true, meta: {} })).toThrow(/additional_properties/);
     expect(bad({ kind: "primitive", primitive: "date", meta: {} })).toThrow(/primitive/);
     expect(bad({ kind: "opaque", meta: { bogus: true } })).toThrow();
     expect(bad({ kind: "opaque", meta: { tags: { nested: {} } } })).toThrow(/meta\.tags/);

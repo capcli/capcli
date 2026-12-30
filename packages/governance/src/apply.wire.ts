@@ -31,7 +31,13 @@ import { promotePublicSdkContracts, writeContractsDts } from "./bundle-fs.wire.j
 import { bundleArtifactsWithSig, loadStagedBundle, materializeStagedBundle, verifyReproveAndSignBundle } from "./bundle.wire.js";
 import { type BundleSwapCallback, commitStagedBundleCutover } from "./cutover.wire.js";
 import { buildSemanticRiskCardCore, classifyBundleDiffCore, computeChangedCellIdsCore } from "./diff.core.js";
-import { countPendingAppliesForRoot, insertPendingApply, listPendingApplies, transitionPendingApply } from "./pending-apply.wire.js";
+import {
+  countPendingAppliesForRoot,
+  insertPendingApply,
+  listPendingApplies,
+  refreshPendingApplyBase,
+  transitionPendingApply,
+} from "./pending-apply.wire.js";
 import { collectPendingUpcasts } from "./upcast.wire.js";
 import type { SignedStagedBundle } from "./verify.types.js";
 
@@ -73,18 +79,23 @@ async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyRe
     (item) => item.bundle_sha256 === bundle.bundle_sha256 && item.root_id === options.rootId && item.env === env,
   );
   const outcome = options.stageOnly ? "staged" : "pending_approval";
-  if (existing !== undefined)
-    return buildApplyDecisionCore({ bundleSha: bundle.bundle_sha256, changeClass, outcome, riskCard, pendingId: existing.id });
+  if (existing !== undefined) {
+    const refreshed =
+      existing.base_bundle_sha === (options.baseBundleSha ?? null)
+        ? existing
+        : withEngineDb(store, "rw", (db) => refreshPendingApplyBase(db, existing.id, options.baseBundleSha ?? null, createdAt));
+    return buildApplyDecisionCore({ bundleSha: bundle.bundle_sha256, changeClass, outcome, riskCard, pendingId: refreshed.id });
+  }
   assertQueuedApplyQuota(
     withEngineDb(store, "ro", (db) => countPendingAppliesForRoot(db, options.rootId)),
     maxPendingApplies,
   );
   const stageSnap = createBackupSnapshot(store, options.snapshotDir, createdAt);
-  materializeStagedBundle(options.bundlesDir, bundle, env);
+  const materialized = materializeStagedBundle(options.bundlesDir, bundle, env);
   if (options.stageOnly) {
     const snapStore = openEngineStore({ dbPath: stageSnap.file_path, policy: { kind: "bootstrap" } });
     try {
-      await collectPendingUpcasts(snapStore, bundle.bundle_dir, bundle.registry, timeoutMs);
+      await collectPendingUpcasts(snapStore, materialized.bundle_dir, materialized.registry, timeoutMs);
     } finally {
       snapStore.close();
     }
@@ -133,10 +144,11 @@ export async function assertBundleVaultSecretsResolvable(
   await vaultCheck(bundle.vault_refs);
 }
 
-function materializeAppliedBundle(options: ApplyOptions, bundle: SignedStagedBundle, env: RuntimeEnv): void {
-  materializeStagedBundle(options.bundlesDir, bundle, env);
-  promotePublicSdkContracts(options.bundlesDir, bundle.contracts_dts);
-  if (options.worktreeDir !== undefined) writeContractsDts(join(options.worktreeDir, "contracts.d.ts"), bundle.contracts_dts);
+function materializeAppliedBundle(options: ApplyOptions, bundle: SignedStagedBundle, env: RuntimeEnv): SignedStagedBundle {
+  const materialized = materializeStagedBundle(options.bundlesDir, bundle, env);
+  promotePublicSdkContracts(options.bundlesDir, materialized.contracts_dts);
+  if (options.worktreeDir !== undefined) writeContractsDts(join(options.worktreeDir, "contracts.d.ts"), materialized.contracts_dts);
+  return materialized;
 }
 
 export interface ApplyBundleSwapSeam {
@@ -183,17 +195,18 @@ async function applyBundleCutoverAt(
   setCutoverLocked(store, true, startMs);
   try {
     await drainLeasedTurns(store, effectiveLimits.timeout_ms, startMs);
+    const materialized = materializeAppliedBundle(options, verifiedBundle, env);
     const { cell_upgrades, signal_upgrades } = await collectPendingUpcasts(
       store,
-      verifiedBundle.bundle_dir,
-      verifiedBundle.registry,
+      materialized.bundle_dir,
+      materialized.registry,
       effectiveLimits.timeout_ms,
     );
     snapshotId = createBackupSnapshot(store, options.snapshotDir, startMs).snapshot_id;
-    const artifacts = bundleArtifactsWithSig(verifiedBundle);
+    const artifacts = bundleArtifactsWithSig(materialized);
     await commitStagedBundleCutover({
       store,
-      staged: verifiedBundle,
+      staged: materialized,
       expectedBaseSha: prevRegistry?.bundle_sha256 ?? null,
       cellUpgrades: cell_upgrades,
       signalUpgrades: signal_upgrades,
@@ -207,7 +220,6 @@ async function applyBundleCutoverAt(
   } finally {
     setCutoverLocked(store, false, nowMs());
   }
-  materializeAppliedBundle(options, verifiedBundle, env);
   return buildApplyDecisionCore({
     bundleSha: verifiedBundle.bundle_sha256,
     changeClass,

@@ -316,9 +316,10 @@ describe("daemon loop", () => {
     expect(webhookReloads).toBe(reloads);
     expect(failures).toEqual([]);
   });
-  test("tick failure is recorded, not fatal for generic errors", async () => {
+  test("bundle reload failure backs off, dispatch progresses, not fatal", async () => {
     const failures: unknown[] = [];
     let fatal = 0;
+    let reloadAttempts = 0;
     const loop = startDaemonLoop({
       activeStore: store,
       opts: { env: "dev", workspaceDir: ws, stateDir: ctx.stateDir, webhookAddr: "127.0.0.1:0" },
@@ -329,6 +330,7 @@ describe("daemon loop", () => {
       mirror: fakeMirror(failures),
       withMirrorLock: async (fn) => fn(),
       reloadRuntime: () => {
+        reloadAttempts += 1;
         throw new Error("reload exploded");
       },
       onReloadWebhooks: async () => undefined,
@@ -338,7 +340,7 @@ describe("daemon loop", () => {
     });
     await Bun.sleep(350);
     loop.stop();
-    expect(failures.length).toBeGreaterThan(0);
+    expect(reloadAttempts).toBe(1);
     expect(fatal).toBe(0);
   });
 });

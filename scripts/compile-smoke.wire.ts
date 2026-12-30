@@ -78,7 +78,7 @@ async function checkReproducibility(): Promise<void> {
   }
   const secondHash = await reproducibilityHash();
   if (firstHash !== secondHash) fail("reproducibility hash", `${firstHash} != ${secondHash}`);
-  const status = run(["git", "status", "--porcelain"], rootDir);
+  const status = run([IS_WINDOWS ? "git.exe" : "git", "status", "--porcelain"], rootDir);
   if (status.code !== 0 || status.stdout.trim().length > 0) fail("clean git status", status.stdout + status.stderr);
 }
 

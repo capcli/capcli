@@ -188,10 +188,24 @@ interface ExportFileCtx {
   readonly issues: GateIssue[];
 }
 
+function checkIndexRename(ctx: ExportFileCtx, el: ts.ExportSpecifier): void {
+  if (el.propertyName === undefined || el.propertyName.text === el.name.text) return;
+  const pair = `${el.propertyName.text} as ${el.name.text}`;
+  addNodeIssue(
+    ctx.sf,
+    ctx.relPath,
+    el,
+    "no-duplicate-alias",
+    `index rename '${pair}' forbidden; rename at the owning module so one canonical name exists`,
+    ctx.issues,
+  );
+}
+
 function checkIndexExport(ctx: ExportFileCtx, stmt: ts.ExportDeclaration): void {
   const { sf, rootDir, relPath, stats, issues } = ctx;
   const elements = namedExportElements(sf, relPath, stmt, "wildcard/namespace export forbidden in index.ts", issues);
   if (elements !== null) {
+    for (const el of elements) checkIndexRename(ctx, el);
     const spec = exportSpecOf(stmt);
     for (const el of elements) recordSpecifierBinding(stats, stmt, el, spec);
   }
@@ -289,23 +303,26 @@ function recordDeclBinding(ctx: DeclCtx, declName: string | undefined, implKey: 
   ctx.stats.bindings.push({ name: declName, implKey, moduleSpec: null, sourceName: implKey, node });
 }
 
+function varAliasIssue(ctx: DeclCtx, declName: string, init: ts.Identifier, imported: boolean): { rule: string; message: string } | null {
+  if (ctx.exported && declName !== init.text)
+    return {
+      rule: "no-duplicate-alias",
+      message: `exported alias '${declName}' for '${init.text}' forbidden; export the canonical name directly`,
+    };
+  if (ctx.exported && isSuffixAddedAlias(init.text, declName))
+    return { rule: "no-duplicate-alias", message: `duplicate alias '${declName}' for '${init.text}'; use the canonical name` };
+  if (imported && isSuffixLaunder(init.text, declName))
+    return { rule: "no-suffix-launder", message: `suffix laundering '${init.text}' -> '${declName}'` };
+  return null;
+}
+
 function checkVarAlias(ctx: DeclCtx, decl: ts.VariableDeclaration, declName: string | undefined, init: ts.Identifier): void {
   const imported = resolvesToImport(init, ctx.checker);
   if (ctx.exported && imported) ctx.stats.passthroughs++;
   recordDeclBinding(ctx, declName, init.text, decl);
   if (declName === undefined) return;
-  if (ctx.exported && isSuffixAddedAlias(init.text, declName)) {
-    addNodeIssue(
-      ctx.sf,
-      ctx.relPath,
-      decl,
-      "no-duplicate-alias",
-      `duplicate alias '${declName}' for '${init.text}'; use the canonical name`,
-      ctx.issues,
-    );
-  } else if (imported && isSuffixLaunder(init.text, declName)) {
-    addNodeIssue(ctx.sf, ctx.relPath, decl, "no-suffix-launder", `suffix laundering '${init.text}' -> '${declName}'`, ctx.issues);
-  }
+  const issue = varAliasIssue(ctx, declName, init, imported);
+  if (issue !== null) addNodeIssue(ctx.sf, ctx.relPath, decl, issue.rule, issue.message, ctx.issues);
 }
 
 function checkVarFunction(

@@ -210,38 +210,61 @@ function claimPhase1(store: EngineStore, limit: number, nowMs: number): ClaimPha
     return { locked: false, registry, busyById, ambiguousById, candidates, poison };
   });
 }
+const dlqPoisonSignals = (db: SqliteSession, poison: ClaimPhase1["poison"]): number => {
+  let poisoned = 0;
+  for (const entry of poison) {
+    poisoned += db.run(
+      "UPDATE signals SET status = 'dlq', attempts = attempts + 1, audit_meta_json = ? WHERE id = ? AND status = 'queued'",
+      [entry.auditMetaJson, entry.id],
+    ).changes;
+  }
+  return poisoned;
+};
+
+interface ClaimLoopInput {
+  readonly db: SqliteSession;
+  readonly phase1: ClaimPhase1;
+  readonly leaseUntil: number;
+  readonly limit: number;
+  readonly nowMs: number;
+  readonly busy: Set<string>;
+  readonly ambiguous: ReadonlySet<string>;
+}
+
+const claimCandidates = (input: ClaimLoopInput): SignalRow[] => {
+  const { db, phase1, leaseUntil, limit, nowMs, busy, ambiguous } = input;
+  const claimed: SignalRow[] = [];
+  for (const plan of phase1.candidates) {
+    if (claimed.length >= limit) break;
+    if (busy.has(plan.key) || ambiguous.has(plan.key) || isCellStatusBlocked(db, plan.sig, plan.part)) continue;
+    const partitionKey = plan.part?.pk ?? plan.sig.partition_key ?? null;
+    const updated = db.run(
+      "UPDATE signals SET status = 'leased', leased_until = ?, attempts = attempts + 1, partition_key = ? WHERE id = ? AND status = 'queued' AND deliver_at <= ?",
+      [leaseUntil, partitionKey, plan.sig.id, nowMs],
+    ).changes;
+    if (updated === 1) {
+      busy.add(plan.key);
+      claimed.push({
+        ...plan.sig,
+        status: "leased",
+        leased_until: leaseUntil,
+        attempts: plan.sig.attempts + 1,
+        partition_key: partitionKey,
+      });
+    }
+  }
+  return claimed;
+};
+
 function claimPhase2(store: EngineStore, phase1: ClaimPhase1, leaseUntil: number, limit: number, nowMs: number): readonly SignalRow[] {
   return inImmediateTxn(store, (db) => {
     const locked = db.get<{ cutover_locked: number }>("SELECT cutover_locked FROM runtime_meta WHERE id = 1");
     if (locked !== null && locked.cutover_locked !== 0) return [];
-    for (const poison of phase1.poison) {
-      db.run("UPDATE signals SET status = 'dlq', attempts = attempts + 1, audit_meta_json = ? WHERE id = ? AND status = 'queued'", [
-        poison.auditMetaJson,
-        poison.id,
-      ]);
-    }
+    const poisoned = dlqPoisonSignals(db, phase1.poison);
     const busy = deltaKeysOf(db, `${KEY_ROW_SQL} WHERE status = 'leased'`, phase1.busyById, phase1.registry);
     const ambiguous = deltaKeysOf(db, AMBIG_SQL, phase1.ambiguousById, phase1.registry);
-    const claimed: SignalRow[] = [];
-    for (const plan of phase1.candidates) {
-      if (claimed.length >= limit) break;
-      if (busy.has(plan.key) || ambiguous.has(plan.key) || isCellStatusBlocked(db, plan.sig, plan.part)) continue;
-      const partitionKey = plan.part?.pk ?? plan.sig.partition_key ?? null;
-      const updated = db.run(
-        "UPDATE signals SET status = 'leased', leased_until = ?, attempts = attempts + 1, partition_key = ? WHERE id = ? AND status = 'queued' AND deliver_at <= ?",
-        [leaseUntil, partitionKey, plan.sig.id, nowMs],
-      ).changes;
-      if (updated === 1) {
-        busy.add(plan.key);
-        claimed.push({
-          ...plan.sig,
-          status: "leased",
-          leased_until: leaseUntil,
-          attempts: plan.sig.attempts + 1,
-          partition_key: partitionKey,
-        });
-      }
-    }
+    const claimed = claimCandidates({ db, phase1, leaseUntil, limit, nowMs, busy, ambiguous });
+    if (claimed.length > 0 || poisoned > 0) bumpMutationSeq(db, "meta");
     return claimed;
   });
 }

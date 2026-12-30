@@ -18,6 +18,7 @@ import {
   isOutputFormat,
   parseDurationMsCore,
   parseJsonValue,
+  parsedCommandOfWireCore,
   resolveCommandSpec,
   resolveEmitPositionals,
   specAppliesToVerb,
@@ -26,7 +27,7 @@ import {
   validateTransportArgs,
   validateUpTls,
 } from "@capcli/protocol";
-import type { CapcliVerb, CliFlagSpec, JcsObject, JcsValue, OutputFormat } from "@capcli/protocol";
+import type { CapcliVerb, CliFlagSpec, JcsObject, JcsValue, OutputFormat, ParsedCommand } from "@capcli/protocol";
 import {
   type AxisFlags,
   type JsonSchemaProperty,
@@ -365,6 +366,7 @@ export interface ShellParseOptions {
 }
 
 export interface ShellInvocation {
+  readonly command: ParsedCommand;
   readonly passthroughArgv: readonly string[];
   readonly permitToken?: string | undefined;
   readonly headers: Readonly<Record<string, string>>;
@@ -578,6 +580,7 @@ export function parseShellInvocation(argv: readonly string[], opts: ShellParseOp
     throw contractError(`unexpected positional argument ${JSON.stringify(positional[1])} for emit`, "capcli emit <target> [payload-json]");
   validateShellArgs(cmdSpec.verb, wireArgs, acc.headers, opts.allowMissingRequired === true);
   return {
+    command: parsedCommandOfWireCore(cmdSpec.verb, positional, wireArgs),
     passthroughArgv: [cmdSpec.verb, ...mapped.map(([k, v]) => `--${k}=${v}`), ...acc.passthrough],
     permitToken: acc.permitToken,
     headers: acc.headers,
@@ -586,6 +589,10 @@ export function parseShellInvocation(argv: readonly string[], opts: ShellParseOp
     wireArgs,
     format: acc.format,
   };
+}
+
+export function validateShellInvocation(shell: ShellInvocation): void {
+  validateShellArgs(shell.verb, shell.wireArgs, shell.headers, false);
 }
 
 export interface ParsedTransportCommand {
@@ -623,21 +630,29 @@ function readNextValue(
   return { val: next, step: 1 };
 }
 
+function coerceIntegerArg(raw: string, flagName: string): number {
+  if (!/^-?(0|[1-9][0-9]*)$/.test(raw) || raw === "-0") throw flagError(`Flag "${flagName}" expects integer`);
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n)) throw flagError(`Flag "${flagName}" exceeds safe integer range`);
+  return n;
+}
+
+function coerceNumberArg(raw: string, flagName: string): number {
+  const n = Number(raw);
+  if (raw.trim().length === 0 || !Number.isFinite(n) || Object.is(n, -0)) throw flagError(`Flag "${flagName}" expects number`);
+  return n;
+}
+
+function coerceBooleanArg(raw: string, flagName: string): boolean {
+  if (raw === "true" || raw === "1") return true;
+  if (raw === "false" || raw === "0") return false;
+  throw flagError(`Flag "${flagName}" expects boolean`);
+}
+
 function coerceScalarArg(prop: JsonSchemaProperty, raw: string, flagName: string): JcsValue {
-  if (prop.type === "integer") {
-    if (!/^-?[0-9]+$/.test(raw)) throw flagError(`Flag "${flagName}" expects integer`);
-    return Number(raw);
-  }
-  if (prop.type === "number") {
-    const n = Number(raw);
-    if (!Number.isFinite(n)) throw flagError(`Flag "${flagName}" expects number`);
-    return n;
-  }
-  if (prop.type === "boolean") {
-    if (raw === "true" || raw === "1") return true;
-    if (raw === "false" || raw === "0") return false;
-    throw flagError(`Flag "${flagName}" expects boolean`);
-  }
+  if (prop.type === "integer") return coerceIntegerArg(raw, flagName);
+  if (prop.type === "number") return coerceNumberArg(raw, flagName);
+  if (prop.type === "boolean") return coerceBooleanArg(raw, flagName);
   return raw;
 }
 

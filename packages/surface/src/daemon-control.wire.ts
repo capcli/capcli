@@ -204,7 +204,14 @@ export async function handleDaemonControlVerb(input: {
       if (auth.principal !== "human")
         throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "daemon shutdown requires human principal" });
       if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "daemon shutdown requires root scope" });
-      if (stopFn !== undefined) scheduleAfterReply(stopFn);
+      if (stopFn === undefined)
+        throw createCapcliError({
+          code: DiagCode.E_IO_UPSTREAM,
+          remedy: "daemon is still booting; down was not accepted, retry capcli down",
+          culprit: "engine",
+          retryable: true,
+        });
+      scheduleAfterReply(stopFn);
       return { state_modified: false, data: { stopped: true } };
     },
   };

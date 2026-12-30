@@ -124,17 +124,23 @@ export function classifyIoResponse(
   nowMs: number,
   retryAfterHeader: string | null,
   parseHttpDate: (raw: string) => number = parseHttpDateMsCore,
+  attempts?: number,
+  maxAttempts?: number,
 ): IoExecutionResult {
   if (status >= 200 && status < 300) return { status: "done", http_status: status };
-  if (status === 429)
+  const exhausted = attempts !== undefined && maxAttempts !== undefined && attempts >= maxAttempts;
+  if (status === 429) {
+    if (exhausted) return { status: "failed", http_status: status, error_code: DiagCode.E_IO_RATE_LIMIT };
     return {
       status: "retry",
       http_status: status,
       error_code: DiagCode.E_IO_RATE_LIMIT,
       next_deliver_at: nowMs + parseRetryAfterMs(retryAfterHeader, nowMs, parseHttpDate),
     };
+  }
   if (status >= 500) {
     if (delivery === "at_most_once") return { status: "ambiguous", http_status: status, error_code: DiagCode.E_IO_AMBIGUOUS };
+    if (exhausted) return { status: "failed", http_status: status, error_code: DiagCode.E_IO_UPSTREAM };
     return {
       status: "retry",
       http_status: status,
@@ -163,14 +169,18 @@ export function resolveOutboxEndpointCore(
   endpoints: Readonly<Record<string, EndpointBinding>>,
   simMode: SimMode,
 ): { readonly spec: ResourceSpec; readonly binding: EndpointBinding } {
-  const spec = resources[record.row.resource_id];
+  const spec = Object.hasOwn(resources, record.row.resource_id) ? resources[record.row.resource_id] : undefined;
   if (spec === undefined)
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
       remedy: `unknown resource ${record.row.resource_id}`,
       culprit: "engine",
     });
-  const binding = endpoints[spec.http.base_url_ref] ?? endpoints[spec.http.base_url_ref.replace(/^endpoint:\/\//, "")];
+  const binding =
+    (Object.hasOwn(endpoints, spec.http.base_url_ref) ? endpoints[spec.http.base_url_ref] : undefined) ??
+    (Object.hasOwn(endpoints, spec.http.base_url_ref.replace(/^endpoint:\/\//, ""))
+      ? endpoints[spec.http.base_url_ref.replace(/^endpoint:\/\//, "")]
+      : undefined);
   if (binding !== undefined) return { spec, binding };
   if (simMode === "mock" || simMode === "dry-run") return { spec, binding: { base_url: "https://mock.invalid", egress_hosts: [] } };
   throw createCapcliError({

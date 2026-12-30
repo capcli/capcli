@@ -29,10 +29,8 @@ const cursorOfRow = (def: ResolvedViewDef, row: JcsObject): string | undefined =
   return undefined;
 };
 
-const taintOf = (declared: Taint | undefined, items: readonly JcsObject[]): Taint => {
-  if (declared === "untrusted" || declared === "clean") return declared;
-  return items.some((item) => item["taint"] === "untrusted") ? "untrusted" : "clean";
-};
+const taintOf = (declared: Taint | undefined, items: readonly JcsObject[]): Taint =>
+  declared === "untrusted" || items.some((item) => item["taint"] === "untrusted") ? "untrusted" : "clean";
 
 const isQueryOutput = (value: unknown): value is ViewQueryOutput<JcsObject> => isPlainRecord(value) && isArrayOf(value["items"]);
 
@@ -43,7 +41,7 @@ const resolveViewDef = (spec: ViewExtensionSpec<string, unknown>, state: QuerySt
     throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `view ${spec.id} rebuilding`, culprit: "caller", retryable: true });
   if (req.provider !== spec.id)
     throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: `unknown view provider ${req.provider}`, culprit: "caller" });
-  const def: ResolvedViewDef | undefined = spec.views[req.view];
+  const def: ResolvedViewDef | undefined = Object.hasOwn(spec.views, req.view) ? spec.views[req.view] : undefined;
   if (def === undefined)
     throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: `unknown view ${viewLabel(req)}`, culprit: "caller" });
   if (spec.source.scopes.length > 0 && !spec.source.scopes.includes(req.scope_key))
@@ -135,10 +133,19 @@ export async function executeQuery(
   state: QueryState,
   handle: unknown,
   req: QueryRouteRequest,
+  now: () => number,
 ): Promise<QueryRouteResult> {
   const def = resolveViewDef(spec, state, req);
   const window = resolveQueryWindow(spec.limits, req);
+  const startedAt = now();
   const output: unknown = await def.query({ handle, params: req.params, ctx: queryCtxOf(state, req, window) });
+  if (now() - startedAt > spec.limits.maxQueryMs)
+    throw createCapcliError({
+      code: DiagCode.E_WORKER_TIMEOUT,
+      remedy: `view ${viewLabel(req)} query exceeded maxQueryMs ${spec.limits.maxQueryMs}`,
+      culprit: "caller",
+      retryable: true,
+    });
   if (!isQueryOutput(output)) contractFail(`view ${viewLabel(req)} query must return { items }`);
   const fetched: readonly JcsObject[] = output.items.slice(0, window.fetchLimit);
   validateRows(def, req, fetched);

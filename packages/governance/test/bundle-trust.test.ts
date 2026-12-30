@@ -40,6 +40,7 @@ const withTrustEnv = (vars: Readonly<Record<string, string>>, fn: () => void): v
 
 const makeStateDir = (diskEnv: string | null = null): string => {
   const stateDir = mkdtempSync(join(tmpdir(), "capcli-bundle-trust-"));
+  writePrivateKeyFileAtomic(localBundleSigningKeyPath(stateDir), generateEd25519KeyPairSync().privateKeyPem);
   if (diskEnv !== null) {
     mkdirSync(join(stateDir, "private"), { recursive: true });
     writeFileSync(join(stateDir, "private", "instance.json"), JSON.stringify({ env: diskEnv }));
@@ -74,7 +75,7 @@ describe("bundle trust policy resolution", () => {
   });
 
   test("public key pin derives from the local signing key without exposing it", () => {
-    const stateDir = makeStateDir("dev");
+    const stateDir = mkdtempSync(join(tmpdir(), "capcli-bundle-trust-pin-"));
     try {
       const pair = generateEd25519KeyPairSync();
       withTrustEnv({}, () => {
@@ -178,7 +179,7 @@ describe("bundle trust policy resolution", () => {
 });
 
 describe("bundle trust sign/verify", () => {
-  test("default key auto-creates (mode 0600 on POSIX) and round-trips sign/verify", () => {
+  test("signing never mints a key; init-created key (mode 0600 on POSIX) round-trips sign/verify", () => {
     const stateDir = makeStateDir("dev");
     try {
       withTrustEnv({}, () => {
@@ -187,6 +188,13 @@ describe("bundle trust sign/verify", () => {
         const keyPath = localBundleSigningKeyPath(stateDir);
         expectSigningKeyMode(keyPath);
         expect(verifyBundleFiles({ ...files(), sigText }, trust)).toEqual({ unsigned: false });
+        const bareDir = mkdtempSync(join(tmpdir(), "capcli-bundle-trust-bare-"));
+        try {
+          expect(() => signBundleFiles(files(), resolveBundleTrust(bareDir, "apply", "dev"))).toThrow("never mints a trust anchor");
+          expect(() => readFileSync(localBundleSigningKeyPath(bareDir), "utf8")).toThrow();
+        } finally {
+          rmSync(bareDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        }
       });
     } finally {
       rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

@@ -10,8 +10,10 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import {
+  acquireExclusiveFileLock,
   aes256GcmDecrypt,
   aes256GcmEncrypt,
+  join,
   lstat,
   randomBytes,
   readConfinedBytes,
@@ -369,6 +371,15 @@ function assertVaultKeyMatchesExisting(stateDir: string, keys: NonNullable<Retur
 }
 
 export function writeVaultSecret(stateDir: string, vaultRef: VaultRef, secretValue: string, opts: VaultOptions, cache: VaultCache): void {
+  const lock = acquireExclusiveFileLock(join(stateDir, "private", "vault-write.lock"));
+  try {
+    writeVaultSecretLocked(stateDir, vaultRef, secretValue, opts, cache);
+  } finally {
+    lock.release();
+  }
+}
+
+function writeVaultSecretLocked(stateDir: string, vaultRef: VaultRef, secretValue: string, opts: VaultOptions, cache: VaultCache): void {
   if (secretValue.length === 0)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `empty secret for ${vaultRef}`, culprit: "caller" });
   if (utf8Bytes(secretValue).byteLength > MAX_SECRET_BYTES) {
@@ -467,7 +478,9 @@ export function resolveAllVaultLiterals(
     if (value !== undefined && value.length > 0 && !literals.includes(value)) literals.push(value);
   };
   for (const rel of fileRels) {
-    push(resolveEnvSecret(rel, `vault://${rel}`));
+    const envValue = resolveEnvSecret(rel, `vault://${rel}`);
+    if (envValue !== undefined) assertNoEnvVaultFileCollision(stateDir, `vault://${rel}`, rel);
+    push(envValue);
     push(resolveVaultFileSecret({ stateDir, ref: `vault://${rel}`, rel, backend, keys, cache }));
   }
   const fileRefSet = new Set<string>(fileRels.map((rel) => `vault://${rel}`));

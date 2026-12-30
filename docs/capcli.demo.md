@@ -60,23 +60,26 @@ escrow-system/
 
 ```json
 {
+  "blobs": {
+    "allowed_mime": [
+      "application/pdf",
+      "application/json"
+    ],
+    "max_upload_bytes": 10485760,
+    "strict_blob_isolation": true
+  },
   "capcli_version": "1.0.0",
   "limits": {
-    "timeout_ms": 10000,
+    "dedup_ttl_ms": 604800000,
     "lease_ttl_ms": 30000,
     "max_attempts": 3,
-    "max_prefetch_bytes": 1048576,
     "max_call_egress_bytes": 5242880,
     "max_indexes": 8,
-    "max_webhook_payload_bytes": 1048576,
-    "dedup_ttl_ms": 604800000,
+    "max_journal_hot_days": 30,
     "max_pending_applies": 3,
-    "max_journal_hot_days": 30
-  },
-  "blobs": {
-    "max_upload_bytes": 10485760,
-    "allowed_mime": ["application/pdf", "application/json"],
-    "strict_blob_isolation": true
+    "max_prefetch_bytes": 1048576,
+    "max_webhook_payload_bytes": 1048576,
+    "timeout_ms": 10000
   }
 }
 ```
@@ -145,47 +148,69 @@ escrow-system/
 Rounding law: `net_pool = floor(gross_cents * 9500 / 10000)` at the 500 bps platform fee; each non-last merchant share is `floor(net_pool * bps / 10000)`; the last merchant receives `net_pool - allocated`; `fee = gross_cents - net_pool`; `sum(share_cents) + fee == gross_cents` exactly (101c splits 95 + fee 6; 1c splits 0 + fee 1). Merchant entries are unique non-empty ids with `bps > 0` summing to `10000`.
 
 ```ts
+import type { Int } from "@capcli/protocol";
+import { hasCtrlChar } from "@capcli/protocol";
+import { int } from "@capcli/sdk";
+
 export interface MerchantShareInput {
   merchant_id: string;
-  bps: number;
+  bps: Int;
 }
 
 export interface ComputedSplit {
   merchant_id: string;
-  share_cents: number;
-  fee_bps: number;
+  share_cents: Int;
+  fee_bps: Int;
+}
+
+const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const MAX_BPS = 10_000;
+const DEFAULT_FEE_BPS: Int = int(500);
+
+export function isValidBuyerEmail(value: string): boolean {
+  if (value.length > 254 || hasCtrlChar(value) || /\s/.test(value)) return false;
+  const parts = value.split("@");
+  return parts.length === 2 && parts[0] !== "" && parts[1] !== "";
+}
+
+export function isValidCheckoutBuyer(accountId: string, email: string, taxRef: string): boolean {
+  return ID_RE.test(accountId) && isValidBuyerEmail(email) && taxRef.length > 0 && !hasCtrlChar(taxRef);
+}
+
+export function isValidMerchantSplits(merchants: readonly MerchantShareInput[]): boolean {
+  return (
+    merchants.length > 0 &&
+    new Set(merchants.map((m) => m.merchant_id)).size === merchants.length &&
+    merchants.every((m) => ID_RE.test(m.merchant_id) && Number.isSafeInteger(m.bps) && m.bps > 0 && m.bps <= MAX_BPS) &&
+    merchants.reduce((total, m) => total + m.bps, 0) === MAX_BPS
+  );
+}
+
+export function isValidWebhookReplayWindow(webhookTsMs: number, currentTsMs: number, maxDriftMs = 300_000): boolean {
+  return Math.abs(currentTsMs - webhookTsMs) <= maxDriftMs;
 }
 
 export function computePlatformSplits(
-  grossCents: number,
+  grossCents: Int,
   merchants: readonly MerchantShareInput[],
-  platformFeeBps = 500
+  feeBps: Int = DEFAULT_FEE_BPS,
 ): ComputedSplit[] {
-  if (!Number.isSafeInteger(grossCents) || grossCents <= 0 || !Number.isSafeInteger(platformFeeBps) || platformFeeBps < 0 || platformFeeBps > 10_000 || merchants.length === 0) return [];
-
-  const netPool = Math.floor((grossCents * (10_000 - platformFeeBps)) / 10_000);
+  if (
+    !Number.isSafeInteger(grossCents) ||
+    grossCents <= 0 ||
+    !Number.isSafeInteger(feeBps) ||
+    feeBps < 0 ||
+    feeBps > MAX_BPS ||
+    !isValidMerchantSplits(merchants)
+  )
+    return [];
+  const netPool = Math.floor((grossCents * (MAX_BPS - feeBps)) / MAX_BPS);
   let allocated = 0;
   return merchants.map((m, idx) => {
-    const isLast = idx === merchants.length - 1;
-    const share = isLast ? netPool - allocated : Math.floor((netPool * m.bps) / 10_000);
+    const share = idx + 1 === merchants.length ? netPool - allocated : Math.floor((netPool * m.bps) / MAX_BPS);
     allocated += share;
-    return {
-      merchant_id: m.merchant_id,
-      share_cents: share,
-      fee_bps: platformFeeBps,
-    };
+    return { merchant_id: m.merchant_id, share_cents: int(share), fee_bps: feeBps };
   });
-}
-
-export function isValidWebhookReplayWindow(
-  webhookTs: number,
-  currentTs: number,
-  expectedIntentId: string,
-  actualIntentId: string,
-  maxDriftMs = 300_000
-): boolean {
-  if (!expectedIntentId || expectedIntentId !== actualIntentId) return false;
-  return Math.abs(currentTs - webhookTs) <= maxDriftMs;
 }
 ```
 
@@ -196,59 +221,69 @@ export function isValidWebhookReplayWindow(
 ### `resources/stripe.ts`
 
 ```ts
-import { resource, s } from '@capcli/sdk';
+import { resource, s } from "@capcli/sdk";
 
-export default resource('stripe')
+export default resource("stripe")
   .http({
-    baseUrlRef: 'endpoint://stripe_api',
-    auth: { type: 'bearer', vaultRef: 'vault://stripe_sk' },
+    baseUrlRef: "endpoint://stripe_api",
+    auth: { type: "bearer", vaultRef: "vault://stripe_sk" },
     rateLimit: { callsPerMin: 300, callsPerMonth: 500_000 },
   })
   .openapiLock({
-    specSha256: '7b91c4e28a10f543d98120ce47ab3f618902dc41e89204ab11f37a89c2e410d3',
-    ops: ['create_intent', 'capture', 'refund'],
+    specSha256: "7b91c4e28a10f543d98120ce47ab3f618902dc41e89204ab11f37a89c2e410d3",
+    ops: ["create_intent", "capture", "cancel_intent", "refund"],
   })
   .operations({
     create_intent: {
-      method: 'POST',
-      path: '/payment_intents',
-      delivery: 'at_most_once',
-      idempotencyHeader: 'Idempotency-Key',
-      req: s.object({ amount: s.int(), currency: s.literal('USD') }),
+      method: "POST",
+      path: "/payment_intents",
+      delivery: "at_most_once",
+      idempotencyHeader: "Idempotency-Key",
+      req: s.object({ amount: s.int(), currency: s.literal("USD") }),
       res: s.object({ id: s.string(), client_secret: s.string().secret() }),
-      simMock: { id: 'pi_sim_100', client_secret: 'sk_test_sim_secret' },
+      simMock: { id: "pi_sim_100", client_secret: "sk_test_sim_secret" },
     },
     capture: {
-      method: 'POST',
-      path: '/payment_intents/:id/capture',
-      delivery: 'idempotent',
+      method: "POST",
+      path: "/payment_intents/:id/capture",
+      delivery: "idempotent",
+      idempotencyHeader: "Idempotency-Key",
       req: s.object({ id: s.string(), amount_to_capture: s.int() }),
       res: s.object({ id: s.string(), status: s.string() }),
-      simMock: { id: 'pi_sim_100', status: 'succeeded' },
+      simMock: { id: "pi_sim_100", status: "succeeded" },
+    },
+    cancel_intent: {
+      method: "POST",
+      path: "/payment_intents/:id/cancel",
+      delivery: "idempotent",
+      idempotencyHeader: "Idempotency-Key",
+      req: s.object({ id: s.string() }),
+      res: s.object({ id: s.string(), status: s.string() }),
+      simMock: { id: "pi_sim_100", status: "canceled" },
     },
     refund: {
-      method: 'POST',
-      path: '/refunds',
-      delivery: 'at_most_once',
-      idempotencyHeader: 'Idempotency-Key',
+      method: "POST",
+      path: "/refunds",
+      delivery: "at_most_once",
+      idempotencyHeader: "Idempotency-Key",
       req: s.object({ payment_intent: s.string() }),
       res: s.object({ id: s.string(), status: s.string() }),
-      simMock: { id: 're_sim_100', status: 'succeeded' },
+      simMock: { id: "re_sim_100", status: "succeeded" },
     },
   })
   .webhook({
-    signatureHeader: 'stripe-signature',
-    scheme: 'stripe_v1',
-    vaultRef: ['vault://stripe_whsec', 'vault://stripe_whsec_next'],
+    signatureHeader: "stripe-signature",
+    scheme: "stripe_v1",
+    vaultRef: ["vault://stripe_whsec", "vault://stripe_whsec_next"],
     toleranceSeconds: 300,
-    target: 'escrow_order.stripe_webhook_captured',
-    scopeKeyFrom: '$.data.object.metadata.scope_key',
-    partitionKeyFrom: '$.data.object.metadata.order_id',
+    target: "escrow_order.stripe_webhook_captured",
+    scopeKeyFrom: "$.data.object.metadata.scope_key",
+    partitionKeyFrom: "$.data.object.metadata.order_id",
     payloadMap: {
-      order_id: '$.data.object.metadata.order_id',
-      psp_intent_id: '$.data.object.id',
-      captured_cents: '$.data.object.amount_received',
-      webhook_ts: '$.created',
+      order_id: "$.data.object.metadata.order_id",
+      psp_intent_id: "$.data.object.id",
+      captured_cents: "$.data.object.amount_received",
+      webhook_ts: "$.created",
     },
   })
   .build();
@@ -257,22 +292,23 @@ export default resource('stripe')
 ### `resources/slack.ts`
 
 ```ts
-import { resource, s } from '@capcli/sdk';
+import { resource, s } from "@capcli/sdk";
 
-export default resource('slack')
+export default resource("slack")
   .http({
-    baseUrlRef: 'endpoint://slack_api',
-    auth: { type: 'bearer', vaultRef: 'vault://slack_bot_token' },
+    baseUrlRef: "endpoint://slack_api",
+    auth: { type: "bearer", vaultRef: "vault://slack_bot_token" },
     rateLimit: { callsPerMin: 60, callsPerMonth: 50_000 },
   })
   .operations({
     post_message: {
-      method: 'POST',
-      path: '/chat.postMessage',
-      delivery: 'idempotent',
+      method: "POST",
+      path: "/chat.postMessage",
+      delivery: "idempotent",
+      idempotencyHeader: "Idempotency-Key",
       req: s.object({ channel: s.string(), text: s.string() }),
       res: s.object({ ok: s.boolean(), ts: s.string().optional() }),
-      simMock: { ok: true, ts: '1700000000.000100' },
+      simMock: { ok: true, ts: "1700000000.000100" },
     },
   })
   .build();
@@ -301,7 +337,7 @@ WHERE cell_type = 'buyer_profile'
   AND (:scope_key = '*' OR scope_key = :scope_key)
   AND (:account_id IS NULL OR :account_id = '*' OR partition_key = :account_id)
   AND (:cursor IS NULL OR partition_key > :cursor)
-ORDER BY partition_key ASC
+ORDER BY account_id ASC
 LIMIT :limit;
 ```
 
@@ -347,49 +383,45 @@ LIMIT :limit;
 ### `cells/buyer_profile.ts` (`partitioned`, `s.ref` Target)
 
 ```ts
-import { cell, s } from '@capcli/sdk';
+import { cell, s } from "@capcli/sdk";
 
-export const { manifest, handle, fixtures } = cell('buyer_profile')
-  .doc('Buyer risk posture & manual-review flags keyed by account_id')
-  .partitioned('account_id')
+const buyerFields = () => ({
+  account_id: s.string(),
+  blocked: s.boolean(),
+  manual_review: s.boolean(),
+  tier: s.enum(["standard", "vip"]),
+});
+
+export const { manifest, handle, fixtures } = cell("buyer_profile")
+  .doc("Buyer risk posture & manual-review flags keyed by account_id")
+  .summary("Buyer risk posture and review flags")
+  .partitioned("account_id")
   .state(
     s.object({
-      account_id: s.string(),
-      blocked: s.boolean().index().doc('Hard block prevents new escrow creation'),
-      manual_review: s.boolean().index().doc('Forces steward approval before capture'),
-      tier: s.enum(['standard', 'vip']),
-    })
+      ...buyerFields(),
+      blocked: s.boolean().index().doc("Hard block prevents new escrow creation"),
+      manual_review: s.boolean().index().doc("Forces steward approval before capture"),
+    }),
   )
   .rights([])
   .messages({
     upsert: {
-      schema: s.object({
-        account_id: s.string(),
-        blocked: s.boolean(),
-        manual_review: s.boolean(),
-        tier: s.enum(['standard', 'vip']),
-      }),
+      schema: s.object(buyerFields()),
       requireClean: true,
     },
   })
   .handlers({
-    upsert: ({ payload, ctx }) => [
-      ctx.mutate({
-        account_id: payload.account_id,
-        blocked: payload.blocked,
-        manual_review: payload.manual_review,
-        tier: payload.tier,
-      }),
-    ],
+    upsert: ({ payload, ctx }) =>
+      payload.account_id !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })],
   })
   .fixtures((f) => [
     f.turn({
-      name: 'buyer_flagged_review',
+      name: "buyer_flagged_review",
       golden: true,
       state: null,
-      message: 'upsert',
-      payload: { account_id: 'acct_vip_1', blocked: false, manual_review: true, tier: 'vip' },
-      expectEffects: [{ kind: 'Mutate' }],
+      message: "upsert",
+      payload: { account_id: "acct_vip_1", blocked: false, manual_review: true, tier: "vip" },
+      expectEffects: [{ kind: "Mutate" }],
     }),
   ])
   .build();
@@ -398,70 +430,88 @@ export const { manifest, handle, fixtures } = cell('buyer_profile')
 ### `cells/ledger.ts` (`partitioned`, State Machine Transitions)
 
 ```ts
-import { cell, s } from '@capcli/sdk';
+import { cell, int, s } from "@capcli/sdk";
 
-export const { manifest, handle, fixtures } = cell('ledger')
-  .doc('Double-entry escrow fund reservation actor keyed by order_id')
-  .partitioned('order_id')
+const ZERO_CENTS = int(0);
+
+const orderOnlyMessage = (transitions: readonly (readonly [string, string])[]) => ({
+  schema: s.object({ order_id: s.string() }),
+  requireClean: true,
+  transitions,
+});
+
+export const { manifest, handle, fixtures } = cell("ledger")
+  .doc("Double-entry escrow fund reservation actor keyed by order_id")
+  .summary("Double-entry escrow fund reservation")
+  .partitioned("order_id")
   .state(
     s.object({
-      status: s.enum(['open', 'reserved', 'committed', 'released']).index(),
-      amount_cents: s.int().doc('Reserved funds in USD cents'),
+      status: s.enum(["open", "reserved", "committed", "released", "refunded"]).index(),
+      amount_cents: s.int().doc("Reserved funds in USD cents"),
       hold_id: s.string().nullable(),
-    })
+    }),
   )
-  .rights(['emit:escrow_order.ledger_reserved'])
+  .rights(["emit:escrow_order.ledger_reserved"])
   .messages({
     reserve: {
       schema: s.object({ order_id: s.string(), amount_cents: s.int() }),
       requireClean: true,
       transitions: [
-        ['null', 'reserved'],
-        ['open', 'reserved'],
-        ['open', 'open'],
+        ["null", "reserved"],
+        ["open", "reserved"],
+        ["open", "open"],
       ],
     },
     commit: {
       schema: s.object({ order_id: s.string(), settled_cents: s.int() }),
       requireClean: true,
-      transitions: [['reserved', 'committed']],
+      transitions: [["reserved", "committed"]],
     },
-    release: {
-      schema: s.object({ order_id: s.string() }),
-      requireClean: true,
-      transitions: [['reserved', 'released']],
-    },
+    release: orderOnlyMessage([["reserved", "released"]]),
+    refund: orderOnlyMessage([["committed", "refunded"]]),
   })
   .handlers({
     reserve: ({ state, payload, ctx }) => {
-      if (payload.amount_cents <= 0 || (state && state.status !== 'open')) {
-        return [ctx.send('escrow_order.ledger_reserved', { hold_id: '', ok: false }, { partitionKey: payload.order_id })];
+      if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+      if (state?.status === "reserved" && payload.amount_cents === state.amount_cents) {
+        if (state.hold_id === null) return [ctx.fail("missing_hold_id")];
+        return [ctx.send("escrow_order.ledger_reserved", { hold_id: state.hold_id, ok: true }, { partitionKey: payload.order_id })];
+      }
+      if (payload.amount_cents <= 0 || (state && state.status !== "open")) {
+        return [ctx.send("escrow_order.ledger_reserved", { hold_id: "", ok: false }, { partitionKey: payload.order_id })];
       }
       const holdId = ctx.uuid();
       return [
-        ctx.mutate({ status: 'reserved', amount_cents: payload.amount_cents, hold_id: holdId }),
-        ctx.send('escrow_order.ledger_reserved', { hold_id: holdId, ok: true }, { partitionKey: payload.order_id }),
+        ctx.mutate({ status: "reserved", amount_cents: payload.amount_cents, hold_id: holdId }),
+        ctx.send("escrow_order.ledger_reserved", { hold_id: holdId, ok: true }, { partitionKey: payload.order_id }),
       ];
     },
     commit: ({ state, payload, ctx }) => {
-      if (!state || state.status !== 'reserved') return [ctx.fail('ledger_not_reserved')];
-      return [
-        ctx.mutate({ status: 'committed', amount_cents: payload.settled_cents, hold_id: state.hold_id }),
-      ];
+      if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+      if (state?.status === "committed" && payload.settled_cents === state.amount_cents) return [];
+      if (!state || state.status !== "reserved") return [ctx.fail("ledger_not_reserved")];
+      return [ctx.mutate({ status: "committed", amount_cents: payload.settled_cents, hold_id: state.hold_id })];
     },
-    release: ({ state, ctx }) => {
-      if (!state || state.status === 'committed') return [];
-      return [ctx.mutate({ status: 'released', amount_cents: 0, hold_id: state.hold_id })];
+    release: ({ state, payload, ctx }) => {
+      if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+      if (!state || state.status === "committed" || state.status === "released" || state.status === "refunded") return [];
+      return [ctx.mutate({ status: "released", amount_cents: ZERO_CENTS, hold_id: state.hold_id })];
+    },
+    refund: ({ state, payload, ctx }) => {
+      if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+      if (state?.status === "refunded") return [];
+      if (!state || state.status !== "committed") return [ctx.fail("ledger_not_committed")];
+      return [ctx.mutate({ status: "refunded", amount_cents: ZERO_CENTS, hold_id: state.hold_id })];
     },
   })
   .fixtures((f) => [
     f.turn({
-      name: 'reserve_happy_path',
+      name: "reserve_happy_path",
       golden: true,
       state: null,
-      message: 'reserve',
-      payload: { order_id: 'ord_1', amount_cents: 5000 },
-      expectEffects: [{ kind: 'Mutate' }, { kind: 'Send', target: 'escrow_order:ord_1.ledger_reserved' }],
+      message: "reserve",
+      payload: { order_id: "ord_1", amount_cents: int(5000) },
+      expectEffects: [{ kind: "Mutate" }, { kind: "Send", target: "escrow_order:ord_1.ledger_reserved" }],
     }),
   ])
   .build();
@@ -470,45 +520,41 @@ export const { manifest, handle, fixtures } = cell('ledger')
 ### `cells/notify.ts` (`stateless`, `subscribes`, `s.ioReply`)
 
 ```ts
-import { cell, s } from '@capcli/sdk';
+import { cell, s } from "@capcli/sdk";
 
-export const { manifest, handle, fixtures } = cell('notify')
-  .doc('Stateless alert dispatcher routing operational notices to Slack')
+export const { manifest, handle, fixtures } = cell("notify")
+  .doc("Stateless alert dispatcher routing operational notices to Slack")
+  .summary("Stateless Slack alert dispatcher")
   .stateless()
-  .rights(['io:slack.post_message'])
-  .messages({
-    slack_ack: {
-      schema: s.ioReply('slack', 'post_message'),
-      requireClean: false,
-    },
-  })
+  .rights(["io:slack.post_message"])
+  .messages({ slack_ack: { schema: s.ioReply("slack", "post_message"), requireClean: false } })
   .handlers({
     slack_ack: ({ payload, ctx }) => {
-      if (!payload.ok || !payload.data?.ok) return [ctx.fail(payload.error_code ?? 'slack_post_failed')];
-      return [];
+      if (!payload.ok) return [ctx.fail(payload.error_code)];
+      return payload.data.ok ? [] : [ctx.fail("slack_post_failed")];
     },
   })
   .subscribes({
-    'topic.escrow_event': {
+    "topic.escrow_event": {
       schema: s.object({ account_id: s.string(), kind: s.string(), gate_id: s.string().optional() }),
       requireClean: true,
       handle: ({ payload, ctx }) => {
-        const channel = payload.kind === 'steward_approval_needed' ? '#ops-approvals' : '#escrow-events';
+        const channel = payload.kind === "steward_approval_needed" ? "#ops-approvals" : "#escrow-events";
         const text = payload.gate_id
           ? `[${payload.kind}] acct=${payload.account_id} gate=${payload.gate_id}`
           : `[${payload.kind}] acct=${payload.account_id}`;
-        return [ctx.io('slack', 'post_message', { channel, text }, ctx.self('slack_ack'))];
+        return [ctx.io("slack", "post_message", { channel, text }, ctx.self("slack_ack"))];
       },
     },
   })
   .fixtures((f) => [
     f.turn({
-      name: 'approval_notice_emits_io',
+      name: "approval_notice_emits_io",
       golden: true,
       state: null,
-      message: 'topic.escrow_event',
-      payload: { account_id: 'acct_1', kind: 'steward_approval_needed', gate_id: 'g_1' },
-      expectEffects: [{ kind: 'Io' }],
+      message: "topic.escrow_event",
+      payload: { account_id: "acct_1", kind: "steward_approval_needed", gate_id: "g_1" },
+      expectEffects: [{ kind: "Io" }],
     }),
   ])
   .build();
@@ -517,47 +563,44 @@ export const { manifest, handle, fixtures } = cell('notify')
 ### `cells/risk_policy.ts` (`singleton`, `Mutate(delete)` Tombstone)
 
 ```ts
-import { cell, s } from '@capcli/sdk';
+import { cell, int, s } from "@capcli/sdk";
 
-export const { manifest, handle, fixtures } = cell('risk_policy')
-  .doc('Per-scope singleton approval threshold override with tombstone reset')
+const riskPolicySchema = s.object({ high_value_cents: s.int(), freeze_captures: s.boolean() });
+
+export const { manifest, handle, fixtures } = cell("risk_policy")
+  .doc("Per-scope singleton risk policy state with tombstone reset")
+  .summary("Per-scope singleton risk thresholds")
   .singleton()
   .rights([])
-  .state(
-    s.object({
-      high_value_cents: s.int(),
-      freeze_captures: s.boolean(),
-    })
-  )
+  .state(riskPolicySchema)
   .messages({
     configure: {
-      schema: s.object({ high_value_cents: s.int(), freeze_captures: s.boolean() }),
+      schema: riskPolicySchema,
       requireClean: true,
-      requireRight: 'approve:escrow.policy',
+      requireRight: "approve:escrow.policy",
     },
-    reset: {
-      schema: s.object({}),
-      requireClean: true,
-      requireRight: 'approve:escrow.policy',
-    },
+    reset: { schema: s.object({}), requireClean: true, requireRight: "approve:escrow.policy" },
   })
   .handlers({
-    configure: ({ payload, ctx }) => [
-      ctx.mutate({ high_value_cents: payload.high_value_cents, freeze_captures: payload.freeze_captures }),
-    ],
-    reset: ({ state, ctx }) => {
-      if (!state) return [];
-      return [ctx.delete()];
-    },
+    configure: ({ payload, ctx }) => [ctx.mutate({ ...payload })],
+    reset: ({ state, ctx }) => (state ? [ctx.delete()] : []),
   })
   .fixtures((f) => [
     f.turn({
-      name: 'singleton_configure_and_delete',
+      name: "singleton_configure",
       golden: false,
-      state: { high_value_cents: 50_000, freeze_captures: true },
-      message: 'reset',
+      state: null,
+      message: "configure",
+      payload: { high_value_cents: int(50_000), freeze_captures: true },
+      expectEffects: [{ kind: "Mutate" }],
+    }),
+    f.turn({
+      name: "singleton_reset_deletes",
+      golden: false,
+      state: { high_value_cents: int(50_000), freeze_captures: true },
+      message: "reset",
       payload: {},
-      expectEffects: [{ kind: 'Mutate' }],
+      expectEffects: [{ kind: "Mutate" }],
     }),
   ])
   .build();
@@ -566,19 +609,16 @@ export const { manifest, handle, fixtures } = cell('risk_policy')
 ### `cells/legacy_fee_calc.ts` (`retired: true` Safe-Retire Target)
 
 ```ts
-import { cell, s } from '@capcli/sdk';
+import { cell, s } from "@capcli/sdk";
 
-export const { manifest, handle, fixtures } = cell('legacy_fee_calc')
-  .doc('Retired pre-v1 fee helper preserved solely for journal lineage')
+export const { manifest, handle, fixtures } = cell("legacy_fee_calc")
+  .doc("Retired pre-v1 fee helper preserved solely for journal lineage")
+  .summary("Retired pre-v1 fee helper")
   .stateless()
   .retired()
   .rights([])
-  .messages({
-    noop: { schema: s.object({}), requireClean: true },
-  })
-  .handlers({
-    noop: () => [],
-  })
+  .messages({ noop: { schema: s.object({}), requireClean: true } })
+  .handlers({ noop: () => [] })
   .fixtures(() => [])
   .build();
 ```
@@ -588,423 +628,283 @@ export const { manifest, handle, fixtures } = cell('legacy_fee_calc')
 #### `cells/escrow_order/src/schemas.core.ts`
 
 ```ts
-import { bind, s } from '@capcli/sdk';
+import type { Int, SchemaDef } from "@capcli/protocol";
+import { s } from "@capcli/sdk";
+
+const str: SchemaDef<string> = s.string();
+const intS: SchemaDef<Int> = s.int();
 
 export const escrowStateSchema = s.object({
-  status: s
-    .enum(['awaiting_payment', 'reserved', 'awaiting_approval', 'webhook_received', 'captured', 'disputed', 'failed'])
-    .index(),
+  status: s.enum(["awaiting_payment", "reserved", "awaiting_approval", "webhook_received", "captured", "disputed", "failed"]).index(),
   buyer: s.object({
-    account_id: s.ref('buyer_profile').doc('Foreign key to buyer_profile.partition_key'),
-    email: s.string().pii(),
-    tax_ref: s.string().secret(),
+    account_id: s.ref("buyer_profile"),
+    email: str.pii(),
+    tax_ref: str.secret(),
   }),
   escrow: s.nullable(
     s.object({
-      psp_intent_id: s.string().index(),
-      currency: s.literal('USD'),
-      gross_cents: s.int().doc('Pre-fee order total in USD cents'),
-      splits: s.array(
-        s.object({
-          merchant_id: s.string(),
-          share_cents: s.int(),
-          fee_bps: s.int(),
-          settled_at: s.int().optional(),
-        })
-      ),
-      receipt_blob: s.string().nullable(),
-    })
+      psp_intent_id: str.index(),
+      currency: s.literal("USD"),
+      gross_cents: intS,
+      splits: s.array(s.object({ merchant_id: str, share_cents: intS, fee_bps: intS, settled_at: intS.optional() })),
+      receipt_blob: str.nullable(),
+    }),
   ),
-  approval_gate: s.nullable(
-    s.object({
-      gate_id: s.string().index(),
-      reason: s.enum(['high_value', 'risk_flag']),
-    })
-  ),
-  meta: s.object({
-    last_corr_id: s.string().noise(),
-    turn_seq: s.int().volatile(),
-  }),
+  approval_gate: s.nullable(s.object({ gate_id: str.index(), reason: s.enum(["high_value", "risk_flag"]) })),
+  meta: s.object({ last_corr_id: str.noise(), turn_seq: intS.volatile() }),
 });
 
 export const escrowStateV1Schema = s.object({
-  status: s.enum(['awaiting_payment', 'reserved', 'captured', 'disputed', 'failed']),
-  buyer_id: s.string(),
-  buyer_email: s.string().pii(),
+  status: s.enum(["awaiting_payment", "reserved", "captured", "disputed", "failed"]),
+  buyer_id: str,
+  buyer_email: str.pii(),
 });
 
-export const escrowMessages = {
-  checkout_submitted: {
-    schema: s.object({
-      order_id: s.string(),
-      buyer_account_id: s.ref('buyer_profile'),
-      buyer_email: s.string().pii(),
-      buyer_tax_ref: s.string().secret(),
-      gross_cents: s.int(),
-      merchants: s.array(s.object({ merchant_id: s.string(), bps: s.int() })),
-      invoice_pdf_blob: s.string().nullable(),
-    }),
-    prefetch: {
-      risk: ['buyer_risk_profile', { account_id: bind.payload('buyer_account_id') }],
-    },
-    requireClean: true,
-    transitions: [['null', 'awaiting_payment']],
-    upcast: (u) =>
-      u.from(1, s.object({ order_id: s.string(), buyer_id: s.string(), gross_cents: s.int() }), (old) => ({
-        order_id: old.order_id,
-        buyer_account_id: old.buyer_id,
-        buyer_email: 'legacy@invalid',
-        buyer_tax_ref: 'LEGACY',
-        gross_cents: old.gross_cents,
-        merchants: [{ merchant_id: 'default', bps: 10_000 }],
-        invoice_pdf_blob: null,
-      })),
-  },
-  ledger_reserved: {
-    schema: s.object({ hold_id: s.string(), ok: s.boolean() }),
-    requireClean: true,
-    transitions: [
-      ['awaiting_payment', 'reserved'],
-      ['awaiting_payment', 'failed'],
-    ],
-  },
-  stripe_intent_ready: {
-    schema: s.ioReply('stripe', 'create_intent'),
-    prefetch: {
-      risk: ['buyer_risk_profile', { account_id: bind.state('buyer.account_id', '') }],
-    },
-    requireClean: false,
-    transitions: [
-      ['reserved', 'awaiting_approval'],
-      ['reserved', 'reserved'],
-      ['reserved', 'failed'],
-    ],
-  },
-  steward_approved: {
-    schema: s.object({
-      gate_id: s.string(),
-      decision: s.enum(['approve', 'reject']),
-      note: s.string().optional(),
-    }),
-    requireClean: true,
-    requireRight: 'approve:escrow.high_value',
-    transitions: [
-      ['awaiting_approval', 'reserved'],
-      ['awaiting_approval', 'failed'],
-    ],
-  },
-  stripe_captured: {
-    schema: s.ioReply('stripe', 'capture'),
-    requireClean: false,
-    transitions: [
-      ['reserved', 'captured'],
-      ['reserved', 'failed'],
-      ['webhook_received', 'webhook_received'],
-    ],
-  },
-  stripe_webhook_captured: {
-    schema: s.object({
-      order_id: s.string(),
-      psp_intent_id: s.string(),
-      captured_cents: s.int(),
-      webhook_ts: s.int(),
-    }),
-    requireClean: false,
-    transitions: [['reserved', 'webhook_received']],
-  },
-  reconcile_webhook: {
-    schema: s.object({
-      psp_intent_id: s.string(),
-      decision: s.enum(['commit', 'release']),
-    }),
-    requireClean: true,
-    transitions: [
-      ['webhook_received', 'captured'],
-      ['webhook_received', 'failed'],
-    ],
-  },
-  stripe_refunded: {
-    schema: s.ioReply('stripe', 'refund'),
-    requireClean: false,
-    transitions: [],
-  },
-  saga_timeout: {
-    schema: s.object({ phase: s.enum(['reserve', 'intent', 'approval', 'capture']) }),
-    requireClean: true,
-    transitions: [
-      ['awaiting_payment', 'failed'],
-      ['reserved', 'failed'],
-      ['awaiting_approval', 'failed'],
-    ],
-  },
-} as const;
+export const checkoutSubmittedSchema = s.object({
+  order_id: str,
+  buyer_account_id: s.ref("buyer_profile"),
+  buyer_email: str.pii(),
+  buyer_tax_ref: str.secret(),
+  gross_cents: intS,
+  merchants: s.array(s.object({ merchant_id: str, bps: intS })),
+  invoice_pdf_blob: str.nullable(),
+});
+
+export const checkoutSubmittedV1Schema = s.object({ order_id: str, buyer_id: str, gross_cents: intS });
+export const ledgerReservedSchema = s.object({ hold_id: str, ok: s.boolean() });
+export const stripeIntentReadySchema = s.ioReply("stripe", "create_intent");
+export const stewardApprovedSchema = s.object({
+  gate_id: str,
+  decision: s.enum(["approve", "reject"]),
+  note: str.optional(),
+});
+export const stripeCapturedSchema = s.ioReply("stripe", "capture");
+export const stripeWebhookCapturedSchema = s.object({
+  order_id: str,
+  psp_intent_id: str,
+  captured_cents: intS,
+  webhook_ts: intS,
+});
+export const reconcileWebhookSchema = s.object({ psp_intent_id: str, decision: s.enum(["commit", "release"]) });
+export const stripeTerminalReplySchema = s.ioReply("stripe", "refund");
+export const sagaTimeoutSchema = s.object({ phase: s.enum(["reserve", "intent", "approval", "capture"]) });
+export const fraudFlaggedSchema = s.object({ order_id: str, reason: str });
 ```
 
 #### `cells/escrow_order/index.ts`
 
 ```ts
-import { cell } from '@capcli/sdk';
-import { computePlatformSplits, isValidWebhookReplayWindow } from '../../lib/escrow_math.core';
-import { highValueApprovalFixture, v1CheckoutFixture } from './fixtures/turns.core';
-import { escrowMessages, escrowStateSchema, escrowStateV1Schema } from './src/schemas.core';
+import type { JcsObject } from "@capcli/protocol";
+import { bind, cell } from "@capcli/sdk";
+import { isValidWebhookReplayWindow } from "../../lib/escrow_math.core.js";
+import { fraudRefundFixture, highValueApprovalFixture, v1CheckoutFixture } from "./fixtures/turns.core.js";
+import {
+  type BuyerRiskRow,
+  type EscrowStatus,
+  captureCommitEffects,
+  failAndReleaseEffects,
+  fraudFlaggedEffects,
+  isTerminalStatus,
+  nextTurnMeta,
+  readBuyerRisk,
+  readRiskPolicy,
+  upcastV1Checkout,
+  upcastV1State,
+} from "./src/logic.core.js";
+import { approvalReason, captureIntentEffects, checkoutEffects, createIntentEffects } from "./src/saga.core.js";
+import {
+  checkoutSubmittedSchema,
+  checkoutSubmittedV1Schema,
+  escrowStateSchema,
+  escrowStateV1Schema,
+  fraudFlaggedSchema,
+  ledgerReservedSchema,
+  reconcileWebhookSchema,
+  sagaTimeoutSchema,
+  stewardApprovedSchema,
+  stripeCapturedSchema,
+  stripeIntentReadySchema,
+  stripeTerminalReplySchema,
+  stripeWebhookCapturedSchema,
+} from "./src/schemas.core.js";
 
-export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('escrow_order')
-  .doc('Durable multi-step escrow order saga with human high-value gate')
-  .summary('Escrow saga: high-value gate')
-  .partitioned('order_id')
+type TransitionState = "null" | EscrowStatus;
+const tr = (to: EscrowStatus, froms: readonly TransitionState[]) => froms.map((from) => [from, to] as const);
+const pr = (from: TransitionState, tos: readonly EscrowStatus[]) => tos.map((to) => [from, to] as const);
+const findBuyerRisk = (items: readonly JcsObject[], accountId: string): BuyerRiskRow | undefined =>
+  readBuyerRisk(items.find((r) => r["account_id"] === accountId));
+
+export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("escrow_order")
+  .doc("Durable multi-step escrow order saga with human high-value gate")
+  .summary("Escrow saga: high-value gate")
+  .partitioned("order_id")
   .limits({ turnBudget: 14 })
-  .state(escrowStateSchema, (st) =>
-    st
-      .index(['status', 'buyer.account_id'])
-      .upcast(1, escrowStateV1Schema, (old) => ({
-        status: old.status,
-        buyer: { account_id: old.buyer_id, email: old.buyer_email, tax_ref: 'LEGACY' },
-        escrow: null,
-        approval_gate: null,
-        meta: { last_corr_id: 'migrated_v1', turn_seq: 0 },
-      }))
-  )
+  .state(escrowStateSchema, (st) => st.index(["status", "buyer.account_id"]).upcast(1, escrowStateV1Schema, upcastV1State))
   .rights([
-    'io:stripe.create_intent',
-    'io:stripe.capture',
-    'io:stripe.refund',
-    'emit:ledger.reserve',
-    'emit:ledger.commit',
-    'emit:ledger.release',
-    'emit:topic.escrow_event',
+    "io:stripe.create_intent",
+    "io:stripe.capture",
+    "io:stripe.cancel_intent",
+    "io:stripe.refund",
+    "emit:ledger.reserve",
+    "emit:ledger.commit",
+    "emit:ledger.release",
+    "emit:ledger.refund",
+    "emit:topic.escrow_event",
+    "view:buyer_risk_profile",
+    "view:risk_policy_current",
   ])
-  .messages(escrowMessages)
-  .handlers({
-    checkout_submitted: ({ state, payload, views, ctx }) => {
-      if (state !== null) return [ctx.fail('duplicate_checkout_init')];
-      if (views.risk.items[0]?.blocked === 1) return [ctx.fail('buyer_risk_blocked')];
-
-      return [
-        ctx.mutate({
-          status: 'awaiting_payment',
-          buyer: {
-            account_id: payload.buyer_account_id,
-            email: payload.buyer_email,
-            tax_ref: payload.buyer_tax_ref,
-          },
-          escrow: {
-            psp_intent_id: '',
-            currency: 'USD',
-            gross_cents: payload.gross_cents,
-            splits: computePlatformSplits(payload.gross_cents, payload.merchants),
-            receipt_blob: payload.invoice_pdf_blob,
-          },
-          approval_gate: null,
-          meta: { last_corr_id: ctx.corrId, turn_seq: 1 },
-        }),
-        ctx.awaitSend(
-          'ledger.reserve',
-          { order_id: payload.order_id, amount_cents: payload.gross_cents },
-          {
-            replyTo: ctx.self('ledger_reserved'),
-            precondition: { view_fence: views.risk.fence() },
-            timeoutSlot: 'saga',
-            timeoutMs: 30_000,
-            onTimeout: ctx.self('saga_timeout'),
-            timeoutPayload: { phase: 'reserve' },
-          }
-        ),
-      ];
+  .messages({
+    checkout_submitted: {
+      schema: checkoutSubmittedSchema,
+      prefetch: {
+        risk: ["buyer_risk_profile", { account_id: bind.payload("buyer_account_id") }],
+      },
+      requireClean: true,
+      transitions: [
+        ["null", "awaiting_payment"],
+        ["awaiting_payment", "awaiting_payment"],
+        ["reserved", "reserved"],
+      ],
+      upcast: (u) => u.from(1, checkoutSubmittedV1Schema, upcastV1Checkout),
     },
+    ledger_reserved: {
+      schema: ledgerReservedSchema,
+      requireClean: true,
+      transitions: pr("awaiting_payment", ["reserved", "failed"]),
+    },
+    stripe_intent_ready: {
+      schema: stripeIntentReadySchema,
+      prefetch: {
+        risk: ["buyer_risk_profile", { account_id: bind.state("buyer.account_id", "") }],
+        policy: ["risk_policy_current", {}],
+      },
+      requireClean: false,
+      transitions: tr("awaiting_approval", ["reserved"]).concat(tr("failed", ["reserved"])),
+    },
+    steward_approved: {
+      schema: stewardApprovedSchema,
+      requireClean: true,
+      requireRight: "approve:escrow.high_value",
+      transitions: pr("awaiting_approval", ["reserved", "failed"]),
+    },
+    stripe_captured: {
+      schema: stripeCapturedSchema,
+      requireClean: false,
+      transitions: [...pr("reserved", ["captured", "failed"]), ["webhook_received", "webhook_received"]],
+    },
+    stripe_webhook_captured: {
+      schema: stripeWebhookCapturedSchema,
+      requireClean: false,
+      transitions: [["reserved", "webhook_received"]],
+    },
+    reconcile_webhook: {
+      schema: reconcileWebhookSchema,
+      requireClean: true,
+      transitions: pr("webhook_received", ["captured", "failed"]),
+    },
+    stripe_terminal_reply: { schema: stripeTerminalReplySchema, requireClean: false, transitions: [] },
+    saga_timeout: {
+      schema: sagaTimeoutSchema,
+      requireClean: true,
+      transitions: tr("failed", ["awaiting_payment", "reserved", "awaiting_approval"]),
+    },
+    fraud_flagged: {
+      schema: fraudFlaggedSchema,
+      requireClean: true,
+      requireRight: "approve:escrow.fraud",
+      transitions: tr("disputed", ["awaiting_payment", "reserved", "awaiting_approval", "webhook_received", "captured"]),
+    },
+  })
+  .handlers({
+    checkout_submitted: ({ state, payload, views, ctx }) =>
+      checkoutEffects(ctx, state, payload, findBuyerRisk(views.risk.items, payload.buyer_account_id), views.risk.fence()),
     ledger_reserved: ({ state, payload, ctx }) => {
-      if (!state?.escrow) return [ctx.fail('missing_escrow_state')];
+      if (!state?.escrow) return [ctx.fail("missing_escrow_state")];
+      if (state.status !== "awaiting_payment") return [];
       if (!payload.ok) {
         return [
-          ctx.mutate({ ...state, status: 'failed', meta: { ...state.meta, turn_seq: state.meta.turn_seq + 1 } }),
-          ctx.send('topic.escrow_event', { account_id: state.buyer.account_id, kind: 'reserve_rejected' }),
+          ctx.cancelSelfCorr(state.meta.last_corr_id),
+          ctx.mutate({ ...state, status: "failed", meta: nextTurnMeta(state) }),
+          ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind: "rejected" }),
         ];
       }
-
       return [
-        ctx.mutate({ ...state, status: 'reserved', meta: { ...state.meta, turn_seq: state.meta.turn_seq + 1 } }),
-        ctx.awaitIo('stripe', 'create_intent', { amount: state.escrow.gross_cents, currency: 'USD' }, {
-          replyTo: ctx.self('stripe_intent_ready'),
-          timeoutSlot: 'saga',
-          timeoutMs: 20_000,
-          onTimeout: ctx.self('saga_timeout'),
-          timeoutPayload: { phase: 'intent' },
-        }),
+        ctx.mutate({ ...state, status: "reserved", meta: nextTurnMeta(state) }),
+        ...createIntentEffects(ctx, state.escrow.gross_cents),
       ];
     },
     stripe_intent_ready: ({ state, payload, views, ctx }) => {
-      if (!state?.escrow) return [ctx.fail('missing_escrow_state')];
-      if (!payload.ok || !payload.data?.id) {
-        return [
-          ctx.mutate({ ...state, status: 'failed', meta: { ...state.meta, turn_seq: state.meta.turn_seq + 1 } }),
-          ctx.send('ledger.release', { order_id: ctx.partitionKey }),
-        ];
-      }
-
+      if (!state?.escrow) return [ctx.fail("missing_escrow_state")];
+      if (state.status !== "reserved" || state.escrow.psp_intent_id.length > 0) return [];
+      const meta = nextTurnMeta(state);
+      if (!payload.ok || !payload.data.id) return failAndReleaseEffects(ctx, state);
       const escrow = { ...state.escrow, psp_intent_id: payload.data.id };
-      const highValue = escrow.gross_cents >= 100_000;
-      const flagged = views.risk.items[0]?.manual_review === 1;
-      const meta = { ...state.meta, turn_seq: state.meta.turn_seq + 1 };
-
-      if (highValue || flagged) {
+      const reason = approvalReason(
+        readRiskPolicy(views.policy?.items[0]),
+        findBuyerRisk(views.risk.items, state.buyer.account_id),
+        escrow.gross_cents,
+      );
+      if (reason !== null) {
         const gateId = ctx.uuid();
         return [
-          ctx.mutate({
-            ...state,
-            status: 'awaiting_approval',
-            escrow,
-            approval_gate: { gate_id: gateId, reason: highValue ? 'high_value' : 'risk_flag' },
-            meta,
-          }),
-          ctx.send('topic.escrow_event', {
-            account_id: state.buyer.account_id,
-            kind: 'steward_approval_needed',
-            gate_id: gateId,
-          }),
-          ctx.awaitTimeout('saga', 86_400_000, ctx.self('saga_timeout'), { phase: 'approval' }),
+          ctx.mutate({ ...state, status: "awaiting_approval", escrow, approval_gate: { gate_id: gateId, reason }, meta }),
+          ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind: "steward_approval_needed", gate_id: gateId }),
+          ctx.awaitTimeout("saga", 86_400_000, ctx.self("saga_timeout"), { phase: "approval" }),
         ];
       }
-
-      return [
-        ctx.mutate({ ...state, escrow, meta }),
-        ctx.awaitIo('stripe', 'capture', { id: payload.data.id, amount_to_capture: escrow.gross_cents }, {
-          replyTo: ctx.self('stripe_captured'),
-          timeoutSlot: 'saga',
-          timeoutMs: 20_000,
-          onTimeout: ctx.self('saga_timeout'),
-          timeoutPayload: { phase: 'capture' },
-        }),
-      ];
+      return [ctx.mutate({ ...state, escrow, meta }), ...captureIntentEffects(ctx, escrow)];
     },
     steward_approved: ({ state, payload, ctx }) => {
-      if (!state?.escrow || state.status !== 'awaiting_approval' || !state.approval_gate) {
-        return [ctx.fail('invalid_approval_state')];
-      }
-      if (payload.gate_id !== state.approval_gate.gate_id) {
-        return [ctx.fail('gate_id_mismatch')];
-      }
-      const meta = { ...state.meta, turn_seq: state.meta.turn_seq + 1 };
-      if (payload.decision === 'reject') {
-        return [
-          ctx.mutate({ ...state, status: 'failed', approval_gate: null, meta }),
-          ctx.send('ledger.release', { order_id: ctx.partitionKey }),
-          ctx.send('topic.escrow_event', { account_id: state.buyer.account_id, kind: 'approval_rejected' }),
-        ];
-      }
-
-      return [
-        ctx.mutate({ ...state, status: 'reserved', approval_gate: null, meta }),
-        ctx.awaitIo('stripe', 'capture', { id: state.escrow.psp_intent_id, amount_to_capture: state.escrow.gross_cents }, {
-          replyTo: ctx.self('stripe_captured'),
-          timeoutSlot: 'saga',
-          timeoutMs: 20_000,
-          onTimeout: ctx.self('saga_timeout'),
-          timeoutPayload: { phase: 'capture' },
-        }),
-      ];
+      if (!state?.escrow || state.status !== "awaiting_approval" || !state.approval_gate) return [ctx.fail("invalid_approval_state")];
+      if (payload.gate_id !== state.approval_gate.gate_id) return [ctx.fail("gate_id_mismatch")];
+      const meta = nextTurnMeta(state);
+      if (payload.decision === "reject") return failAndReleaseEffects(ctx, state, "rejected");
+      return [ctx.mutate({ ...state, status: "reserved", approval_gate: null, meta }), ...captureIntentEffects(ctx, state.escrow)];
     },
     stripe_captured: ({ state, payload, ctx }) => {
-      if (!state?.escrow) return [ctx.fail('missing_escrow_state')];
-      if (state.status === 'webhook_received') return [];
-      const meta = { ...state.meta, turn_seq: state.meta.turn_seq + 1 };
-      if (!payload.ok || payload.data?.status !== 'succeeded') {
-        return [
-          ctx.mutate({ ...state, status: 'failed', meta }),
-          ctx.send('ledger.release', { order_id: ctx.partitionKey }),
-        ];
-      }
-      return [
-        ctx.mutate({
-          ...state,
-          status: 'captured',
-          escrow: { ...state.escrow, splits: state.escrow.splits.map((sp) => ({ ...sp, settled_at: ctx.ts })) },
-          meta,
-        }),
-        ctx.send('ledger.commit', { order_id: ctx.partitionKey, settled_cents: state.escrow.gross_cents }),
-        ctx.send('topic.escrow_event', { account_id: state.buyer.account_id, kind: 'order_captured' }),
-      ];
+      if (!state?.escrow) return [ctx.fail("missing_escrow_state")];
+      if (isTerminalStatus(state.status) || state.status === "webhook_received") return [];
+      if (!payload.ok || payload.data.status !== "succeeded") return failAndReleaseEffects(ctx, state);
+      return captureCommitEffects(ctx, state, state.escrow, "order_captured");
     },
     stripe_webhook_captured: ({ state, payload, ctx }) => {
-      if (!state?.escrow) return [ctx.fail('orphan_webhook')];
-      if (state.status !== 'reserved') return [ctx.fail('invalid_webhook_state')];
-      if (
-        ctx.taint === 'untrusted' &&
-        !isValidWebhookReplayWindow(payload.webhook_ts * 1000, ctx.ts, state.escrow.psp_intent_id, payload.psp_intent_id)
-      ) {
-        return [ctx.fail('untrusted_webhook_mismatch')];
+      if (!state?.escrow) return [ctx.fail("orphan_webhook")];
+      if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+      if (["webhook_received", "captured"].includes(state.status)) return [];
+      if (state.status !== "reserved") return [ctx.fail("invalid_webhook_state")];
+      if (!state.escrow.psp_intent_id || payload.psp_intent_id !== state.escrow.psp_intent_id) {
+        return [ctx.fail("intent_mismatch")];
       }
-      if (payload.captured_cents !== state.escrow.gross_cents) {
-        return [ctx.fail('webhook_amount_mismatch')];
+      if (ctx.taint === "untrusted" && !isValidWebhookReplayWindow(payload.webhook_ts * 1000, ctx.ts)) {
+        return [ctx.fail("webhook_replay_window")];
       }
+      if (payload.captured_cents !== state.escrow.gross_cents) return [ctx.fail("webhook_amount_mismatch")];
       return [
-        ctx.mutate({
-          ...state,
-          status: 'webhook_received',
-          approval_gate: null,
-          meta: { ...state.meta, turn_seq: state.meta.turn_seq + 1 },
-        }),
+        ctx.cancelSelfCorr(state.meta.last_corr_id),
+        ctx.mutate({ ...state, status: "webhook_received", approval_gate: null, meta: nextTurnMeta(state) }),
       ];
     },
     reconcile_webhook: ({ state, payload, ctx }) => {
-      if (!state?.escrow || state.status !== 'webhook_received') return [ctx.fail('invalid_reconcile_state')];
-      if (payload.psp_intent_id !== state.escrow.psp_intent_id) return [ctx.fail('intent_mismatch')];
-      const meta = { ...state.meta, turn_seq: state.meta.turn_seq + 1 };
-      if (payload.decision === 'release') {
-        return [
-          ctx.mutate({ ...state, status: 'failed', meta }),
-          ctx.send('ledger.release', { order_id: ctx.partitionKey }),
-        ];
-      }
-      return [
-        ctx.mutate({
-          ...state,
-          status: 'captured',
-          escrow: { ...state.escrow, splits: state.escrow.splits.map((sp) => ({ ...sp, settled_at: ctx.ts })) },
-          meta,
-        }),
-        ctx.send('ledger.commit', { order_id: ctx.partitionKey, settled_cents: state.escrow.gross_cents }),
-        ctx.send('topic.escrow_event', { account_id: state.buyer.account_id, kind: 'order_captured' }),
-      ];
+      if (!state?.escrow || state.status !== "webhook_received") return [ctx.fail("invalid_reconcile_state")];
+      if (payload.psp_intent_id !== state.escrow.psp_intent_id) return [ctx.fail("intent_mismatch")];
+      if (payload.decision === "release") return failAndReleaseEffects(ctx, state);
+      return captureCommitEffects(ctx, state, state.escrow, "webhook_captured_committed");
     },
-    stripe_refunded: ({ payload, ctx }) => {
-      if (!payload.ok) return [ctx.fail(payload.error_code ?? 'stripe_refund_failed')];
-      return [];
-    },
-    saga_timeout: ({ state, payload, ctx }) => {
-      if (!state || state.status === 'captured' || state.status === 'failed') return [];
-      return [
-        ctx.mutate({
-          ...state,
-          status: 'failed',
-          approval_gate: null,
-          meta: { ...state.meta, turn_seq: state.meta.turn_seq + 1 },
-        }),
-        ctx.send('ledger.release', { order_id: ctx.partitionKey }),
-        ctx.send('topic.escrow_event', { account_id: state.buyer.account_id, kind: `timeout_${payload.phase}` }),
-      ];
-    },
+    stripe_terminal_reply: ({ payload, ctx }) => (!payload.ok ? [ctx.fail(payload.error_code)] : []),
+    fraud_flagged: ({ state, payload, ctx }) => fraudFlaggedEffects(ctx, state, payload.order_id),
+    saga_timeout: ({ state, payload, ctx }) =>
+      !state || isTerminalStatus(state.status) || state.status === "webhook_received"
+        ? []
+        : failAndReleaseEffects(ctx, state, `timeout_${payload.phase}`),
   })
   .subscribes({
-    'topic.fraud_flagged': {
-      schema: s.object({}),
-      handle: ({ state, ctx }) => {
-        if (!state?.escrow || state.status === 'failed') return [];
-        return [
-          ctx.cancelSelfCorr(state.meta.last_corr_id),
-          ctx.mutate({
-            ...state,
-            status: 'disputed',
-            approval_gate: null,
-            meta: { ...state.meta, turn_seq: state.meta.turn_seq + 1 },
-          }),
-          state.escrow.psp_intent_id
-            ? ctx.io('stripe', 'refund', { payment_intent: state.escrow.psp_intent_id }, ctx.self('stripe_refunded'))
-            : false,
-          ctx.send('ledger.release', { order_id: ctx.partitionKey }),
-        ];
-      },
+    "topic.fraud_flagged": {
+      schema: fraudFlaggedSchema,
+      requireClean: true,
+      handle: ({ state, payload, ctx }) => fraudFlaggedEffects(ctx, state, payload.order_id),
     },
   })
-  .fixtures((f) => [f.turn(highValueApprovalFixture()), f.turn(v1CheckoutFixture())])
+  .fixtures((f) => [f.turn(highValueApprovalFixture()), f.turn(v1CheckoutFixture()), f.turn(fraudRefundFixture())])
   .build();
 ```
 
@@ -1013,42 +913,84 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
 Exercises both current `schemaVer` (`expectEffects` matching compacted `[Mutate, Send, Cancel, Send]`) and `schemaVer: 1` migration replay via `upcastState`/`upcastSignal`.
 
 ```ts
-export const highValueApprovalFixture = () => ({
-  name: 'high_value_parks_at_approval_gate',
-  golden: true,
-  state: {
-    status: 'reserved',
-    buyer: { account_id: 'acct_9', email: 'a@b.com', tax_ref: 'TX-1' },
-    escrow: {
-      psp_intent_id: '',
-      currency: 'USD',
-      gross_cents: 150_000,
-      splits: [{ merchant_id: 'm_1', share_cents: 142_500, fee_bps: 500 }],
-      receipt_blob: null,
-    },
-    approval_gate: null,
-    meta: { last_corr_id: 'corr_1', turn_seq: 2 },
+import type { Effect } from "@capcli/protocol";
+import type { Views } from "@capcli/sdk";
+import { int } from "@capcli/sdk";
+import type { EscrowOrderState } from "../src/logic.core.js";
+
+const emptyRows = <TRow>(): readonly TRow[] => [];
+
+const orderState = (
+  status: "reserved" | "captured",
+  accountId: string,
+  pspId: string,
+  gross: number,
+  share: number,
+  corr: string,
+  seq: number,
+): EscrowOrderState => ({
+  status,
+  buyer: { account_id: accountId, email: "a@b.com", tax_ref: "TX-1" },
+  escrow: {
+    psp_intent_id: pspId,
+    currency: "USD",
+    gross_cents: int(gross),
+    splits: [{ merchant_id: "m_1", share_cents: int(share), fee_bps: int(500) }],
+    receipt_blob: null,
   },
-  message: 'stripe_intent_ready',
-  payload: { ok: true, data: { id: 'pi_999', client_secret: 'sk_test_999' } },
-  prefetched: { risk: { items: [] } },
-  expectEffects: [
-    { kind: 'Mutate' },
-    { kind: 'Send', target: 'topic.escrow_event' },
-    { kind: 'Cancel' },
-    { kind: 'Send' },
-  ],
+  approval_gate: null,
+  meta: { last_corr_id: corr, turn_seq: int(seq) },
+});
+
+const mutateSendCancelSend = (target: string): readonly { readonly kind: Effect["kind"]; readonly target?: string }[] => [
+  { kind: "Mutate" },
+  { kind: "Send", target },
+  { kind: "Cancel" },
+  { kind: "Send" },
+];
+
+export const highValueApprovalFixture = () => ({
+  name: "high_value_parks_at_approval_gate",
+  golden: true,
+  state: orderState("reserved", "acct_9", "", 150_000, 142_500, "corr_1", 2),
+  message: "stripe_intent_ready" as const,
+  payload: { ok: true as const, data: { id: "pi_999", client_secret: "sk_test_999" } },
+  prefetched: {
+    risk: { items: emptyRows<Views["buyer_risk_profile"]["row"]>() },
+    policy: { items: emptyRows<Views["risk_policy_current"]["row"]>() },
+  },
+  expectEffects: mutateSendCancelSend("topic.escrow_event"),
 });
 
 export const v1CheckoutFixture = () => ({
-  name: 'v1_checkout_upcasts_to_v2',
+  name: "v1_checkout_upcasts_to_v2",
   golden: true,
   schemaVer: 1,
   state: null,
-  message: 'checkout_submitted',
-  payload: { order_id: 'ord_v1', buyer_id: 'acct_1', gross_cents: 10_000 },
-  prefetched: { risk: { items: [] } },
-  expectEffects: [{ kind: 'Mutate' }, { kind: 'Cancel' }, { kind: 'Send' }],
+  message: "checkout_submitted" as const,
+  payload: { order_id: "ord_v1", buyer_id: "acct_1", gross_cents: int(10_000) },
+  prefetched: {
+    risk: {
+      items: [
+        { account_id: "acct_1", blocked: int(0), manual_review: int(0), tier: "standard", row_epoch: int(1) },
+      ] satisfies readonly Views["buyer_risk_profile"]["row"][],
+    },
+  },
+  expectEffects: mutateSendCancelSend("ledger.reserve"),
+});
+
+export const fraudRefundFixture = () => ({
+  name: "fraud_refunds_captured_order",
+  golden: true,
+  state: orderState("captured", "acct_1", "pi_cap_1", 25_000, 23_750, "corr_cap_1", 4),
+  message: "fraud_flagged" as const,
+  payload: { order_id: "ord_fraud_1", reason: "chargeback" },
+  expectEffects: [
+    { kind: "Cancel" as const },
+    { kind: "Mutate" as const },
+    { kind: "Io" as const },
+    { kind: "Send" as const, target: "ledger.refund" },
+  ],
 });
 ```
 
@@ -1059,140 +1001,119 @@ export const v1CheckoutFixture = () => ({
 Covers happy path, timeout, `429 Retry-After`, `ambiguous` `Io` + `reconcileIo`, untrusted webhook taint + `requireClean` sanitization, `singleton` + `Mutate(delete)`, and cross-tenant isolation across both `View`s.
 
 ```ts
-import { scenario } from '@capcli/sdk';
+import { int, scenario } from "@capcli/sdk";
 
-export default scenario('escrow_lifecycle_full')
-  .scope('tenant_acme')
+const STRIPE_CAPTURE_OK = { id: "pi_sim_100", status: "succeeded" };
+const STRIPE_INTENT_OK = { id: "pi_sim_100", client_secret: "sk_test_sim_secret" };
+
+const checkoutOrder = (orderId: string, grossCents: number) => ({
+  order_id: orderId,
+  buyer_account_id: "acct_1",
+  buyer_email: "buyer@acme.test",
+  buyer_tax_ref: "TAX-99",
+  gross_cents: int(grossCents),
+  merchants: [{ merchant_id: "m_1", bps: int(10_000) }],
+  invoice_pdf_blob: null,
+});
+
+export default scenario("escrow_lifecycle_full")
+  .scope("tenant_acme")
   .run(async (t) => {
-    t.emit('buyer_profile:acct_1.upsert', {
-      account_id: 'acct_1',
+    t.emit("buyer_profile:acct_1.upsert", {
+      account_id: "acct_1",
       blocked: false,
       manual_review: false,
-      tier: 'standard',
-    });
-
-    t.mockIo('slack', 'post_message', { ok: true, ts: '1700000000.1' });
-
-    // 1. Low-value checkout auto-captures (simMock inherited for stripe)
-    t.emit('escrow_order:ord_low.checkout_submitted', {
-      order_id: 'ord_low',
-      buyer_account_id: 'acct_1',
-      buyer_email: 'buyer@acme.test',
-      buyer_tax_ref: 'TAX-99',
-      gross_cents: 25_000,
-      merchants: [{ merchant_id: 'm_1', bps: 10_000 }],
-      invoice_pdf_blob: null,
+      tier: "standard",
     });
     await t.drain();
 
-    t.assertCell('escrow_order', 'ord_low', (s) => s?.status === 'captured');
-    t.assertCell('ledger', 'ord_low', (s) => s?.status === 'committed' && s.amount_cents === 25_000);
+    t.mockIo("slack", "post_message", { ok: true, ts: "1700000000.1" });
 
-    // 2. High-value checkout parks at approval gate and fails cleanly on 24h timeout
-    t.emit('escrow_order:ord_high.checkout_submitted', {
-      order_id: 'ord_high',
-      buyer_account_id: 'acct_1',
-      buyer_email: 'buyer@acme.test',
-      buyer_tax_ref: 'TAX-99',
-      gross_cents: 150_000,
-      merchants: [{ merchant_id: 'm_1', bps: 10_000 }],
-      invoice_pdf_blob: null,
-    });
+    t.emit("escrow_order:ord_low.checkout_submitted", checkoutOrder("ord_low", 25_000));
     await t.drain();
+    t.assertCell("escrow_order", "ord_low", (st) => st?.status === "captured");
+    t.assertCell("ledger", "ord_low", (st) => st?.status === "committed" && st.amount_cents === 25_000);
 
-    t.assertCell('escrow_order', 'ord_high', (s) => s?.status === 'awaiting_approval');
+    t.emit("escrow_order:ord_high.checkout_submitted", checkoutOrder("ord_high", 150_000));
+    await t.drain();
+    t.assertCell("escrow_order", "ord_high", (st) => st?.status === "awaiting_approval");
     t.advanceClockMs(86_400_001);
     await t.drain();
+    t.assertCell("escrow_order", "ord_high", (st) => st?.status === "failed");
+    t.assertCell("ledger", "ord_high", (st) => st?.status === "released" && st.amount_cents === 0);
 
-    t.assertCell('escrow_order', 'ord_high', (s) => s?.status === 'failed');
-    t.assertCell('ledger', 'ord_high', (s) => s?.status === 'released' && s.amount_cents === 0);
-
-    // 3. Stripe 429 Retry-After delays idempotent capture without burning attempts
-    t.mockIoSequence('stripe', 'capture', [
-      { status: 429, headers: { 'retry-after': '5' } },
-      { status: 200, body: { id: 'pi_sim_100', status: 'succeeded' } },
+    t.mockIoSequence("stripe", "capture", [
+      { status: 429, headers: { "retry-after": "5" } },
+      { status: 200, body: STRIPE_CAPTURE_OK },
     ]);
-    t.emit('escrow_order:ord_429.checkout_submitted', {
-      order_id: 'ord_429',
-      buyer_account_id: 'acct_1',
-      buyer_email: 'buyer@acme.test',
-      buyer_tax_ref: 'TAX-99',
-      gross_cents: 18_000,
-      merchants: [{ merchant_id: 'm_1', bps: 10_000 }],
-      invoice_pdf_blob: null,
-    });
+    t.emit("escrow_order:ord_429.checkout_submitted", checkoutOrder("ord_429", 18_000));
     await t.drain();
-    t.assertCell('escrow_order', 'ord_429', (s) => s?.status === 'reserved');
+    t.assertCell("escrow_order", "ord_429", (st) => st?.status === "reserved");
     t.advanceClockMs(5_001);
     await t.drain();
-    t.assertCell('escrow_order', 'ord_429', (s) => s?.status === 'captured');
+    t.assertCell("escrow_order", "ord_429", (st) => st?.status === "captured");
+    t.mockIo("stripe", "capture", STRIPE_CAPTURE_OK);
 
-    // 4. at_most_once ambiguous Io freezes saga timer until reconciled
-    t.mockIoFault('stripe', 'create_intent', { kind: 'timeout_post_egress' });
-    t.emit('escrow_order:ord_amb.checkout_submitted', {
-      order_id: 'ord_amb',
-      buyer_account_id: 'acct_1',
-      buyer_email: 'buyer@acme.test',
-      buyer_tax_ref: 'TAX-99',
-      gross_cents: 19_000,
-      merchants: [{ merchant_id: 'm_1', bps: 10_000 }],
-      invoice_pdf_blob: null,
-    });
+    t.mockIoFault("stripe", "create_intent", { kind: "timeout_post_egress" });
+    t.emit("escrow_order:ord_amb.checkout_submitted", checkoutOrder("ord_amb", 19_000));
     await t.drain();
     t.advanceClockMs(30_000);
     await t.drain();
-    t.assertCell('escrow_order', 'ord_amb', (s) => s?.status === 'reserved');
-    t.reconcileIo('stripe', 'create_intent', 'ok', { id: 'pi_amb_1', client_secret: 'sk_test_amb' });
+    t.assertCell("escrow_order", "ord_amb", (st) => st?.status === "reserved");
+    t.reconcileIo("stripe", "create_intent", "ok", { id: "pi_amb_1", client_secret: "sk_test_amb" });
     await t.drain();
-    t.assertCell('escrow_order', 'ord_amb', (s) => s?.status === 'captured');
+    t.assertCell("escrow_order", "ord_amb", (st) => st?.status === "captured");
+    t.mockIo("stripe", "create_intent", STRIPE_INTENT_OK);
 
-    // 5. Untrusted webhook sets taint='untrusted'; requireClean rejects untrusted direct emit; clean reconcile resets
-    t.mockIo('stripe', 'create_intent', { id: 'pi_wh_1', client_secret: 'sk_test_wh' });
-    t.emit('escrow_order:ord_wh.checkout_submitted', {
-      order_id: 'ord_wh',
-      buyer_account_id: 'acct_1',
-      buyer_email: 'buyer@acme.test',
-      buyer_tax_ref: 'TAX-99',
-      gross_cents: 12_000,
-      merchants: [{ merchant_id: 'm_1', bps: 10_000 }],
-      invoice_pdf_blob: null,
-    });
-    await t.drain({ holdIo: [['stripe', 'capture']] });
-    t.injectWebhook('stripe', {
+    t.mockIo("stripe", "create_intent", { id: "pi_wh_1", client_secret: "sk_test_wh" });
+    t.emit("escrow_order:ord_wh.checkout_submitted", checkoutOrder("ord_wh", 12_000));
+    await t.drain({ holdIo: [["stripe", "capture"]] });
+    const webhookBody = {
+      id: "evt_wh_1",
       created: Math.floor(t.nowMs() / 1000),
       data: {
         object: {
-          id: 'pi_wh_1',
+          id: "pi_wh_1",
           amount_received: 12_000,
-          metadata: { scope_key: 'tenant_acme', order_id: 'ord_wh' },
+          metadata: { scope_key: "tenant_acme", order_id: "ord_wh" },
         },
       },
-    });
+    };
+    t.injectWebhook("stripe", webhookBody);
+    t.injectWebhook("stripe", webhookBody);
     await t.drain();
-    t.assertCell('escrow_order', 'ord_wh', (s) => s?.status === 'webhook_received');
+    t.advanceClockMs(25_000);
+    await t.drain();
+    t.assertCell("escrow_order", "ord_wh", (st) => st?.status === "webhook_received");
     t.assertDenied(
-      () => t.emitUntrusted('escrow_order:ord_wh.reconcile_webhook', { psp_intent_id: 'pi_wh_1', decision: 'commit' }),
-      'E_TAINT_REJECTED'
+      () => t.emitUntrusted("escrow_order:ord_wh.reconcile_webhook", { psp_intent_id: "pi_wh_1", decision: "commit" }),
+      "E_TAINT_REJECTED",
     );
-    t.emit('escrow_order:ord_wh.reconcile_webhook', { psp_intent_id: 'pi_wh_1', decision: 'commit' });
+    t.emit("escrow_order:ord_wh.reconcile_webhook", { psp_intent_id: "pi_wh_1", decision: "commit" });
     await t.drain();
-    t.assertCell('escrow_order', 'ord_wh', (s) => s?.status === 'captured');
+    t.assertCell("escrow_order", "ord_wh", (st) => st?.status === "captured");
 
-    // 6. Singleton lifecycle + Mutate(delete) tombstone
-    t.emit('risk_policy.configure', { high_value_cents: 50_000, freeze_captures: false });
+    t.emit("risk_policy.configure", { high_value_cents: int(50_000), freeze_captures: false });
     await t.drain();
-    t.assertCell('risk_policy', '_singleton', (s) => s?.high_value_cents === 50_000);
-    t.emit('risk_policy.reset', {});
+    t.assertCell("risk_policy", "_singleton", (st) => st?.high_value_cents === 50_000);
+    t.emit("escrow_order:ord_policy.checkout_submitted", checkoutOrder("ord_policy", 60_000));
     await t.drain();
-    t.assertCell('risk_policy', '_singleton', (s) => s === null);
+    t.assertCell("escrow_order", "ord_policy", (st) => st?.status === "awaiting_approval");
+    t.emit("risk_policy.reset", {});
+    await t.drain();
+    t.assertCell("risk_policy", "_singleton", (st) => st === null);
 
-    // 7. Priority view ordering + strict cross-tenant isolation
-    const acmeQueue = t.query('escrow_queue', { limit: 10 });
-    t.assert(acmeQueue.items.length >= 4, 'expected tenant_acme orders');
-    t.asScope('tenant_other', (other) => {
-      const foreignRows = other.query('buyer_risk_profile', { account_id: '*', limit: 10 });
-      const foreignQueue = other.query('escrow_queue', { limit: 10 });
-      t.assert(foreignRows.items.length === 0 && foreignQueue.items.length === 0, 'cross-tenant view leak');
+    t.emit("escrow_order:ord_low.fraud_flagged", { order_id: "ord_low", reason: "chargeback" });
+    await t.drain();
+    t.assertCell("escrow_order", "ord_low", (st) => st?.status === "disputed");
+    t.assertCell("ledger", "ord_low", (st) => st?.status === "refunded" && st.amount_cents === 0);
+
+    const acmeQueue = t.query("escrow_queue", { limit: 10 });
+    t.assert(acmeQueue.items.length >= 4, "expected tenant_acme orders");
+    t.asScope("tenant_other", (other) => {
+      const foreignRows = other.query("buyer_risk_profile", { account_id: "*", limit: 10 });
+      const foreignQueue = other.query("escrow_queue", { limit: 10 });
+      t.assert(foreignRows.items.length === 0 && foreignQueue.items.length === 0, "cross-tenant view leak");
     });
   });
 ```

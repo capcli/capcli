@@ -1,10 +1,15 @@
 import type { SqlScalar } from "@capcli/protocol";
 import type { SqlitePair, SqliteSession } from "@capcli/runtime";
+import { assertMirrorNotFencedCore } from "./store-policy.core.js";
 import type { EngineCaches, EngineStore, EngineTxn, StoreSessionMode } from "./store.types.js";
 
 export function countRows(db: SqliteSession, sql: string, params: readonly SqlScalar[] = []): number {
   const row = db.get<{ readonly cnt: number }>(sql, params);
   return row?.cnt ?? 0;
+}
+
+export function readWriteSeq(store: EngineStore): number {
+  return store.txn.withDb("ro", (db) => db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1")?.write_seq ?? 0);
 }
 
 export function bumpMutationSeq(db: SqliteSession, kind: "meta" | "state"): number {
@@ -20,6 +25,7 @@ export function createEngineTxn(session: SqlitePair, caches: EngineCaches): Engi
   const withDb = <T>(mode: StoreSessionMode, fn: (db: SqliteSession) => T): T => {
     if (mode === "ro") return fn(session.ro);
     if (mode === "rw") return fn(session.rw);
+    assertMirrorNotFencedCore(caches.mirrorFenced());
     const result = session.rw.transaction(() => fn(session.rw));
     caches.notifyCommit();
     return result;
@@ -69,4 +75,21 @@ export function activeRegistryJson(db: SqliteSession): string | null {
 
 export function readCommitSeq(db: SqliteSession): number {
   return db.get<{ commit_seq: number }>("SELECT commit_seq FROM runtime_meta WHERE id = 1")?.commit_seq ?? 0;
+}
+
+export function inReadTxn<T>(store: EngineStore, fn: (db: SqliteSession) => T): T {
+  const db = store.session.ro;
+  db.exec("BEGIN");
+  try {
+    const result = fn(db);
+    db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      void 0;
+    }
+    throw err;
+  }
 }

@@ -68,7 +68,7 @@ export type {
   WebhookEntry,
 } from "./surface.types.js";
 export { buildSyncCryptoProvider, openSyncCacheDb } from "./sync-cache.wire.js";
-export { dispatchControlVerb } from "./dispatch-control.wire.js";
+export { dispatchControlVerb } from "./verb-dispatch.wire.js";
 export type { VerbResult } from "@capcli/protocol";
 export { executeWorkspaceView, type WorkspaceViewRequest } from "./view-exec.wire.js";
 export { runStatusVerb } from "./status-verb.wire.js";

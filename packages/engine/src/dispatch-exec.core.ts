@@ -163,7 +163,7 @@ const turnRoutingFields = (input: {
       resolveTurnPartition({
         parsed,
         concurrency: specs.activeCell?.concurrency,
-        payload: () => parseSignalPayloadRefCore(signal.payload_ref),
+        payload: specs.activeCell?.concurrency?.mode === "partitioned" ? parseSignalPayloadRefCore(signal.payload_ref) : undefined,
       }).partitionKey ?? "",
     fence: pre?.view_fence ?? null,
     expectedEpoch: pre?.expected_epoch,

@@ -1,8 +1,8 @@
 import { invokeRpcControlVerb, invokeRpcSocket } from "@capcli/client";
-import { DiagCode, buildWireEnvelopeCore, canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/protocol";
+import { DiagCode, buildWireEnvelopeCore, canonicalizeJcs, decodeTransportErrorPayloadCore, isJcsObject, parseJcs } from "@capcli/protocol";
 import type { JcsObject, JcsValue } from "@capcli/protocol";
 import { newTraceId, readEnvMap } from "@capcli/runtime";
-import { FsTransportError, asTransportError, strField as stringField } from "./transport.core.js";
+import { FsTransportError, asTransportError } from "./transport.core.js";
 import type { RpcInvoker, RpcVerb } from "./transport.types.js";
 
 export interface RpcClientConfig {
@@ -52,13 +52,12 @@ async function transportCall(
   const frame = isJcsObject(record["frame"]) ? record["frame"] : undefined;
   const frameJson = frame !== undefined && typeof frame["json"] === "string" ? parseJcs(frame["json"]) : undefined;
   if (record["outcome"] !== "OK") {
-    const error = isJcsObject(record["error"]) ? record["error"] : {};
-    const code = stringField(error, "code") ?? DiagCode.E_IO_UPSTREAM;
-    const hint = stringField(error, "hint") ?? `${command} failed`;
-    throw new FsTransportError(code, hint, hint, {
+    const error = decodeTransportErrorPayloadCore(record["error"]);
+    const hint = error.hint ?? `${command} failed`;
+    throw new FsTransportError(error.code, hint, hint, {
       exitCode: typeof record["exitCode"] === "number" ? record["exitCode"] : undefined,
-      expected: stringField(error, "expected"),
-      actual: stringField(error, "actual"),
+      expected: error.expected,
+      actual: error.actual,
     });
   }
   return { record, frameJson };

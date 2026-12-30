@@ -13,24 +13,24 @@ import {
   currentExecPath,
   dirname,
   ensureDir,
+  existsSync,
   fileUrlToPath,
   isBunfsPath,
   join,
-  mkdtemp,
+  mkdtempSync,
   normPosix,
-  pathExists,
   readOptionalTextFile,
   removeTree,
   resolveEntryPath,
   resolvePkgRoot,
-  tmpDir,
+  tmpdir,
   walkWorktreeEntries,
   writeAtomicBytes,
 } from "@capcli/runtime";
 import { countCodeLoc, externalViewSourceId, isExternalViewSourcePath, parseCellPath } from "./staging.core.js";
 import type { StagedSourceTexts } from "./verify.types.js";
 
-const stagePrefix = (): string => join(tmpDir(), "capcli-verify-");
+const stagePrefix = (): string => join(tmpdir(), "capcli-verify-");
 const moduleDir = (): string => dirname(fileUrlToPath(import.meta.url));
 
 export const resolveInstalledPkgRoot = (pkgName: string): string | null => resolvePkgRoot(resolveEntryPath(pkgName), pkgName);
@@ -46,14 +46,14 @@ const copyPackageParts = (srcRoot: string, destRoot: string): void => {
   ensureDir(destRoot);
   for (const part of ["package.json", "dist", "src"]) {
     const partSrc = join(srcRoot, part);
-    if (!pathExists(partSrc)) continue;
+    if (!existsSync(partSrc)) continue;
     if (part === "package.json") copyFile(partSrc, join(destRoot, part));
     else cpTree(partSrc, join(destRoot, part), { dereference: true });
   }
 };
 
 export function stageSourceArchive(archive: SourceArchive, repoPackagesDir: string): string {
-  const dir = mkdtemp(stagePrefix());
+  const dir = mkdtempSync(stagePrefix());
   for (const entry of archive.entries) {
     const clean = assertSafeRelativePath(entry.path);
     writeAtomicBytes(join(dir, clean), entry.bytes, { mode: 0o600 });
@@ -62,8 +62,8 @@ export function stageSourceArchive(archive: SourceArchive, repoPackagesDir: stri
   ensureDir(nmDir);
   for (const pkg of ["sdk", "protocol", "runtime", "wire", "client", "engine", "io-server", "sql-view-server", "governance"]) {
     const scoped = join(repoPackagesDir, pkg);
-    const srcRoot = pathExists(join(scoped, "package.json")) ? scoped : resolveInstalledPkgRoot(`@capcli/${pkg}`);
-    if (srcRoot === null || !pathExists(join(srcRoot, "package.json")))
+    const srcRoot = existsSync(join(scoped, "package.json")) ? scoped : resolveInstalledPkgRoot(`@capcli/${pkg}`);
+    if (srcRoot === null || !existsSync(join(srcRoot, "package.json")))
       throw createCapcliError({
         code: DiagCode.E_IO_UPSTREAM,
         remedy: `cannot resolve installed @capcli/${pkg} for staging`,
@@ -77,8 +77,8 @@ export function stageSourceArchive(archive: SourceArchive, repoPackagesDir: stri
 
 const stageTypescript = (stagingDir: string): void => {
   const exeRoot = join(dirname(currentExecPath()), "assets", "packages", "typescript");
-  const srcRoot = resolveInstalledPkgRoot("typescript") ?? (pathExists(join(exeRoot, "package.json")) ? exeRoot : null);
-  if (srcRoot === null || !pathExists(join(srcRoot, "package.json")) || !pathExists(join(srcRoot, "lib", "typescript.js")))
+  const srcRoot = resolveInstalledPkgRoot("typescript") ?? (existsSync(join(exeRoot, "package.json")) ? exeRoot : null);
+  if (srcRoot === null || !existsSync(join(srcRoot, "package.json")) || !existsSync(join(srcRoot, "lib", "typescript.js")))
     throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: "cannot resolve installed typescript for staging", culprit: "engine" });
   const destRoot = join(stagingDir, "node_modules", "typescript");
   ensureDir(join(destRoot, "lib"));
@@ -223,10 +223,10 @@ export function collectTypecheckSupportFiles(stagingDir: string, sources: Staged
   const pkgDir = resolveRepoPackagesDir();
   let needsSdkAmbient = false;
   for (const pkg of ["sdk", "protocol", "wire", "ext-sdk"] as const) {
-    const sub = pathExists(join(pkgDir, pkg, "dist")) ? "dist" : "src";
+    const sub = existsSync(join(pkgDir, pkg, "dist")) ? "dist" : "src";
     if (sub === "src" && pkg === "sdk") needsSdkAmbient = true;
     const dir = join(pkgDir, pkg, sub);
-    if (!pathExists(dir)) continue;
+    if (!existsSync(dir)) continue;
     for (const entry of walkWorktreeEntries(dir)) {
       if (entry.path.endsWith(".ts")) extra[`node_modules/@capcli/${pkg}/${sub}/${entry.path}`] = decodeUtf8Lossy(entry.bytes);
     }

@@ -16,7 +16,6 @@ export {
 } from "./instance-sync.wire.js";
 export { deriveStateDirFromDbPathCore, isLiveDbPathCore, liveDbLockPathCore } from "./store-policy.core.js";
 export {
-  assertMirrorNotFenced,
   initRuntimeMeta,
   latchMirrorFenceOnError,
   parseStagedRegistryJson,
@@ -40,6 +39,7 @@ export {
   readAppliedBundle,
   readRuntimeMeta,
   reconcileCellIndexes,
+  recordVerifiedBundleSha,
   setCutoverLocked,
   touchHeartbeat,
 } from "./store-meta.wire.js";
@@ -89,15 +89,16 @@ export {
 } from "./permit.wire.js";
 export { matchPermitRightCore, narrowScopeKey } from "./permit.core.js";
 export { inspectPermitRow, listPermitsRows } from "./permit-table.wire.js";
+export { assertMirrorNotFenced, assertMirrorSyncVerifiableSync, mirrorSyncEnabledForStore } from "./store-policy.core.js";
 export {
   assertMirrorFreshForWrite,
-  assertMirrorSyncVerifiableSync,
   withMirrorFenceLatch,
   claimMirrorOnBoot,
   flushMirrorCheckpoint,
   initMirrorSeed,
   pushRestoredMirrorSnapshot,
   refreshMirrorHeartbeat,
+  shipMirrorForWrite,
   shipWalChunks,
   verifyMirrorHeadFreshness,
 } from "./mirror.wire.js";
@@ -142,7 +143,6 @@ export type {
   SqlViewQueryFn,
   SqlViewQueryInput,
   VaultScanFn,
-  VaultScanResult,
 } from "./driver.types.js";
 export type {
   HttpTransportResponse,
@@ -192,7 +192,7 @@ export {
 export { createKernelBus, readBusToken, resolveServerBinCmd, writeBusToken } from "./bus.wire.js";
 export { domainOrWrapCore, errMessageCore, ipcErrorPayloadCore, secretLeakErrorCore, upstreamErrorCore } from "./fault.core.js";
 export type { IpcErrorPayloadCore } from "./fault.core.js";
-export { assertSocketPathFitsCore, busSocketPath, busTokenPath, chanSocketPath } from "./bus-paths.core.js";
+export { assertSocketPathFitsCore, busSocketPath, busTokenPath, chanSocketPath } from "./bus.core.js";
 export {
   assertServerDataDirCore,
   envForServerKind,

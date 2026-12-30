@@ -109,7 +109,7 @@ const keyOf = (e: { cell_type: string; scope_key: string; partition_key: string 
 const bogusMaxTaint = (): "clean" => JSON.parse('"bogus"');
 
 describe("fs-ext log.snapshot pagination", () => {
-  test("limit drains state rows in key order without dup/omission; legacy shape unchanged", () => {
+  test("limit drains state rows in key order without dup/omission; default page capped with pagination shape", () => {
     const store = openStore(makeDir());
     try {
       commitCell(store, { turn_id: "t1", partition_key: "ord_2" }, JSON.stringify({ n: 2 }));
@@ -119,7 +119,9 @@ describe("fs-ext log.snapshot pagination", () => {
       commitCell(store, { turn_id: "t5", partition_key: "ord_3" }, JSON.stringify({ n: 5 }));
 
       const legacy = handleLogSnapshot(store, { mode: "state", scope_keys: ["tenant_a"] });
-      expect(Object.keys(legacy).sort()).toEqual(["bundle_sha", "entries", "snapshot_commit_seq"]);
+      expect(Object.keys(legacy).sort()).toEqual(["bundle_sha", "entries", "has_more", "next_cursor", "snapshot_commit_seq"]);
+      expect(legacy.has_more).toBe(false);
+      expect(legacy.next_cursor).toBeNull();
       expect(legacy.entries.map(keyOf)).toEqual([
         "note/tenant_a/note_1",
         "order/tenant_a/ord_1",
@@ -168,8 +170,8 @@ describe("fs-ext log.snapshot pagination", () => {
       commitCell(store, { turn_id: "t4", partition_key: "ord_1" }, JSON.stringify({ n: 4 }));
 
       const legacy = handleLogSnapshot(store, { mode: "history", scope_keys: ["tenant_a"] });
-      expect(legacy.entries.map((e) => e.commit_seq)).toEqual([1, 2, 3, 4]);
-      expect(Object.keys(legacy).sort()).toEqual(["bundle_sha", "entries", "snapshot_commit_seq"]);
+      expect(legacy.entries.map((e) => e.commit_seq)).toEqual([2, 1, 3, 4]);
+      expect(Object.keys(legacy).sort()).toEqual(["bundle_sha", "entries", "has_more", "next_cursor", "snapshot_commit_seq"]);
 
       const seen: number[] = [];
       let afterKey: string | undefined;
@@ -206,7 +208,7 @@ describe("fs-ext log.snapshot pagination", () => {
       ])
         expect(codeOf(() => handleLogSnapshot(store, { mode: "state", limit: 2, after_key: bad }))).toBe(DiagCode.E_CONTRACT_VIOLATION);
       expect(codeOf(() => handleLogSnapshot(store, { mode: "state", after_key: "nope" }))).toBe(DiagCode.E_CONTRACT_VIOLATION);
-      for (const limit of [0, -1, 1.5, Number.NaN])
+      for (const limit of [0, -1, 1.5, Number.NaN, 10_001, Number.POSITIVE_INFINITY])
         expect(codeOf(() => handleLogSnapshot(store, { mode: "state", limit }))).toBe(DiagCode.E_CONTRACT_VIOLATION);
       expect(codeOf(() => handleLogSnapshot(store, { mode: "state", max_taint: bogusMaxTaint() }))).toBe(DiagCode.E_CONTRACT_VIOLATION);
       expect(codeOf(() => handleLogTail(store, { after_seq: 0, limit: 10, mode: "state", max_taint: bogusMaxTaint() }))).toBe(
@@ -337,7 +339,7 @@ describe("fs-ext secret masking, tombstones, isolation, cursor expiry", () => {
                 api_key: { kind: "primitive", primitive: "string", meta: { secret: true } },
               },
               required: ["name", "api_key"],
-              additionalProperties: false,
+              additional_properties: false,
               meta: {},
             },
             transitions: {},

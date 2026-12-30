@@ -14,7 +14,7 @@ export interface SchemaMeta {
   readonly volatile?: boolean | undefined;
   readonly noise?: boolean | undefined;
   readonly indexed?: boolean | undefined;
-  readonly refCell?: string | undefined;
+  readonly ref_cell?: string | undefined;
   readonly doc?: string | undefined;
   readonly tags?: SchemaMetaMap | undefined;
 }
@@ -28,7 +28,7 @@ export type SchemaNode =
       readonly kind: "object";
       readonly properties: Readonly<Record<string, SchemaNode>>;
       readonly required: readonly string[];
-      readonly additionalProperties: false;
+      readonly additional_properties: false;
       readonly meta: SchemaMeta;
     }
   | { readonly kind: "optional"; readonly inner: SchemaNode; readonly meta: SchemaMeta }

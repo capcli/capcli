@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type VaultRef } from "@capcli/protocol";
+import { acquireExclusiveFileLock } from "@capcli/runtime";
 import { assertNoVaultLeak, findVaultLeakCore, redactVaultLiteralsCore } from "../src/secret-leak.core.js";
 import { createVaultCacheCore } from "../src/vault-policy.core.js";
 import { resolveVaultSecrets, writeVaultSecret } from "../src/vault.wire.js";
@@ -202,5 +203,23 @@ describe("privacy leak forms", () => {
     const redacted = redactVaultLiteralsCore(`a ${secret} b ${encoded} c`, [secret]);
     expect(redacted.text).toBe("a [REDACTED] b [REDACTED] c");
     expect(redacted.match?.confidence).toBe("high");
+  });
+});
+
+describe("vault write lock", () => {
+  test("writeVaultSecret takes private/vault-write.lock and fails while held", () => {
+    const stateDir = makeStateDir();
+    const lock = acquireExclusiveFileLock(join(stateDir, "private", "vault-write.lock"));
+    try {
+      expect(
+        syncErrorCode(() => writeVaultSecret(stateDir, ref("locked"), "locked-secret-value", { backend: "plaintext" }, vaultCache)),
+      ).toBe(DiagCode.E_TXN_TIMEOUT);
+    } finally {
+      lock.release();
+    }
+    writeVaultSecret(stateDir, ref("locked"), "locked-secret-value", { backend: "plaintext" }, vaultCache);
+    expect(resolveVaultSecrets([ref("locked")], stateDir, { backend: "plaintext" }, vaultCache)["vault://locked"]).toBe(
+      "locked-secret-value",
+    );
   });
 });

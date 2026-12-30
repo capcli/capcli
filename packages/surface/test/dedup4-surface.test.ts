@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { type ServerSupervisor, openEngineStore } from "@capcli/engine";
 import { CapcliDomainError, DiagCode, type ServerConfig } from "@capcli/protocol";
 import { restartBundlePeers } from "../src/daemon-loop.wire.js";
-import { dispatchControlVerb } from "../src/dispatch-control.wire.js";
 import { executeTransportCommand } from "../src/dispatch.wire.js";
 import { runPermitSecretReloadVerb } from "../src/permit-secret.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
+import { dispatchControlVerb } from "../src/verb-dispatch.wire.js";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -29,12 +29,13 @@ const serverConfig = (id: string, kind: ServerConfig["kind"]): ServerConfig => (
 });
 
 describe("dedup-4 surface", () => {
-  test("bundle cutover restarts configured io/sql_view peers only", async () => {
+  test("bundle cutover restarts every configured peer including custom view/sink", async () => {
     const configured = new Map<string, ServerConfig>([
       ["io", serverConfig("io", "io")],
       ["sql_view", serverConfig("sql_view", "sql_view")],
       ["graph_io", serverConfig("graph_io", "io")],
       ["graph", serverConfig("graph", "view")],
+      ["audit_sink", serverConfig("audit_sink", "sink")],
     ]);
     const restarted: string[] = [];
     const supervisor: ServerSupervisor = {
@@ -62,7 +63,7 @@ describe("dedup-4 surface", () => {
       stop: async () => undefined,
     };
     await restartBundlePeers(supervisor, [...configured.values(), serverConfig("ghost_io", "io")]);
-    expect(restarted).toEqual(["io", "sql_view", "graph_io"]);
+    expect(restarted).toEqual(["io", "sql_view", "graph_io", "graph", "audit_sink"]);
   });
 
   test("vault.reload without daemon refuses typed naming capcli up", async () => {

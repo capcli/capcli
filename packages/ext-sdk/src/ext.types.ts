@@ -85,9 +85,9 @@ export interface ResolvedLimits {
 export interface BatchArg<THandle, TKind extends ExtKind = ExtKind, TId extends string = string> {
   readonly handle: THandle;
   readonly entries: readonly ChangefeedEntry[];
-  readonly fromSeq: number;
-  readonly toSeq: number;
-  readonly idempotencyKey: `${TKind}:${TId}:${number}-${number}`;
+  readonly from_seq: number;
+  readonly to_seq: number;
+  readonly idempotency_key: `${TKind}:${TId}:${number}-${number}`;
   readonly snapshot: boolean;
 }
 

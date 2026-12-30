@@ -1,5 +1,5 @@
 import type { MirrorBinding } from "@capcli/engine";
-import { readActiveRegistry, readInstanceConfig } from "@capcli/engine";
+import { readActiveRegistry, readInstanceConfig, readRuntimeMeta } from "@capcli/engine";
 import type { EngineStore } from "@capcli/engine";
 import { matchPermitRightCore } from "@capcli/engine";
 import { applyBundleCutover, loadStagedBundle, resolveQueuedApply } from "@capcli/governance";
@@ -83,14 +83,20 @@ function resolveApplyTargetBundle(
   remote: boolean,
   stateDir: string,
   runtimeEnv: RuntimeEnv,
+  verifiedBundleSha: string | null,
 ): StagedBundleArtifact {
   if (target.length > 0 && !SHA256_HEX_RE.test(target)) {
     if (!remote && fileExists(`${target}/registry.json`))
       return readExportedBundleDir(target, (name) => BUNDLE_ENTRY_RE.test(name), { stateDir, runtimeEnv });
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid bundle sha or missing bundle_dir ${target}` });
   }
-  const bundleSha = target.length > 0 ? target : readLatestBundleSha(bundlesDir);
-  if (bundleSha === null) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "run capcli verify before capcli apply" });
+  const bundleSha = target.length > 0 ? target : (verifiedBundleSha ?? readLatestBundleSha(bundlesDir));
+  if (bundleSha === null)
+    throw createCapcliError({
+      code: DiagCode.E_NEEDS_INPUT,
+      remedy: "no unambiguous staged bundle; run capcli verify, then capcli apply <bundle_sha256>",
+      culprit: "caller",
+    });
   return loadStagedBundle(bundlesDir, bundleSha, runtimeEnv);
 }
 
@@ -115,7 +121,14 @@ export async function runApplyVerb(store: EngineStore, ctx: SurfaceContext, opts
     mirror: ctx.mirror,
   });
   if (pending !== undefined) return pending;
-  const stagedBundle = resolveApplyTargetBundle(target, bundlesDir, ctx.mode === "remote", ctx.stateDir, readInstanceConfig(store).env);
+  const stagedBundle = resolveApplyTargetBundle(
+    target,
+    bundlesDir,
+    ctx.mode === "remote",
+    ctx.stateDir,
+    readInstanceConfig(store).env,
+    readRuntimeMeta(store).verified_bundle_sha,
+  );
   const prevRegistry = readActiveRegistry(store);
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
   const res = await applyBundleCutover(

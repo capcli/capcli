@@ -355,8 +355,12 @@ describe("format cores", () => {
 describe("mcp jsonrpc + tools", () => {
   test("initialize/ping/tools list/call and envelope errors", async () => {
     const app = fakeApp();
-    const init = await handleMcpLine(app, undefined, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }));
-    expect(init).toContain("protocolVersion");
+    const init = await handleMcpLine(
+      app,
+      undefined,
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } }),
+    );
+    expect(init).toContain("2025-03-26");
     expect(await handleMcpLine(app, undefined, JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }))).toContain("result");
     const list = await handleMcpLine(app, undefined, JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }));
     expect(list).toContain("status");
@@ -398,8 +402,8 @@ describe("mcp jsonrpc + tools", () => {
     if (statusCmd === undefined) throw new Error("status command missing");
     expect(prepareMcpToolCall(statusCmd, { caps: true })).toEqual({ args: { caps: true }, sync: { format: "compact" }, format: "compact" });
     expect(() => prepareMcpToolCall(statusCmd, { bogus_arg: 1 })).toThrow();
-    expect(mcpErrorPayload(new Error("boom")).message).toContain("boom");
-    expect(mcpErrorPayload("string failure").message).toContain("string");
+    expect(mcpErrorPayload(new Error("boom")).message).toBe("mcp tool call failed");
+    expect(mcpErrorPayload("string failure").message).toBe("mcp tool call failed");
     expect(mcpErrorPayload({ code: "E_IO_UPSTREAM", message: "upstream" }).retryable).toBe(false);
   });
 });

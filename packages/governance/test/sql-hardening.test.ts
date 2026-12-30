@@ -14,7 +14,7 @@ const obj = (properties: Readonly<Record<string, SchemaNode>>): SchemaNode => ({
   kind: "object",
   properties,
   required: Object.keys(properties),
-  additionalProperties: false,
+  additional_properties: false,
   meta: {},
 });
 

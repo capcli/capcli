@@ -21,7 +21,7 @@ interface DeltaAcc {
 }
 
 const EMPTY_DELTA: DeltaAcc = { authority: [], egress: [], loosening: false, tightening: false, additiveSurface: false };
-const EMPTY_OBJ_SCHEMA: SchemaNode = { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} };
+const EMPTY_OBJ_SCHEMA: SchemaNode = { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} };
 const mergeDelta = (a: DeltaAcc, b: Partial<DeltaAcc>): DeltaAcc => ({
   authority: b.authority ? [...a.authority, ...b.authority] : a.authority,
   egress: b.egress ? [...a.egress, ...b.egress] : a.egress,

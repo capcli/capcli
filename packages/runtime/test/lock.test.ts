@@ -30,6 +30,7 @@ const fakeWindows = (over: {
   readonly lockRc?: number;
   readonly error?: number;
   readonly unlockThrows?: boolean;
+  readonly lockThrows?: boolean;
 }): FakeWindows => {
   const calls: string[] = [];
   const paths: string[] = [];
@@ -37,17 +38,18 @@ const fakeWindows = (over: {
     calls,
     paths,
     lib: {
-      createFileW: (path) => {
-        calls.push("create");
+      createFileW: (path, shareDelete, noFollow) => {
+        calls.push(`create:shareDelete=${shareDelete}:noFollow=${noFollow}`);
         paths.push(path);
         return over.handle ?? 4242n;
       },
-      lockFileEx: (handle) => {
-        calls.push(`lock:${handle}`);
+      lockFileEx: (handle, offset) => {
+        calls.push(`lock:${handle}:${offset}`);
+        if (over.lockThrows === true) throw new Error("lock boom");
         return over.lockRc ?? 1;
       },
-      unlockFileEx: (handle) => {
-        calls.push(`unlock:${handle}`);
+      unlockFileEx: (handle, offset) => {
+        calls.push(`unlock:${handle}:${offset}`);
         if (over.unlockThrows === true) throw new Error("unlock boom");
         return 1;
       },
@@ -65,12 +67,12 @@ describe("windows lock branch via injected lib", () => {
     const fake = fakeWindows({});
     const lockPath = join(root, "win-ok", "private", "capcli.lock");
     const lock = acquireExclusiveFileLock(lockPath, { platform: "win32", windowsLib: fake.lib });
-    expect(fake.calls).toEqual(["create", "lock:4242"]);
+    expect(fake.calls).toEqual(["create:shareDelete=false:noFollow=false", "lock:4242:0"]);
     expect(fake.paths[0]?.endsWith("private\\capcli.lock")).toBe(true);
     expect(fake.paths[0]?.includes("/")).toBe(false);
     lock.release();
     lock.release();
-    expect(fake.calls).toEqual(["create", "lock:4242", "unlock:4242", "close:4242"]);
+    expect(fake.calls).toEqual(["create:shareDelete=false:noFollow=false", "lock:4242:0", "unlock:4242:0", "close:4242"]);
   });
 
   test("already namespaced path is not prefixed twice", () => {
@@ -85,14 +87,14 @@ describe("windows lock branch via injected lib", () => {
     const fake = fakeWindows({ lockRc: 0, error: 33 });
     const lockPath = join(root, "win-held", "capcli.lock");
     expect(thrownCode(() => acquireExclusiveFileLock(lockPath, { platform: "win32", windowsLib: fake.lib }))).toBe(DiagCode.E_TXN_TIMEOUT);
-    expect(fake.calls).toEqual(["create", "lock:4242", "close:4242"]);
+    expect(fake.calls).toEqual(["create:shareDelete=false:noFollow=false", "lock:4242:0", "close:4242"]);
   });
 
   test("LockFileEx non-contention failure is typed IO, never held, and closes the handle", () => {
     const fake = fakeWindows({ lockRc: 0, error: 5 });
     const lockPath = join(root, "win-io", "capcli.lock");
     expect(thrownCode(() => acquireExclusiveFileLock(lockPath, { platform: "win32", windowsLib: fake.lib }))).toBe(DiagCode.E_IO_UPSTREAM);
-    expect(fake.calls).toEqual(["create", "lock:4242", "close:4242"]);
+    expect(fake.calls).toEqual(["create:shareDelete=false:noFollow=false", "lock:4242:0", "close:4242"]);
   });
 
   test("CreateFileW sharing violation is held; other errors are IO; neither locks nor closes", () => {
@@ -100,12 +102,38 @@ describe("windows lock branch via injected lib", () => {
     expect(
       thrownCode(() => acquireExclusiveFileLock(join(root, "win-share", "capcli.lock"), { platform: "win32", windowsLib: held.lib })),
     ).toBe(DiagCode.E_TXN_TIMEOUT);
-    expect(held.calls).toEqual(["create"]);
+    expect(held.calls).toEqual(["create:shareDelete=false:noFollow=false"]);
     const io = fakeWindows({ handle: 0n, error: 3 });
     expect(
       thrownCode(() => acquireExclusiveFileLock(join(root, "win-missing", "capcli.lock"), { platform: "win32", windowsLib: io.lib })),
     ).toBe(DiagCode.E_IO_UPSTREAM);
-    expect(io.calls).toEqual(["create"]);
+    expect(io.calls).toEqual(["create:shareDelete=false:noFollow=false"]);
+  });
+
+  test("share-delete, no-follow and byte-range offset are opt-in and threaded through", () => {
+    const fake = fakeWindows({});
+    const lock = acquireExclusiveFileLock(join(root, "win-opts", "capcli.db"), {
+      platform: "win32",
+      windowsLib: fake.lib,
+      shareDelete: true,
+      noFollow: true,
+      lockOffset: 0x4000000000000000n,
+    });
+    lock.release();
+    expect(fake.calls).toEqual([
+      "create:shareDelete=true:noFollow=true",
+      "lock:4242:4611686018427387904",
+      "unlock:4242:4611686018427387904",
+      "close:4242",
+    ]);
+  });
+
+  test("LockFileEx throwing closes the handle and surfaces typed IO", () => {
+    const fake = fakeWindows({ lockThrows: true });
+    expect(
+      thrownCode(() => acquireExclusiveFileLock(join(root, "win-lock-throws", "capcli.lock"), { platform: "win32", windowsLib: fake.lib })),
+    ).toBe(DiagCode.E_IO_UPSTREAM);
+    expect(fake.calls).toEqual(["create:shareDelete=false:noFollow=false", "lock:4242:0", "close:4242"]);
   });
 
   test("release still closes when unlock throws and never throws itself", () => {
@@ -113,7 +141,7 @@ describe("windows lock branch via injected lib", () => {
     const lock = acquireExclusiveFileLock(join(root, "win-unlock-throws", "capcli.lock"), { platform: "win32", windowsLib: fake.lib });
     lock.release();
     lock.release();
-    expect(fake.calls).toEqual(["create", "lock:4242", "unlock:4242", "close:4242"]);
+    expect(fake.calls).toEqual(["create:shareDelete=false:noFollow=false", "lock:4242:0", "unlock:4242:0", "close:4242"]);
   });
 });
 

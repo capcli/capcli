@@ -17,6 +17,7 @@ describe("exported bundle signature verification", () => {
     const stateDir = mkdtempSync(join(tmpdir(), "capcli-bundle-export-"));
     const exportDir = mkdtempSync(join(tmpdir(), "capcli-bundle-exported-"));
     try {
+      ensureBundleSigningKey(stateDir);
       const bundlesDir = join(stateDir, "public", "bundles");
       const staged = buildBundleMetadata({
         archive: { entries: [{ path: "cells/order.ts", bytes: enc.encode("export const order = 1;\n") }] },
@@ -66,6 +67,7 @@ describe("exported bundle signature verification", () => {
     const exportDir = mkdtempSync(join(tmpdir(), "capcli-bundle-exported2-"));
     const stagingDir = mkdtempSync(join(tmpdir(), "capcli-verify-staging-"));
     try {
+      ensureBundleSigningKey(stateDir);
       const bundlesDir = join(stateDir, "public", "bundles");
       const staged = buildBundleMetadata({
         archive: { entries: [{ path: "cells/order.ts", bytes: enc.encode("export const order = 1;\n") }] },
@@ -113,6 +115,7 @@ describe("exported bundle missing files", () => {
       const stateDir = mkdtempSync(join(tmpdir(), "capcli-bundle-export-missing-"));
       const exportDir = mkdtempSync(join(tmpdir(), "capcli-bundle-exported-missing-"));
       try {
+        ensureBundleSigningKey(stateDir);
         const bundlesDir = join(stateDir, "public", "bundles");
         const staged = buildBundleMetadata({
           archive: { entries: [{ path: "cells/order.ts", bytes: enc.encode("export const order = 1;\n") }] },

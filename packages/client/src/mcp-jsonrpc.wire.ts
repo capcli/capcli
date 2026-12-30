@@ -46,8 +46,15 @@ function toolErrorParts(result: TransportInvocationResult): {
   const retryable = result.error?.retryable ?? (result.outcome === "CONFLICT" || result.outcome === "GATE_TIMEOUT");
   const traceId = result.error?.trace_id;
   const errorPayload: Record<string, JcsValue> = { code, retryable };
-  if (result.error?.hint !== undefined) errorPayload["message"] = result.error.hint;
-  if (traceId !== undefined && traceId.length > 0) errorPayload["trace_id"] = traceId;
+  const optional: readonly (readonly [string, JcsValue | undefined])[] = [
+    ["message", result.error?.hint],
+    ["trace_id", traceId !== undefined && traceId.length > 0 ? traceId : undefined],
+    ["retry_after_ms", result.error?.retry_after_ms],
+    ["expected", result.error?.expected],
+    ["actual", result.error?.actual],
+    ["op_id", result.error?.op_id],
+  ];
+  for (const [key, value] of optional) if (value !== undefined) errorPayload[key] = value;
   const meta: Record<string, JcsValue> = { outcome: result.outcome, retryable, code };
   if (traceId !== undefined && traceId.length > 0) meta["trace_id"] = traceId;
   return { errorPayload, meta };
@@ -114,8 +121,14 @@ async function handleMcpToolCall(
 function assertClientInfo(raw: JcsValue | undefined): void {
   const clientInfo = optObjValue(raw, "initialize clientInfo");
   if (clientInfo === undefined) return;
-  for (const key of ["name", "version", "title"]) optStr(clientInfo, key, { label: `initialize clientInfo.${key}` });
+  assertClosedKeys(clientInfo, ["name", "version", "title"], "initialize clientInfo", {
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    style: "key-suggest",
+  });
+  for (const key of ["name", "version", "title"]) optStr(clientInfo, key, { label: `initialize clientInfo.${key}`, nonEmpty: true });
 }
+
+const MCP_PROTOCOL_VERSIONS: readonly string[] = ["2024-11-05", "2025-03-26", "2025-06-18"];
 
 function assertInitializeParams(params: JcsObject): string {
   assertClosedKeys(params, ["protocolVersion", "capabilities", "clientInfo", "_meta"], "initialize params", {
@@ -123,10 +136,14 @@ function assertInitializeParams(params: JcsObject): string {
     style: "key-suggest",
   });
   assertMetaObject(params);
-  const protocolVersion = optStr(params, "protocolVersion", { label: "initialize protocolVersion", nonEmpty: true });
+  const protocolVersion = reqNonEmptyStr(params, "protocolVersion", { label: "initialize protocolVersion" });
+  if (!MCP_PROTOCOL_VERSIONS.includes(protocolVersion))
+    throw contractError(
+      `unsupported initialize protocolVersion ${JSON.stringify(protocolVersion)}; supported: ${MCP_PROTOCOL_VERSIONS.join(", ")}`,
+    );
   optObjValue(params["capabilities"], "initialize capabilities");
   assertClientInfo(params["clientInfo"]);
-  return protocolVersion ?? "2024-11-05";
+  return protocolVersion;
 }
 
 function assertListParams(params: JcsObject): void {

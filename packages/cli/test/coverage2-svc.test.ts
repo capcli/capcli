@@ -55,7 +55,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   restoreEnv();
-  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 const waitForFile = async (path: string): Promise<void> => {

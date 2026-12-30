@@ -1,51 +1,28 @@
-import { optEnum, optNum, optStr, reqObj, reqStr } from "./decode.core.js";
+import { assertClosedKeys, optEnum, optInt, optStr, reqNonEmptyStr, reqObj } from "./decode.core.js";
 import { DiagCode, createCapcliError } from "./diagnostics.core.js";
 import type { ViewEnvelope } from "./engine.types.js";
 import type { QueryRouteRequest, QueryRouteResult } from "./ipc.types.js";
-import { isJcsObject } from "./object.core.js";
 import { resolvedViewSpecOfJcsCore } from "./view-def.core.js";
 import type { JcsObject } from "./wire.types.js";
 
-const optNumParam = (params: JcsObject, key: string, strict = false): number | undefined => {
-  if (strict) return optNum(params, key, { label: `query.route ${key}` });
-  const value = params[key];
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-};
-
-const queryStrParam = (params: JcsObject, key: string, strict: boolean): string => {
-  if (strict) return reqStr(params, key);
-  return typeof params[key] === "string" ? params[key] : "";
-};
-
-const queryCursorParam = (params: JcsObject, strict: boolean): string | undefined => {
-  if (strict) return optStr(params, "cursor");
-  return typeof params["cursor"] === "string" ? params["cursor"] : undefined;
-};
-
-const queryMaxTaintParam = (params: JcsObject, strict: boolean): "clean" | "untrusted" | undefined => {
-  if (strict) return optEnum(params, "max_taint", ["clean", "untrusted"] as const, { label: "query.route max_taint" });
-  const raw = params["max_taint"];
-  return raw === "clean" || raw === "untrusted" ? raw : undefined;
-};
-
-const optKeyParam = (params: JcsObject, key: string, strict: boolean): string | undefined => {
-  if (strict) return optStr(params, key);
-  const value = params[key];
-  return typeof value === "string" ? value : undefined;
-};
-
-const queryRouteOptionals = (params: JcsObject, strict: boolean): Partial<QueryRouteRequest> => {
-  const defRaw = params["def"];
-  if (strict && defRaw !== undefined && !isJcsObject(defRaw))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "query.route def must be an object", culprit: "caller" });
-  const maxTaint = queryMaxTaintParam(params, strict);
-  const minCommitSeq = optNumParam(params, "min_commit_seq", strict);
-  const limit = optNumParam(params, "limit", strict);
-  const cursor = queryCursorParam(params, strict);
-  const afterKey = optKeyParam(params, "after_key", strict);
-  const cutKey = optKeyParam(params, "cut_key", strict);
-  const def = resolvedViewSpecOfJcsCore(defRaw);
+export const queryRouteRequestOfParamsCore = (params: JcsObject): QueryRouteRequest => {
+  assertClosedKeys(
+    params,
+    ["provider", "view", "scope_key", "params", "max_taint", "min_commit_seq", "limit", "cursor", "def", "after_key", "cut_key"],
+    "query.route params",
+  );
+  const maxTaint = optEnum(params, "max_taint", ["clean", "untrusted"] as const, { label: "query.route max_taint" });
+  const minCommitSeq = optInt(params, "min_commit_seq", { label: "query.route min_commit_seq", min: 0 });
+  const limit = optInt(params, "limit", { label: "query.route limit", min: 1 });
+  const cursor = optStr(params, "cursor", { label: "query.route cursor" });
+  const afterKey = optStr(params, "after_key", { label: "query.route after_key" });
+  const cutKey = optStr(params, "cut_key", { label: "query.route cut_key" });
+  const def = resolvedViewSpecOfJcsCore(params["def"]);
   return {
+    provider: reqNonEmptyStr(params, "provider", { label: "query.route provider" }),
+    view: reqNonEmptyStr(params, "view", { label: "query.route view" }),
+    scope_key: reqNonEmptyStr(params, "scope_key", { label: "query.route scope_key" }),
+    params: reqObj(params, "params", { label: "query.route params" }),
     ...(maxTaint !== undefined ? { max_taint: maxTaint } : {}),
     ...(minCommitSeq !== undefined ? { min_commit_seq: minCommitSeq } : {}),
     ...(limit !== undefined ? { limit } : {}),
@@ -53,17 +30,6 @@ const queryRouteOptionals = (params: JcsObject, strict: boolean): Partial<QueryR
     ...(def !== undefined ? { def } : {}),
     ...(afterKey !== undefined ? { after_key: afterKey } : {}),
     ...(cutKey !== undefined ? { cut_key: cutKey } : {}),
-  };
-};
-
-export const queryRouteRequestOfParamsCore = (params: JcsObject, strict: boolean): QueryRouteRequest => {
-  const queryParams = strict ? reqObj(params, "params", { label: "query.route params" }) : params["params"];
-  return {
-    provider: queryStrParam(params, "provider", strict),
-    view: queryStrParam(params, "view", strict),
-    scope_key: queryStrParam(params, "scope_key", strict),
-    params: isJcsObject(queryParams) ? queryParams : {},
-    ...queryRouteOptionals(params, strict),
   };
 };
 

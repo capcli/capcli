@@ -5,6 +5,7 @@ import type {
   IoExecutionResult,
   IoOutboxQuotaRecord,
   OutboxAuthorizeResponse,
+  OutboxGeneration,
   ResourceSpec,
   RuntimeEnv,
   SimMode,
@@ -53,7 +54,7 @@ export type RedirectState = Pick<PinnedHttpRequest, "url" | "method"> & {
 };
 
 export interface IoHost {
-  readonly settle: (outboxId: string, result: IoExecutionResult, nowMs: number) => void | Promise<void>;
+  readonly settle: (outboxId: string, result: IoExecutionResult, nowMs: number, generation: OutboxGeneration) => void | Promise<void>;
   readonly authorizeOutbox?: ((outboxId: string) => Promise<OutboxAuthorizeResponse>) | undefined;
   readonly revokePermit?: ((permitId: string, nowMs: number) => void | Promise<void>) | undefined;
   readonly flushAtMostOnce?: (() => Promise<void>) | undefined;

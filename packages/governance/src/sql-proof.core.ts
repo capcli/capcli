@@ -169,7 +169,7 @@ const metaFieldClass = (meta: SchemaMeta): FieldClass | null => {
   if (meta.secret) return "secret";
   if (meta.noise) return "noise";
   if (meta.volatile) return "volatile";
-  return meta.indexed || meta.refCell !== undefined ? "identity" : null;
+  return meta.indexed || meta.ref_cell !== undefined ? "identity" : null;
 };
 
 const litColType = (v: string | number | boolean): ColType => {

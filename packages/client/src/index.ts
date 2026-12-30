@@ -1,4 +1,3 @@
-export type { AxisFlags, TransportApp, TransportInvocationInput } from "@dyffr/contracts";
 export { normalizeBindAddr, normalizeRpcAddr } from "./addr.core.js";
 export { type BinSpec, runBinMain, startBin, startRemoteBin } from "./bin-main.wire.js";
 export { HELP_ENV_LINES, buildCliHelpText, buildRemoteCliHelpText } from "./cli-help.core.js";
@@ -19,6 +18,7 @@ export {
   rejectBannedFlags,
   scanBinMeta,
   scanOutputFormat,
+  validateShellInvocation,
   shortFlagHint,
   wantsJsonFormat,
   wantsVersion,

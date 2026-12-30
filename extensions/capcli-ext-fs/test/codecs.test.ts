@@ -28,7 +28,7 @@ const rowSchema: SchemaNode = {
     note: { kind: "optional", inner: { kind: "nullable", inner: { kind: "primitive", primitive: "string", meta }, meta }, meta },
   },
   required: ["pk"],
-  additionalProperties: false,
+  additional_properties: false,
   meta,
 };
 
@@ -142,7 +142,7 @@ describe("yaml codec", () => {
         d: { kind: "primitive", primitive: "string", meta },
       },
       required: ["a", "b", "c", "d"],
-      additionalProperties: false,
+      additional_properties: false,
       meta,
     };
     expect(yamlCodec().decode?.(enc.encode("a: no\nb: on\nc: 0123\nd: 2026-01-01\n"), schema)).toEqual({

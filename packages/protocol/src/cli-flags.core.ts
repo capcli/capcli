@@ -681,7 +681,7 @@ function validateRangedNumber(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb
   const parsed = parseIntegerRaw(raw, strict);
   const min = spec.min ?? 0;
   const max = spec.max ?? 0;
-  if (!Number.isInteger(parsed) || parsed < min || parsed > max)
+  if (!Number.isInteger(parsed) || Object.is(parsed, -0) || parsed < min || parsed > max)
     throw contractError(`${spec.cliFlag} must be an integer ${min}..${max}`, usageFor(verb));
   return parsed;
 }

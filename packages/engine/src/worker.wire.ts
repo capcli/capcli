@@ -14,7 +14,7 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import type { SecretLeakConfidence } from "@capcli/protocol";
-import { type WorkerSpawnPlan, afterMs, pathExists, prepareWorkerSpawn, readCappedStream, spawnProcess } from "@capcli/runtime";
+import { type WorkerSpawnPlan, afterMs, existsSync, prepareWorkerSpawn, readCappedStream, spawnProcess } from "@capcli/runtime";
 import type { VaultScanFn, WorkerMode, WorkerRunOptions } from "./driver.types.js";
 import { resolveWorkerSandboxMode } from "./env-policy.wire.js";
 import { domainOrWrapCore, errMessageCore, secretLeakErrorCore } from "./fault.core.js";
@@ -65,7 +65,7 @@ interface SpawnBunWorkerInput {
 
 async function spawnBunWorker(input: SpawnBunWorkerInput): Promise<string> {
   const { workerFile, mode, stdinJson, timeoutMs, maxEgressBytes, plan, redactStderr } = input;
-  if (!pathExists(workerFile))
+  if (!existsSync(workerFile))
     throw createCapcliError({ code: DiagCode.E_WORKER_CRASH, remedy: `missing worker ${workerFile}`, culprit: "engine" });
   let proc: ReturnType<typeof spawnProcess>;
   try {

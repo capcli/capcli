@@ -28,7 +28,7 @@ const objectOf = (properties: Readonly<Record<string, SchemaNode>>, required: re
   kind: "object",
   properties,
   required,
-  additionalProperties: false,
+  additional_properties: false,
   meta,
 });
 

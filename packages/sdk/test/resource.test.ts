@@ -58,6 +58,6 @@ describe("resource builder casing boundary", () => {
         auth: { type: "bearer", vault_ref: "vault://bad" },
         rate_limit: { calls_per_min: 1, calls_per_month: 1 },
       }),
-    ).toThrow("baseUrlRef");
+    ).toThrow("unknown http key");
   });
 });

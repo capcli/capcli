@@ -1,5 +1,11 @@
-import { CapcliDomainError, DiagCode, type IpcErrorPayload, type JcsValue, createCapcliError } from "@capcli/protocol";
-import type { VaultScanResult } from "./driver.types.js";
+import {
+  CapcliDomainError,
+  DiagCode,
+  type IpcErrorPayload,
+  type JcsValue,
+  type VaultScanResponse,
+  createCapcliError,
+} from "@capcli/protocol";
 
 export const errMessageCore = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -7,7 +13,7 @@ const UPSTREAM_DIAGNOSTIC = { code: DiagCode.E_IO_UPSTREAM, culprit: "engine", r
 
 export const upstreamErrorCore = (remedy: string): Error => createCapcliError({ ...UPSTREAM_DIAGNOSTIC, remedy });
 
-export const secretLeakErrorCore = (result: VaultScanResult): Error =>
+export const secretLeakErrorCore = (result: VaultScanResponse): Error =>
   createCapcliError({
     code: DiagCode.E_SECRET_LEAK,
     remedy: `vault secret detected in payload (confidence=${result.confidence ?? "high"} kind=${result.kind ?? "raw"})`,

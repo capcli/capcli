@@ -25,7 +25,7 @@ import type { SurfaceContext, SurfaceTextRenderer } from "./surface.types.js";
 import { openSyncCacheDb } from "./sync-cache.wire.js";
 import { classifySyncError } from "./sync-error.core.js";
 import { buildSyncDbConfig } from "./sync-options.core.js";
-import type { CapcliTransportDeps, SyncDbHandle } from "./transport.types.js";
+import type { CapcliTransportDeps } from "./transport.types.js";
 
 export function buildTransportDeps(
   input: Pick<CapcliTransportDeps, "store" | "syncDbHandle" | "headers" | "isTty" | "mode" | "readonlyStore" | "renderText"> & {
@@ -140,12 +140,9 @@ export function pickSourceOf(result: VerbResult): JcsObject {
   };
 }
 
-const reportedRebuilds = new WeakSet<SyncDbHandle>();
-
 export function withSyncCacheRebuildOutcome(deps: Pick<CapcliTransportDeps, "syncDbHandle">, result: VerbResult): VerbResult {
-  const outcome = deps.syncDbHandle.rebuiltFromCorruption;
-  if (outcome === null || reportedRebuilds.has(deps.syncDbHandle)) return result;
-  reportedRebuilds.add(deps.syncDbHandle);
+  const outcome = deps.syncDbHandle.consumeRebuildOutcome();
+  if (outcome === null) return result;
   const field = { reason: outcome.reason, quarantine_path: outcome.quarantinePath };
   const frame = frameObjectOf(result);
   return {

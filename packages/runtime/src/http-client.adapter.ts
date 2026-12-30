@@ -7,6 +7,7 @@ import {
   DiagCode,
   type RawHttpResponse,
   type UrlLike,
+  assertByteCapCore,
   assertSafeEgressUrl,
   createCapcliError,
   extractErrCode,
@@ -39,6 +40,7 @@ export interface PinnedTransportOptions {
 }
 
 const EGRESS_FETCH_TIMEOUT_MS = 15_000;
+
 const CONNECT_RETRY_CODES: readonly string[] = "ECONNREFUSED ETIMEDOUT EHOSTUNREACH ENETUNREACH EAI_AGAIN".split(" ");
 const FORBIDDEN_REQUEST_HEADERS: readonly string[] =
   "host content-length connection proxy-authorization proxy-connection transfer-encoding te trailer upgrade".split(" ");
@@ -197,6 +199,7 @@ export async function pinnedHttpRequestWithDeps(
   req: PinnedHttpRequest,
   opts: PinnedTransportOptions = {},
 ): Promise<PinnedHttpResponse> {
+  assertByteCapCore(req.maxBytes, "egress");
   const timeoutMs = Math.min(Math.max(req.timeoutMs, 1), EGRESS_FETCH_TIMEOUT_MS);
   const { url, addresses } = await resolvePinnedAddresses(req, opts);
   let lastError: Error | null = null;
@@ -298,6 +301,7 @@ export async function operatorHttpRequestWithDeps(
   collectCappedBytes: CollectCappedBytesFn,
   req: OperatorHttpRequest,
 ): Promise<OperatorHttpResponse> {
+  assertByteCapCore(req.maxBytes, "operator http");
   const signal = operatorSignal(req);
   const tls = operatorTls(req.tls);
   const requestBody = operatorBody(req.body);

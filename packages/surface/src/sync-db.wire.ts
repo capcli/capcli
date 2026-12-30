@@ -4,12 +4,12 @@ import {
   type SqliteSession,
   dirname,
   ensureDir,
+  existsSync,
   hasSqliteMagic,
   mapSqliteError,
   openSqliteDatabase,
-  pathExists,
   quarantineCorruptDbFiles,
-  readDirNames,
+  readdirSync,
   stat,
   unlinkFile,
   withSqliteRebuildLock,
@@ -45,8 +45,8 @@ function openAttemptFailure(err: Error | null, dbPath: string): OpenAttempt {
 }
 
 function cachePrecheckReason(dbPath: string): string | null {
-  if (!pathExists(dbPath) && pathExists(`${dbPath}-wal`) && stat(`${dbPath}-wal`).size > 0) return "corrupt: orphan WAL without database";
-  if (pathExists(dbPath) && stat(dbPath).size === 0) return "empty_file";
+  if (!existsSync(dbPath) && existsSync(`${dbPath}-wal`) && stat(`${dbPath}-wal`).size > 0) return "corrupt: orphan WAL without database";
+  if (existsSync(dbPath) && stat(dbPath).size === 0) return "empty_file";
   if (!hasSqliteMagic(dbPath)) return "corrupt: bad sqlite header";
   return null;
 }
@@ -87,7 +87,7 @@ function pruneQuarantines(dbPath: string): void {
   const prefix = `${dbPath.slice(dir.length + 1)}.corrupt-`;
   let names: readonly string[];
   try {
-    names = readDirNames(dir).filter((n) => n.startsWith(prefix) && !n.endsWith("-wal") && !n.endsWith("-shm"));
+    names = readdirSync(dir).filter((n) => n.startsWith(prefix) && !n.endsWith("-wal") && !n.endsWith("-shm"));
   } catch {
     return;
   }

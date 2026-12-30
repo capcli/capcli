@@ -4,9 +4,9 @@ import {
   admitSignalWithoutVaultScanSync,
   deriveStateDirFromDbPathCore,
   grantPermit,
-  markIoOutboxResult,
   readCellJsonState,
   readInstanceConfig,
+  reconcileAmbiguousIoRow,
   runDispatchTick,
   withEngineDb,
 } from "@capcli/engine";
@@ -30,6 +30,7 @@ import {
   fromEntries,
   normalizeIoReplyCore,
   objectEntries,
+  optField,
   parseSignalTarget,
   validateSchemaNode,
 } from "@capcli/protocol";
@@ -70,8 +71,8 @@ const parseScenarioQueryOpts = (
   const boundParams = afterKey !== undefined && hasPriorityCol ? parsePriorityCursorParams(afterKey, queryParams, viewId) : queryParams;
   return {
     params: boundParams,
-    ...(limit !== undefined ? { limit } : {}),
-    ...(afterKey !== undefined ? { after_key: afterKey } : {}),
+    ...optField("limit", limit),
+    ...optField("after_key", afterKey),
   };
 };
 
@@ -277,21 +278,21 @@ export function createScenarioHarness(
       });
       if (ioId === null) failScenario(`no ambiguous io_outbox row for ${ioKey(resourceId, op)}`);
       const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
-      markIoOutboxResult(
+      const reconciled = reconcileAmbiguousIoRow(
         store,
-        ioId,
         resolution === "ok"
-          ? {
-              status: "done",
-              reply_payload: normalizeIoReplyCore(true, payload === undefined ? null : payload, undefined, undefined, ioId),
-            }
-          : {
-              status: "failed",
-              error_code: errCode ?? DiagCode.E_IO_UPSTREAM,
-              reply_payload: normalizeIoReplyCore(false, undefined, errCode ?? DiagCode.E_IO_UPSTREAM, undefined, ioId),
-            },
+          ? { io_id: ioId, resolution: "ok", ...(payload !== undefined ? { payload } : {}) }
+          : { io_id: ioId, resolution: "fail", ...(errCode !== undefined ? { error_code: errCode } : {}) },
+        normalizeIoReplyCore(
+          resolution === "ok",
+          resolution === "ok" ? (payload === undefined ? null : payload) : undefined,
+          resolution === "ok" ? undefined : (errCode ?? DiagCode.E_IO_UPSTREAM),
+          undefined,
+          ioId,
+        ),
         clock,
       );
+      if (!reconciled) failScenario(`ambiguous io_outbox row ${ioId} was not reconciled`);
     },
     injectWebhook: (resourceId, body) => {
       const hook = artifacts.resources[resourceId]?.webhook;

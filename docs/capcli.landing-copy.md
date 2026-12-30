@@ -276,7 +276,7 @@ No. Start as an API firewall via `mcp` or CLI. Add `Cell`s (`@capcli/sdk`) when 
 <details>
 <summary><strong>Does it need Postgres, Redis, or Kafka?</strong></summary>
 
-No. v1 uses one embedded SQLite WAL database (`capcli.db`, schema v3 canonical) storing state, journal, outbox, snapshots, and content-addressed blobs.
+No. v1 uses one embedded SQLite WAL database (`capcli.db`, schema v4 canonical) storing state, journal, outbox, snapshots, and content-addressed blobs.
 
 </details>
 

@@ -4,6 +4,7 @@ import ts from "typescript";
 import { type BoundaryGraph, checkBoundariesInSourceFile } from "./gate/boundaries.core.js";
 import { checkDuplicateCode } from "./gate/clones.core.js";
 import { checkAllComments, checkSourceFileComments, collectDeclaredBinTargets } from "./gate/comments.wire.js";
+import { checkDocsAndGateLocks } from "./gate/docs-check.wire.js";
 import { checkLawInSourceFile } from "./gate/law-checks.core.js";
 import { checkLayerContracts } from "./gate/layer-contracts.core.js";
 import { checkLayerArchitecture, checkSuffixWhitelist, collectProductSrcFiles } from "./gate/layers.core.js";
@@ -29,7 +30,7 @@ import { checkSchemaSsot, collectSsotDefinitions } from "./gate/schema-ssot.core
 import { checkTestsInSourceFile } from "./gate/test-checks.core.js";
 import { type TypeSafetyCache, checkTypesAndPromises } from "./gate/type-checks.core.js";
 import { type GateIssue, relPosix } from "./gate/types.core.js";
-import { binCommand, loadBaseTsConfig } from "./shared.wire.js";
+import { binCommand, foldCmdLine, loadBaseTsConfig } from "./shared.wire.js";
 
 const SKIP_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git", "dist", "coverage", ".turbo", ".capcli"]);
 
@@ -107,7 +108,7 @@ interface GateContext {
 
 function checkSourceFile(ctx: GateContext, rel: string, sf: ts.SourceFile, issues: GateIssue[]): void {
   checkSourceFileComments(sf, rel, issues, ctx.binTargets);
-  checkLawInSourceFile(sf, rel, issues);
+  checkLawInSourceFile(sf, rel, ctx.checker, issues);
   checkLayerContracts(sf, ctx.boundary.rootDir, rel, ctx.checker, issues);
   checkTypesAndPromises(sf, rel, ctx.checker, ctx.typeCache, issues);
   checkBoundariesInSourceFile(sf, rel, ctx.checker, ctx.boundary, issues);
@@ -132,11 +133,26 @@ function runPreEmitDiagnostics(rootDir: string, program: ts.Program, issues: Gat
   }
 }
 
+function spawnCheckOutput(rootDir: string, cmd: readonly string[]): string | null {
+  try {
+    const proc = Bun.spawnSync(foldCmdLine(cmd), { cwd: rootDir, stdout: "pipe", stderr: "pipe" });
+    if (proc.exitCode === 0) return null;
+    return `${proc.stdout.toString()}${proc.stderr.toString()}`.trim();
+  } catch (error) {
+    return `spawn failed: ${cmd.join(" ")}: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+function runPackageGraphCheck(rootDir: string, issues: GateIssue[]): void {
+  const out = spawnCheckOutput(rootDir, [process.execPath, "run", "scripts/gate/package-graph.wire.ts", "--check"]);
+  if (out === null) return;
+  issues.push({ file: "docs/package-graph.md", line: 1, col: 1, rule: "package-graph-stale", message: out.split("\n")[0] ?? "stale" });
+}
+
 function runKnipCheck(rootDir: string, issues: GateIssue[]): void {
   const knipCmd = binCommand(join(rootDir, "node_modules", ".bin"), "knip");
-  const proc = Bun.spawnSync([...knipCmd, "--reporter", "compact"], { cwd: rootDir, stdout: "pipe", stderr: "pipe" });
-  if (proc.exitCode === 0) return;
-  const out = `${proc.stdout.toString()}${proc.stderr.toString()}`.trim();
+  const out = spawnCheckOutput(rootDir, [...knipCmd, "--reporter", "compact"]);
+  if (out === null) return;
   for (const line of out.split("\n").filter((l) => l.length > 0)) {
     issues.push({ file: "knip.json", line: 1, col: 1, rule: "knip-dead-code", message: line });
   }
@@ -209,6 +225,8 @@ function runGate(): number {
   const meta = collectPackageMetadata(rootDir, allFiles, strictMode, issues);
   checkKnipIgnoreOnlyScaffolds(rootDir, meta.scaffoldDirs, issues);
   const tsFileCount = runProgramChecks(rootDir, allFiles, meta, issues);
+  checkDocsAndGateLocks(rootDir, issues);
+  runPackageGraphCheck(rootDir, issues);
   runKnipCheck(rootDir, issues);
   if (issues.length > 0) {
     reportIssues(issues, fullMode);

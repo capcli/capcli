@@ -3,7 +3,7 @@ import { assertWorkspaceSystemManifest, readActiveBundle, readActiveRegistry } f
 import { openEngineStore } from "@capcli/engine";
 import type { InitCommandOptions, VerbResult } from "@capcli/protocol";
 import { type RegistryJson, SKILL_MD_FILE, STARTER_CONTRACTS_DTS } from "@capcli/protocol";
-import { listDir, pathExists } from "@capcli/runtime";
+import { existsSync, listDir } from "@capcli/runtime";
 import { templateDryRunResult } from "./init-template.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 import { assertKnownSlice } from "./surface-policy.core.js";
@@ -13,7 +13,7 @@ export function activeContracts(ctx: SurfaceContext): {
   readonly dts: string;
   readonly registry: RegistryJson | null;
 } {
-  if (!pathExists(ctx.storePath)) return { dts: STARTER_CONTRACTS_DTS, registry: null };
+  if (!existsSync(ctx.storePath)) return { dts: STARTER_CONTRACTS_DTS, registry: null };
   const store = openEngineStore({
     dbPath: ctx.storePath,
     mustExist: true,

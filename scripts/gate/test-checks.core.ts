@@ -50,6 +50,35 @@ function isInsideCatch(node: ts.Node, stopAt: ts.Node): boolean {
   return false;
 }
 
+function matcherName(outer: ts.PropertyAccessExpression | ts.ElementAccessExpression): string {
+  if (ts.isPropertyAccessExpression(outer)) return outer.name.text;
+  return ts.isStringLiteral(outer.argumentExpression) ? outer.argumentExpression.text : "";
+}
+
+function normalizeExpr(sf: ts.SourceFile, expr: ts.Expression): string {
+  let curr: ts.Expression = expr;
+  while (ts.isParenthesizedExpression(curr)) curr = curr.expression;
+  if (ts.isAsExpression(curr)) return normalizeExpr(sf, curr.expression);
+  return curr.getText(sf).replace(/\s+/g, "");
+}
+
+function checkTautology(
+  sf: ts.SourceFile,
+  relPath: string,
+  node: ts.Node,
+  subject: ts.Expression | undefined,
+  rhs: ts.Expression | undefined,
+  matcher: string,
+  issues: GateIssue[],
+): void {
+  if (subject === undefined || rhs === undefined || !EQUIVALENCE_MATCHERS.has(matcher)) return;
+  const left = normalizeExpr(sf, subject);
+  const right = normalizeExpr(sf, rhs);
+  const identityOp = ["+0", "-0", "*1", "/1"].some((suffix) => right === `${left}${suffix}`);
+  if (left === right || identityOp || (isLiteralExpr(subject) && isLiteralExpr(rhs)))
+    addNodeIssue(sf, relPath, node, "no-fake-tests", "tautological identical-side assertion forbidden", issues);
+}
+
 function checkExpectStatement(
   sf: ts.SourceFile,
   relPath: string,
@@ -61,18 +90,14 @@ function checkExpectStatement(
   const subject = expectNode.arguments[0];
   if (subject !== undefined && isLiteralExpr(subject))
     addNodeIssue(sf, relPath, expectNode, "no-fake-tests", "expect() subject cannot be a literal constant", issues);
-  if (isInsideCatch(expectNode, outerTest) && !hasAssertCount) {
+  if (isInsideCatch(expectNode, outerTest) && !hasAssertCount)
     addNodeIssue(sf, relPath, expectNode, "no-shallow-tests", "expect() in catch requires expect.assertions(N) or use .toThrow()", issues);
-  }
   const outer = expectNode.parent;
-  if (!ts.isPropertyAccessExpression(outer) || !ts.isCallExpression(outer.parent)) return;
-  const matcher = outer.name.text;
+  if ((!ts.isPropertyAccessExpression(outer) && !ts.isElementAccessExpression(outer)) || !ts.isCallExpression(outer.parent)) return;
+  const matcher = matcherName(outer);
   if (WEAK_MATCHERS.has(matcher))
     addNodeIssue(sf, relPath, outer, "no-shallow-tests", `weak matcher .${matcher}() forbidden; assert concrete value`, issues);
-  const rhs = outer.parent.arguments[0];
-  if (subject !== undefined && rhs !== undefined && EQUIVALENCE_MATCHERS.has(matcher) && subject.getText(sf) === rhs.getText(sf)) {
-    addNodeIssue(sf, relPath, outer.parent, "no-fake-tests", "tautological identical-side assertion forbidden", issues);
-  }
+  checkTautology(sf, relPath, outer.parent, subject, outer.parent.arguments[0], matcher, issues);
 }
 
 function checkBunTestImport(sf: ts.SourceFile, relPath: string, node: ts.Node, issues: GateIssue[]): void {
@@ -80,17 +105,25 @@ function checkBunTestImport(sf: ts.SourceFile, relPath: string, node: ts.Node, i
   const named = node.importClause?.namedBindings;
   if (named === undefined || !ts.isNamedImports(named)) return;
   for (const spec of named.elements) {
-    if (MOCK_TEST_IMPORTS.has(spec.name.text))
-      addNodeIssue(sf, relPath, spec, "no-mock-slop", `'${spec.name.text}' import forbidden; use real adapters`, issues);
+    const imported = (spec.propertyName ?? spec.name).text;
+    if (MOCK_TEST_IMPORTS.has(imported))
+      addNodeIssue(sf, relPath, spec, "no-mock-slop", `'${imported}' import forbidden; use real adapters`, issues);
   }
 }
 
+function memberName(node: ts.PropertyAccessExpression | ts.ElementAccessExpression): string | null {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  return ts.isStringLiteral(node.argumentExpression) ? node.argumentExpression.text : null;
+}
+
 function checkMockAndSkipProps(sf: ts.SourceFile, relPath: string, node: ts.Node, issues: GateIssue[]): void {
-  if (!ts.isPropertyAccessExpression(node) || !ts.isIdentifier(node.expression)) return;
-  if (node.expression.text === "mock" && node.name.text === "module")
+  if ((!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node)) || !ts.isIdentifier(node.expression)) return;
+  const name = memberName(node);
+  if (name === null) return;
+  if (node.expression.text === "mock" && name === "module")
     addNodeIssue(sf, relPath, node, "no-mock-slop", "mock.module forbidden", issues);
-  if (TEST_MODIFIABLE.has(node.expression.text) && SKIP_TEST_PROPS.has(node.name.text)) {
-    addNodeIssue(sf, relPath, node, "no-skipped-tests", `${node.expression.text}.${node.name.text} forbidden`, issues);
+  if (TEST_MODIFIABLE.has(node.expression.text) && SKIP_TEST_PROPS.has(name)) {
+    addNodeIssue(sf, relPath, node, "no-skipped-tests", `${node.expression.text}.${name} forbidden`, issues);
   }
 }
 

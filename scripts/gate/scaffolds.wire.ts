@@ -25,14 +25,30 @@ export function getJsonProp(obj: ts.ObjectLiteralExpression, key: string): ts.Ex
   return null;
 }
 
-function readDepsInSections(obj: ts.ObjectLiteralExpression, sections: readonly string[]): string[] {
-  const deps: string[] = [];
+function depEntriesInSections(
+  obj: ts.ObjectLiteralExpression,
+  sections: readonly string[],
+): readonly { readonly name: string; readonly version: string | null }[] {
+  const entries: { readonly name: string; readonly version: string | null }[] = [];
   for (const section of sections) {
     const val = getJsonProp(obj, section);
     if (val === null || !ts.isObjectLiteralExpression(val)) continue;
-    for (const dep of val.properties) if (ts.isPropertyAssignment(dep) && ts.isStringLiteral(dep.name)) deps.push(dep.name.text);
+    for (const dep of val.properties) {
+      if (ts.isPropertyAssignment(dep) && ts.isStringLiteral(dep.name))
+        entries.push({ name: dep.name.text, version: ts.isStringLiteral(dep.initializer) ? dep.initializer.text : null });
+    }
   }
+  return entries;
+}
+
+function readDepVersions(obj: ts.ObjectLiteralExpression, sections: readonly string[]): Map<string, string> {
+  const deps = new Map<string, string>();
+  for (const entry of depEntriesInSections(obj, sections)) if (entry.version !== null) deps.set(entry.name, entry.version);
   return deps;
+}
+
+function readDepsInSections(obj: ts.ObjectLiteralExpression, sections: readonly string[]): string[] {
+  return depEntriesInSections(obj, sections).map((entry) => entry.name);
 }
 
 function isWorkspaceSpecifier(dep: string): boolean {
@@ -132,6 +148,25 @@ function checkRuntimeDep(rel: string, pkgKey: string, dep: string, allowed: read
   }
 }
 
+function expectedDepVersion(dep: string): string | null {
+  if (dep.startsWith("@capcli/") || dep.startsWith("@dyffr/")) return "1.0.0";
+  return dep === "typescript" ? "5.9.3" : null;
+}
+
+function checkDepVersions(rel: string, pkgKey: string, obj: ts.ObjectLiteralExpression, issues: GateIssue[]): void {
+  for (const [dep, version] of readDepVersions(obj, ["dependencies", "peerDependencies", "optionalDependencies"])) {
+    const expected = expectedDepVersion(dep);
+    if (expected !== null && version !== expected)
+      issues.push({
+        file: rel,
+        line: 1,
+        col: 1,
+        rule: "pkg-deps-version",
+        message: `${pkgKey} dependency '${dep}' must be exact-pinned ${expected}, got '${version}'; declared versions must match the workspace/AST edge`,
+      });
+  }
+}
+
 function checkPkgDeps(
   rel: string,
   pkgKey: string,
@@ -153,6 +188,7 @@ function checkPkgDeps(
     if (isWorkspaceSpecifier(dep)) edges.add(dep);
     checkRuntimeDep(rel, pkgKey, dep, allowed, issues);
   }
+  checkDepVersions(rel, pkgKey, obj, issues);
   checkDevDeps(rel, pkgKey, obj, issues);
 }
 

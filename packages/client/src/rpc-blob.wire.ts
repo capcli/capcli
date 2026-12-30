@@ -1,4 +1,4 @@
-import { DiagCode, TRANSPORT_HEADERS, assertBlobMimeMatches, createCapcliError } from "@capcli/protocol";
+import { DiagCode, TRANSPORT_HEADERS, assertBlobMimeMatches, createCapcliError, errorMessageOfCore } from "@capcli/protocol";
 import { readWorktreeBlobBytes, relativizeWorkspacePath, sha256Bytes } from "@capcli/runtime";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import type { BlobPutResult } from "./client.types.js";
@@ -24,7 +24,7 @@ function readBlobSourceClientBytes(relPath: string, workspaceDir: string): Uint8
   try {
     return readWorktreeBlobBytes(relPath, workspaceDir);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errorMessageOfCore(err);
     if (message.includes("relative path"))
       throw createCapcliError({
         code: DiagCode.E_CONTRACT_VIOLATION,

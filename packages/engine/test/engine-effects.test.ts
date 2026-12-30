@@ -49,12 +49,12 @@ describe("journal secret redaction", () => {
           kind: "object",
           properties: { token: { kind: "primitive", primitive: "string", meta: { secret: true } } },
           required: ["token"],
-          additionalProperties: false,
+          additional_properties: false,
           meta: {},
         },
       },
       required: ["name", "api_key", "nested"],
-      additionalProperties: false,
+      additional_properties: false,
       meta: {},
     };
     const out = redactSecrets({ name: "ok", api_key: "supersecret", nested: { token: "tok123456" } }, schema);

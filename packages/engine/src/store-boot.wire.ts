@@ -1,25 +1,11 @@
 import type { InstanceConfig } from "@capcli/protocol";
-import {
-  acquireExclusiveFileLock,
-  assertSqliteFileShape,
-  assertSqliteQuickCheck,
-  openSqliteDatabase,
-  openSqlitePair,
-  sha256Hex,
-  stderrLog,
-} from "@capcli/runtime";
+import { assertSqliteFileShape, assertSqliteQuickCheck, openSqliteDatabase, openSqlitePair, sha256Hex, stderrLog } from "@capcli/runtime";
 import { assertRuntimeEnvConfig } from "./env-policy.wire.js";
 import { errMessageCore } from "./fault.core.js";
 import { assertEnvMatch, assertInstanceConfigNoDrift, assertWorkspaceSystemManifest } from "./instance-sync.wire.js";
-import { dbFileExists } from "./sqlite-file.wire.js";
+import { acquireDbFileLock, acquireLiveDbPathLock, dbFileExists } from "./sqlite-file.wire.js";
 import { applyBootPragmas, applyFreshSchema, assertRuntimeMetaSeeded, readBootPragmas, readSchemaState } from "./store-meta.wire.js";
-import {
-  assertBootPragmaCore,
-  assertTopologySupportedCore,
-  deriveStateDirFromDbPathCore,
-  isLiveDbPathCore,
-  liveDbLockPathCore,
-} from "./store-policy.core.js";
+import { assertBootPragmaCore, assertTopologySupportedCore, deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 import {
   ENGINE_SCHEMA_VERSION,
   assertSafeDbPathCore,
@@ -32,7 +18,7 @@ import { createEngineTxn } from "./store-txn.wire.js";
 import type { EngineCaches, EngineStore, OpenEngineStoreInput } from "./store.types.js";
 import { readInstanceConfig } from "./store.wire.js";
 
-function createEngineCaches(): EngineCaches {
+function createEngineCaches(session: ReturnType<typeof openSqlitePair>, readonly: boolean): EngineCaches {
   let config: InstanceConfig | null = null;
   const commitListeners = new Set<() => void>();
   let inFlightTurns = 0;
@@ -67,9 +53,25 @@ function createEngineCaches(): EngineCaches {
       notifyCommit();
     },
     readInFlightTurns: () => inFlightTurns,
-    mirrorFenced: () => mirrorFenced,
+    mirrorFenced: () => {
+      if (mirrorFenced) return true;
+      try {
+        const row = session.ro.get<{ mirror_fenced: number }>("SELECT mirror_fenced FROM runtime_meta WHERE id = 1");
+        if (row !== null && row.mirror_fenced !== 0) mirrorFenced = true;
+      } catch (err) {
+        const message = errMessageCore(err);
+        if (!/no such (?:table|column)/i.test(message)) mirrorFenced = true;
+      }
+      return mirrorFenced;
+    },
     markMirrorFenced: () => {
       mirrorFenced = true;
+      if (readonly) return;
+      try {
+        session.rw.run("UPDATE runtime_meta SET mirror_fenced = 1 WHERE id = 1");
+      } catch {
+        return;
+      }
     },
   };
 }
@@ -98,22 +100,32 @@ export function openEngineStore(input: OpenEngineStoreInput): EngineStore {
   const readonly = input.policy.kind === "readonly";
   const mustExist = readonly || input.mustExist === true;
   assertRuntimeEnvConfig();
-  assertSqliteFileShape(safePath, {
-    mustExist,
-    missingRemedy: `workspace not initialized: no database at ${safePath}; run capcli init`,
-    missingNextCommand: "capcli init",
-  });
-  const existed = dbFileExists(safePath);
-  const lock = !readonly && isLiveDbPathCore(safePath) ? acquireExclusiveFileLock(liveDbLockPathCore(safePath)) : null;
+  if (mustExist && !dbFileExists(safePath))
+    assertSqliteFileShape(safePath, {
+      mustExist,
+      missingRemedy: `workspace not initialized: no database at ${safePath}; run capcli init`,
+      missingNextCommand: "capcli init",
+    });
+  const pathLock = readonly ? null : acquireLiveDbPathLock(safePath);
+  let fileLock: ReturnType<typeof acquireDbFileLock> | null = null;
   let session: ReturnType<typeof openSqlitePair>;
+  let existed = false;
   try {
+    assertSqliteFileShape(safePath, {
+      mustExist,
+      missingRemedy: `workspace not initialized: no database at ${safePath}; run capcli init`,
+      missingNextCommand: "capcli init",
+    });
+    existed = dbFileExists(safePath);
+    fileLock = readonly ? null : acquireDbFileLock(safePath);
     session = readonly ? openReadonlySession(safePath) : openSqlitePair(safePath, { mustExist });
   } catch (err) {
-    lock?.release();
+    fileLock?.release();
+    pathLock?.release();
     throw err;
   }
   let closed = false;
-  const caches = createEngineCaches();
+  const caches = createEngineCaches(session, readonly);
   const store: EngineStore = {
     dbPath: safePath,
     caches,
@@ -125,26 +137,38 @@ export function openEngineStore(input: OpenEngineStoreInput): EngineStore {
       try {
         session.close();
       } finally {
-        lock?.release();
+        fileLock?.release();
+        pathLock?.release();
       }
     },
   };
   try {
-    if (existed) assertSqliteQuickCheck(safePath, session.rw);
-    const bootKind = schemaBootKindCore(readSchemaState(store));
-    if (!readonly) applyBootPragmas(store);
-    if (bootKind === "fresh" && !readonly) {
-      applyFreshSchema(store, [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()], ENGINE_SCHEMA_VERSION);
-    }
-    const pragmas = readBootPragmas(store);
-    assertBootPragmaCore(pragmas.journalMode, pragmas.synchronous, pragmas.userVersion, ENGINE_SCHEMA_VERSION);
-    assertSchemaFingerprintCore(readSchemaState(store).schemaSql, sha256Hex);
-    enforceBootPolicy(store, input);
+    verifyBoot(store, input, safePath, session, existed, readonly);
     return store;
   } catch (err) {
     store.close();
     throw err;
   }
+}
+
+function verifyBoot(
+  store: EngineStore,
+  input: OpenEngineStoreInput,
+  safePath: string,
+  session: ReturnType<typeof openSqlitePair>,
+  existed: boolean,
+  readonly: boolean,
+): void {
+  if (existed) assertSqliteQuickCheck(safePath, session.rw);
+  const bootKind = schemaBootKindCore(readSchemaState(store));
+  if (!readonly) applyBootPragmas(store);
+  if (bootKind === "fresh" && !readonly) {
+    applyFreshSchema(store, [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()], ENGINE_SCHEMA_VERSION);
+  }
+  const pragmas = readBootPragmas(store);
+  assertBootPragmaCore(pragmas.journalMode, pragmas.synchronous, pragmas.userVersion, ENGINE_SCHEMA_VERSION);
+  assertSchemaFingerprintCore(readSchemaState(store).schemaSql, sha256Hex);
+  enforceBootPolicy(store, input);
 }
 
 function enforceBootPolicy(store: EngineStore, input: OpenEngineStoreInput): void {

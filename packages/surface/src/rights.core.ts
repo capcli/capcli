@@ -46,6 +46,11 @@ function knownRights(registry: RegistryJson | null): ReadonlySet<string> {
   return known;
 }
 
+export function grantableWithoutRegistryCore(rights: readonly string[]): boolean {
+  const known = knownRights(null);
+  return rights.every((right) => known.has(right));
+}
+
 export function assertGrantableRightsCore(
   registry: RegistryJson | null,
   authRights: readonly string[],
@@ -66,7 +71,7 @@ export function assertGrantableRightsCore(
     if (!known.has(right))
       throw createCapcliError({
         code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `unknown right ${JSON.stringify(right)}; not present in active registry or latest verified staged bundle; pre-apply, run capcli verify before granting cell/view/resource/approve rights`,
+        remedy: `unknown right ${JSON.stringify(right)}; not present in active registry, a pending staged apply, or the latest verified staged bundle; pre-apply, run capcli verify before granting cell/view/resource/approve rights`,
         culprit: "caller",
       });
     if (!authorize(authRights, right))

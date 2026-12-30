@@ -30,7 +30,7 @@ import { nowMs, sleepMs, stderrLog } from "@capcli/runtime";
 import { type WireClient, handleIpcFrame } from "@capcli/wire";
 import type { IoHost, VaultCache, WebhookHost } from "./driver.types.js";
 import { runIoOutboxTick } from "./io.wire.js";
-import { findVaultLeakCore, redactVaultLiteralsCore } from "./secret-leak.core.js";
+import { findVaultScanLeakCore, redactVaultLiteralsCore } from "./secret-leak.core.js";
 import { createVaultCacheCore } from "./vault-policy.core.js";
 import { assertVaultBackendReady, reloadVaultCache, resolveAllVaultLiterals, resolveVaultSecrets, writeVaultSecret } from "./vault.wire.js";
 import { type StartWebhookServerOptions, type WebhookServerEntry, startWebhookServer } from "./webhook.wire.js";
@@ -59,9 +59,9 @@ export function createIoVaultContext(input: {
 
 export function vaultScanText(ctx: IoVaultContext, text: string): VaultScanResponse {
   const literals = resolveAllVaultLiterals(ctx.stateDir, ctx.vaultRefs(), { backend: ctx.backend() }, ctx.cache);
-  const match = findVaultLeakCore(text, literals);
+  const match = findVaultScanLeakCore(text, literals);
   if (match === null) return { leaked: false };
-  return { leaked: true, redacted: redactVaultLiteralsCore(text, literals).text };
+  return { leaked: true, redacted: redactVaultLiteralsCore(text, literals).text, confidence: match.confidence, kind: match.kind };
 }
 
 export async function handleVaultMethod(ctx: IoVaultContext, method: IpcMethod, params: JcsObject): Promise<JcsValue> {
@@ -162,7 +162,7 @@ const buildIoHost = (options: StartIoServerOptions, vault: IoVaultContext): IoHo
   return {
     settle:
       options.host?.settle ??
-      (async (outboxId, result) => {
+      (async (outboxId, result, _nowMs, generation) => {
         if (client === undefined)
           throw createCapcliError({
             code: DiagCode.E_IO_UPSTREAM,
@@ -170,7 +170,7 @@ const buildIoHost = (options: StartIoServerOptions, vault: IoVaultContext): IoHo
             culprit: "engine",
             retryable: true,
           });
-        await client.outboxComplete(outboxCompleteRequestCore(outboxId, result));
+        await client.outboxComplete(outboxCompleteRequestCore(outboxId, result, generation));
       }),
     ...authorizeOutboxSlot(options),
     ...(options.host?.revokePermit !== undefined ? { revokePermit: options.host.revokePermit } : {}),

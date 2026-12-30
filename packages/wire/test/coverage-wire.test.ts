@@ -76,11 +76,11 @@ describe("handleWireFrame param validation", () => {
     const badLimit = decode(
       await handleWireFrame(encodeIpcFrame({ id: "1", method: "query.route", params: { ...base, limit: "10" } }), handler),
     );
-    expect(badLimit.error?.message).toContain("limit must be a finite number");
+    expect(badLimit.error?.message).toContain("limit must be an integer");
     const badSeq = decode(
       await handleWireFrame(encodeIpcFrame({ id: "1", method: "query.route", params: { ...base, min_commit_seq: "3" } }), handler),
     );
-    expect(badSeq.error?.message).toContain("min_commit_seq must be a finite number");
+    expect(badSeq.error?.message).toContain("min_commit_seq must be an integer");
     const badParams = decode(
       await handleWireFrame(encodeIpcFrame({ id: "1", method: "query.route", params: { ...base, params: "nope" } }), handler),
     );

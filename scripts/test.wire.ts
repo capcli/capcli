@@ -15,6 +15,11 @@ if (missing.length > 0) {
 }
 
 const extraArgs = process.argv.slice(2);
+const coverageBypass = extraArgs.find((arg) => arg.startsWith("--coverage") || arg === "--pass-with-no-tests");
+if (coverageBypass !== undefined) {
+  console.error(`test: '${coverageBypass}' forbidden; coverage aggregate gate cannot be bypassed via extra args`);
+  process.exit(1);
+}
 const proc = Bun.spawn(
   [process.execPath, "test", "--concurrent", "--pass-with-no-tests", "packages", "examples", "extensions", ...extraArgs],
   {
@@ -54,7 +59,6 @@ const passMatch = output.match(/^\s*(\d+) pass\s*$/m);
 if (failMatch === null || passMatch === null) process.exit(exitCode === 0 ? 1 : exitCode);
 const failCount = Number(failMatch[1]);
 if (failCount > 0) process.exit(1);
-if (extraArgs.length > 0) process.exit(0);
 
 const aggregate = output.match(/All files\s*\|\s*([\d.]+)\s*\|\s*([\d.]+)/);
 if (aggregate === null) process.exit(1);

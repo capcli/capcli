@@ -11,7 +11,7 @@ import {
   decodeIpcFrames,
   encodeIpcFrame,
 } from "@capcli/protocol";
-import { assertSocketPathFitsCore, busSocketPath, chanSocketPath } from "../src/bus-paths.core.js";
+import { assertSocketPathFitsCore, busSocketPath, chanSocketPath } from "../src/bus.core.js";
 import { type KernelBusOptions, createKernelBus } from "../src/bus.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
 import { serverBinCmdCore } from "../src/server-policy.core.js";
@@ -43,7 +43,7 @@ const CONFIG = JSON.stringify({
 });
 
 const sha64 = "b".repeat(64);
-const objSchema = { kind: "object", properties: {}, required: [], additionalProperties: true, meta: {} };
+const objSchema = { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} };
 
 const makeBus = (servers: ServerConfig[], extra?: Partial<KernelBusOptions>) => {
   const dir = makeDir();
@@ -93,7 +93,8 @@ describe("kernel bus methods", () => {
     const { store, bus } = makeBus([server("io1", "io"), server("view1", "view")]);
     try {
       bus.registerEmbedded("io1", async (method) => {
-        if (method === "health") return { status: "up", high_water_commit_seq: 0, lag_commit_seq: 0, quarantined_count: 0 };
+        if (method === "health")
+          return { id: "io1", ok: true, status: "up", high_water_commit_seq: 0, lag_commit_seq: 0, quarantined_count: 0 };
         if (method === "vault.scan") return { leaked: false };
         if (method === "vault.secret_set") return { set: true };
         if (method === "vault.reload") return { reloaded_count: 1 };
@@ -101,7 +102,8 @@ describe("kernel bus methods", () => {
         return { ok: true };
       });
       bus.registerEmbedded("view1", async (method) => {
-        if (method === "health") return { status: "up", high_water_commit_seq: 0, lag_commit_seq: 0, quarantined_count: 0 };
+        if (method === "health")
+          return { id: "view1", ok: true, status: "up", high_water_commit_seq: 0, lag_commit_seq: 0, quarantined_count: 0 };
         if (method === "repair") return { rebuilt: true, high_water_commit_seq: 3, quarantined_count: 1 };
         if (method === "query.route")
           return { items: [{ id: 1 }], pagination: { has_more: false, next_cursor: null }, read_epoch: 0, taint: "clean" };
@@ -148,12 +150,22 @@ describe("kernel bus methods", () => {
         high_water_commit_seq: 0,
       });
       expect(await bus.handle("outbox.claim", { resource_ids: [], limit: 1 })).toEqual({ leases: [] });
-      expect(await bus.handle("outbox.complete", { io_id: "missing", status: "done", reply_payload: { ok: true, data: null } })).toEqual({
+      expect(
+        await bus.handle("outbox.complete", {
+          io_id: "missing",
+          attempts: 1,
+          leased_until: 999999,
+          status: "done",
+          reply_payload: { ok: true, data: null },
+        }),
+      ).toEqual({
         settled: false,
       });
       expect(
         await bus.handle("outbox.complete", {
           io_id: "missing",
+          attempts: 1,
+          leased_until: 999999,
           status: "retry",
           error_code: "E_IO_UPSTREAM",
           next_deliver_at: 200_000,

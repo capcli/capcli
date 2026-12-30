@@ -1,6 +1,7 @@
 import { type BlobRefInput, type BlobRow, type SqlScalar, reqSqlBlob } from "@capcli/protocol";
 import type { SqliteSession } from "@capcli/runtime";
 import type { ScopedBlobRecord } from "./driver.types.js";
+import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import type { BlobScopeSqlRow, EngineStore } from "./store.types.js";
 
 const insertBlobRefInTxn = (db: SqliteSession, sha256: string, ref: BlobRefInput): void => {
@@ -13,6 +14,7 @@ const insertBlobRefInTxn = (db: SqliteSession, sha256: string, ref: BlobRefInput
 };
 
 export function putBlobRow(store: EngineStore, sha: string, bytes: Uint8Array, mime: string, ref: BlobRefInput, nowMs: number): string {
+  assertMirrorSyncVerifiableSync(store);
   store.txn.inImmediate((db) => {
     db.run("INSERT OR IGNORE INTO blobs (sha256, bytes, mime, created_at) VALUES (?, ?, ?, ?)", [sha, bytes, mime, nowMs]);
     insertBlobRefInTxn(db, sha, ref);
@@ -31,6 +33,7 @@ export function getBlobRow(store: EngineStore, sha256: string): ScopedBlobRecord
 }
 
 export function attachBlobRefRow(store: EngineStore, sha256: string, ref: BlobRefInput): void {
+  assertMirrorSyncVerifiableSync(store);
   store.txn.inImmediate((db) => {
     insertBlobRefInTxn(db, sha256, ref);
     store.txn.bumpSeq(db, "meta");
@@ -38,6 +41,7 @@ export function attachBlobRefRow(store: EngineStore, sha256: string, ref: BlobRe
 }
 
 export function detachBlobRefsRow(store: EngineStore, scopeKey: string, refKind: string, refId: string): number {
+  assertMirrorSyncVerifiableSync(store);
   return store.txn.inImmediate((db) => {
     const changes = db.run("DELETE FROM blob_refs WHERE scope_key = ? AND ref_kind = ? AND ref_id = ?", [scopeKey, refKind, refId]).changes;
     if (changes > 0) store.txn.bumpSeq(db, "meta");

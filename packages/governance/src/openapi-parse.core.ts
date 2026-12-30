@@ -20,7 +20,7 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 
-const EMPTY_OBJ: SchemaNode = { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} };
+const EMPTY_OBJ: SchemaNode = { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} };
 const MAX_SERVER_COMBOS = 64;
 const REQUIRED_ID_FIRST_CHAR_RE = /^[A-Za-z]/;
 
@@ -141,7 +141,7 @@ const toObjectNode = (root: JcsObject, obj: JcsObject, refSeen: ReadonlySet<stri
       .sort(([a], [b]) => cmpLex(a, b))
       .map(([k, v]) => [k, toSchemaNode(root, v, refSeen)]),
   );
-  return { kind: "object", properties, required, additionalProperties: false, meta: {} };
+  return { kind: "object", properties, required, additional_properties: false, meta: {} };
 };
 
 const assertNoCombinators = (obj: JcsObject): void => {
@@ -192,7 +192,7 @@ const mergeParams = (root: JcsObject, req: SchemaNode, rawParams: JcsValue | und
     if (p["schema"] !== undefined && !hasOwn(props, name)) props[name] = toSchemaNode(root, p["schema"]);
     if (loc === "path" || p["required"] === true) required.add(name);
   }
-  return { kind: "object", properties: props, required: [...required].sort(cmpLex), additionalProperties: false, meta: req.meta };
+  return { kind: "object", properties: props, required: [...required].sort(cmpLex), additional_properties: false, meta: req.meta };
 };
 
 const buildOpLock = (input: {

@@ -10,11 +10,11 @@ import { openEngineStore } from "@capcli/engine";
 import type { ParsedCommand, VerbResult } from "@capcli/protocol";
 import { DiagCode, createCapcliError } from "@capcli/protocol";
 import { detectStoreIsolation, fileExists, nowMs } from "@capcli/runtime";
-import { dispatchControlVerb } from "./dispatch-control.wire.js";
 import { runInitVerb } from "./init.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 import { openExistingSurfaceStore } from "./store.wire.js";
 import type { RemoteControlRpc, SurfaceContext } from "./surface.types.js";
+import { dispatchControlVerb } from "./verb-dispatch.wire.js";
 
 export function assertCliEnvReady(): void {
   assertRuntimeEnvConfig();

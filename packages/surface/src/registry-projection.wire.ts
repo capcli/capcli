@@ -46,8 +46,7 @@ export function resolveForPermit(store: EngineStore, auth: AuthenticatedPermit, 
 
 function healthErrorText(err: unknown): string {
   const code = err instanceof CapcliDomainError ? err.diagnostic.code : extractErrCode(err);
-  const message = err instanceof Error ? err.message : String(err);
-  return code !== undefined && !message.startsWith(code) ? `${code}: ${message}` : message;
+  return code ?? DiagCode.E_IO_UPSTREAM;
 }
 
 function degradedServerEntry(id: string, commitSeq: number, err: unknown): ServerProjection {
@@ -161,8 +160,9 @@ export function runDriftProjection(store: EngineStore, stateDir: string, auth: A
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right view:drift" });
   const active = readActiveRegistry(store);
   const bundlesDir = `${stateDir}/public/bundles`;
-  const latestSha = readLatestBundleSha(bundlesDir);
-  const candidate = latestSha !== null ? loadStagedBundle(bundlesDir, latestSha, readInstanceConfig(store).env).registry : null;
+  const pendingSha =
+    listPendingAppliesForSurface(store)[0]?.bundle_sha256 ?? readRuntimeMeta(store).verified_bundle_sha ?? readLatestBundleSha(bundlesDir);
+  const candidate = pendingSha !== null ? loadStagedBundle(bundlesDir, pendingSha, readInstanceConfig(store).env).registry : null;
   const entries = projectDrift(candidate, active);
   return {
     ok: true,

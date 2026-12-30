@@ -14,6 +14,7 @@ import {
   createCapcliError,
   utf8Bytes,
 } from "@capcli/protocol";
+import { generateEd25519KeyPairSync } from "@capcli/runtime";
 import { applyBundleCutover, assertBundleVaultSecretsResolvable, resolveQueuedApply } from "../src/apply.wire.js";
 import { localBundleSigningKeyPath, readBundleTrustEnv } from "../src/bundle-env.wire.js";
 import {
@@ -65,6 +66,8 @@ beforeAll(() => {
 const makeDir = (): string => {
   const dir = mkdtempSync(join(tmpdir(), "capcli-govcov-"));
   roots.push(dir);
+  mkdirSync(join(dir, "private", "keys"), { recursive: true });
+  writeFileSync(join(dir, "private", "keys", "bundle-signing.key"), generateEd25519KeyPairSync().privateKeyPem, { mode: 0o600 });
   return dir;
 };
 afterAll(() => {
@@ -90,7 +93,7 @@ const objSchema: SchemaNode = {
   kind: "object",
   properties: { total: { kind: "primitive", primitive: "number", meta: {} }, status: { kind: "primitive", primitive: "string", meta: {} } },
   required: [],
-  additionalProperties: false,
+  additional_properties: false,
   meta: {},
 };
 
@@ -436,8 +439,8 @@ describe("bundler wire and loaded cells", () => {
   manifest: {
     id: "order", doc: "order cell", schema_ver: 1,
     concurrency: { mode: "singleton" }, required_rights: [], indexes: [], limits: {},
-    state_schema: { kind: "object", properties: { total: { kind: "primitive", primitive: "number", meta: {} } }, required: [], additionalProperties: true, meta: {} },
-    messages: { create: { schema: { kind: "object", properties: {}, required: [], additionalProperties: true, meta: {} }, require_clean: false } },
+    state_schema: { kind: "object", properties: { total: { kind: "primitive", primitive: "number", meta: {} } }, required: [], additional_properties: true, meta: {} },
+    messages: { create: { schema: { kind: "object", properties: {}, required: [], additional_properties: true, meta: {} }, require_clean: false } },
     subscribes: {},
   },
   handle: () => ({ effects: [], logs: [] }),
@@ -447,7 +450,7 @@ describe("bundler wire and loaded cells", () => {
   const resourceSource = `export default {
   id: "probe",
   http: { base_url_ref: "endpoint://probe_api", auth: { type: "bearer", vault_ref: "vault://probe/key" }, rate_limit: { calls_per_min: 60, calls_per_month: 1000 } },
-  operations: { echo: { method: "POST", path: "/echo", delivery: "idempotent", idempotency_header: "Idempotency-Key", req: { kind: "object", properties: {}, required: [], additionalProperties: true, meta: {} }, res: { kind: "object", properties: {}, required: [], additionalProperties: true, meta: {} } } },
+  operations: { echo: { method: "POST", path: "/echo", delivery: "idempotent", idempotency_header: "Idempotency-Key", req: { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} }, res: { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} } } },
   vault_refs: ["vault://probe/key"],
 };
 `;

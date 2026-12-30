@@ -1,5 +1,17 @@
 import { concatBytes, readU32BeCore, writeU32BeCore } from "./bytes.core.js";
-import { assertClosedKeys, optInt, optStr, reqBool, reqNonEmptyStr, reqObj, reqStr } from "./decode.core.js";
+import {
+  assertClosedKeys,
+  optBool,
+  optEnum,
+  optField,
+  optInt,
+  optStr,
+  reqBool,
+  reqInt,
+  reqNonEmptyStr,
+  reqObj,
+  reqStr,
+} from "./decode.core.js";
 import { contractFail } from "./diagnostics.core.js";
 import type { IoExecutionResult, IoOutboxQuotaRecord } from "./engine.types.js";
 import type { IpcMethod, IpcOutboxLease, IpcRequestFrame, IpcResponseFrame, OutboxCompleteRequest, ServerHealth } from "./ipc.types.js";
@@ -31,7 +43,16 @@ export const IPC_REQUEST_KEYS: Readonly<Record<IpcMethod, readonly string[]>> = 
   "log.snapshot": Object.freeze(["cell_types", "scope_keys", "meta_tags", "mode", "limit", "after_key", "max_taint"]),
   "log.tail": Object.freeze(["after_seq", "limit", "outcomes", "cell_types", "meta_tags", "scope_keys", "mode", "max_taint"]),
   "outbox.claim": Object.freeze(["resource_ids", "limit"]),
-  "outbox.complete": Object.freeze(["io_id", "status", "http_status", "error_code", "next_deliver_at", "reply_payload"]),
+  "outbox.complete": Object.freeze([
+    "io_id",
+    "attempts",
+    "leased_until",
+    "status",
+    "http_status",
+    "error_code",
+    "next_deliver_at",
+    "reply_payload",
+  ]),
   "outbox.authorize": Object.freeze(["io_id"]),
   "bundle.swap": Object.freeze(["bundle_sha256", "direction", "schema_hash"]),
   "server.register": Object.freeze(["id", "kind", "views", "health"]),
@@ -152,14 +173,26 @@ export const quotaRecordOfLeaseCore = (lease: IpcOutboxLease): IoOutboxQuotaReco
     reply_to: lease.reply_to,
     idempotency_key: lease.idempotency_key,
     attempts: lease.attempts,
+    leased_until: lease.leased_until,
   },
   permitId: "",
   minCount: 0,
   monthCount: 0,
 });
 
-export const outboxCompleteRequestCore = (ioId: string, result: IoExecutionResult): OutboxCompleteRequest => ({
+export interface OutboxGeneration {
+  readonly attempts: number;
+  readonly leased_until: number;
+}
+
+export const outboxCompleteRequestCore = (
+  ioId: string,
+  result: IoExecutionResult,
+  generation: OutboxGeneration,
+): OutboxCompleteRequest => ({
   io_id: ioId,
+  attempts: generation.attempts,
+  leased_until: generation.leased_until,
   status: result.status,
   ...(result.http_status !== undefined ? { http_status: result.http_status } : {}),
   ...(result.error_code !== undefined ? { error_code: result.error_code } : {}),
@@ -167,17 +200,57 @@ export const outboxCompleteRequestCore = (ioId: string, result: IoExecutionResul
   ...(result.reply_payload !== undefined ? { reply_payload: result.reply_payload } : {}),
 });
 
-export const serverHealthOfRawCore = (id: string, raw: JcsObject): ServerHealth => {
+export const serverHealthOptionalsCore = (
+  raw: JcsObject,
+  labelled: boolean,
+): Pick<ServerHealth, "lag_commit_seq" | "quarantined_count" | "degraded" | "rebuilding"> => {
+  const intOpts = (key: string, min?: number) => ({
+    ...(labelled ? { label: `server health ${key}` } : {}),
+    ...(min === undefined ? {} : { min }),
+  });
+  const boolOpts = (key: string) => (labelled ? { label: `server health ${key}` } : {});
+  return {
+    ...optField("lag_commit_seq", optInt(raw, "lag_commit_seq", intOpts("lag_commit_seq", 0))),
+    ...optField("quarantined_count", optInt(raw, "quarantined_count", intOpts("quarantined_count", 0))),
+    ...optField("degraded", optBool(raw, "degraded", boolOpts("degraded"))),
+    ...optField("rebuilding", optBool(raw, "rebuilding", boolOpts("rebuilding"))),
+  };
+};
+
+export const decodeServerHealthCore = (raw: JcsObject): ServerHealth => {
+  assertClosedKeys(
+    raw,
+    [
+      "id",
+      "status",
+      "ok",
+      "high_water_commit_seq",
+      "lag_commit_seq",
+      "quarantined_count",
+      "degraded",
+      "rebuilding",
+      "last_exit_code",
+      "last_crash_at",
+    ],
+    "server health",
+  );
+  const id = optStr(raw, "id", { label: "server health id", nonEmpty: true });
+  const status = optEnum(raw, "status", ["up", "down", "degraded", "rebuilding"] as const, { label: "server health status" });
   const lastExitCode = optInt(raw, "last_exit_code", { label: "server health last_exit_code" });
   const lastCrashAt = optInt(raw, "last_crash_at", { label: "server health last_crash_at", min: 0 });
   return {
-    id,
-    ok: raw["ok"] !== false,
-    high_water_commit_seq: typeof raw["high_water_commit_seq"] === "number" ? raw["high_water_commit_seq"] : 0,
-    ...(typeof raw["quarantined_count"] === "number" ? { quarantined_count: raw["quarantined_count"] } : {}),
-    ...(raw["degraded"] === true ? { degraded: true } : {}),
-    ...(raw["rebuilding"] === true ? { rebuilding: true } : {}),
-    ...(lastExitCode !== undefined ? { last_exit_code: lastExitCode } : {}),
-    ...(lastCrashAt !== undefined ? { last_crash_at: lastCrashAt } : {}),
+    ...optField("id", id),
+    ...optField("status", status),
+    ok: reqBool(raw, "ok", { label: "server health ok" }),
+    high_water_commit_seq: reqInt(raw, "high_water_commit_seq", { label: "server health high_water_commit_seq", min: 0 }),
+    ...serverHealthOptionalsCore(raw, true),
+    ...optField("last_exit_code", lastExitCode),
+    ...optField("last_crash_at", lastCrashAt),
   };
+};
+
+export const serverHealthOfRawCore = (id: string, raw: JcsObject): ServerHealth => {
+  const health = decodeServerHealthCore(raw);
+  if (health.id !== undefined && health.id !== id) return contractFail(`server health id ${health.id} does not match ${id}`);
+  return { ...health, id };
 };

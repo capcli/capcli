@@ -1,4 +1,4 @@
-import { overwriteFileBytes, pathExists, readFileRange, stat } from "@capcli/runtime";
+import { existsSync, overwriteFileBytes, readFileRange, stat } from "@capcli/runtime";
 
 interface WalSegment {
   readonly header: Uint8Array;
@@ -8,7 +8,7 @@ interface WalSegment {
 
 export function readWalSegment(dbPath: string, offsetBytes: number): WalSegment {
   const walPath = `${dbPath}-wal`;
-  if (!pathExists(walPath)) return { header: new Uint8Array(), delta: new Uint8Array(), size: 0 };
+  if (!existsSync(walPath)) return { header: new Uint8Array(), delta: new Uint8Array(), size: 0 };
   const size = stat(walPath).size;
   const header = readFileRange(walPath, 0, Math.min(32, size));
   const delta = size > offsetBytes ? readFileRange(walPath, offsetBytes, size - offsetBytes) : new Uint8Array();

@@ -100,7 +100,7 @@ const objSchema = (props: Record<string, SchemaNode>): SchemaNode => ({
   kind: "object",
   properties: props,
   required: Object.keys(props),
-  additionalProperties: false,
+  additional_properties: false,
   meta: {},
 });
 const strSchema: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
@@ -257,7 +257,7 @@ describe("archive + bundle dir cores", () => {
     expect(() => writeBundleFiles(join(dir, "out2"), { "../escape.js": enc.encode("x") })).toThrow();
   });
 
-  test("readLatestBundleSha picks newest registry, skips junk, null when absent", () => {
+  test("readLatestBundleSha is mtime-blind: single candidate only, ambiguous is null", () => {
     const dir = tempRoot();
     expect(readLatestBundleSha(join(dir, "missing"))).toBeNull();
     const bundles = join(dir, "bundles");
@@ -271,7 +271,7 @@ describe("archive + bundle dir cores", () => {
     writeFileSync(join(bundles, shaA, "registry.json"), "{}");
     expect(readLatestBundleSha(bundles)).toBe(shaA);
     writeFileSync(join(bundles, shaB, "registry.json"), "{}");
-    expect([shaA, shaB]).toContain(readLatestBundleSha(bundles) ?? "");
+    expect(readLatestBundleSha(bundles)).toBeNull();
     expect(wrapBundleFsErr(null, "/nope").message.length).toBeGreaterThan(0);
     expect(wrapBundleFsErr(new Error("boom"), "/nope").message.length).toBeGreaterThan(0);
   });
@@ -806,7 +806,7 @@ describe("sync scope meta + entity policy cores", () => {
       scopeKey: "tenant_a",
       crypto: { hmac: (value: string): string => `sig:${value}` },
       syncDb: {
-        rebuiltFromCorruption: null,
+        consumeRebuildOutcome: (): null => null,
         hmacKey: (): string => "key",
         getBaseline: (): null => null,
         getScopeMeta: (): null => null,
@@ -999,9 +999,13 @@ describe("mirror controller/lock + dispatch timer", () => {
     expect(order).toEqual(["first", "second", "third"]);
     const controller = createMirrorController(undefined);
     const store = openEngineStore({ dbPath: join(tempRoot(), "capcli.db"), policy: { kind: "bootstrap" } });
-    await syncMirrorOnCommit(store, undefined, controller, lock);
-    await syncMirrorOnCommit(store, "s3://b/p", controller, lock, true);
-    await flushMirrorOnStop(store, "s3://b/p", controller, lock);
+    try {
+      await syncMirrorOnCommit(store, undefined, controller, lock);
+      await syncMirrorOnCommit(store, "s3://b/p", controller, lock, true);
+      await flushMirrorOnStop(store, "s3://b/p", controller, lock);
+    } finally {
+      store.close();
+    }
     const dir = tempRoot();
     expect(resolveWorkspaceMirror(dir)).toBeUndefined();
     writeFileSync(join(dir, ".capcli-root"), JSON.stringify({ instance_id: "i", mirror: "none" }));

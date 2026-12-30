@@ -19,7 +19,7 @@ export {
 } from "./vault.wire.js";
 export type { ReloadVaultResult } from "./vault.wire.js";
 export { ensureVaultKeyFile, vaultKeyFilePath } from "./vault-files.wire.js";
-export { assertNoVaultLeak, findVaultLeakCore, redactVaultLiteralsCore } from "./secret-leak.core.js";
+export { assertNoVaultLeak, findVaultLeakCore, findVaultScanLeakCore, redactVaultLiteralsCore } from "./secret-leak.core.js";
 export { createIoVaultContext, createIsolatedWebhookHost, handleVaultMethod, startIoServer, vaultScanText } from "./server.wire.js";
 export type { IoServerHandle, IoVaultContext, StartIoServerOptions } from "./server.wire.js";
 export type {

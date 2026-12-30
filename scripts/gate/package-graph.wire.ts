@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import ts from "typescript";
 import { PACKAGE_BUILD_ORDER } from "../shared.wire.js";
+import { listFilesByExtension } from "./types.core.js";
 
 const DAG_ORDER: readonly string[] = PACKAGE_BUILD_ORDER;
 const ROLES: readonly string[] = ["types", "core", "adapter", "wire", "index", "other"];
@@ -17,16 +18,7 @@ interface PkgInfo {
   readonly importEdges: ReadonlyMap<string, number>;
 }
 
-function listTsFiles(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...listTsFiles(full));
-    else if (entry.isFile() && entry.name.endsWith(".ts")) out.push(full);
-  }
-  return out.toSorted();
-}
+const listTsFiles = (dir: string): string[] => listFilesByExtension(dir, ".ts").toSorted();
 
 function roleOf(file: string): string {
   const base = basename(file);
@@ -35,19 +27,32 @@ function roleOf(file: string): string {
   return "other";
 }
 
+function callSpecifierOf(node: ts.CallExpression): string | null {
+  const isImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+  const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
+  if (!isImport && !isRequire) return null;
+  const arg = node.arguments[0];
+  return arg !== undefined && ts.isStringLiteral(arg) ? arg.text : null;
+}
+
+function specifierOf(node: ts.Node): string | null {
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+    return node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : null;
+  }
+  if (ts.isCallExpression(node)) return callSpecifierOf(node);
+  if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal))
+    return node.argument.literal.text;
+  return null;
+}
+
 function importEdgesOf(files: readonly string[]): Map<string, number> {
   const edges = new Map<string, number>();
   for (const file of files) {
     const sf = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext, true);
     const visit = (node: ts.Node): void => {
-      const spec =
-        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-        node.moduleSpecifier !== undefined &&
-        ts.isStringLiteral(node.moduleSpecifier)
-          ? node.moduleSpecifier.text
-          : null;
-      if (spec !== null && (spec.startsWith("@capcli/") || spec.startsWith("@dyffr/"))) {
-        const pkg = spec.split("/").slice(0, 2).join("/");
+      const spec = specifierOf(node);
+      if (spec !== null && !spec.startsWith(".") && !spec.startsWith("node:") && !spec.startsWith("bun:")) {
+        const pkg = spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : (spec.split("/")[0] ?? spec);
         edges.set(pkg, (edges.get(pkg) ?? 0) + 1);
       }
       ts.forEachChild(node, visit);
@@ -190,7 +195,11 @@ function render(rootDir: string): string {
       `| \`${pkg.name}\` (\`packages/${pkg.dir}\`) | ${pkg.deps.length > 0 ? pkg.deps.map((d) => `\`${d}\``).join(", ") : "—"} | ${pkg.srcFiles} | ${pkg.srcLines} | ${pkg.testFiles} | ${roles} |`,
     );
   }
-  lines.push("", "## Actual AST import edges (`src/` import/export specifiers)", "");
+  lines.push(
+    "",
+    "## Actual AST import edges (`src/` import/export/dynamic-import/require/import-type specifiers, external packages included)",
+    "",
+  );
   lines.push("| From | To | Specifiers |", "|---|---|---:|");
   for (const pkg of pkgs) {
     for (const [to, count] of [...pkg.importEdges.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {

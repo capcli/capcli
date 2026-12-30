@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initRuntimeMeta, openEngineStore, withEngineDb } from "@capcli/engine";
 import { parseSystemManifest } from "@capcli/protocol";
+import { generateEd25519KeyPairSync } from "@capcli/runtime";
 import { applyBundleCutover, assertBundleVaultSecretsResolvable } from "../src/apply.wire.js";
 import { buildBundleMetadata, materializeStagedBundle } from "../src/bundle.wire.js";
 import { proveViewEntryCore } from "../src/sql-proof.core.js";
@@ -34,7 +35,8 @@ describe("apply vault ordering", () => {
     process.env["CAPCLI_ALLOW_UNSIGNED_BUNDLE"] = "1";
     const stateDir = mkdtempSync(join(tmpdir(), "capcli-apply-vault-"));
     const bundlesDir = join(stateDir, "public", "bundles");
-    mkdirSync(join(stateDir, "private"), { recursive: true });
+    mkdirSync(join(stateDir, "private", "keys"), { recursive: true });
+    writeFileSync(join(stateDir, "private", "keys", "bundle-signing.key"), generateEd25519KeyPairSync().privateKeyPem, { mode: 0o600 });
     writeFileSync(join(stateDir, "private", "instance.json"), INSTANCE_CONFIG);
     const store = openEngineStore({ dbPath: join(stateDir, "private", "state.db"), policy: { kind: "bootstrap" } });
     try {

@@ -1,6 +1,15 @@
-import { type BundleRow, DiagCode, type HashFn, type RuntimeMetaRow, type SqlScalar, createCapcliError } from "@capcli/protocol";
+import {
+  type BundleRow,
+  DiagCode,
+  type HashFn,
+  type RuntimeMetaRow,
+  type SqlScalar,
+  assertBundleSha64,
+  createCapcliError,
+} from "@capcli/protocol";
 import type { BootPragmaSnapshot } from "./driver.types.js";
 import { errMessageCore } from "./fault.core.js";
+import { assertMirrorNotFenced, assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import { buildCellIndexDdlCore } from "./store-schema.core.js";
 import type { EngineStore, RuntimeMetaSqlRow, SchemaStateCore } from "./store.types.js";
 
@@ -13,16 +22,37 @@ export function readRuntimeMeta(store: EngineStore): RuntimeMetaRow {
     write_seq: row.write_seq,
     commit_seq: row.commit_seq,
     active_bundle_sha: row.active_bundle_sha,
+    verified_bundle_sha: row.verified_bundle_sha,
     instance_config_json: row.instance_config_json,
     mirror_epoch: row.mirror_epoch,
     mirror_gen: row.mirror_gen,
     heartbeat_ts: row.heartbeat_ts,
   };
 }
+export function recordVerifiedBundleSha(store: EngineStore, bundleSha: string): void {
+  const sha = assertBundleSha64(bundleSha, "engine");
+  store.txn.inImmediate((db) => {
+    const res = db.run("UPDATE runtime_meta SET verified_bundle_sha = ? WHERE id = 1", [sha]);
+    if (res.changes === 0)
+      throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "runtime_meta uninitialized", culprit: "engine" });
+  });
+}
 export function seedRuntimeMeta(store: EngineStore, instanceId: string, instanceConfigJson: string, nowMs: number): void {
   store.txn.inImmediate((db) => {
+    const existing = db.get<{ instance_id: string; instance_config_json: string }>(
+      "SELECT instance_id, instance_config_json FROM runtime_meta WHERE id = 1",
+    );
+    if (existing !== null) {
+      if (existing.instance_id !== instanceId || existing.instance_config_json !== instanceConfigJson)
+        throw createCapcliError({
+          code: DiagCode.E_CAS_DRIFT,
+          remedy: `runtime_meta already seeded for instance ${existing.instance_id}; refusing to re-seed as ${instanceId} with different config`,
+          culprit: "caller",
+        });
+      return;
+    }
     db.run(
-      "INSERT OR IGNORE INTO runtime_meta (id, instance_id, write_seq, active_bundle_sha, instance_config_json, mirror_epoch, mirror_gen, heartbeat_ts) VALUES (1, ?, 0, NULL, ?, 0, 0, ?)",
+      "INSERT INTO runtime_meta (id, instance_id, write_seq, active_bundle_sha, instance_config_json, mirror_epoch, mirror_gen, heartbeat_ts) VALUES (1, ?, 0, NULL, ?, 0, 0, ?)",
       [instanceId, instanceConfigJson, nowMs],
     );
   });
@@ -40,6 +70,7 @@ export function readAppliedBundle(store: EngineStore, bundleSha: string): Bundle
       };
 }
 export function setCutoverLocked(store: EngineStore, locked: boolean, nowMs: number): void {
+  assertMirrorSyncVerifiableSync(store);
   store.txn.inImmediate((db) => {
     db.run("UPDATE runtime_meta SET cutover_locked = ?, heartbeat_ts = ? WHERE id = 1", [locked ? 1 : 0, nowMs]);
     store.txn.bumpSeq(db, "meta");
@@ -115,6 +146,7 @@ export function applyFreshSchema(store: EngineStore, statements: readonly string
 }
 
 export function touchHeartbeat(store: EngineStore, nowMs: number): void {
+  assertMirrorNotFenced(store);
   store.txn.withDb("rw", (db) => db.run("UPDATE runtime_meta SET heartbeat_ts = ? WHERE id = 1 AND heartbeat_ts < ?", [nowMs, nowMs]));
 }
 
@@ -123,7 +155,9 @@ export function clearHeartbeat(store: EngineStore): void {
 }
 
 export function execSqliteDdl(store: EngineStore, statements: readonly string[]): void {
-  store.txn.withDb("rw", (db) => {
+  assertMirrorSyncVerifiableSync(store);
+  store.txn.inImmediate((db) => {
     for (const sql of statements) db.exec(sql);
+    store.txn.bumpSeq(db, "meta");
   });
 }

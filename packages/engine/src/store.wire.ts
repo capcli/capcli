@@ -1,19 +1,26 @@
 import type { BundleRow, InstanceConfig, RegistryJson, RuntimeMetaRow } from "@capcli/protocol";
-import { CapcliDomainError, DiagCode, createCapcliError } from "@capcli/protocol";
+import { CapcliDomainError, DiagCode, createCapcliError, sha256HexPure } from "@capcli/protocol";
 import { parseRuntimeInstanceConfigCore } from "./instance-config.core.js";
 
 import { parseRegistryJsonCore } from "./registry.core.js";
 import { readAppliedBundle, readRuntimeMeta, seedRuntimeMeta } from "./store-meta.wire.js";
 import type { EngineStore } from "./store.types.js";
 
-export function cachedRegistry(store: EngineStore, registryJson: string | null, key?: string | null): RegistryJson | null {
+export function cachedRegistry(store: EngineStore, registryJson: string | null, expectedBundleSha?: string | null): RegistryJson | null {
   if (registryJson === null) return null;
-  const cacheKey = key ?? registryJson;
+  const cacheKey = sha256HexPure(registryJson);
   const hit = store.caches.registry.get(cacheKey);
-  if (hit !== undefined) return hit;
-  const parsed = parseRegistryJsonCore(registryJson);
-  if (store.caches.registry.size >= 4) store.caches.registry.clear();
-  store.caches.registry.set(cacheKey, parsed);
+  const parsed = hit ?? parseRegistryJsonCore(registryJson);
+  if (expectedBundleSha !== undefined && expectedBundleSha !== null && parsed.bundle_sha256 !== expectedBundleSha)
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `registry bundle sha mismatch: registry declares ${parsed.bundle_sha256}, active bundle is ${expectedBundleSha}`,
+      culprit: "engine",
+    });
+  if (hit === undefined) {
+    if (store.caches.registry.size >= 4) store.caches.registry.clear();
+    store.caches.registry.set(cacheKey, parsed);
+  }
   return parsed;
 }
 
@@ -53,15 +60,6 @@ export function parseStagedRegistryJson(rawJson: string, expectedBundleSha: stri
       culprit: "engine",
     });
   return registry;
-}
-
-export function assertMirrorNotFenced(store: EngineStore): void {
-  if (store.caches.mirrorFenced())
-    throw createCapcliError({
-      code: DiagCode.E_MIRROR_FENCED,
-      remedy: "mirror fenced: this holder lost the mirror epoch; restart to re-claim before writing",
-      culprit: "engine",
-    });
 }
 
 export function latchMirrorFenceOnError(store: EngineStore, err: unknown): void {

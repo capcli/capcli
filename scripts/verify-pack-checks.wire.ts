@@ -2,7 +2,20 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DiagCode } from "../packages/protocol/src/index.js";
-import { ROOT_DIR, listPackageNames, makeTempDir, moveTree, npmCommand, removeTree, runSync, tarFileCommand } from "./shared.wire.js";
+import {
+  ROOT_DIR,
+  binCommand,
+  foldCmdLine,
+  listPackageNames,
+  makeTempDir,
+  moveTree,
+  nodeCommand,
+  npmCommand,
+  removeTree,
+  runSync,
+  spawnable,
+  tarFileCommand,
+} from "./shared.wire.js";
 
 type PackedJsonValue = string | number | boolean | null | readonly PackedJsonValue[] | { readonly [key: string]: PackedJsonValue };
 
@@ -15,8 +28,15 @@ export interface PackedManifest {
   readonly exports?: PackedJsonValue;
 }
 
+let currentStep = "boot";
+
+export function setStep(step: string): void {
+  currentStep = step;
+  console.log(`verify-pack: step ${step}`);
+}
+
 export function fail(message: string): never {
-  console.error(`verify-pack: FAIL ${message}`);
+  console.error(`verify-pack: FAIL [step ${currentStep}] ${message}`);
   process.exit(1);
 }
 
@@ -34,8 +54,20 @@ export function run(
   return { code: result.code, out: result.out };
 }
 
-export function normalizeTarEntryPath(path: string): string {
-  return path.replace(/\r$/, "").replaceAll("\\", "/");
+function normalizeTarEntryPath(path: string): string {
+  return path.replace(/\r$/, "").replaceAll("\\", "/").replace(/^\.\//, "");
+}
+
+function tarEntryVariants(path: string): string[] {
+  const normalized = normalizeTarEntryPath(path);
+  return [...new Set([normalized, normalized.replaceAll("/", "\\"), `./${normalized}`, `.\\${normalized.replaceAll("/", "\\")}`])];
+}
+
+export function parseTarVerboseLine(line: string): { readonly mode: string; readonly path: string } {
+  const mode = line.slice(0, 10);
+  const packageAt = Math.max(line.indexOf("package/"), line.indexOf("package\\"));
+  const raw = packageAt >= 0 ? line.slice(packageAt) : (line.trimEnd().split(/\s+/).at(-1) ?? "");
+  return { mode, path: normalizeTarEntryPath(raw.split(" -> ")[0]?.trimEnd() ?? "") };
 }
 
 export function parseTarListing(out: string): string[] {
@@ -50,10 +82,123 @@ export function tarballTargetPath(target: string): string {
 }
 
 export function tarballText(tgz: string, path: string): string {
-  const tar = tarFileCommand(tgz, "-xzOf", [path]);
-  const { code, out } = run(tar.cmd, tar.cwd);
-  if (code !== 0) fail(`tar read ${path} in ${tgz}: ${out}`);
-  return out;
+  const attempts: string[] = [];
+  for (const variant of tarEntryVariants(path)) {
+    const tar = tarFileCommand(tgz, "-xzOf", [variant]);
+    const { code, out } = run(tar.cmd, tar.cwd);
+    if (code === 0) return out;
+    attempts.push(`${variant}: exit ${code} ${out.trim()}`);
+  }
+  return fail(`tar read ${path} in ${tgz} failed for every entry-path variant [${attempts.join(" | ")}]`);
+}
+
+function expectEq(label: string, got: unknown, want: unknown): void {
+  if (JSON.stringify(got) !== JSON.stringify(want))
+    fail(`platform-selftest ${label}: got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+}
+
+export function checkPlatformLogic(): void {
+  const winWhich =
+    (table: Readonly<Record<string, string>>) =>
+    (name: string): string | null =>
+      table[name] ?? null;
+  const existsIn =
+    (paths: readonly string[]) =>
+    (path: string): boolean =>
+      paths.includes(path);
+  const nodejs = "C:\\Program Files\\nodejs";
+  expectEq(
+    "npm standard layout",
+    npmCommand(
+      true,
+      winWhich({ "npm.cmd": `${nodejs}\\npm.cmd` }),
+      existsIn([`${nodejs}\\node_modules\\npm\\bin\\npm-cli.js`, `${nodejs}\\node.exe`]),
+    ),
+    [`${nodejs}\\node.exe`, `${nodejs}\\node_modules\\npm\\bin\\npm-cli.js`],
+  );
+  expectEq(
+    "npm cli without sibling node",
+    npmCommand(
+      true,
+      winWhich({ "npm.cmd": "C:\\tools\\npm.cmd", "node.exe": "C:\\node\\node.exe" }),
+      existsIn(["C:\\tools\\node_modules\\npm\\bin\\npm-cli.js"]),
+    ),
+    ["C:\\node\\node.exe", "C:\\tools\\node_modules\\npm\\bin\\npm-cli.js"],
+  );
+  expectEq("npm shim-only layout", npmCommand(true, winWhich({ "npm.cmd": "C:\\Users\\a b\\Volta\\bin\\npm.cmd" }), existsIn([])), [
+    "cmd.exe",
+    "/d",
+    "/s",
+    "/c",
+    "C:\\Users\\a b\\Volta\\bin\\npm.cmd",
+  ]);
+  expectEq(
+    "cmd fold spaced shim and arg",
+    foldCmdLine(["cmd.exe", "/d", "/s", "/c", "C:\\a b\\npm.cmd", "pack", "--pack-destination", "C:\\Users\\a b\\Temp"]),
+    ["cmd.exe", "/d", "/s", "/c", '""C:\\a b\\npm.cmd" pack --pack-destination "C:\\Users\\a b\\Temp""'],
+  );
+  expectEq("cmd fold metachars", foldCmdLine(["cmd.exe", "/d", "/s", "/c", "npm.cmd", "a&b", "100%"]), [
+    "cmd.exe",
+    "/d",
+    "/s",
+    "/c",
+    '"npm.cmd "a&b" "100%""',
+  ]);
+  expectEq("cmd fold leaves exe", foldCmdLine(["C:\\a b\\capcli.exe", "--version"]), ["C:\\a b\\capcli.exe", "--version"]);
+  expectEq("npm missing", npmCommand(true, winWhich({}), existsIn([])), ["cmd.exe", "/d", "/s", "/c", "npm.cmd"]);
+  expectEq("npm posix", npmCommand(false, winWhich({}), existsIn([])), ["npm"]);
+  expectEq("node exe", nodeCommand(true, winWhich({ "node.exe": `${nodejs}\\node.exe` })), [`${nodejs}\\node.exe`]);
+  expectEq("node cmd shim", nodeCommand(true, winWhich({ "node.cmd": "C:\\volta\\node.cmd" })), [
+    "cmd.exe",
+    "/d",
+    "/s",
+    "/c",
+    "C:\\volta\\node.cmd",
+  ]);
+  expectEq("node missing", nodeCommand(true, winWhich({})), ["node.exe"]);
+  expectEq(
+    "bin exe preferred",
+    binCommand("C:\\app\\node_modules\\.bin", "capcli", true, existsIn(["C:\\app\\node_modules\\.bin\\capcli.exe"])),
+    ["C:\\app\\node_modules\\.bin\\capcli.exe"],
+  );
+  expectEq("bin cmd", binCommand("C:\\a b\\.bin", "capcli", true, existsIn(["C:\\a b\\.bin\\capcli.cmd"])), [
+    "cmd.exe",
+    "/d",
+    "/s",
+    "/c",
+    "C:\\a b\\.bin\\capcli.cmd",
+  ]);
+  expectEq("bin posix", binCommand("/app/.bin", "capcli", false, existsIn(["/app/.bin/capcli"])), ["/app/.bin/capcli"]);
+  expectEq("spawnable exe untouched", spawnable("C:\\a b\\capcli.exe", true), ["C:\\a b\\capcli.exe"]);
+  expectEq("tar win32", tarFileCommand("C:\\Temp\\capcli-wire-1.0.0.tgz", "-tzf", [], true), {
+    cmd: ["tar.exe", "-tzf", "capcli-wire-1.0.0.tgz"],
+    cwd: "C:\\Temp",
+  });
+  expectEq("tar posix", tarFileCommand("/tmp/capcli-wire-1.0.0.tgz", "-tzf", [], false), {
+    cmd: ["tar", "-tzf", "capcli-wire-1.0.0.tgz"],
+    cwd: "/tmp",
+  });
+  expectEq("normalize backslash dot", normalizeTarEntryPath(".\\package\\dist\\index.js\r"), "package/dist/index.js");
+  expectEq("parse listing crlf", parseTarListing("package/a.js\r\n.\\package\\b.js\r\n"), ["package/a.js", "package/b.js"]);
+  expectEq("tarball target", tarballTargetPath("./dist\\index.js"), "package/dist/index.js");
+  expectEq("entry variants", tarEntryVariants("package/dist/index.js"), [
+    "package/dist/index.js",
+    "package\\dist\\index.js",
+    "./package/dist/index.js",
+    ".\\package\\dist\\index.js",
+  ]);
+  expectEq("verbose gnu", parseTarVerboseLine("-rw-r--r-- 0/0 123 2026-01-01 00:00 package/dist/index.js"), {
+    mode: "-rw-r--r--",
+    path: "package/dist/index.js",
+  });
+  expectEq("verbose bsdtar dir", parseTarVerboseLine("drwxr-xr-x  0 user group 0 Jan  1  2026 package\\dist\\"), {
+    mode: "drwxr-xr-x",
+    path: "package/dist/",
+  });
+  expectEq("verbose symlink", parseTarVerboseLine("lrwxrwxrwx 0/0 0 2026-01-01 00:00 package/link -> ../target"), {
+    mode: "lrwxrwxrwx",
+    path: "package/link",
+  });
 }
 
 const isRecord = (value: PackedJsonValue | undefined): value is { readonly [key: string]: PackedJsonValue } =>
@@ -83,6 +228,7 @@ export function checkBinImportFootgun(dir: string): void {
 }
 
 export function checkInstalledSeedVerify(installDir: string, bin: readonly string[]): void {
+  setStep("smoke:seed-verify");
   const work = makeTempDir("capcli-pack-seed-");
   const stateDir = join(work, ".capcli");
   const init = run([...bin, "init", "--seed"], work, { CAPCLI_STATE_DIR: stateDir });
@@ -156,6 +302,7 @@ function checkMissingTypescript(installDir: string, bin: readonly string[], work
 
 export function checkNpmPackManifests(destDir: string): void {
   for (const pkg of listPackageNames(ROOT_DIR)) {
+    setStep(`npm-pack-manifest:${pkg}`);
     const { code, out } = run(
       [...npmCommand(), "pack", "--ignore-scripts", "--pack-destination", destDir],
       join(ROOT_DIR, "packages", pkg),

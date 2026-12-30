@@ -246,16 +246,17 @@ describe("outbox claim/settle kernel side", () => {
         rateLimitOf: () => ({ calls_per_min: 1, calls_per_month: 100 }),
       });
       expect(quotaSkipped).toEqual([]);
-      let statusDuringFlush: string | undefined;
+      const statusesDuringFlush: string[] = [];
       const leases = await claimOutboxLeases(store, ["probe"], 10, now, {
         deliveryOf: () => "at_most_once",
         flushMirror: async () => {
-          statusDuringFlush = withEngineDb(store, "ro", (db) =>
-            db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'out1'"),
-          )?.status;
+          statusesDuringFlush.push(
+            withEngineDb(store, "ro", (db) => db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'out1'"))?.status ??
+              "missing",
+          );
         },
       });
-      expect(statusDuringFlush).toBe("pending");
+      expect(statusesDuringFlush).toEqual(["pending", "in_flight"]);
       expect(leases).toHaveLength(1);
       expect(leases[0]?.io_id).toBe("out1");
       expect(leases[0]?.request).toEqual({ id: "hello" });
@@ -273,9 +274,25 @@ describe("outbox claim/settle kernel side", () => {
       const now = 1_700_000_000_000;
       const permitId = grant(store);
       seedOutbox(store, permitId, now);
-      await claimOutboxLeases(store, ["probe"], 10, now);
-      expect(settleOutboxFromServer(store, { io_id: "nope", status: "done" }, now)).toBe(false);
-      expect(settleOutboxFromServer(store, { io_id: "out1", status: "failed", error_code: DiagCode.E_SECRET_LEAK }, now + 1)).toBe(true);
+      const leases = await claimOutboxLeases(store, ["probe"], 10, now);
+      const generation = { attempts: leases[0]?.attempts ?? 0, leased_until: leases[0]?.leased_until ?? 0 };
+      expect(settleOutboxFromServer(store, { io_id: "nope", status: "done", ...generation }, now)).toBe(false);
+      expect(
+        settleOutboxFromServer(
+          store,
+          {
+            io_id: "out1",
+            status: "failed",
+            error_code: DiagCode.E_SECRET_LEAK,
+            attempts: generation.attempts + 1,
+            leased_until: generation.leased_until,
+          },
+          now + 1,
+        ),
+      ).toBe(false);
+      expect(
+        settleOutboxFromServer(store, { io_id: "out1", status: "failed", error_code: DiagCode.E_SECRET_LEAK, ...generation }, now + 1),
+      ).toBe(true);
       const row = withEngineDb(store, "ro", (db) => ({
         outbox: db.get<{ status: string; error_code: string | null }>("SELECT status, error_code FROM io_outbox WHERE id = 'out1'"),
         permit: db.get<{ revoked_at: number | null }>("SELECT revoked_at FROM permits WHERE id = ?", [permitId]),

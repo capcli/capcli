@@ -35,7 +35,7 @@ export interface ScopeMetaCandidateRow {
 }
 
 export interface SyncDbHandle {
-  readonly rebuiltFromCorruption: SyncRebuildOutcome | null;
+  readonly consumeRebuildOutcome: () => SyncRebuildOutcome | null;
   readonly hmacKey: () => string;
   readonly getBaseline: (scope: string, stateDigest: string) => CachedBaselineRecord | null;
   readonly getScopeMeta: (scopeOrPrefix: string) => ScopeMetadata | null;

@@ -1,10 +1,10 @@
 import { DiagCode, cmpLex, createCapcliError, decodeUtf8Lossy, fromEntries, objectEntries } from "@capcli/protocol";
 import {
+  existsSync,
   join,
-  pathExists,
-  readDirNames,
   readFileBytes,
   readOptionalTextFile,
+  readdirSync,
   resolveAnchoredAssetsDir,
   sha256Bytes,
   sha256Hex,
@@ -32,13 +32,13 @@ interface TsLibBundle {
 }
 
 export const readTsLibBundle = (tsLibDir: string): TsLibBundle => {
-  if (!pathExists(tsLibDir))
+  if (!existsSync(tsLibDir))
     throw createCapcliError({
       code: DiagCode.E_IO_UPSTREAM,
       remedy: `bundled ts-lib assets missing at ${tsLibDir}; run \`bun run build\` from the repo root to generate them (a published install ships them under assets/ts-lib; reinstall @capcli/governance if they are absent)`,
       culprit: "engine",
     });
-  const names = readDirNames(tsLibDir)
+  const names = readdirSync(tsLibDir)
     .filter((f) => f.startsWith("lib") && f.endsWith(".d.ts"))
     .sort(cmpLex);
   const bytesByName = fromEntries(names.map((f) => [f, readFileBytes(join(tsLibDir, f))]));

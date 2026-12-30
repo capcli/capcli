@@ -62,7 +62,15 @@ export interface SourceSpan {
   readonly col: number;
 }
 
-export interface Diagnostic {
+export interface DiagnosticDetailFields {
+  readonly measured?: number | undefined;
+  readonly ceiling?: number | undefined;
+  readonly retryable?: boolean | undefined;
+  readonly expected?: string | undefined;
+  readonly actual?: string | undefined;
+}
+
+export interface Diagnostic extends DiagnosticDetailFields {
   readonly code: DiagnosticCode;
   readonly domain: DiagnosticDomain;
   readonly culprit: Culprit;
@@ -70,10 +78,9 @@ export interface Diagnostic {
   readonly remedy: string;
   readonly fix_hint?: string | undefined;
   readonly next_command?: string | undefined;
-  readonly measured?: number | undefined;
-  readonly ceiling?: number | undefined;
   readonly op_id?: string | undefined;
-  readonly retryable?: boolean | undefined;
+  readonly retry_after_ms?: number | undefined;
+  readonly trace_id?: string | undefined;
 }
 
 export type SecretLeakConfidence = "high" | "low";
@@ -239,15 +246,18 @@ export interface SnapshotFrame extends SyncFrameShape {
 
 export type TransportOutcome = "OK" | "ERROR" | "CONFLICT" | "GATE_TIMEOUT" | "AMBIGUOUS_COMMIT";
 
-export interface TransportErrorPayload {
-  readonly code: DiagnosticCode | (string & {});
-  readonly retryable: boolean;
+export interface ErrorDetailFields {
   readonly retry_after_ms?: number | undefined;
-  readonly trace_id: string;
-  readonly hint?: string | undefined;
   readonly expected?: string | undefined;
   readonly actual?: string | undefined;
   readonly op_id?: string | undefined;
+}
+
+export interface TransportErrorPayload extends ErrorDetailFields {
+  readonly code: DiagnosticCode | (string & {});
+  readonly retryable: boolean;
+  readonly trace_id: string;
+  readonly hint?: string | undefined;
 }
 
 export interface TransportInvocationResult<Frame extends SyncFrameShape = SyncFrameShape> {

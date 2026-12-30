@@ -1,15 +1,21 @@
 import { DiagCode, createCapcliError } from "@capcli/protocol";
 import {
+  type FileLockHandle,
+  acquireExclusiveFileLock,
   chmodPath,
   copyFile,
   dirname,
   ensureDir,
+  existsSync,
+  join,
   openSqliteDatabase,
-  pathExists,
+  resolve,
   stat,
   unlinkFile,
   vacuumSqliteInto,
 } from "@capcli/runtime";
+import { resolveCanonicalPath } from "@capcli/runtime";
+import { isLiveDbPathCore, liveDbLockPathCore } from "./store-policy.core.js";
 
 export function unlinkStaleWalSidecars(dbPath: string): void {
   for (const suffix of ["-wal", "-shm"]) unlinkFile(`${dbPath}${suffix}`);
@@ -17,14 +23,14 @@ export function unlinkStaleWalSidecars(dbPath: string): void {
 
 export const dbFileExists = (path: string): boolean => {
   try {
-    return pathExists(path) && stat(path).size > 0;
+    return existsSync(path) && stat(path).size > 0;
   } catch {
     return false;
   }
 };
 
 export function stageVerifiedSnapshotCopy(snapshotPath: string, tmpPath: string): void {
-  if (!pathExists(snapshotPath))
+  if (!existsSync(snapshotPath))
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `snapshot not found ${snapshotPath}`, culprit: "caller" });
   const check = openSqliteDatabase(snapshotPath, { readonly: true });
   try {
@@ -34,6 +40,8 @@ export function stageVerifiedSnapshotCopy(snapshotPath: string, tmpPath: string)
   } finally {
     check.close();
   }
+  unlinkFile(tmpPath);
+  unlinkStaleWalSidecars(tmpPath);
   copyFile(snapshotPath, tmpPath);
   chmodPath(tmpPath, 0o600);
 }
@@ -102,4 +110,55 @@ export function readDbInstanceId(dbPath: string): string {
   } finally {
     db.close();
   }
+}
+
+const DB_FILE_LOCK_OFFSET = 0x4000000000000000n;
+
+function canonicalDbPath(dbPath: string): string {
+  const abs = resolve(dbPath);
+  let cursor = abs;
+  const suffix: string[] = [];
+  while (!existsSync(cursor)) {
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    suffix.unshift(cursor.slice(parent.length).replace(/^[\\/]+/, ""));
+    cursor = parent;
+  }
+  const real = resolveCanonicalPath(cursor);
+  return suffix.length === 0 ? real : join(real, ...suffix);
+}
+
+export const isLiveDbPath = (dbPath: string): boolean => isLiveDbPathCore(canonicalDbPath(dbPath));
+
+const liveDbLockPathFor = (dbPath: string): string => liveDbLockPathCore(canonicalDbPath(dbPath));
+
+export const acquireDbFileLock = (dbPath: string): FileLockHandle =>
+  acquireExclusiveFileLock(dbPath, { shareDelete: true, lockOffset: DB_FILE_LOCK_OFFSET });
+
+export const acquireLiveDbPathLock = (dbPath: string): FileLockHandle | null =>
+  isLiveDbPath(dbPath) ? acquireExclusiveFileLock(liveDbLockPathFor(dbPath), { noFollow: true }) : null;
+
+interface DbReplacementLocks {
+  readonly release: () => void;
+}
+
+export function acquireDbReplacementLocks(dbPath: string, tmpPath: string): DbReplacementLocks {
+  const held: FileLockHandle[] = [];
+  try {
+    const pathLock = acquireLiveDbPathLock(dbPath);
+    if (pathLock !== null) held.push(pathLock);
+    held.push(acquireDbFileLock(dbPath));
+    held.push(acquireDbFileLock(tmpPath));
+  } catch (err) {
+    for (const lock of held.reverse()) lock.release();
+    throw err;
+  }
+  let released = false;
+  return {
+    release: () => {
+      if (released) return;
+      released = true;
+      for (const lock of held.reverse()) lock.release();
+    },
+  };
 }

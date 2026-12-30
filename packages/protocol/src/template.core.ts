@@ -3,6 +3,7 @@ import { contractFail } from "./diagnostics.core.js";
 import { ENTITY_ID_RE, SHA256_HEX_RE, hasCtrlChar } from "./ids.core.js";
 import { isArrayOf, isJcsObject } from "./object.core.js";
 import { assertSafeRelativePath, isPortableRelativePathCore, pathFoldKeyCore } from "./path.core.js";
+import { parseViewProvidersCore } from "./system-manifest.core.js";
 import type { ServerKind } from "./system.types.js";
 import type { InitTemplateManifest, TemplateServerSpec } from "./template.types.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
@@ -90,19 +91,6 @@ const parseFilesSha256 = (rec: JcsObject, files: readonly string[]): Readonly<Re
     out[clean] = digest;
   }
   return Object.freeze(out);
-};
-
-const parseViewProviders = (rec: JcsObject): readonly string[] | undefined => {
-  const raw = rec["view_providers"];
-  if (raw === undefined) return undefined;
-  if (!isArrayOf(raw)) return contractFail("template manifest view_providers must be an array of provider ids");
-  const providers = raw.map((entry, idx) => {
-    if (typeof entry !== "string" || !ENTITY_ID_RE.test(entry))
-      return contractFail(`template manifest view_providers[${idx}] must be a provider id`);
-    return entry;
-  });
-  if (new Set(providers).size !== providers.length) return contractFail("template manifest view_providers has duplicate ids");
-  return Object.freeze(providers);
 };
 
 export function parseServerEnvSpec(
@@ -242,7 +230,7 @@ export function parseTemplateManifestCore(raw: unknown): InitTemplateManifest {
   if (!ENTITY_ID_RE.test(name)) return contractFail("template manifest name must be an id");
   const description = reqManifestStr(raw, "description", "template manifest description");
   const files = parseFiles(raw);
-  const viewProviders = parseViewProviders(raw);
+  const viewProviders = parseViewProvidersCore(raw["view_providers"], "template manifest");
   const filesSha256 = parseFilesSha256(raw, files);
   const servers = parseServers(raw);
   return Object.freeze({

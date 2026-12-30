@@ -291,7 +291,7 @@ describe("openapi parse branches", () => {
       expect(get.res.properties["nested"]?.kind).toBe("object");
       expect(get.res.properties["refd"]).toEqual({ kind: "primitive", primitive: "string", meta: {} });
     }
-    expect(ops[0]?.res).toEqual({ kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} });
+    expect(ops[0]?.res).toEqual({ kind: "object", properties: {}, required: [], additional_properties: false, meta: {} });
   });
   test("server variable expansion validates every combo", () => {
     assertOpenApiServersSafeCore(richSpec);

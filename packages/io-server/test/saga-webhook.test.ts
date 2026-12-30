@@ -14,7 +14,7 @@ describe("webhook ingress law", () => {
     timingSafeEqBuf: (a, b) => a.length === b.length && a.every((v, i) => v === b[i]),
     decodeBase64: (encoded) => new Uint8Array(Buffer.from(encoded, "base64")),
     decodeHex: (encoded) => new Uint8Array(Buffer.from(encoded, "hex")),
-    verifyEd25519: () => Promise.resolve(false),
+    verify_ed25519_sig: () => Promise.resolve(false),
   };
   const stripeHeaders = (ts: number, body: string, secret: string): Record<string, string> => ({
     "content-type": "application/json",
@@ -108,7 +108,8 @@ describe("webhook ingress law", () => {
     expect(noEventLater).toBe(noEvent);
     const differentBody = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{"x":1}}', sha256Hex);
     expect(differentBody).not.toBe(noEvent);
-    expect(deriveWebhookDedupKeyCore("stripe", { "webhook-id": "msg_1" }, body, sha256Hex)).toBe("wh:stripe:evt:msg_1");
+    expect(deriveWebhookDedupKeyCore("stripe", { "webhook-id": "msg_1" }, body, sha256Hex, "stripe_v1")).toBe(first);
+    expect(deriveWebhookDedupKeyCore("stripe", { "webhook-id": "msg_2" }, body, sha256Hex, "stripe_v1")).toBe(first);
   });
 
   test("content type must be JSON", () => {

@@ -1,8 +1,8 @@
-import { FFIType, dlopen, ptr } from "bun:ffi";
+import { FFIType, dlopen, ptr, read } from "bun:ffi";
 import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { type Server, type Socket, createConnection, createServer, isIP } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   DiagCode,
   FROZEN_LIMITS,
@@ -59,9 +59,16 @@ export interface RuntimeListener {
   readonly stop: (closeActiveConnections?: boolean) => Promise<void>;
 }
 
-export { SOCKET_PATH_MAX_BYTES };
+export { SOCKET_PATH_MAX_BYTES, isIP };
 
-export { isIP };
+export async function awaitListenerReady(listener: RuntimeListener): Promise<void> {
+  try {
+    await listener.ready;
+  } catch (err) {
+    await listener.stop(true).catch(() => undefined);
+    throw err;
+  }
+}
 
 type PeerUidFn = (fd: number) => number | null;
 
@@ -158,10 +165,14 @@ function assertUnixPathFits(path: string): void {
     });
 }
 
+const pipeNameForUnixPath = (path: string): string =>
+  `u-${new Bun.CryptoHasher("sha256").update(resolve(path).toLowerCase(), "utf8").digest("hex").slice(0, 48)}`;
+
 export async function connectSocket(options: RuntimeConnectOptions): Promise<RuntimeSocket> {
   if ("pipe" in options) return connectNamedPipe(options.pipe, options.socket);
   if ("unix" in options) {
     assertUnixPathFits(options.unix);
+    if (IS_WIN32) return connectNamedPipe(pipeNameForUnixPath(options.unix), options.socket);
     return wrapSocket(await Bun.connect({ unix: options.unix, socket: definedHandlers(options.socket, "unix") }), "unix");
   }
   return wrapSocket(
@@ -184,6 +195,7 @@ export function listenSocket(options: RuntimeListenOptions): RuntimeListener {
   }
   const path = options.unix;
   assertUnixPathFits(path);
+  if (IS_WIN32) return listenNamedPipe(pipeNameForUnixPath(path), options.socket);
   const listener = Bun.listen({ unix: path, socket: definedHandlers(options.socket, "unix") });
   if (!IS_WIN32) ignoreEnoentCore(() => chmodSync(path, 0o600));
   let boundIno: number | undefined;
@@ -210,7 +222,7 @@ export function listenSocket(options: RuntimeListenOptions): RuntimeListener {
 
 const PROBE_TIMEOUT_MS = Math.min(FROZEN_LIMITS.RPC_TIMEOUT_MS, FROZEN_LIMITS.MIRROR_HEARTBEAT_MS);
 
-const PROBE_NOT_LIVE_CODES: readonly string[] = ["ENOENT", "ENOTDIR", "ECONNREFUSED", "ENOTSOCK", "EINVAL", "ECONNRESET", "EPIPE"];
+const PROBE_NOT_LIVE_CODES: readonly string[] = ["ENOENT", "ENOTDIR", "ECONNREFUSED", "ENOTSOCK"];
 
 const probeNotLiveCore = (err: unknown): boolean => {
   const rawCode: unknown = err instanceof Error ? propertyValueCore(err, "code") : undefined;
@@ -272,9 +284,14 @@ export function namedPipePath(name: string, deps?: NamedPipePathDeps): string {
   const uid = deps?.uid ?? (typeof process.getuid === "function" ? process.getuid() : 0);
   const bases = [deps?.tmpDir ?? tmpdir(), "/tmp"].filter((base, idx, all) => all.indexOf(base) === idx);
   const candidates = bases.map((base) => join(base, `capcli-pipes-${uid}`, `${name}.sock`));
-  return (
-    candidates.find((candidate) => utf8Bytes(candidate).byteLength <= SOCKET_PATH_MAX_BYTES) ?? candidates[candidates.length - 1] ?? ""
-  );
+  const fitting = candidates.find((candidate) => utf8Bytes(candidate).byteLength <= SOCKET_PATH_MAX_BYTES);
+  if (fitting === undefined)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `named pipe socket path exceeds ${SOCKET_PATH_MAX_BYTES} bytes for pipe ${name}; use a shorter pipe name or tmp dir`,
+      culprit: "caller",
+    });
+  return fitting;
 }
 
 export function ensurePrivateSocketDir(dir: string): void {
@@ -320,67 +337,198 @@ const wireNetSocket = (raw: Socket, handlers: RuntimeSocketHandlers): RuntimeSoc
   return socket;
 };
 
-const requireFfiPointer = (ok: number, value: bigint | undefined, fail: () => never): bigint => {
-  if (ok === 0 || value === undefined || value === 0n) fail();
-  return value ?? 0n;
+export interface PipeSecurityLib {
+  readonly convertStringSecurityDescriptor: (sddl: Buffer, revision: number, sdOut: BigUint64Array, sizeOut: Uint32Array) => number;
+  readonly getSecurityDescriptorDacl: (sd: bigint, present: Int32Array, daclOut: BigUint64Array, defaulted: Int32Array) => number;
+  readonly setSecurityInfo: (
+    handle: bigint,
+    objectType: number,
+    securityInfo: number,
+    owner: null,
+    group: null,
+    dacl: bigint,
+    sacl: null,
+  ) => number;
+  readonly getSecurityInfo: (handle: bigint, objectType: number, securityInfo: number, sdOut: BigUint64Array) => number;
+  readonly convertSecurityDescriptorToString: (sd: bigint, revision: number, securityInfo: number) => string | null;
+  readonly createFile: (name: Buffer, access: number, shareMode: number, disposition: number, flags: number) => bigint;
+  readonly waitNamedPipe: (name: Buffer, timeoutMs: number) => number;
+  readonly closeHandle: (handle: bigint) => number;
+  readonly getLastError: () => number;
+  readonly localFree: (value: bigint) => bigint;
+}
+
+const PIPE_OWNER_ONLY_SDDL = "D:P(A;;GA;;;OW)(A;;GA;;;SY)";
+const SDDL_REVISION_1 = 1;
+const SE_KERNEL_OBJECT = 6;
+const DACL_SECURITY_INFORMATION = 0x00000004;
+const PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000;
+const READ_CONTROL = 0x00020000;
+const WRITE_DAC = 0x00040000;
+const SYNCHRONIZE = 0x00100000;
+const OPEN_EXISTING = 3;
+const ERROR_PIPE_BUSY = 231;
+const INVALID_HANDLE_VALUE = 0xffffffffffffffffn;
+
+let pipeSecurityLib: PipeSecurityLib | undefined;
+
+const loadPipeSecurityLib = (): PipeSecurityLib => {
+  if (pipeSecurityLib !== undefined) return pipeSecurityLib;
+  const advapi = dlopen("advapi32.dll", {
+    ConvertStringSecurityDescriptorToSecurityDescriptorW: {
+      args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr],
+      returns: FFIType.i32,
+    },
+    ConvertSecurityDescriptorToStringSecurityDescriptorW: {
+      args: [FFIType.u64, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.ptr],
+      returns: FFIType.i32,
+    },
+    GetSecurityDescriptorDacl: { args: [FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+    GetSecurityInfo: {
+      args: [FFIType.u64, FFIType.i32, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr],
+      returns: FFIType.u32,
+    },
+    SetSecurityInfo: {
+      args: [FFIType.u64, FFIType.i32, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr],
+      returns: FFIType.u32,
+    },
+  });
+  const kernel = dlopen("kernel32.dll", {
+    CreateFileW: {
+      args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr],
+      returns: FFIType.u64,
+    },
+    WaitNamedPipeW: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+    CloseHandle: { args: [FFIType.u64], returns: FFIType.i32 },
+    GetLastError: { args: [], returns: FFIType.u32 },
+    LocalFree: { args: [FFIType.u64], returns: FFIType.u64 },
+  });
+  pipeSecurityLib = {
+    convertStringSecurityDescriptor: (sddl, revision, sdOut, sizeOut) =>
+      advapi.symbols.ConvertStringSecurityDescriptorToSecurityDescriptorW(ptr(sddl), revision, ptr(sdOut), ptr(sizeOut)),
+    getSecurityDescriptorDacl: (sd, present, daclOut, defaulted) =>
+      advapi.symbols.GetSecurityDescriptorDacl(sd, ptr(present), ptr(daclOut), ptr(defaulted)),
+    setSecurityInfo: (handle, objectType, securityInfo, owner, group, dacl, sacl) =>
+      advapi.symbols.SetSecurityInfo(handle, objectType, securityInfo, owner, group, dacl, sacl),
+    getSecurityInfo: (handle, objectType, securityInfo, sdOut) =>
+      advapi.symbols.GetSecurityInfo(handle, objectType, securityInfo, null, null, null, null, ptr(sdOut)),
+    convertSecurityDescriptorToString: (sd, revision, securityInfo) => {
+      const stringOut = new BigUint64Array(1);
+      const lengthOut = new Uint32Array(1);
+      const ok = advapi.symbols.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+        sd,
+        revision,
+        securityInfo,
+        ptr(stringOut),
+        ptr(lengthOut),
+      );
+      const textPtr = stringOut[0];
+      if (ok === 0 || textPtr === undefined || textPtr === 0n) return null;
+      try {
+        const units: number[] = [];
+        for (let offset = 0; offset < 16_384; offset += 2) {
+          const unit = read.u16(Number(textPtr), offset);
+          if (unit === 0) break;
+          units.push(unit);
+        }
+        return String.fromCharCode(...units);
+      } finally {
+        kernel.symbols.LocalFree(textPtr);
+      }
+    },
+    createFile: (name, access, shareMode, disposition, flags) =>
+      kernel.symbols.CreateFileW(ptr(name), access, shareMode, null, disposition, flags, null),
+    waitNamedPipe: (name, timeoutMs) => kernel.symbols.WaitNamedPipeW(ptr(name), timeoutMs),
+    closeHandle: (handle) => kernel.symbols.CloseHandle(handle),
+    getLastError: () => kernel.symbols.GetLastError(),
+    localFree: (value) => kernel.symbols.LocalFree(value),
+  };
+  return pipeSecurityLib;
 };
 
-function applyOwnerOnlyPipeDacl(pipePath: string): void {
-  const failDacl = (reason: string): never => {
-    throw createCapcliError({
-      code: DiagCode.E_SANDBOX_UNAVAILABLE,
-      remedy: `named pipe owner-only DACL unavailable (${reason}); refusing to serve ${pipePath} under the default DACL`,
-      culprit: "engine",
-    });
-  };
+const pipeDaclError = (pipePath: string, reason: string): Error =>
+  createCapcliError({
+    code: DiagCode.E_SANDBOX_UNAVAILABLE,
+    remedy: `named pipe owner-only DACL unavailable (${reason}); refusing to serve ${pipePath} under the default DACL`,
+    culprit: "engine",
+  });
+
+type PipeDaclFail = (reason: string) => never;
+
+const utf16z = (text: string): Buffer => Buffer.from(`${text}\0`, "utf16le");
+
+const convertOwnerOnlySddl = (lib: PipeSecurityLib, fail: PipeDaclFail): bigint => {
+  const sdOut = new BigUint64Array(1);
+  const sizeOut = new Uint32Array(1);
+  const converted = lib.convertStringSecurityDescriptor(utf16z(PIPE_OWNER_ONLY_SDDL), SDDL_REVISION_1, sdOut, sizeOut);
+  const sd = sdOut[0];
+  if (converted === 0 || sd === undefined || sd === 0n) fail(`SDDL conversion failed error=${lib.getLastError()}`);
+  return sd ?? 0n;
+};
+
+const extractPipeDacl = (lib: PipeSecurityLib, securityDescriptor: bigint, fail: PipeDaclFail): bigint => {
+  const present = new Int32Array(1);
+  const daclOut = new BigUint64Array(1);
+  const defaulted = new Int32Array(1);
+  const got = lib.getSecurityDescriptorDacl(securityDescriptor, present, daclOut, defaulted);
+  const dacl = daclOut[0];
+  if (got === 0 || present[0] === 0 || dacl === undefined || dacl === 0n) fail(`DACL extraction failed error=${lib.getLastError()}`);
+  return dacl ?? 0n;
+};
+
+const openPipeHandle = (lib: PipeSecurityLib, pipePath: string, fail: PipeDaclFail): bigint => {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const handle = lib.createFile(utf16z(pipePath), READ_CONTROL | WRITE_DAC | SYNCHRONIZE, 0, OPEN_EXISTING, 0);
+    if (handle !== 0n && handle !== INVALID_HANDLE_VALUE) return handle;
+    const error = lib.getLastError();
+    if (error !== ERROR_PIPE_BUSY) fail(`CreateFileW failed error=${error}`);
+    if (lib.waitNamedPipe(utf16z(pipePath), 1000) === 0) fail(`WaitNamedPipeW failed error=${lib.getLastError()}`);
+  }
+  return fail("pipe stayed busy while applying DACL");
+};
+
+const assertOwnerOnlyReadback = (lib: PipeSecurityLib, handle: bigint, fail: PipeDaclFail): void => {
+  const sdOut = new BigUint64Array(1);
+  const rc = lib.getSecurityInfo(handle, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, sdOut);
+  const sd = sdOut[0];
+  if (rc !== 0 || sd === undefined || sd === 0n) fail(`GetSecurityInfo rc=${rc}`);
   try {
-    const advapi = dlopen("advapi32.dll", {
-      ConvertStringSecurityDescriptorToSecurityDescriptorW: {
-        args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr],
-        returns: FFIType.i32,
-      },
-      GetSecurityDescriptorDacl: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
-      SetNamedSecurityInfoW: {
-        args: [FFIType.ptr, FFIType.i32, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr],
-        returns: FFIType.u32,
-      },
-    });
-    const kernel = dlopen("kernel32.dll", { LocalFree: { args: [FFIType.ptr], returns: FFIType.ptr } });
-    const utf16 = (text: string): Buffer => Buffer.from(`${text}\0`, "utf16le");
-    const sdOut = new BigUint64Array(1);
-    const sizeOut = new Uint32Array(1);
-    const converted = advapi.symbols.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-      ptr(utf16("D:P(A;;GA;;;OW)(A;;GA;;;SY)")),
-      1,
-      ptr(sdOut),
-      ptr(sizeOut),
+    const sddl = lib.convertSecurityDescriptorToString(sd ?? 0n, SDDL_REVISION_1, DACL_SECURITY_INFORMATION);
+    if (sddl === null) fail(`SDDL readback conversion failed error=${lib.getLastError()}`);
+    const text = sddl ?? "";
+    if (!text.startsWith("D:P") || /;;;(WD|AU|AN|BU|IU|NU)\)/.test(text)) fail(`DACL readback is not owner-only: ${text}`);
+  } finally {
+    lib.localFree(sd ?? 0n);
+  }
+};
+
+export function applyOwnerOnlyPipeDaclWithDeps(lib: PipeSecurityLib, pipePath: string): void {
+  const fail: PipeDaclFail = (reason: string): never => {
+    throw pipeDaclError(pipePath, reason);
+  };
+  let securityDescriptor = 0n;
+  let handle = 0n;
+  try {
+    securityDescriptor = convertOwnerOnlySddl(lib, fail);
+    const dacl = extractPipeDacl(lib, securityDescriptor, fail);
+    handle = openPipeHandle(lib, pipePath, fail);
+    const rc = lib.setSecurityInfo(
+      handle,
+      SE_KERNEL_OBJECT,
+      (DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION) >>> 0,
+      null,
+      null,
+      dacl,
+      null,
     );
-    const sd = requireFfiPointer(converted, sdOut[0], () => failDacl("SDDL conversion failed"));
-    try {
-      const present = new Int32Array(1);
-      const daclOut = new BigUint64Array(1);
-      const defaulted = new Int32Array(1);
-      const got = advapi.symbols.GetSecurityDescriptorDacl(sd, ptr(present), ptr(daclOut), ptr(defaulted));
-      const dacl = requireFfiPointer(got === 0 || present[0] === 0 ? 0 : 1, daclOut[0], () => failDacl("DACL extraction failed"));
-      const SE_KERNEL_OBJECT = 6;
-      const DACL_SECURITY_INFORMATION = 0x00000004;
-      const PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000;
-      const rc = advapi.symbols.SetNamedSecurityInfoW(
-        ptr(utf16(pipePath)),
-        SE_KERNEL_OBJECT,
-        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-        null,
-        null,
-        dacl,
-        null,
-      );
-      if (rc !== 0) failDacl(`SetNamedSecurityInfoW rc=${rc}`);
-    } finally {
-      kernel.symbols.LocalFree(sd);
-    }
+    if (rc !== 0) fail(`SetSecurityInfo rc=${rc}`);
+    assertOwnerOnlyReadback(lib, handle, fail);
   } catch (err) {
     if (err instanceof Error && err.name === "CapcliDomainError") throw err;
-    failDacl(err instanceof Error ? err.message : String(err));
+    fail(err instanceof Error ? err.message : String(err));
+  } finally {
+    if (handle !== 0n && handle !== INVALID_HANDLE_VALUE) lib.closeHandle(handle);
+    if (securityDescriptor !== 0n) lib.localFree(securityDescriptor);
   }
 }
 
@@ -392,6 +540,7 @@ function listenNamedPipe(name: string, handlers: RuntimeSocketHandlers): Runtime
   }
   const active = new Set<Socket>();
   let daclApplied = false;
+  let stopped = false;
   const server: Server = createServer((raw) => {
     if (!daclApplied) {
       raw.destroy();
@@ -403,21 +552,43 @@ function listenNamedPipe(name: string, handlers: RuntimeSocketHandlers): Runtime
     handlers.open?.(socket);
   });
   const ready = new Promise<void>((resolvePromise, rejectPromise) => {
-    server.once("error", (err: Error) => rejectPromise(err));
+    let settled = false;
+    const rejectReady = (err: Error): void => {
+      if (settled) return;
+      settled = true;
+      rejectPromise(err);
+    };
+    server.on("error", (err: Error) => {
+      for (const raw of active) raw.destroy();
+      rejectReady(err);
+    });
     server.listen(pipePath, () => {
+      if (stopped) {
+        server.close();
+        rejectReady(
+          createCapcliError({
+            code: DiagCode.E_IO_UPSTREAM,
+            remedy: `named pipe listener stopped before DACL was applied: ${pipePath}`,
+            culprit: "engine",
+          }),
+        );
+        return;
+      }
       try {
-        applyOwnerOnlyPipeDacl(pipePath);
+        applyOwnerOnlyPipeDaclWithDeps(loadPipeSecurityLib(), pipePath);
         daclApplied = true;
+        settled = true;
         resolvePromise();
       } catch (err) {
         server.close();
-        rejectPromise(err instanceof Error ? err : new Error(String(err)));
+        rejectReady(err instanceof Error ? err : new Error(String(err)));
       }
     });
   });
   return {
     ready,
     stop: async (closeActiveConnections?: boolean): Promise<void> => {
+      stopped = true;
       if (closeActiveConnections === true) for (const raw of active) raw.destroy();
       await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
     },

@@ -125,8 +125,10 @@ describe("sync cache empty and foreign rebuild", () => {
     writeFileSync(config.dbPath, "");
     const db = openSyncCacheDb(config);
     expect(db.getScopeMeta("sc1")).toBe(null);
-    expect(db.rebuiltFromCorruption?.reason).toBe("empty_file");
-    expect(existsSync(db.rebuiltFromCorruption?.quarantinePath ?? "")).toBe(true);
+    const outcome = db.consumeRebuildOutcome();
+    expect(outcome?.reason).toBe("empty_file");
+    expect(existsSync(outcome?.quarantinePath ?? "")).toBe(true);
+    expect(db.consumeRebuildOutcome()).toBe(null);
     db.close();
   });
   test("foreign sqlite cache quarantines instead of silent adoption", () => {
@@ -138,8 +140,9 @@ describe("sync cache empty and foreign rebuild", () => {
     seed.close();
     const db = openSyncCacheDb(config);
     expect(db.getScopeMeta("sc1")).toBe(null);
-    expect(db.rebuiltFromCorruption?.reason).toBe("foreign_schema: other_app");
-    const quarantined = new Database(db.rebuiltFromCorruption?.quarantinePath ?? "", { readonly: true });
+    const outcome = db.consumeRebuildOutcome();
+    expect(outcome?.reason).toBe("foreign_schema: other_app");
+    const quarantined = new Database(outcome?.quarantinePath ?? "", { readonly: true });
     expect(quarantined.query("SELECT id FROM other_app").get()).toEqual({ id: "keep-me" });
     quarantined.close();
     db.close();
@@ -151,7 +154,6 @@ describe("sync cache empty and foreign rebuild", () => {
     writeFileSync(config.dbPath, "");
     const handle = openSyncCacheDb(config);
     expect(handle.getScopeMeta("sc1")).toBe(null);
-    const quarantinePath = handle.rebuiltFromCorruption?.quarantinePath ?? "";
     const deps = { syncDbHandle: handle };
     const base: VerbResult = {
       ok: true,
@@ -162,7 +164,10 @@ describe("sync cache empty and foreign rebuild", () => {
       nextCommand: "capcli status",
     };
     const once = withSyncCacheRebuildOutcome(deps, base);
-    expect(once.data["sync_cache_rebuilt"]).toEqual({ reason: "empty_file", quarantine_path: quarantinePath });
+    const rebuilt = once.data["sync_cache_rebuilt"];
+    const quarantinePath = isJcsObject(rebuilt) && typeof rebuilt["quarantine_path"] === "string" ? rebuilt["quarantine_path"] : "";
+    expect(existsSync(quarantinePath)).toBe(true);
+    expect(rebuilt).toEqual({ reason: "empty_file", quarantine_path: quarantinePath });
     const frame = parseJcs(once.syncFrame?.json ?? "{}");
     expect(isJcsObject(frame) ? frame["sync_cache_rebuilt"] : null).toEqual({
       reason: "empty_file",

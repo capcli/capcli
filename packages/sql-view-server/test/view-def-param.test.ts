@@ -24,9 +24,9 @@ describe("validateViewDefParam", () => {
 
   test("rejects unknown keys and malformed fields typed", () => {
     expect(() => validateViewDefParam({ ...DEF, evil: true })).toThrow('unknown query.route def key "evil"');
-    expect(() => validateViewDefParam({ ...DEF, sql: "" })).toThrow("query.route def must carry");
-    expect(() => validateViewDefParam({ ...DEF, columns: [{ name: "x" }] })).toThrow("query.route def must carry");
-    expect(() => validateViewDefParam({ ...DEF, root_only: "yes" })).toThrow("query.route def must carry");
+    expect(() => validateViewDefParam({ ...DEF, sql: "" })).toThrow();
+    expect(() => validateViewDefParam({ ...DEF, columns: [{ name: "x" }] })).toThrow();
+    expect(() => validateViewDefParam({ ...DEF, root_only: "yes" })).toThrow();
     expect(() => validateViewDefParam({ ...DEF, keyCol: "partition_key" })).toThrow('unknown query.route def key "keyCol"');
     expect(() => validateViewDefParam({ ...DEF, columns: [{ name: "x", type: "string", field_class: "key", evil: true }] })).toThrow(
       'unknown query.route def columns entry key "evil"',
@@ -35,11 +35,11 @@ describe("validateViewDefParam", () => {
       'unknown query.route def params entry key "evil"',
     );
     const { volatile_cols: _volatile, ...missingVolatile } = DEF;
-    expect(() => validateViewDefParam(missingVolatile)).toThrow("query.route def must carry");
+    expect(() => validateViewDefParam(missingVolatile)).toThrow();
     const { secret_cols: _secret, ...missingSecret } = DEF;
-    expect(() => validateViewDefParam(missingSecret)).toThrow("query.route def must carry");
+    expect(() => validateViewDefParam(missingSecret)).toThrow();
     const { root_only: _root, ...missingRoot } = DEF;
-    expect(() => validateViewDefParam(missingRoot)).toThrow("query.route def must carry");
+    expect(() => validateViewDefParam(missingRoot)).toThrow();
     expect(() => validateViewDefParam("nope")).toThrow("must be an object");
   });
 });

@@ -1,15 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DiagCode, isJcsObject, parseJcs } from "@capcli/protocol";
 import type { JcsObject } from "@capcli/protocol";
+import { makeSocketSafeTempDir } from "@capcli/runtime";
 import { FsStateIndex } from "../src/index-state.wire.js";
 import type { MountConfig } from "../src/mount-config.core.js";
 import { FsNfsServer } from "../src/nfs-server.wire.js";
 import { createRpcInvoker } from "../src/rpc-client.wire.js";
 import { FsTransportError } from "../src/transport.core.js";
 import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
-import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.core.js";
+import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.wire.js";
 
 if (process.env["CAPCLI_EXT_FS_LIVE"] !== "1" && !process.argv.includes("--live")) {
   process.stdout.write(
@@ -40,12 +40,7 @@ const mustObject = (value: unknown, label: string): JcsObject => {
   return value;
 };
 
-const socketPathFits = (dir: string): boolean => join(dir, ".capcli", "public", "capcli.sock").length <= 100;
-const pickWorkDir = (): string => {
-  if (socketPathFits(join(tmpdir(), "capcli-ext-fs-live-XXXXXX"))) return mkdtempSync(join(tmpdir(), "capcli-ext-fs-live-"));
-  if (socketPathFits(join(tmpdir(), "capfs-XXXXXX")) || process.platform === "win32") return mkdtempSync(join(tmpdir(), "capfs-"));
-  return mkdtempSync("/tmp/capfs-");
-};
+const pickWorkDir = (): string => makeSocketSafeTempDir("capcli-ext-fs-live-", "capfs-");
 const work = pickWorkDir();
 const stateDir = join(work, ".capcli");
 const sock = join(stateDir, "public", "capcli.sock");
@@ -129,7 +124,15 @@ class Client {
     this.xid += 1;
     const writer = new XdrWriter();
     writer.uint32(this.xid).uint32(0).uint32(2).uint32(100003).uint32(3).uint32(proc);
-    writer.uint32(0).opaqueVariable(new Uint8Array(0)).uint32(0).opaqueVariable(new Uint8Array(0)).raw(args.build());
+    const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+    const cred = new XdrWriter()
+      .uint32(123)
+      .string("livehost")
+      .uint32(uid)
+      .uint32(1000)
+      .array([1000], (item, gid) => item.uint32(gid))
+      .build();
+    writer.uint32(1).opaqueVariable(cred).uint32(0).opaqueVariable(new Uint8Array(0)).raw(args.build());
     this.socket?.write(encodeRecord(writer.build()));
     const queued = this.queued.shift();
     const record = queued ?? (await new Promise<Uint8Array>((done) => this.waiters.push(done)));
@@ -804,7 +807,7 @@ async function flowBundleRebuild(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Arra
   writeFileSync(notePath, readFileSync(notePath, "utf8").replace('summary("Tenant notes")', 'summary("Tenant notes v2")'));
   const verify = runJson(["verify", "--fast"], ctx.root);
   check("15 bundle variant verify", verify["ok"] === true);
-  const applied = runJson(["apply", "--env", "sim", "--intent", "fs live bundle variant"], ctx.root);
+  const applied = runJson(["apply", String(verify["bundle_sha256"]), "--env", "sim", "--intent", "fs live bundle variant"], ctx.root);
   check("15 bundle variant apply", applied["outcome"] === "applied", `outcome=${String(applied["outcome"])}`);
   const synced = await ctx.index.syncOnce();
   check(
@@ -912,7 +915,19 @@ try {
     if (running !== null) running.kill();
   }
 } finally {
-  rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  let removed = false;
+  for (let attempt = 0; attempt < 20 && !removed; attempt += 1) {
+    try {
+      rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      await sleep(200);
+    }
+    removed = !existsSync(work);
+  }
+  if (!removed) {
+    failures += 1;
+    results.push(`FAIL cleanup survivor ${work} still exists after rmSync retries`);
+  }
 }
 for (const line of results) process.stdout.write(`${line}\n`);
 process.stdout.write(

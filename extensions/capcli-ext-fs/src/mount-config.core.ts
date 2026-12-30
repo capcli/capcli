@@ -1,5 +1,6 @@
 import { DiagCode } from "@capcli/protocol";
 import type { JcsValue } from "@capcli/protocol";
+import { isSnakeName } from "./schema.core.js";
 import type { BundleCellSchema, BundleSchema } from "./schema.core.js";
 import { FsTransportError } from "./transport.core.js";
 
@@ -43,6 +44,7 @@ function failMount(detail: string): never {
 }
 
 function validateCellShape(cellType: string, cellConfig: CellMountConfig): void {
+  if (!isSnakeName(cellType)) failMount(`mount config cell ${JSON.stringify(cellType)} must be snake_case and not a reserved name`);
   if (cellConfig.mode !== "ro" && cellConfig.mode !== "rw")
     failMount(`mount config for ${cellType} has unknown mode ${JSON.stringify(cellConfig.mode)}`);
   if (cellConfig.format !== undefined && cellConfig.format !== "json" && cellConfig.format !== "yaml")
@@ -52,6 +54,8 @@ function validateCellShape(cellType: string, cellConfig: CellMountConfig): void 
 function validateMapperMessages(cellType: string, cellConfig: CellMountConfig, cell: BundleCellSchema): void {
   for (const op of MAPPER_OPS) {
     const message = mapperMessage(cellConfig[op]);
+    if (message !== undefined && !isSnakeName(message))
+      failMount(`mount config ${cellType}.${op} mapper ${JSON.stringify(message)} must be snake_case and not a reserved name`);
     if (message !== undefined && cell.messages[message] === undefined)
       failMount(
         `mount config ${cellType}.${op} mapper names message ${JSON.stringify(message)} absent from bundle.schema messages: ${Object.keys(cell.messages).sort().join(", ") || "none"}`,
@@ -72,8 +76,10 @@ function validateRwCell(cellType: string, cellConfig: CellMountConfig, schema: B
 export function validateMountConfig(config: MountConfig, schema: BundleSchema | null): void {
   for (const [cellType, cellConfig] of Object.entries(config)) {
     validateCellShape(cellType, cellConfig);
-    if (cellConfig.mode === "ro" || schema === null) continue;
-    validateRwCell(cellType, cellConfig, schema);
+    if (schema === null) continue;
+    if (schema.cells[cellType] === undefined)
+      failMount(`mount config names cell ${JSON.stringify(cellType)} absent from bundle.schema for this permit`);
+    if (cellConfig.mode === "rw") validateRwCell(cellType, cellConfig, schema);
   }
 }
 

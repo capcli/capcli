@@ -4,7 +4,7 @@ import type { CellModuleDescriptor } from "./verify.types.js";
 
 const collectSchemaRefs = (node: SchemaNode | null, path = "$"): readonly RegistryRefEdge[] => {
   if (node === null) return [];
-  const self = node.meta.refCell !== undefined ? [{ path, target_cell: node.meta.refCell }] : [];
+  const self = node.meta.ref_cell !== undefined ? [{ path, target_cell: node.meta.ref_cell }] : [];
   if (node.kind === "object") return [...self, ...objectEntries(node.properties).flatMap(([k, v]) => collectSchemaRefs(v, `${path}.${k}`))];
   if (node.kind === "array") return [...self, ...collectSchemaRefs(node.items, `${path}[]`)];
   if (node.kind === "optional" || node.kind === "nullable") return [...self, ...collectSchemaRefs(node.inner, path)];

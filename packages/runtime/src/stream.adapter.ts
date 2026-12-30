@@ -1,5 +1,5 @@
 import { fstatSync, readFileSync, writeSync } from "node:fs";
-import { DiagCode, concatBytes, createCapcliError, createUtf8StreamDecoder } from "@capcli/protocol";
+import { DiagCode, assertByteCapCore, concatBytes, createCapcliError, createUtf8StreamDecoder } from "@capcli/protocol";
 import type { CappedByteReader } from "./runtime.types.js";
 
 export async function collectCappedBytes(
@@ -8,6 +8,7 @@ export async function collectCappedBytes(
   overflowMessage: string,
   onOverflow?: () => void,
 ): Promise<Uint8Array> {
+  assertByteCapCore(maxBytes, "stream");
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {

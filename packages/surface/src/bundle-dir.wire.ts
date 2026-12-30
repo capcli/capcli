@@ -1,5 +1,5 @@
-import { DiagCode, assertBundleSha64, cmpLex, createCapcliError, extractErrCode } from "@capcli/protocol";
-import { join, lstat, readDirEntries, resolve, stat, walkWorktreeEntries, wrapFsErr } from "@capcli/runtime";
+import { DiagCode, assertBundleSha64, createCapcliError, extractErrCode } from "@capcli/protocol";
+import { join, lstat, readDirEntries, resolve, walkWorktreeEntries, wrapFsErr } from "@capcli/runtime";
 
 export const wrapBundleFsErr = (err: Error | null, path: string): Error =>
   wrapFsErr(err, path, { missingCode: DiagCode.E_NEEDS_INPUT, missingMessage: `bundle file missing: ${path}` });
@@ -9,7 +9,7 @@ const isMissing = (err: Error | null): boolean => {
   return c === "ENOENT" || c === "ENOTDIR";
 };
 
-const readBundleMtime = (bundlesDir: string, dirName: string): { readonly sha: string; readonly mtime: bigint } | null => {
+const readBundleCandidate = (bundlesDir: string, dirName: string): string | null => {
   let sha: string;
   try {
     sha = assertBundleSha64(dirName);
@@ -18,7 +18,7 @@ const readBundleMtime = (bundlesDir: string, dirName: string): { readonly sha: s
   }
   const regPath = join(bundlesDir, dirName, "registry.json");
   try {
-    return lstat(regPath).isFile ? { sha, mtime: stat(regPath).mtimeNs } : null;
+    return lstat(regPath).isFile ? sha : null;
   } catch (err) {
     if (!isMissing(err instanceof Error ? err : null)) throw wrapBundleFsErr(err instanceof Error ? err : null, regPath);
     return null;
@@ -33,13 +33,13 @@ export function readLatestBundleSha(bundlesDir: string): string | null {
     if (isMissing(err instanceof Error ? err : null)) return null;
     throw wrapBundleFsErr(err instanceof Error ? err : null, bundlesDir);
   }
-  const candidates: { readonly sha: string; readonly mtime: bigint }[] = [];
+  const candidates: string[] = [];
   for (const entry of items) {
     if (!entry.isDirectory) continue;
-    const hit = readBundleMtime(bundlesDir, entry.name);
+    const hit = readBundleCandidate(bundlesDir, entry.name);
     if (hit !== null) candidates.push(hit);
   }
-  return candidates.sort((a, b) => (b.mtime !== a.mtime ? (b.mtime > a.mtime ? 1 : -1) : cmpLex(b.sha, a.sha)))[0]?.sha ?? null;
+  return candidates.length === 1 ? (candidates[0] ?? null) : null;
 }
 
 const EXPORTED_BUNDLE_ENTRIES: readonly string[] = Object.freeze([

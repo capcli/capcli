@@ -370,7 +370,7 @@ const insertOutbox = (fx: Fixture, id: string, status: string, replyTo: string):
   insertSignal(fx, `sig_${id}`, "committed");
   withEngineDb(fx.store, "rw", (db) => {
     db.run(
-      "INSERT INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, status, created_at) VALUES (?, ?, ?, 'probe', 'echo', 'tenant', '{}', ?, ?, 1000, 0, ?, 1000)",
+      "INSERT INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, status, leased_until, created_at) VALUES (?, ?, ?, 'probe', 'echo', 'tenant', '{}', ?, ?, 1000, 1, ?, 999999, 1000)",
       [id, `sig_${id}`, fx.permitId, replyTo, `key_${id}`, status],
     );
   });
@@ -417,10 +417,10 @@ describe("io probe staging and outbox settle", () => {
   test("settle scenario item ambiguous with reply, done without, missing throws", () => {
     const fx = makeFixture();
     try {
-      insertOutbox(fx, "io_s1", "pending", "order.create");
+      insertOutbox(fx, "io_s1", "in_flight", "order.create");
       settleScenarioOutboxItem(fx.store, "io_s1", "ambiguous", { ok: true, data: { total: 2 } }, 7000);
       expect(query<{ status: string }>(fx, "SELECT status FROM io_outbox WHERE id = 'io_s1'")[0]?.status).toBe("ambiguous");
-      insertOutbox(fx, "io_s2", "pending", "");
+      insertOutbox(fx, "io_s2", "in_flight", "");
       settleScenarioOutboxItem(fx.store, "io_s2", "done", null, 7000);
       expect(query<{ status: string }>(fx, "SELECT status FROM io_outbox WHERE id = 'io_s2'")[0]?.status).toBe("done");
       expect(() => settleScenarioOutboxItem(fx.store, "io_missing", "done", null, 7000)).toThrow("not found");
@@ -431,8 +431,11 @@ describe("io probe staging and outbox settle", () => {
   test("markIoOutboxResult settles through server path", () => {
     const fx = makeFixture();
     try {
-      insertOutbox(fx, "io_m1", "pending", "order.create");
-      markIoOutboxResult(fx.store, "io_m1", { status: "done", http_status: 200, reply_payload: { ok: true, data: { total: 3 } } }, 8000);
+      insertOutbox(fx, "io_m1", "in_flight", "order.create");
+      markIoOutboxResult(fx.store, "io_m1", { status: "done", http_status: 200, reply_payload: { ok: true, data: { total: 3 } } }, 8000, {
+        attempts: 1,
+        leased_until: 999999,
+      });
       const status = query<{ status: string }>(fx, "SELECT status FROM io_outbox WHERE id = 'io_m1'")[0]?.status;
       expect(["done", "settled"]).toContain(status ?? "missing");
     } finally {

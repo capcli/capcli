@@ -54,6 +54,7 @@ import {
   reqStr,
   reqStrArr,
   validateResourceSpec,
+  viewKeyFieldsCore,
 } from "@capcli/protocol";
 import { decodeSchemaMetaMapCore, optSchema, reqEndpointRef, reqSchema, toVaultRef } from "./registry-schema.core.js";
 
@@ -256,8 +257,6 @@ const decodeRegistryCell = (raw: JcsObject): RegistryCellEntry => {
 };
 
 export const decodeRegistryView = (raw: JcsObject): ViewSpec => {
-  const keyCell = optStr(raw, "key_cell");
-  const priorityCol = optStr(raw, "priority_col");
   const columns = reqObjArr(raw, "columns").map(
     (c): RegistryViewColumn => ({
       name: reqStr(c, "name"),
@@ -270,10 +269,7 @@ export const decodeRegistryView = (raw: JcsObject): ViewSpec => {
     }),
   );
   return {
-    key_col: reqStr(raw, "key_col"),
-    ...(keyCell !== undefined ? { key_cell: keyCell } : {}),
-    ...(priorityCol !== undefined ? { priority_col: priorityCol } : {}),
-    optional_params: reqStrArr(raw, "optional_params"),
+    ...viewKeyFieldsCore(raw, false),
     ...(raw["params"] !== undefined
       ? {
           params: reqObjArr(raw, "params").map(

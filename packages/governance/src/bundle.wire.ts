@@ -12,9 +12,11 @@ import {
   createCapcliError,
   createDiagnostic,
   fromEntries,
+  isArrayOf,
   normalizeArchiveEntries,
   objectEntries,
   objectValues,
+  parseJcs,
   utf8Bytes,
 } from "@capcli/protocol";
 import { join, normPosix, relativizeWorkspacePath, sha256Bytes, sha256Hex } from "@capcli/runtime";
@@ -47,10 +49,10 @@ export function stageArchiveToDir(archive: SourceArchive): string {
 }
 
 const stagedBundleFiles = (staged: SignedStagedBundle): Readonly<Record<string, Uint8Array>> => ({
+  ...staged.cell_js_files,
   "registry.json": utf8Bytes(canonicalizeJcs(staged.registry)),
   "contracts.d.ts": utf8Bytes(staged.contracts_dts),
   "vault_refs.json": utf8Bytes(canonicalizeJcs(staged.vault_refs)),
-  ...staged.cell_js_files,
 });
 
 export function signStagedBundle(stateDir: string, staged: SignedStagedBundle, runtimeEnv: RuntimeEnv): string {
@@ -95,16 +97,41 @@ export function verifyHydratedBundleDir(
   );
 }
 
+const parseVaultRefsText = (text: string, bundleSha: string): readonly VaultRef[] => {
+  let parsed: unknown;
+  try {
+    parsed = parseJcs(text);
+  } catch {
+    parsed = null;
+  }
+  if (!isArrayOf(parsed) || !parsed.every((ref): ref is VaultRef => typeof ref === "string" && ref.startsWith("vault://")))
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `staged bundle ${bundleSha} vault_refs.json is not a vault ref list; refusing tampered bundle bytes`,
+      culprit: "caller",
+    });
+  return [...new Set(parsed)].sort(cmpLex);
+};
+
 export function loadStagedBundle(bundlesDir: string, bundleSha: string, runtimeEnv: RuntimeEnv): SignedStagedBundle {
   const bytes = readStagedBundleDir(bundlesDir, bundleSha);
   const registry = parseStagedRegistryJson(bytes.registryText, bundleSha);
+  const registryVaultRefs = collectVaultRefsCore(registry.resources);
+  const vaultRefs = bytes.vaultRefsText === null ? registryVaultRefs : parseVaultRefsText(bytes.vaultRefsText, bundleSha);
+  if (registryVaultRefs.some((ref) => !vaultRefs.includes(ref))) {
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `staged bundle ${bundleSha} vault_refs.json omits registry vault refs; refusing tampered bundle bytes`,
+      culprit: "caller",
+    });
+  }
   const staged: SignedStagedBundle = {
     bundle_sha256: registry.bundle_sha256,
     bundle_dir: bytes.dir,
     registry,
     contracts_dts: bytes.contractsDts,
     cell_js_files: bytes.cellJsFiles,
-    vault_refs: collectVaultRefsCore(registry.resources),
+    vault_refs: vaultRefs,
     bundle_sig_json: bytes.sigText,
   };
   const { unsigned } = verifyStagedBundleSignature(staged, stateDirFromBundlesDir(bundlesDir), runtimeEnv);
@@ -112,17 +139,23 @@ export function loadStagedBundle(bundlesDir: string, bundleSha: string, runtimeE
 }
 
 export function materializeStagedBundle(bundlesDir: string, staged: SignedStagedBundle, runtimeEnv: RuntimeEnv): SignedStagedBundle {
+  if (typeof staged.bundle_sig_json !== "string" && staged.bundle_unsigned === true)
+    assertUnsignedBundleAllowedFromEnv(runtimeEnv, "apply");
   materializeBundleDir(bundlesDir, staged);
   const stateDir = stateDirFromBundlesDir(bundlesDir);
   const bundleDir = join(bundlesDir, staged.bundle_sha256);
+  let signed: SignedStagedBundle;
   if (typeof staged.bundle_sig_json === "string") {
     verifyStagedBundleSignature(staged, stateDir, runtimeEnv);
     writeBundleSig(bundleDir, staged.bundle_sig_json);
-    return { ...staged, bundle_dir: bundleDir, bundle_unsigned: false };
+    signed = { ...staged, bundle_dir: bundleDir, bundle_unsigned: false };
+  } else {
+    const sigText = signStagedBundle(stateDir, staged, runtimeEnv);
+    writeBundleSig(bundleDir, sigText);
+    signed = { ...staged, bundle_dir: bundleDir, bundle_sig_json: sigText, bundle_unsigned: false };
   }
-  const sigText = signStagedBundle(stateDir, staged, runtimeEnv);
-  writeBundleSig(bundleDir, sigText);
-  return { ...staged, bundle_dir: bundleDir, bundle_sig_json: sigText, bundle_unsigned: false };
+  loadStagedBundle(bundlesDir, staged.bundle_sha256, runtimeEnv);
+  return signed;
 }
 
 export async function loadAndBundleArtifacts(
@@ -186,7 +219,7 @@ export function buildBundleMetadata(input: BundleMetadataInput): SignedStagedBun
     registry,
     contractsDts: emitContractsDtsCore(registry),
     cellJsFiles: canonicalFiles,
-    vaultRefs,
+    vaultRefs: [...new Set([...vaultRefs, ...collectVaultRefsCore(resources)])].sort(cmpLex),
   });
 }
 

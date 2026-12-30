@@ -135,9 +135,9 @@ describe("parseTemplateManifestCore", () => {
   test("rejects duplicate or invalid view_providers", () => {
     expect(() =>
       parseTemplateManifestCore({ version: 1, name: "x", description: "d", files: [], view_providers: ["graph", "graph"] }),
-    ).toThrow("duplicate ids");
+    ).toThrow("must be unique");
     expect(() => parseTemplateManifestCore({ version: 1, name: "x", description: "d", files: [], view_providers: ["../graph"] })).toThrow(
-      "provider id",
+      "view_providers entry",
     );
     expect(() => parseTemplateManifestCore({ version: 1, name: "x", description: "d", files: [], view_providers: "graph" })).toThrow(
       "view_providers must be an array",
@@ -328,17 +328,38 @@ describe("serverHealthOfRawCore last_exit_code/last_crash_at", () => {
       ok: true,
       high_water_commit_seq: 0,
     });
-    expect(serverHealthOfRawCore("graph", { last_exit_code: 0, last_crash_at: 0 }).last_exit_code).toBe(0);
-    expect(serverHealthOfRawCore("graph", { last_exit_code: -9 }).last_exit_code).toBe(-9);
+    expect(serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_exit_code: 0, last_crash_at: 0 }).last_exit_code).toBe(
+      0,
+    );
+    expect(serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_exit_code: -9 }).last_exit_code).toBe(-9);
+    expect(() => serverHealthOfRawCore("graph", {})).toThrow("ok must be a boolean");
+    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, degraded: "yes" })).toThrow(
+      "degraded must be a boolean",
+    );
+    expect(serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, degraded: false }).degraded).toBe(false);
   });
 
   test("fails closed on malformed crash fields", () => {
-    expect(() => serverHealthOfRawCore("graph", { last_exit_code: "137" })).toThrow("last_exit_code must be an integer");
-    expect(() => serverHealthOfRawCore("graph", { last_exit_code: 1.5 })).toThrow("last_exit_code must be an integer");
-    expect(() => serverHealthOfRawCore("graph", { last_exit_code: null })).toThrow("last_exit_code must be an integer");
-    expect(() => serverHealthOfRawCore("graph", { last_exit_code: true })).toThrow("last_exit_code must be an integer");
-    expect(() => serverHealthOfRawCore("graph", { last_crash_at: -1 })).toThrow("last_crash_at must be an integer >= 0");
-    expect(() => serverHealthOfRawCore("graph", { last_crash_at: "now" })).toThrow("last_crash_at must be an integer");
-    expect(() => serverHealthOfRawCore("graph", { last_crash_at: null })).toThrow("last_crash_at must be an integer");
+    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_exit_code: "137" })).toThrow(
+      "last_exit_code must be an integer",
+    );
+    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_exit_code: 1.5 })).toThrow(
+      "last_exit_code must be an integer",
+    );
+    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_exit_code: null })).toThrow(
+      "last_exit_code must be an integer",
+    );
+    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_exit_code: true })).toThrow(
+      "last_exit_code must be an integer",
+    );
+    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_crash_at: -1 })).toThrow(
+      "last_crash_at must be an integer >= 0",
+    );
+    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_crash_at: "now" })).toThrow(
+      "last_crash_at must be an integer",
+    );
+    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_crash_at: null })).toThrow(
+      "last_crash_at must be an integer",
+    );
   });
 });

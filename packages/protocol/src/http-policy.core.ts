@@ -188,6 +188,7 @@ function finishRequest(head: Head, body: Uint8Array): RawHttpParseResult {
 }
 
 export function parseRawHttpRequest(bytes: Uint8Array, maxBodyBytes: number): RawHttpParseResult {
+  if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 0) return parseError(400, "invalid body cap");
   const head = parseHead(bytes);
   if ("kind" in head) return head;
   const transferEncoding = head.headers["transfer-encoding"];

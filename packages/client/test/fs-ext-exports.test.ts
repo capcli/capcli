@@ -48,7 +48,7 @@ describe("fs-ext export stability", () => {
         token: { kind: "primitive", primitive: "string", meta },
       },
       required: ["name"],
-      additionalProperties: false,
+      additional_properties: false,
       meta: {},
     };
     expect(validateSchemaNode(node, { name: "acct_9" })).toEqual([]);

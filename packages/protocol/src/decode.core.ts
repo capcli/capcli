@@ -35,6 +35,12 @@ const failWith = (opts: DecodeOpts, message: string): never => {
 
 const labelOf = (key: string, opts: DecodeOpts): string => opts.label ?? key;
 
+export function optField<K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } {
+  const out: { [P in K]?: V } = {};
+  if (value !== undefined) Object.defineProperty(out, key, { value, enumerable: true });
+  return out;
+}
+
 export function reqStr(rec: JcsObject, key: string, opts: DecodeOpts = {}): string {
   const value = rec[key];
   if (typeof value !== "string") return failWith(opts, `${labelOf(key, opts)} must be a string`);
@@ -72,7 +78,8 @@ export function optNum(rec: JcsObject, key: string, opts: DecodeOpts = {}): numb
 export function reqInt(rec: JcsObject, key: string, opts: IntDecodeOpts = {}): number {
   const label = labelOf(key, opts);
   const value = rec[key];
-  if (typeof value !== "number" || !Number.isSafeInteger(value)) return failWith(opts, `${label} must be an integer`);
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || Object.is(value, -0))
+    return failWith(opts, `${label} must be an integer`);
   if (opts.min !== undefined && value < opts.min) return failWith(opts, `${label} must be an integer >= ${opts.min}`);
   if (opts.max !== undefined && value > opts.max) return failWith(opts, `${label} must be an integer <= ${opts.max}`);
   return value;
@@ -207,12 +214,31 @@ export function reqSqlBlob(v: SqlScalar | undefined, key?: string): Uint8Array {
 
 const parseJsonTyped: (raw: string) => JcsValue = JSON.parse;
 
-export function parseJsonValue(raw: string): JcsValue {
+const assertFiniteJsonNumbers = (value: JcsValue): void => {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || Object.is(value, -0)) failWith({}, "invalid JSON number");
+    return;
+  }
+  if (isArrayOf<JcsValue>(value)) {
+    for (const item of value) assertFiniteJsonNumbers(item);
+    return;
+  }
+  if (isJcsObject(value)) for (const item of Object.values(value)) assertFiniteJsonNumbers(item);
+};
+
+export function parseJsonTrustedValue(raw: string): JcsValue {
   return parseJsonTyped(raw);
 }
 
+export function parseJsonValue(raw: string): JcsValue {
+  assertNoDuplicateJsonKeys(raw);
+  const value = parseJsonTyped(raw);
+  assertFiniteJsonNumbers(value);
+  return value;
+}
+
 export function assertJsonText(raw: string): void {
-  parseJsonTyped(raw);
+  parseJsonValue(raw);
 }
 
 function parseJsonString(raw: string): string {

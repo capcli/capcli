@@ -5,7 +5,7 @@ import {
   dirname,
   encodeBase64,
   ensureDir,
-  pathExists,
+  existsSync,
   randomBytes,
   readDirEntries,
   readFileBytes,
@@ -36,7 +36,7 @@ export const vaultKeyFilePath = (stateDir: string): string => `${stateDir}/priva
 
 export const readVaultKeyFile = (stateDir: string): Uint8Array | null => {
   const keyPath = vaultKeyFilePath(stateDir);
-  if (!pathExists(keyPath)) return null;
+  if (!existsSync(keyPath)) return null;
   assertPrivateKeyFileMode(keyPath, "vault key file");
   let text = "";
   try {
@@ -49,7 +49,7 @@ export const readVaultKeyFile = (stateDir: string): Uint8Array | null => {
 
 export function ensureVaultKeyFile(stateDir: string): string {
   const keyPath = vaultKeyFilePath(stateDir);
-  if (pathExists(keyPath)) {
+  if (existsSync(keyPath)) {
     assertPrivateKeyFileMode(keyPath, "vault key file");
     readVaultKeyFile(stateDir);
     return keyPath;

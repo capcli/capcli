@@ -68,7 +68,7 @@ const withEnv = (values: Readonly<Record<string, string | undefined>>, fn: () =>
   }
 };
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
-const idSchema: SchemaNode = { kind: "object", properties: { id: str }, required: ["id"], additionalProperties: false, meta: {} };
+const idSchema: SchemaNode = { kind: "object", properties: { id: str }, required: ["id"], additional_properties: false, meta: {} };
 const configJson = (endpoints: InstanceConfig["endpoints"] = {}): string =>
   JSON.stringify({
     env: "sim",
@@ -276,7 +276,9 @@ describe("endpoint bindings reach io egress", () => {
     const cache = createVaultCacheCore();
     return runIoOutboxTick({
       host: {
-        settle: (outboxId, result, settleNow) => markIoOutboxResult(seeded.store, outboxId, result, settleNow),
+        settle: (outboxId, result, settleNow, generation) => {
+          markIoOutboxResult(seeded.store, outboxId, result, settleNow, generation);
+        },
         revokePermit: (permitId, revokeNow) => {
           revokePermitRow(seeded.store, permitId, revokeNow);
         },
@@ -408,10 +410,14 @@ describe("endpoint bindings reach io egress", () => {
 });
 
 describe("webhook dedup precedence", () => {
-  test("webhook-id wins over body id; body id and hash fallback derive stable keys", async () => {
-    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"a"}', sha256Hex)).toBe(
-      deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"b"}', sha256Hex),
+  test("signed webhook-id wins only under rfc_standard; unsigned header ignored, body id and hash fallback derive stable keys", async () => {
+    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"a"}', sha256Hex, "rfc_standard")).toBe(
+      deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"b"}', sha256Hex, "rfc_standard"),
     );
+    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"a"}', sha256Hex, "rfc_standard")).toBe("wh:res:evt:msg_1");
+    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"a"}', sha256Hex)).toBe("wh:res:evt:a");
+    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"a"}', sha256Hex, "hmac_sha256")).toBe("wh:res:evt:a");
+    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"b"}', sha256Hex, "stripe_v1")).toBe("wh:res:evt:b");
     expect(deriveWebhookDedupKeyCore("res", {}, '{"id":"evt_9"}', sha256Hex)).toBe("wh:res:evt:evt_9");
     expect(deriveWebhookDedupKeyCore("res", {}, '{"id":42}', sha256Hex)).toBe("wh:res:evt:42");
     expect(deriveWebhookDedupKeyCore("res", {}, "not json at all", sha256Hex)).toBe(`wh:res:sig:${sha256Hex("not json at all")}`);

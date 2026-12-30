@@ -104,12 +104,35 @@ const CANONICAL_CODE_PATHS: readonly RegExp[] = [
   /^\.githooks\/[^/]+$/,
 ];
 
-export function checkSuffixWhitelist(rootDir: string, files: readonly string[], issues: GateIssue[]): void {
-  for (const filePath of files) {
-    const rel = relPosix(rootDir, filePath);
-    const ext = extname(rel);
-    if (!CODE_EXTS.has(ext) && ext !== ".sh" && ext !== ".sql" && !rel.startsWith(".githooks/")) continue;
-    if (!CANONICAL_CODE_PATHS.some((pattern) => pattern.test(rel)))
-      pushLayerIssue(rel, "foreign-suffix", "code file path is outside the canonical suffix whitelist", issues);
+const ALLOWED_FILE_EXTS: ReadonlySet<string> = new Set([
+  ".ts",
+  ".md",
+  ".json",
+  ".sql",
+  ".manifest",
+  ".capcli-root",
+  ".yml",
+  ".yaml",
+  ".sh",
+  ".toml",
+  ".lock",
+]);
+const ALLOWED_BASENAMES: ReadonlySet<string> = new Set([".gitignore", ".gitattributes", "CODEOWNERS", ".capcli-root"]);
+
+function checkSuffixFile(rootDir: string, filePath: string, issues: GateIssue[]): void {
+  const rel = relPosix(rootDir, filePath);
+  const ext = extname(rel);
+  const base = rel.split("/").pop() ?? "";
+  if (rel.startsWith(".githooks/") || rel.endsWith(".tsbuildinfo") || base.includes(".tmp.")) return;
+  if (!ALLOWED_FILE_EXTS.has(ext) && !ALLOWED_BASENAMES.has(base)) {
+    pushLayerIssue(rel, "foreign-suffix", `file type '${ext === "" ? base : ext}' is outside the closed suffix whitelist`, issues);
+    return;
   }
+  if (!CODE_EXTS.has(ext) && ext !== ".sh" && ext !== ".sql") return;
+  if (!CANONICAL_CODE_PATHS.some((pattern) => pattern.test(rel)))
+    pushLayerIssue(rel, "foreign-suffix", "code file path is outside the canonical suffix whitelist", issues);
+}
+
+export function checkSuffixWhitelist(rootDir: string, files: readonly string[], issues: GateIssue[]): void {
+  for (const filePath of files) checkSuffixFile(rootDir, filePath, issues);
 }

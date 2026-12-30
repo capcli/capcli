@@ -20,7 +20,7 @@ afterAll(() => {
 });
 
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
-const idSchema: SchemaNode = { kind: "object", properties: { id: str }, required: ["id"], additionalProperties: false, meta: {} };
+const idSchema: SchemaNode = { kind: "object", properties: { id: str }, required: ["id"], additional_properties: false, meta: {} };
 const secret = "dummy-secret-value-1234567890";
 
 const resource: ResourceSpec = {
@@ -55,6 +55,7 @@ const record = {
     reply_to: "",
     idempotency_key: "idem1",
     attempts: 1,
+    leased_until: 999999,
   },
   permitId: "",
   minCount: 0,
@@ -220,7 +221,7 @@ describe("startIoServer embedded and isolated seams", () => {
       expect(completed.length).toBe(1);
       expect(await server.host.authorizeOutbox?.("out9")).toEqual({ authorized: true });
       expect(await server.host.authorizeOutbox?.("revoked1")).toEqual({ authorized: false, error_code: "E_PERMIT_REVOKED" });
-      expect(authorizeReqs).toEqual([{ io_id: "out9" }, { io_id: "revoked1" }]);
+      expect(authorizeReqs).toEqual([{ io_id: "out9" }, { io_id: "out9" }, { io_id: "revoked1" }]);
     } finally {
       await server.stop();
     }
@@ -233,7 +234,9 @@ describe("startIoServer embedded and isolated seams", () => {
     });
     try {
       await expect(bare.tick()).rejects.toThrow("claim requires");
-      await expect(bare.host.settle("out1", { status: "done" }, 1000)).rejects.toThrow("settle requires");
+      await expect(bare.host.settle("out1", { status: "done" }, 1000, { attempts: 1, leased_until: 999999 })).rejects.toThrow(
+        "settle requires",
+      );
     } finally {
       await bare.stop();
     }

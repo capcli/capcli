@@ -175,10 +175,10 @@ const proofSinkIsolation = (): void => {
     .source({})
     .lifecycle({
       open: createStore,
-      onBatch: ({ idempotencyKey }) => {
-        const key: `sink:otel:${number}-${number}` = idempotencyKey;
-        // @ts-expect-error sink idempotencyKey is not a view key
-        const wrong: `view:otel:${number}-${number}` = idempotencyKey;
+      onBatch: ({ idempotency_key }) => {
+        const key: `sink:otel:${number}-${number}` = idempotency_key;
+        // @ts-expect-error sink idempotency_key is not a view key
+        const wrong: `view:otel:${number}-${number}` = idempotency_key;
         void key;
         void wrong;
       },

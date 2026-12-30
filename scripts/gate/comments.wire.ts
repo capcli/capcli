@@ -4,7 +4,7 @@ import ts from "typescript";
 import { parseJsonObject } from "./scaffolds.wire.js";
 import { CODE_EXTS, type GateIssue, lineColAt, relPosix } from "./types.core.js";
 
-const TS_DIRECTIVE_RE = /^(?:\/\/|\/\*)\s*(?:@ts-expect-error\b|@ts-ignore\b|@ts-nocheck\b|biome-ignore(?:-all)?\b|jscpd:)/;
+const TS_DIRECTIVE_RE = /^(?:\/\/|\/\*)\s*(?:@ts-expect-error\b|biome-ignore(?:-all)?\b|jscpd:)/;
 const SQL_DIRECTIVE_RE = /^--\s*@(?:cell|key|optional|fence-cols|priority)\b/;
 const SH_DIRECTIVE_RE = /^#\s*shellcheck\b/;
 const HASH_EXTS: ReadonlySet<string> = new Set([".yml", ".yaml", ".toml"]);
@@ -139,6 +139,10 @@ function checkerFor(ext: string, base: string, rel: string): CommentChecker | nu
   if (ext === ".sql") return checkSqlComments;
   if (HASH_EXTS.has(ext) || HASH_BASES.has(base)) return (text, rel, issues) => checkHashComments(text, rel, issues, false);
   if (ext === ".md") return checkMarkdownComments;
+  if (ext === ".py" || ext === ".jsonc")
+    return (text, relPath, issues) => {
+      pushTextIssue(relPath, text, 0, "foreign-suffix", `foreign file type '${ext}' forbidden; suffix whitelist is closed`, issues);
+    };
   if (JSON_EXTS.has(ext)) return checkJsonComments;
   return null;
 }

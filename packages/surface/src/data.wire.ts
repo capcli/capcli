@@ -202,7 +202,7 @@ async function runDataRepairVerb(
     return dataOk({ provider: target, ...result }, "capcli status --caps", { stateModified: true });
   }
   if (!opts.confirm) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "data repair requires --confirm" });
-  const repaired = repairQuarantinedCell(store, scopeKey, target, Boolean(opts.dropPoison));
+  const repaired = repairQuarantinedCell(store, scopeKey, target, Boolean(opts.dropPoison), nowMs());
   return dataOk({ cell_type: repaired.cell_type, partition_key: repaired.partition_key }, "capcli status", { stateModified: true });
 }
 

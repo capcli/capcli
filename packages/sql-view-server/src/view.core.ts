@@ -114,6 +114,16 @@ const parseJsonColumn = (value: JcsObject[string]): JcsObject[string] => {
   }
 };
 
+export function stripSecretColsCore(
+  rows: readonly JcsObject[],
+  secretCols: readonly string[],
+  columns: readonly RegistryViewColumn[],
+): readonly JcsObject[] {
+  const secret = new Set<string>([...secretCols, ...columns.filter((c) => c.field_class === "secret").map((c) => c.name)]);
+  if (secret.size === 0) return rows;
+  return rows.map((row) => fromEntries(objectEntries(row).filter(([key]) => !secret.has(key))));
+}
+
 export function convertViewRowTypesCore(rows: readonly JcsObject[], columns: readonly RegistryViewColumn[]): readonly JcsObject[] {
   const boolCols = columns.filter((c) => c.type === "boolean").map((c) => c.name);
   const jsonCols = columns.filter((c) => c.type === "json").map((c) => c.name);

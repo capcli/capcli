@@ -182,20 +182,32 @@ const buildDiagnosticMeta = (): Readonly<Record<DiagnosticCode, readonly [Diagno
 
 export const DIAGNOSTIC_META: Readonly<Record<DiagnosticCode, readonly [DiagnosticDomain, ExitCode]>> = buildDiagnosticMeta();
 
+const diagnosticOptionalFields = (input: DiagnosticInput): Partial<Diagnostic> => {
+  const fields: Record<string, unknown> = {};
+  const entries: readonly (readonly [string, unknown])[] = [
+    ["span", input.span === undefined ? undefined : Object.freeze({ ...input.span })],
+    ["measured", input.measured],
+    ["ceiling", input.ceiling],
+    ["next_command", input.nextCommand],
+    ["op_id", input.opId],
+    ["retryable", input.retryable],
+    ["retry_after_ms", input.retryAfterMs],
+    ["trace_id", input.traceId],
+    ["expected", input.expected],
+    ["actual", input.actual],
+  ];
+  for (const [key, value] of entries) if (value !== undefined) fields[key] = value;
+  return fields;
+};
+
 export function createDiagnostic(input: DiagnosticInput): Diagnostic {
-  const { code, remedy, culprit = "caller", measured, ceiling, nextCommand, span, opId, retryable } = input;
   return Object.freeze({
-    code,
-    domain: DIAGNOSTIC_META[code][0],
-    culprit,
-    remedy,
-    ...(span !== undefined ? { span: Object.freeze({ ...span }) } : {}),
-    ...(measured !== undefined ? { measured } : {}),
-    ...(ceiling !== undefined ? { ceiling } : {}),
-    ...(nextCommand !== undefined ? { next_command: nextCommand } : {}),
-    ...(opId !== undefined ? { op_id: opId } : {}),
-    ...(retryable !== undefined ? { retryable } : {}),
-    ...(retryable === undefined && code === "E_CURSOR_EXPIRED" ? { retryable: false } : {}),
+    code: input.code,
+    domain: DIAGNOSTIC_META[input.code][0],
+    culprit: input.culprit ?? "caller",
+    remedy: input.remedy,
+    ...diagnosticOptionalFields(input),
+    ...(input.retryable === undefined && input.code === "E_CURSOR_EXPIRED" ? { retryable: false } : {}),
   });
 }
 
@@ -236,11 +248,24 @@ export function ignoreEnoentCore<T>(fn: () => T): T | undefined {
   }
 }
 
+export function assertByteCapCore(maxBytes: number, label: string): void {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `${label} byte cap must be a non-negative integer, got ${maxBytes}`,
+      culprit: "caller",
+    });
+}
+
+export function errorMessageOfCore(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 export function ioUpstreamError(prefix: string, err: unknown): CapcliDomainError {
   const code = extractErrCode(err);
   return createCapcliError({
     code: "E_IO_UPSTREAM",
-    remedy: `${prefix}${code !== undefined ? ` (${code})` : ""}: ${err instanceof Error ? err.message : String(err)}`,
+    remedy: `${prefix}${code !== undefined ? ` (${code})` : ""}: ${errorMessageOfCore(err)}`,
     culprit: "engine",
   });
 }

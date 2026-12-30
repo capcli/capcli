@@ -2,7 +2,8 @@ import { DiagCode, FROZEN_LIMITS, type FullCutoverCommitInput, type HashFn, crea
 import { nowMs, stderrLog } from "@capcli/runtime";
 import { type CutoverCommitResult, type CutoverSwapFact, FORWARD_CUTOVER_SWAP, commitCutoverAtomic } from "./cutover-commit.wire.js";
 import type { MirrorBinding } from "./driver.types.js";
-import { readRuntimeMeta, reconcileCellIndexes } from "./store-meta.wire.js";
+import { readRuntimeMeta } from "./store-meta.wire.js";
+import { buildCellIndexDdlCore } from "./store-schema.core.js";
 import type { EngineStore } from "./store.types.js";
 
 export async function commitCutoverFullAtomic(
@@ -20,9 +21,10 @@ export async function commitCutoverFullAtomic(
       culprit: "caller",
     });
   }
+  const ddlStatements: string[] = [];
   for (const cellId of Object.keys(input.cell_indexes).sort()) {
     const specs = input.cell_indexes[cellId];
-    if (specs !== undefined) reconcileCellIndexes(store, cellId, specs, sha256, input.max_indexes);
+    if (specs !== undefined) ddlStatements.push(...buildCellIndexDdlCore(cellId, specs, sha256, input.max_indexes));
   }
   const start = nowMs();
   try {
@@ -34,6 +36,7 @@ export async function commitCutoverFullAtomic(
         schemaHash: swap.schemaHash.length > 0 ? swap.schemaHash : sha256(input.bundle.registry_json),
       },
       mirror,
+      ddlStatements,
     );
   } finally {
     const elapsed = nowMs() - start;

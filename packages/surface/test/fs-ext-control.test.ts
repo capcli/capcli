@@ -360,7 +360,9 @@ beforeAll(async () => {
   writeFileSync(join(ws, "cells", "doc.ts"), DOC_CELL.replace("Docs v1", "Docs v2"));
   const verify2 = await dispatchVerb(ctx, { verb: "verify", positional: [], options: { permit: rootToken, fast: true } }, noRpc);
   expect(verify2.ok).toBe(true);
-  const apply2 = await dispatchVerb(ctx, { verb: "apply", positional: [], options: { permit: rootToken } }, noRpc);
+  const bundleSha2 = verify2.data["bundle_sha256"];
+  if (typeof bundleSha2 !== "string") throw new Error("verify returned no bundle_sha256");
+  const apply2 = await dispatchVerb(ctx, { verb: "apply", positional: [bundleSha2], options: { permit: rootToken } }, noRpc);
   expect(apply2.data["outcome"]).toBe("applied");
   store = openStore();
 }, 120_000);

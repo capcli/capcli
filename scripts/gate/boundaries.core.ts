@@ -1,6 +1,7 @@
 import { dirname, resolve } from "node:path";
 import ts from "typescript";
 import { findAncestor } from "./ast-shared.core.js";
+import { foldStringExpr } from "./law-checks.core.js";
 import { resolveLocalTarget, resolvePackageContext } from "./resolve.wire.js";
 import { isPropertyOrDeclName } from "./type-core.core.js";
 import {
@@ -24,10 +25,7 @@ import {
   relPosix,
 } from "./types.core.js";
 
-const IO_GLOBAL_ALLOW: Readonly<Record<string, ReadonlySet<string>>> = {
-  "packages/sdk/src/stdio.adapter.ts": new Set(["process"]),
-  "packages/cli/src/argv.adapter.ts": new Set(["process"]),
-};
+const IO_GLOBAL_ALLOW: Readonly<Record<string, ReadonlySet<string>>> = {};
 const RUNTIME_ADAPTER_SINK_KEYS: ReadonlySet<string> = new Set(["Date.now", "setTimeout", "randomUUID"]);
 
 export interface BoundaryGraph {
@@ -225,27 +223,80 @@ function stripGlobalPrefix(exprText: string): string {
   return exprText.replace(/^(?:globalThis|window)\./, "");
 }
 
+const ARGV_OWNER = "packages/runtime/src/process.adapter.ts";
+
+function isProcessOrBunBase(expr: ts.Expression): string | null {
+  if (ts.isIdentifier(expr) && (expr.text === "process" || expr.text === "Bun")) return expr.text;
+  if (
+    (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) &&
+    ts.isIdentifier(expr.expression) &&
+    (expr.expression.text === "globalThis" || expr.expression.text === "window")
+  ) {
+    const member = ts.isPropertyAccessExpression(expr) ? expr.name.text : foldStringExpr(expr.argumentExpression);
+    if (member === "process" || member === "Bun") return member;
+  }
+  return null;
+}
+
+function argvIssue(ctx: BoundaryCtx, node: ts.Node, label: string): void {
+  addNodeIssue(ctx.sf, ctx.relPath, node, "single-owner-sink", `${label} restricted to ${ARGV_OWNER} (readProcessArgv)`, ctx.issues);
+}
+
+function checkArgvMember(ctx: BoundaryCtx, node: ts.PropertyAccessExpression | ts.ElementAccessExpression): void {
+  const member = ts.isPropertyAccessExpression(node) ? node.name.text : foldStringExpr(node.argumentExpression);
+  const base = isProcessOrBunBase(node.expression);
+  if (member === "argv" && base !== null) argvIssue(ctx, node, `'${base}.argv'`);
+}
+
+function checkArgvDestructure(ctx: BoundaryCtx, node: ts.VariableDeclaration): void {
+  if (!ts.isObjectBindingPattern(node.name) || node.initializer === undefined) return;
+  if (isProcessOrBunBase(node.initializer) === null) return;
+  for (const el of node.name.elements) {
+    const prop = el.propertyName !== undefined && ts.isIdentifier(el.propertyName) ? el.propertyName.text : null;
+    const local = ts.isIdentifier(el.name) ? el.name.text : null;
+    if (prop === "argv" || (prop === null && local === "argv")) argvIssue(ctx, el, "destructured argv");
+  }
+}
+
+function checkArgvAccess(ctx: BoundaryCtx, node: ts.Node): void {
+  if (!ctx.inSrc || ctx.relPath === ARGV_OWNER) return;
+  if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) checkArgvMember(ctx, node);
+  else if (ts.isVariableDeclaration(node)) checkArgvDestructure(ctx, node);
+}
+
+function checkSinkMember(ctx: BoundaryCtx, node: ts.Node): boolean {
+  if (ts.isPropertyAccessExpression(node)) {
+    const text = stripGlobalPrefix(node.getText(ctx.sf));
+    checkSingleOwnerKey(ctx, node, SINGLE_OWNER_MEMBER_READS, text);
+    checkSingleOwnerKey(ctx, node, SINGLE_OWNER_CALLS, text);
+    return true;
+  }
+  if (ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression)) {
+    const member = foldStringExpr(node.argumentExpression);
+    if (member !== null) {
+      checkSingleOwnerKey(ctx, node, SINGLE_OWNER_MEMBER_READS, `${node.expression.text}.${member}`);
+      checkSingleOwnerKey(ctx, node, SINGLE_OWNER_CALLS, `${node.expression.text}.${member}`);
+    }
+    return true;
+  }
+  return false;
+}
+
 function checkSingleOwnerSink(ctx: BoundaryCtx, node: ts.Node): void {
   if (!ctx.inSrc) return;
+  checkArgvAccess(ctx, node);
   if (ts.isCallExpression(node)) {
-    if (ts.isIdentifier(node.expression) || ts.isPropertyAccessExpression(node.expression)) {
+    if (ts.isIdentifier(node.expression) || ts.isPropertyAccessExpression(node.expression))
       checkSingleOwnerKey(ctx, node, SINGLE_OWNER_CALLS, stripGlobalPrefix(node.expression.getText(ctx.sf)));
-    }
     return;
   }
   if (ts.isNewExpression(node) && ts.isIdentifier(node.expression)) {
     checkSingleOwnerKey(ctx, node, SINGLE_OWNER_CALLS, `new ${node.expression.text}`);
     return;
   }
-  if (ts.isPropertyAccessExpression(node)) {
-    const text = stripGlobalPrefix(node.getText(ctx.sf));
-    checkSingleOwnerKey(ctx, node, SINGLE_OWNER_MEMBER_READS, text);
-    checkSingleOwnerKey(ctx, node, SINGLE_OWNER_CALLS, text);
-    return;
-  }
-  if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && /(?:^|\/)SKILL\.md$/.test(node.text)) {
+  if (checkSinkMember(ctx, node)) return;
+  if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && /(?:^|\/)SKILL\.md$/.test(node.text))
     checkSingleOwnerKey(ctx, node, SINGLE_OWNER_LITERALS, "SKILL.md");
-  }
 }
 
 function isLocalBunShadow(ctx: BoundaryCtx, node: ts.Identifier, checker: ts.TypeChecker): boolean {
@@ -285,9 +336,33 @@ function checkDynamicLoad(ctx: BoundaryCtx, node: ts.CallExpression): void {
   const isReq = ts.isIdentifier(node.expression) && node.expression.text === "require";
   if (!isDynImport && !isReq) return;
   const arg = node.arguments[0];
-  if (arg !== undefined && ts.isStringLiteral(arg)) validateSpecifier(ctx, arg, arg.text);
-  else if (isNoIoProductTarget(ctx.pkg, ctx.relPath)) {
-    addNodeIssue(ctx.sf, ctx.relPath, node, ioViolationRule(ctx.relPath), "dynamic import/require forbidden", ctx.issues);
+  const folded = arg === undefined ? null : foldStringExpr(arg);
+  if (arg !== undefined && folded !== null) {
+    validateSpecifier(ctx, arg, folded);
+    return;
+  }
+  const pkgDir = ctx.relPath.split("/")[1] ?? "";
+  const dyffrFreePkg = [
+    "protocol",
+    "runtime",
+    "sdk",
+    "wire",
+    "ext-sdk",
+    "engine",
+    "io-server",
+    "sql-view-server",
+    "governance",
+    "cli",
+  ].includes(pkgDir);
+  if (isNoIoProductTarget(ctx.pkg, ctx.relPath) || (ctx.inSrc && dyffrFreePkg)) {
+    addNodeIssue(
+      ctx.sf,
+      ctx.relPath,
+      node,
+      ioViolationRule(ctx.relPath),
+      "dynamic import/require with non-literal specifier forbidden outside surface/client",
+      ctx.issues,
+    );
   }
 }
 

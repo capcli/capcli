@@ -48,7 +48,11 @@ export function buildWebhookSignaturePayloadCore(
   headers: Readonly<Record<string, string>>,
   rawBody: string,
 ): string {
-  if (scheme === "hmac_sha256") return rawBody;
+  if (scheme === "hmac_sha256") {
+    const ts = webhookHeaderCore(headers, "x-signature-timestamp") || webhookHeaderCore(headers, "webhook-timestamp");
+    if (ts.length === 0) throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: "missing hmac timestamp", culprit: "caller" });
+    return `${ts}.${rawBody}`;
+  }
   if (scheme === "stripe_v1") {
     const { ts } = stripeSignaturePartsCore(webhookHeaderCore(headers, "stripe-signature"));
     if (ts.length === 0)
@@ -96,8 +100,9 @@ export function deriveWebhookDedupKeyCore(
   headers: Readonly<Record<string, string>>,
   rawBody: string,
   sha256Hex: (text: string) => string,
+  scheme?: WebhookScheme,
 ): string {
-  const headerEventId = webhookHeaderCore(headers, "webhook-id").trim();
+  const headerEventId = scheme === "rfc_standard" ? webhookHeaderCore(headers, "webhook-id").trim() : "";
   if (headerEventId.length > 0) return `wh:${resourceId}:evt:${headerEventId}`;
   try {
     const parsed = parseJcs(rawBody);

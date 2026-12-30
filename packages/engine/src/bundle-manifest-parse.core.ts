@@ -37,7 +37,7 @@ const reqSigSize = (obj: JcsObject, path: string): number => {
   }
 };
 
-const parseManifestFile = (raw: JcsValue | undefined): BundleManifestFile => {
+const parseManifestEntryCore = (raw: JcsValue | undefined): BundleManifestFile => {
   if (!isJcsObject(raw)) return sigContractFailCore("manifest file entry must be object");
   assertClosedKeys(raw, ["path", "sha256", "size"], "bundle.sig.json manifest file entry", { style: "sig", fail: sigContractFailCore });
   const path = reqNonEmptyStr(raw, "path");
@@ -75,7 +75,7 @@ const parseManifest = (raw: JcsValue | undefined): BundleManifestV2 => {
   }
   const rawFiles = obj["files"];
   if (!isArrayOf(rawFiles)) return sigContractFailCore("manifest files must be array");
-  const files = rawFiles.map(parseManifestFile);
+  const files = rawFiles.map(parseManifestEntryCore);
   const paths = files.map((f) => f.path);
   if (new Set(paths.map(pathFoldKeyCore)).size !== paths.length) sigContractFailCore("manifest files contain duplicate paths");
   const sorted = [...paths].sort(cmpLex);

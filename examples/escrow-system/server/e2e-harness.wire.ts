@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { closeSync, copyFileSync, cpSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { closeSync, copyFileSync, cpSync, existsSync, openSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { makeSocketSafeTempDir } from "@capcli/runtime";
 
 export interface RunResult {
   readonly rc: number;
@@ -30,7 +30,19 @@ export const resolveCapcliBin = (scriptDir: string, label: string): string => {
   return bin;
 };
 
-export const makeE2eWork = (prefix: string): string => mkdtempSync(join(tmpdir(), prefix));
+export const makeE2eWork = (prefix: string): string => makeSocketSafeTempDir(prefix, "cap-");
+
+export const removeTree = async (dir: string): Promise<void> => {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      await new Promise<void>((resolveSleep) => setTimeout(resolveSleep, 200));
+    }
+    if (!existsSync(dir)) return;
+  }
+  throw new Error(`cleanup survivor ${dir} still exists after rmSync retries`);
+};
 
 export interface GrantOpts {
   readonly principal: string;
@@ -239,8 +251,8 @@ export const createE2eHarness = (opts: {
   const cleanup = async (extraDirs: readonly string[]): Promise<void> => {
     if (daemonAlive()) run(["down"]);
     await waitDown();
-    rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    for (const dir of extraDirs) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await removeTree(work);
+    for (const dir of extraDirs) await removeTree(dir);
   };
   const finish = async (main: () => Promise<void>, logPaths: readonly string[], extraDirs: readonly string[]): Promise<void> => {
     try {
@@ -253,7 +265,11 @@ export const createE2eHarness = (opts: {
         if (existsSync(logPath))
           process.stderr.write(`--- ${logPath} (tail) ---\n${readFileSync(logPath, "utf8").split("\n").slice(-200).join("\n")}\n`);
       }
-      await cleanup(extraDirs);
+      try {
+        await cleanup(extraDirs);
+      } catch (cleanupErr) {
+        process.stderr.write(`${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}\n`);
+      }
       process.exit(1);
     }
   };
@@ -266,7 +282,7 @@ export const createE2eHarness = (opts: {
     state.permit = token;
     return token;
   };
-  const grantArgs: E2eHarness["grantArgs"] = (grantOpts) => [
+  const grantArgs = (grantOpts: GrantOpts): readonly string[] => [
     "permit",
     "grant",
     "--principal",

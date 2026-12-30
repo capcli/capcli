@@ -1,5 +1,6 @@
-import { assertClosedKeys, optNum, optObjValue, optStr } from "./decode.core.js";
+import { assertClosedKeys, optObjValue } from "./decode.core.js";
 import { CapcliDomainError, DiagCode, EXIT_CODES, createCapcliError } from "./diagnostics.core.js";
+import { decodeTransportErrorPayloadCore } from "./errors.core.js";
 import { parseJcs } from "./jcs.core.js";
 import { isArrayOf, isJcsObject, objectEntries, objectValues, stripUndefined } from "./object.core.js";
 import type {
@@ -186,47 +187,27 @@ function isFrameKind(value: JcsValue | undefined): value is SyncFrameShape["kind
   return value === "plan" || value === "unchanged" || value === "delta" || value === "snapshot" || value === "ambiguous";
 }
 
-function decodeTransportPart(raw: JcsValue | undefined, key: string, validate: (val: JcsObject) => void): JcsObject | undefined {
+function wrapTransportDecode<T>(fn: () => T): T {
   try {
-    const val = optObjValue(raw, key);
-    if (val === undefined) return undefined;
-    validate(val);
-    return val;
+    return fn();
   } catch (err) {
     if (err instanceof CapcliDomainError) return responseFail(`invalid RPC transport response: ${err.diagnostic.remedy}`);
     throw err;
   }
 }
 
-function toTransportError(raw: JcsValue | undefined): TransportErrorPayload | undefined {
-  const val = decodeTransportPart(raw, "error", (obj) => {
-    assertClosedKeys(obj, ["code", "retryable", "trace_id", "hint", "retry_after_ms", "expected", "actual", "op_id"], "transport error");
-    const retryAfterMs = optNum(obj, "retry_after_ms", { label: "error.retry_after_ms" });
-    if (retryAfterMs !== undefined && retryAfterMs < 0)
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: "error.retry_after_ms must be a non-negative number",
-        culprit: "caller",
-      });
-    for (const key of ["expected", "actual", "op_id", "hint"]) optStr(obj, key, { label: `error.${key}` });
+function decodeTransportPart(raw: JcsValue | undefined, key: string, validate: (val: JcsObject) => void): JcsObject | undefined {
+  return wrapTransportDecode(() => {
+    const val = optObjValue(raw, key);
+    if (val === undefined) return undefined;
+    validate(val);
+    return val;
   });
-  if (val === undefined) return undefined;
-  const code = val["code"];
-  if (typeof code !== "string" || code.length === 0) return responseFail("error.code must be a non-empty string");
-  if (val["retryable"] !== true && val["retryable"] !== false) return responseFail("error.retryable must be a boolean");
-  if (typeof val["trace_id"] !== "string") return responseFail("error.trace_id must be a string");
-  return { code, retryable: val["retryable"], trace_id: val["trace_id"], ...transportErrorOptionals(val) };
 }
 
-function transportErrorOptionals(val: JcsObject): Pick<TransportErrorPayload, "hint" | "retry_after_ms" | "expected" | "actual" | "op_id"> {
-  const retryAfterMs = val["retry_after_ms"];
-  return {
-    ...(typeof val["hint"] === "string" ? { hint: val["hint"] } : {}),
-    ...(typeof retryAfterMs === "number" ? { retry_after_ms: retryAfterMs } : {}),
-    ...(typeof val["expected"] === "string" ? { expected: val["expected"] } : {}),
-    ...(typeof val["actual"] === "string" ? { actual: val["actual"] } : {}),
-    ...(typeof val["op_id"] === "string" ? { op_id: val["op_id"] } : {}),
-  };
+function toTransportError(raw: JcsValue | undefined): TransportErrorPayload | undefined {
+  if (raw === undefined) return undefined;
+  return wrapTransportDecode(() => decodeTransportErrorPayloadCore(raw));
 }
 
 function toTransportFrame(raw: JcsValue | undefined): SyncFrameShape | undefined {

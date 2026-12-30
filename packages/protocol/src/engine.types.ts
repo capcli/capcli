@@ -23,6 +23,7 @@ export interface RuntimeMetaRow {
   readonly write_seq: number;
   readonly commit_seq: number;
   readonly active_bundle_sha: string | null;
+  readonly verified_bundle_sha: string | null;
   readonly instance_config_json: string;
   readonly mirror_epoch: number;
   readonly mirror_gen: number;
@@ -151,6 +152,7 @@ export interface IoOutboxRowLike {
   readonly reply_to: string;
   readonly idempotency_key: string;
   readonly attempts: number;
+  readonly leased_until: number | null;
 }
 
 export interface IoOutboxQuotaRecord {

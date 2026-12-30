@@ -17,7 +17,7 @@ const obj = (properties: Readonly<Record<string, SchemaNode>>, required: readonl
     kind: "object",
     properties,
     required,
-    additionalProperties: false,
+    additional_properties: false,
     meta: {},
   }) satisfies SchemaNode;
 

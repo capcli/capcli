@@ -5,7 +5,6 @@ import {
   DIAGNOSTIC_CODES,
   DiagCode,
   type DiagnosticCode,
-  type IoReply,
   type IpcMethod,
   type IpcRequestFrame,
   type IsolationProfile,
@@ -28,6 +27,7 @@ import {
   decodeUtf8Lossy,
   encodeIpcFrame,
   isJcsObject,
+  optField,
   optNum,
   optStr,
   optStrArr,
@@ -64,7 +64,7 @@ import {
   writeAtomicBytes,
 } from "@capcli/runtime";
 import { defaultBundleSwap, webhookAdmitMethod } from "./bus-admin.wire.js";
-import { assertSocketPathFitsCore, busSocketPath, busTokenPath, chanSocketPath } from "./bus-paths.core.js";
+import { assertSocketPathFitsCore, busSocketPath, busTokenPath, chanSocketPath } from "./bus.core.js";
 import {
   assertBusRightCore,
   checkQueryResultCore,
@@ -79,7 +79,8 @@ import {
 import type { EngineHandleOptions, MirrorBinding } from "./driver.types.js";
 import { errMessageCore, ipcErrorPayloadCore, upstreamErrorCore } from "./fault.core.js";
 import { handleLogSnapshot, handleLogTail } from "./log.wire.js";
-import { authorizeOutbox, claimOutboxLeases, settleOutboxFromServer } from "./outbox.wire.js";
+import { shipMirrorForWrite } from "./mirror.wire.js";
+import { authorizeOutbox, claimOutboxLeases, completeOutboxRequest } from "./outbox.wire.js";
 import {
   type ServerBinCmdInput,
   type ServerBinStat,
@@ -129,6 +130,17 @@ export interface KernelBus {
   readonly repair: (req: RepairRequest) => Promise<RepairResponse>;
   readonly peerRequest: (serverId: string, method: IpcMethod, params: JcsObject) => Promise<JcsValue>;
   readonly restartServer: (serverId: string) => Promise<void>;
+}
+
+export function verifyServerBinSha(server: ServerConfig, binPath: string): void {
+  if (server.bin_sha256 === undefined) return;
+  const actual = sha256Bytes(readFileBytes(binPath, { noFollow: false }));
+  if (!timingSafeTokenEq(actual, server.bin_sha256.toLowerCase()))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `server ${server.id} bin_sha256 mismatch: configured ${server.bin_sha256}, actual ${actual}`,
+      culprit: "caller",
+    });
 }
 
 export function readBusToken(stateDir: string): string | undefined {
@@ -326,14 +338,31 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     return peerRequest(io.config, method, params);
   };
 
+  const mirrorState = options.mirror === undefined ? undefined : { lease: options.mirror.lease };
+  const busMirror: MirrorBinding | undefined =
+    options.mirror === undefined || mirrorState === undefined
+      ? undefined
+      : {
+          config: options.mirror.config,
+          s3: options.mirror.s3,
+          get lease() {
+            return mirrorState.lease;
+          },
+          onLease: (lease) => {
+            mirrorState.lease = lease;
+            options.mirror?.onLease?.(lease);
+          },
+        };
   const engineOptions: EngineHandleOptions = {
-    ...(options.mirror !== undefined ? { mirror: options.mirror } : {}),
+    ...(busMirror !== undefined ? { mirror: busMirror } : {}),
     vaultScan: async (text) => {
       const raw = await vaultMethod("vault.scan", { text });
       const obj = isJcsObject(raw) ? raw : {};
       return {
         leaked: obj["leaked"] === true,
         ...(typeof obj["redacted"] === "string" ? { redacted: obj["redacted"] } : {}),
+        ...(obj["confidence"] === "high" || obj["confidence"] === "low" ? { confidence: obj["confidence"] } : {}),
+        ...(typeof obj["kind"] === "string" ? { kind: obj["kind"] } : {}),
       };
     },
   };
@@ -460,8 +489,23 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     };
   };
 
-  const logSnapshot = (params: JcsObject): JcsValue =>
-    toJcsValue(handleLogSnapshot(store, { mode: logModeOf(params), ...logFilterParams(params) }));
+  const logSnapshot = (params: JcsObject): JcsValue => {
+    const limit = optNum(params, "limit");
+    const afterKey = optStr(params, "after_key");
+    const maxTaintRaw = optStr(params, "max_taint");
+    if (maxTaintRaw !== undefined && maxTaintRaw !== "clean" && maxTaintRaw !== "untrusted")
+      throw contractError(`log.snapshot max_taint ${JSON.stringify(maxTaintRaw)} must be clean or untrusted`);
+    const maxTaint = maxTaintRaw;
+    return toJcsValue(
+      handleLogSnapshot(store, {
+        mode: logModeOf(params),
+        ...logFilterParams(params),
+        ...optField("limit", limit),
+        ...optField("after_key", afterKey),
+        ...optField<"max_taint", "clean" | "untrusted">("max_taint", maxTaint),
+      }),
+    );
+  };
 
   const logTail = (params: JcsObject): JcsValue => {
     const outcomes = outcomesParam(params);
@@ -482,52 +526,27 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       limit: optNum(params, "limit") ?? 1,
     };
     const registry = readActiveRegistry(store);
+    const flushMirror =
+      options.flushMirror ??
+      (busMirror !== undefined
+        ? async (): Promise<void> => {
+            await shipMirrorForWrite(store, busMirror, now());
+          }
+        : undefined);
     const leases = await claimOutboxLeases(store, req.resource_ids, req.limit, now(), {
-      ...(options.flushMirror !== undefined ? { flushMirror: options.flushMirror } : {}),
+      ...(flushMirror !== undefined ? { flushMirror } : {}),
       deliveryOf: (resourceId, op) => registry?.resources[resourceId]?.operations[op]?.delivery,
       rateLimitOf: (resourceId) => registry?.resources[resourceId]?.http.rate_limit,
     });
     return toJcsValue({ leases });
   };
 
-  const replyPayloadOf = (params: JcsObject): IoReply | undefined => {
-    const replyRaw = params["reply_payload"];
-    if (!isJcsObject(replyRaw)) return undefined;
-    const httpStatus = optNum(replyRaw, "http_status");
-    if (replyRaw["ok"] === true)
-      return {
-        ok: true as const,
-        data: replyRaw["data"] ?? null,
-        ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
-      };
-    return {
-      ok: false as const,
-      error_code: typeof replyRaw["error_code"] === "string" ? replyRaw["error_code"] : DiagCode.E_IO_UPSTREAM,
-      ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
-    };
-  };
-
-  const outboxComplete = (params: JcsObject): JcsValue => {
-    const statusRaw = params["status"];
-    const status = statusRaw === "retry" || statusRaw === "ambiguous" || statusRaw === "failed" ? statusRaw : "done";
-    const httpStatus = optNum(params, "http_status");
-    const errorCode = optStr(params, "error_code");
-    const nextDeliverAt = optNum(params, "next_deliver_at");
-    const replyPayload = replyPayloadOf(params);
-    const settled = settleOutboxFromServer(
-      store,
-      {
-        io_id: reqStr(params, "io_id"),
-        status,
-        ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
-        ...(errorCode !== undefined ? { error_code: errorCode } : {}),
-        ...(nextDeliverAt !== undefined ? { next_deliver_at: nextDeliverAt } : {}),
-        ...(replyPayload !== undefined ? { reply_payload: replyPayload } : {}),
-      },
-      now(),
-    );
-    return toJcsValue({ settled });
-  };
+  const outboxComplete = async (params: JcsObject): Promise<JcsValue> =>
+    completeOutboxRequest(store, params, {
+      mirror: busMirror,
+      nowMs: now(),
+      ...(options.flushMirror !== undefined ? { flushMirror: options.flushMirror } : {}),
+    });
 
   const bundleSwap = async (params: JcsObject): Promise<JcsValue> => {
     const req: BundleSwapRequest = {
@@ -536,9 +555,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       schema_hash: reqStr(params, "schema_hash"),
     };
     return toJcsValue(
-      options.onBundleSwap !== undefined
-        ? await options.onBundleSwap(req)
-        : await defaultBundleSwap(store, entries, now, req, options.mirror),
+      options.onBundleSwap !== undefined ? await options.onBundleSwap(req) : await defaultBundleSwap(store, entries, now, req, busMirror),
     );
   };
 
@@ -575,14 +592,14 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   };
 
   const queryRouteMethod = async (params: JcsObject): Promise<JcsValue> =>
-    toJcsValue(await queryRoute(queryRouteRequestOfParamsCore(params, false)));
+    toJcsValue(await queryRoute(queryRouteRequestOfParamsCore(params)));
 
   type MethodHandler = (params: JcsObject, rights: readonly string[]) => Promise<JcsValue>;
   const handlers: Readonly<Record<IpcMethod, MethodHandler>> = {
     "log.snapshot": async (params) => logSnapshot(params),
     "log.tail": async (params) => logTail(params),
     "outbox.claim": outboxClaim,
-    "outbox.complete": async (params) => outboxComplete(params),
+    "outbox.complete": outboxComplete,
     "outbox.authorize": async (params, rights) => {
       const result = authorizeOutbox(store, reqStr(params, "io_id"), now());
       if (result.resource_id !== null && !hasOutboxClaimRightCore(rights, result.resource_id))
@@ -618,17 +635,19 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   };
 
   const callerContextOf = (request: IpcRequestFrame): BusCallerContext => {
-    if (request.token !== undefined && options.busToken !== undefined && timingSafeTokenEq(options.busToken, request.token))
-      return { rights: ["*"] };
-    if (request.token !== undefined) {
-      for (const [token, owner] of tokens) {
-        if (timingSafeTokenEq(token, request.token)) return { serverId: owner };
-      }
-      throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "ipc channel token mismatch", culprit: "caller" });
+    if (request.token === undefined) {
+      if (options.busToken !== undefined || tokens.size > 0)
+        throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "ipc channel token required", culprit: "caller" });
+      return {};
     }
-    if (tokens.size > 0 && options.profile === "isolated")
-      throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "ipc channel token required", culprit: "caller" });
-    return {};
+    const busMatch = options.busToken !== undefined && timingSafeTokenEq(options.busToken, request.token);
+    let owner: string | undefined;
+    for (const [token, serverId] of tokens) {
+      if (timingSafeTokenEq(token, request.token)) owner = serverId;
+    }
+    if (busMatch) return { rights: ["*"] };
+    if (owner !== undefined) return { serverId: owner };
+    throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "ipc channel token mismatch", culprit: "caller" });
   };
 
   const handleFrame = async (frame: Uint8Array): Promise<Uint8Array> => {
@@ -660,20 +679,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     return stat;
   };
 
-  const verifyBinSha = (server: ServerConfig, binPath: string): void => {
-    if (server.bin_sha256 === undefined) return;
-    const actual = sha256Bytes(readFileBytes(binPath, { noFollow: false }));
-    if (!timingSafeTokenEq(actual, server.bin_sha256.toLowerCase()))
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `server ${server.id} bin_sha256 mismatch: configured ${server.bin_sha256}, actual ${actual}`,
-        culprit: "caller",
-      });
-  };
-
   const resolveSpawnCmd = (server: ServerConfig, binPath: string | null, stat: ServerBinStat | null): readonly string[] | null => {
-    const fromDefault = options.defaultServerCmd?.(server) ?? null;
-    if (fromDefault !== null) return fromDefault;
     if (binPath === null || stat === null) return null;
     return resolveServerBinCmd(binPath, options.selfExe, { serverId: server.id, stat });
   };
@@ -697,18 +703,9 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     CAPCLI_SERVER_ID: server.id,
   });
 
-  const spawnServer = async (server: ServerConfig): Promise<void> => {
-    if (stopped) return;
-    const binPath = serverBinPathCore(options.stateDir, server);
-    const stat = binPath === null ? null : statBin(server, binPath);
-    const cmd = resolveSpawnCmd(server, binPath, stat);
-    if (cmd === null) return;
-    if (binPath !== null) verifyBinSha(server, binPath);
-    const dataDir = assertDataDirContained(server);
-    const token = [...randomBytes(32)].map((b) => b.toString(16).padStart(2, "0")).join("");
-    ensureServerDirs(server);
+  const prepareSpawnPlan = async (server: ServerConfig, cmd: readonly string[], dataDir: string, token: string) => {
     const policy = spawnPolicyForServerKind(server.kind, options.stateDir, server.id);
-    const plan = await prepareServerSpawn({
+    return prepareServerSpawn({
       profile: options.profile,
       serverId: server.id,
       cmd,
@@ -726,6 +723,20 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
         ...(cmd.length === 2 && /\.(?:js|mjs)$/i.test(cmd[1] ?? "") ? { BUN_BE_BUN: "1" } : {}),
       },
     });
+  };
+
+  const spawnServer = async (server: ServerConfig): Promise<void> => {
+    if (stopped) return;
+    const fromDefault = options.defaultServerCmd?.(server) ?? null;
+    const binPath = fromDefault !== null ? null : serverBinPathCore(options.stateDir, server);
+    const stat = binPath === null ? null : statBin(server, binPath);
+    const cmd = fromDefault ?? resolveSpawnCmd(server, binPath, stat);
+    if (cmd === null) return;
+    if (binPath !== null) verifyServerBinSha(server, binPath);
+    const dataDir = assertDataDirContained(server);
+    const token = [...randomBytes(32)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    ensureServerDirs(server);
+    const plan = await prepareSpawnPlan(server, cmd, dataDir, token);
     const proc = spawnProcess({ cmd: plan.cmd, cwd: plan.cwd, env: plan.env });
     const outputTail = { text: "" };
     const drain = async (stream: ReadableStream<Uint8Array>): Promise<void> => {

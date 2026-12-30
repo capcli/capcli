@@ -88,11 +88,44 @@ function checkOwnedStatement(entry: SourceEntry, stmt: ts.Statement, issues: Gat
   }
 }
 
+function nestedOwnerName(entry: SourceEntry, node: ts.Node): string | null {
+  if ((ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node)) && ts.isIdentifier(node.name)) return node.name.text;
+  if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && ts.isFunctionLike(node.initializer)) return node.name.text;
+  if (ts.isFunctionDeclaration(node) && node.name !== undefined && !ts.isSourceFile(node.parent)) return node.name.text;
+  void entry;
+  return null;
+}
+
+function nestedVarOwnerName(node: ts.Node): string | null {
+  const fnValued =
+    (ts.isPropertyDeclaration(node) || ts.isVariableDeclaration(node)) &&
+    ts.isIdentifier(node.name) &&
+    node.initializer !== undefined &&
+    ts.isFunctionLike(node.initializer);
+  return fnValued && ts.isIdentifier(node.name) ? node.name.text : null;
+}
+
+function checkNestedOwners(entry: SourceEntry, issues: GateIssue[]): void {
+  const visit = (node: ts.Node): void => {
+    const name = nestedOwnerName(entry, node) ?? nestedVarOwnerName(node);
+    if (name !== null) checkOwnedExport(entry.sf, entry.rel, node, name, issues);
+    else if (ts.isExportSpecifier(node) && !entry.rel.endsWith("/src/index.ts")) {
+      checkOwnedExport(entry.sf, entry.rel, node, node.name.text, issues);
+      if (node.propertyName !== undefined) checkOwnedExport(entry.sf, entry.rel, node, node.propertyName.text, issues);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(entry.sf);
+}
+
 function checkFileOwners(entry: SourceEntry, issues: GateIssue[]): void {
-  if (!isProductSrc(entry.rel) || entry.rel.endsWith("/src/index.ts")) return;
-  for (const stmt of entry.sf.statements) {
-    if (isExported(stmt)) checkOwnedStatement(entry, stmt, issues);
+  if (!isProductSrc(entry.rel)) return;
+  if (!entry.rel.endsWith("/src/index.ts")) {
+    for (const stmt of entry.sf.statements) {
+      if (isExported(stmt)) checkOwnedStatement(entry, stmt, issues);
+    }
   }
+  checkNestedOwners(entry, issues);
 }
 
 export function checkOwnersAndRequiredEdges(

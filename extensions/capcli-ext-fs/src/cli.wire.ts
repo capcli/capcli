@@ -1,5 +1,16 @@
 #!/usr/bin/env bun
-import { assertClosedKeys, isJcsObject, optBool, optEnum, optInt, optStr, parseJcs, reqEnum } from "@capcli/protocol";
+import {
+  assertClosedKeys,
+  fromEntries,
+  isArrayOf,
+  isJcsObject,
+  optBool,
+  optEnum,
+  optInt,
+  optStr,
+  parseJcs,
+  reqEnum,
+} from "@capcli/protocol";
 import type { JcsValue } from "@capcli/protocol";
 import {
   currentPlatform,
@@ -16,19 +27,21 @@ import type { CellMountConfig, MountConfig } from "./mount-config.core.js";
 import { FsNfsServer } from "./nfs-server.wire.js";
 import { createRpcInvoker } from "./rpc-client.wire.js";
 import type { RpcClientConfig } from "./rpc-client.wire.js";
-import { asTransportError, failTransport as fail, decodeOpts as opts } from "./transport.core.js";
+import { asTransportError, decodeOpts, failTransport } from "./transport.core.js";
 import type { RpcInvoker } from "./transport.types.js";
 
 export interface FsCliConfig {
   readonly endpoint: string;
-  readonly permitEnv?: string | undefined;
+  readonly permit_env?: string | undefined;
+  readonly mount_token_env?: string | undefined;
   readonly port?: number | undefined;
-  readonly scopeKey?: string | undefined;
-  readonly maxTaint?: "clean" | "untrusted" | undefined;
-  readonly pollIntervalMs?: number | undefined;
+  readonly scope_key: string;
+  readonly max_taint?: "clean" | "untrusted" | undefined;
+  readonly poll_interval_ms?: number | undefined;
   readonly mountpoint?: string | undefined;
-  readonly ownerUid?: number | undefined;
-  readonly ownerGid?: number | undefined;
+  readonly owner_uid?: number | undefined;
+  readonly owner_gid?: number | undefined;
+  readonly allowed_uids?: readonly number[] | undefined;
   readonly mounts?: MountConfig | undefined;
 }
 
@@ -53,6 +66,7 @@ interface CliArgs {
 const CONFIG_KEYS: readonly string[] = [
   "endpoint",
   "permit_env",
+  "mount_token_env",
   "port",
   "scope_key",
   "max_taint",
@@ -60,6 +74,7 @@ const CONFIG_KEYS: readonly string[] = [
   "mountpoint",
   "owner_uid",
   "owner_gid",
+  "allowed_uids",
   "mounts",
 ];
 const CELL_KEYS: readonly string[] = ["mode", "format", "create", "update", "delete", "partial", "recreate"];
@@ -72,61 +87,84 @@ const usage = (): string =>
     "--config or CAPCLI_FS_CONFIG; CAPCLI_FS_ENDPOINT, CAPCLI_FS_PORT, and",
     "CAPCLI_FS_MOUNTPOINT override file values, and flags override the environment.",
     "The permit token is read from the environment variable named by permit_env",
-    "(default CAPCLI_FS_PERMIT) and is never read from the config file.",
+    "(default CAPCLI_FS_PERMIT) and is never read from the config file. scope_key is",
+    "required: the mount serves exactly one scope. The mount path carries a token",
+    "read from mount_token_env (default CAPCLI_FS_MOUNT_TOKEN) or generated per boot",
+    "and printed in the mount command; AUTH_UNIX uid must be in allowed_uids",
+    "(default: the server process uid).",
     "",
     "config shape:",
     '  { "endpoint": "<state>/public/capcli.sock", "port": 0, "scope_key": "tenant_a",',
     '    "mounts": { "buyer": { "mode": "rw", "create": "register", "update": "rename" } } }',
     "",
     "mounts values carry the mount-config shape; mapper values are message names.",
-    "Cells absent from mounts are read-only. The server binds 127.0.0.1 only and",
+    "Cells absent from mounts are read-only. The server binds 127.0.0.1 only, rejects",
+    "AUTH_NULL, and issues file handles only under the token mount path, and",
     "prints the mount command for the host platform and bound port; a Windows",
     "kernel NFS mount is unproven and no mount command is printed there.",
     "",
   ].join("\n");
 
 function decodeCellMount(cellType: string, value: JcsValue): CellMountConfig {
-  if (!isJcsObject(value)) fail(`config mounts.${cellType} must be an object`);
-  assertClosedKeys(value, CELL_KEYS, `config mounts.${cellType}`, { fail });
+  if (!isJcsObject(value)) failTransport(`config mounts.${cellType} must be an object`);
+  assertClosedKeys(value, CELL_KEYS, `config mounts.${cellType}`, { fail: failTransport });
   return {
-    mode: reqEnum(value, "mode", ["ro", "rw"], opts(`config mounts.${cellType}.mode`)),
-    format: optEnum(value, "format", ["json", "yaml"], opts(`config mounts.${cellType}.format`)),
-    create: optStr(value, "create", { ...opts(`config mounts.${cellType}.create`), nonEmpty: true }),
-    update: optStr(value, "update", { ...opts(`config mounts.${cellType}.update`), nonEmpty: true }),
-    delete: optStr(value, "delete", { ...opts(`config mounts.${cellType}.delete`), nonEmpty: true }),
-    partial: optBool(value, "partial", opts(`config mounts.${cellType}.partial`)),
-    recreate: optBool(value, "recreate", opts(`config mounts.${cellType}.recreate`)),
+    mode: reqEnum(value, "mode", ["ro", "rw"], decodeOpts(`config mounts.${cellType}.mode`)),
+    format: optEnum(value, "format", ["json", "yaml"], decodeOpts(`config mounts.${cellType}.format`)),
+    create: optStr(value, "create", { ...decodeOpts(`config mounts.${cellType}.create`), nonEmpty: true }),
+    update: optStr(value, "update", { ...decodeOpts(`config mounts.${cellType}.update`), nonEmpty: true }),
+    delete: optStr(value, "delete", { ...decodeOpts(`config mounts.${cellType}.delete`), nonEmpty: true }),
+    partial: optBool(value, "partial", decodeOpts(`config mounts.${cellType}.partial`)),
+    recreate: optBool(value, "recreate", decodeOpts(`config mounts.${cellType}.recreate`)),
   };
 }
 
 function decodeMounts(value: JcsValue | undefined): MountConfig | undefined {
   if (value === undefined) return undefined;
-  if (!isJcsObject(value)) fail("config mounts must be an object keyed by cell type");
-  const mounts: Record<string, CellMountConfig> = {};
-  for (const [cellType, cellConfig] of Object.entries(value)) mounts[cellType] = decodeCellMount(cellType, cellConfig);
-  return mounts;
+  if (!isJcsObject(value)) failTransport("config mounts must be an object keyed by cell type");
+  return fromEntries(
+    Object.entries(value).map(([cellType, cellConfig]): readonly [string, CellMountConfig] => [
+      cellType,
+      decodeCellMount(cellType, cellConfig),
+    ]),
+  );
 }
 
 function decodeConfig(value: JcsValue): FsCliConfig {
-  if (!isJcsObject(value)) fail("config must be a JSON object");
-  assertClosedKeys(value, CONFIG_KEYS, "config", { fail });
+  if (!isJcsObject(value)) failTransport("config must be a JSON object");
+  assertClosedKeys(value, CONFIG_KEYS, "config", { fail: failTransport });
+  const allowedUidsRaw: JcsValue | undefined = value["allowed_uids"];
+  const allowedUids: readonly number[] | undefined = isArrayOf<JcsValue>(allowedUidsRaw)
+    ? allowedUidsRaw.filter((uid): uid is number => typeof uid === "number")
+    : undefined;
+  if (
+    allowedUidsRaw !== undefined &&
+    (allowedUids === undefined ||
+      !isArrayOf<JcsValue>(allowedUidsRaw) ||
+      allowedUids.length !== allowedUidsRaw.length ||
+      allowedUids.length === 0 ||
+      allowedUids.some((uid) => !Number.isInteger(uid) || uid < 0 || uid > 4294967295))
+  )
+    failTransport("config allowed_uids must be a non-empty array of integers 0..4294967295");
   return {
-    endpoint: optStr(value, "endpoint", { ...opts("config endpoint"), nonEmpty: true }) ?? "",
-    permitEnv: optStr(value, "permit_env", { ...opts("config permit_env"), nonEmpty: true }),
-    port: optInt(value, "port", { ...opts("config port"), min: 0, max: 65535 }),
-    scopeKey: optStr(value, "scope_key", { ...opts("config scope_key"), nonEmpty: true }),
-    maxTaint: optEnum(value, "max_taint", ["clean", "untrusted"], opts("config max_taint")),
-    pollIntervalMs: optInt(value, "poll_interval_ms", { ...opts("config poll_interval_ms"), min: 0, max: 86400000 }),
-    mountpoint: optStr(value, "mountpoint", { ...opts("config mountpoint"), nonEmpty: true }),
-    ownerUid: optInt(value, "owner_uid", { ...opts("config owner_uid"), min: 0, max: 4294967295 }),
-    ownerGid: optInt(value, "owner_gid", { ...opts("config owner_gid"), min: 0, max: 4294967295 }),
+    endpoint: optStr(value, "endpoint", { ...decodeOpts("config endpoint"), nonEmpty: true }) ?? "",
+    permit_env: optStr(value, "permit_env", { ...decodeOpts("config permit_env"), nonEmpty: true }),
+    mount_token_env: optStr(value, "mount_token_env", { ...decodeOpts("config mount_token_env"), nonEmpty: true }),
+    port: optInt(value, "port", { ...decodeOpts("config port"), min: 0, max: 65535 }),
+    scope_key: optStr(value, "scope_key", { ...decodeOpts("config scope_key"), nonEmpty: true }) ?? "",
+    max_taint: optEnum(value, "max_taint", ["clean", "untrusted"], decodeOpts("config max_taint")),
+    poll_interval_ms: optInt(value, "poll_interval_ms", { ...decodeOpts("config poll_interval_ms"), min: 10, max: 86400000 }),
+    mountpoint: optStr(value, "mountpoint", { ...decodeOpts("config mountpoint"), nonEmpty: true }),
+    owner_uid: optInt(value, "owner_uid", { ...decodeOpts("config owner_uid"), min: 0, max: 4294967295 }),
+    owner_gid: optInt(value, "owner_gid", { ...decodeOpts("config owner_gid"), min: 0, max: 4294967295 }),
+    allowed_uids: allowedUids,
     mounts: decodeMounts(value["mounts"]),
   };
 }
 
 const parsePort = (raw: string, where: string): number => {
   const port = Number(raw);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) fail(`${where} must be an integer 0..65535`);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) failTransport(`${where} must be an integer 0..65535`);
   return port;
 };
 
@@ -147,9 +185,9 @@ function parseArgs(argv: readonly string[]): CliArgs {
       continue;
     }
     const key = VALUE_FLAGS[flag];
-    if (key === undefined) fail(`unknown argument ${JSON.stringify(flag)}; run with --help`);
+    if (key === undefined) failTransport(`unknown argument ${JSON.stringify(flag)}; run with --help`);
     const value = argv[index + 1];
-    if (value === undefined || value.length === 0) fail(`${flag} requires a value`);
+    if (value === undefined || value.length === 0) failTransport(`${flag} requires a value`);
     values[key] = value;
     index += 1;
   }
@@ -163,12 +201,12 @@ function parseArgs(argv: readonly string[]): CliArgs {
 }
 
 function readFileConfig(configPath: string | undefined, readConfigText: (path: string) => string): FsCliConfig {
-  if (configPath === undefined || configPath.length === 0) return { endpoint: "" };
+  if (configPath === undefined || configPath.length === 0) return { endpoint: "", scope_key: "" };
   let parsed: JcsValue;
   try {
     parsed = parseJcs(readConfigText(configPath));
   } catch (error) {
-    fail(`cannot load config ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
+    failTransport(`cannot load config ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
   }
   return decodeConfig(parsed);
 }
@@ -182,9 +220,11 @@ function loadConfig(
   const envPort = env["CAPCLI_FS_PORT"];
   const endpoint = args.endpoint ?? env["CAPCLI_FS_ENDPOINT"] ?? file.endpoint;
   if (endpoint.length === 0)
-    fail(
+    failTransport(
       "rpc endpoint is required: set config endpoint, CAPCLI_FS_ENDPOINT, or --endpoint to the daemon public/capcli.sock or --rpc-addr address",
     );
+  if (file.scope_key.length === 0)
+    failTransport("config scope_key is required: the mount serves exactly one scope; set scope_key in the config file");
   return {
     ...file,
     endpoint,
@@ -193,29 +233,32 @@ function loadConfig(
   };
 }
 
-const mountLines = (platform: string, port: number, mountpoint: string, rw: boolean): string => {
+const mountLines = (platform: string, port: number, mountpoint: string, rw: boolean, mountPath: string): string => {
   const options = `vers=3,proto=tcp,port=${port},mountport=${port},${rw ? "rw" : "ro"},actimeo=0,noac,nolock`;
   const listening = `capcli-ext-fs listening on 127.0.0.1:${port}`;
-  if (platform === "linux") return [listening, `mount -t nfs -o ${options} 127.0.0.1:/ ${mountpoint}`, ""].join("\n");
-  if (platform === "darwin") return [listening, `mount_nfs -o ${options} 127.0.0.1:/ ${mountpoint}`, ""].join("\n");
+  if (platform === "linux") return [listening, `mount -t nfs -o ${options} 127.0.0.1:${mountPath} ${mountpoint}`, ""].join("\n");
+  if (platform === "darwin") return [listening, `mount_nfs -o ${options} 127.0.0.1:${mountPath} ${mountpoint}`, ""].join("\n");
   return [listening, `no kernel NFS mount command for platform ${platform}; the NFSv3 listener serves loopback TCP clients`, ""].join("\n");
 };
 
 async function serve(config: FsCliConfig, env: Readonly<Record<string, string | undefined>>, deps: FsCliDeps): Promise<number> {
   const createInvoker = deps.createInvoker ?? createRpcInvoker;
-  const invoker = createInvoker({ endpoint: config.endpoint, permitEnv: config.permitEnv, env });
+  const invoker = createInvoker({ endpoint: config.endpoint, permitEnv: config.permit_env, env });
   const index = new FsStateIndex(invoker, {
-    scopeKey: config.scopeKey,
-    maxTaint: config.maxTaint,
-    pollIntervalMs: config.pollIntervalMs,
+    scopeKey: config.scope_key,
+    maxTaint: config.max_taint,
+    pollIntervalMs: config.poll_interval_ms,
   });
   await index.bootstrap();
+  const mountToken = env[config.mount_token_env ?? "CAPCLI_FS_MOUNT_TOKEN"];
   const server = new FsNfsServer(index, {
     port: config.port ?? 0,
     invoker,
     mounts: config.mounts,
-    ownerUid: config.ownerUid,
-    ownerGid: config.ownerGid,
+    ownerUid: config.owner_uid,
+    ownerGid: config.owner_gid,
+    allowedUids: config.allowed_uids,
+    mountToken: mountToken !== undefined && mountToken.length > 0 ? mountToken : undefined,
   });
   index.start();
   let address: { readonly hostname: string; readonly port: number };
@@ -227,7 +270,7 @@ async function serve(config: FsCliConfig, env: Readonly<Record<string, string | 
   }
   const writeStdout = deps.writeStdout ?? writeStdoutText;
   const rw = Object.values(config.mounts ?? {}).some((cell) => cell.mode === "rw");
-  writeStdout(mountLines(deps.platform ?? currentPlatform(), address.port, config.mountpoint ?? "<mountpoint>", rw));
+  writeStdout(mountLines(deps.platform ?? currentPlatform(), address.port, config.mountpoint ?? "<mountpoint>", rw, server.mountPath));
   const registerShutdown = deps.registerShutdown ?? registerShutdownHook;
   await new Promise<void>((resolve) => {
     const unregister = registerShutdown(async () => {

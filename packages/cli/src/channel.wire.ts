@@ -33,8 +33,7 @@ import {
 } from "@capcli/protocol";
 import {
   acquireExclusiveFileLock,
-  newTraceId,
-  pathExists,
+  existsSync,
   probeUnixSocket,
   readEnvMap,
   readEnvVar,
@@ -48,7 +47,6 @@ import {
   type VerbResult,
   assertCliEnvReady,
   assertOfflineDispatchAllowed,
-  buildParsedCommandFromTransport,
   dispatchVerb,
   resolveWorkspaceMirror,
   runUpCommand,
@@ -74,7 +72,7 @@ async function runMcpVerb(
   else
     await withLocalTransportApp(
       { ...ctx, endpoint },
-      { permitToken, headers: {}, isTty: false, renderText: renderSurfaceText },
+      { permitToken, headers: {}, isTty: false, readonlyStore: true, renderText: renderSurfaceText },
       async (local) => {
         await runMcpWithApp(local, mcpAddr, permitToken);
       },
@@ -103,19 +101,8 @@ const resolveUpBind = (shell: ShellInvocation, tlsOpts: ReturnType<typeof rpcTls
   };
 };
 
-async function runLifecycleCli(
-  shell: ShellInvocation,
-  ctx: SurfaceContext,
-  effectiveTty: boolean,
-  headers: Readonly<Record<string, string>>,
-): Promise<ExitCode> {
-  const parsed = buildParsedCommandFromTransport(shell.verb, {
-    command: shell.verb,
-    args: shell.wireArgs,
-    headers,
-    traceId: newTraceId(),
-    sync: { format: shell.format },
-  });
+async function runLifecycleCli(shell: ShellInvocation, ctx: SurfaceContext, effectiveTty: boolean): Promise<ExitCode> {
+  const parsed = shell.command;
   const rpc = { invokeControlVerb: invokeRpcControlVerb };
   const result =
     parsed.verb === "up"
@@ -135,7 +122,7 @@ async function runLifecycleCli(
 
 const daemonLockHeld = (stateDir: string, endpoint: string): boolean => {
   const lockPath = `${stateDir}/private/capcli.lock`;
-  if (!pathExists(lockPath)) return false;
+  if (!existsSync(lockPath)) return false;
   try {
     acquireExclusiveFileLock(lockPath).release();
     return false;
@@ -215,14 +202,13 @@ async function dispatchCliCommand(
   resolveWorkspaceMirror(ctx.workspaceDir, wireStr(rawShell.wireArgs, "mirror"));
   const shell = resolveInlineJsonArg(rawShell, ctx.workspaceDir);
   const localPermit = explicitPermit ?? rootKeyPermit;
-  if (shell.verb === "init" || shell.verb === "up")
-    return runLifecycleCli(shell, { ...ctx, permitToken: localPermit }, effectiveTty, headers);
+  if (shell.verb === "init" || shell.verb === "up") return runLifecycleCli(shell, { ...ctx, permitToken: localPermit }, effectiveTty);
   const envName = wireStr(shell.wireArgs, "env");
   const endpoint = await resolveActiveEndpoint(ctx, envName, wireStr(shell.wireArgs, "rpc_addr"), shell.verb);
   const mcpAddr = wireStr(shell.wireArgs, "mcp_addr");
   const permitForEndpoint =
     endpoint !== undefined && !sameSocketEndpoint(endpoint, `${ctx.stateDir}/public/capcli.sock`) ? explicitPermit : localPermit;
-  if (shell.verb === "down") return runLifecycleCli(shell, { ...ctx, endpoint, permitToken: permitForEndpoint }, effectiveTty, headers);
+  if (shell.verb === "down") return runLifecycleCli(shell, { ...ctx, endpoint, permitToken: permitForEndpoint }, effectiveTty);
   if (shell.verb === "mcp" && endpoint !== undefined) return runMcpVerb(ctx, endpoint, permitForEndpoint, mcpAddr);
   if (endpoint !== undefined)
     return serveTransportForShell(

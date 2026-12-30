@@ -82,13 +82,13 @@ const COMPOSITES: Readonly<Record<string, (arg: SchemaCompositeArg) => SchemaNod
       kind: "object",
       properties: Object.freeze(fromEntries(entries)),
       required,
-      additionalProperties: false,
+      additional_properties: false,
       meta: EMPTY_META,
     };
   },
   ref: (arg) =>
     typeof arg === "string"
-      ? { kind: "primitive", primitive: "string", meta: Object.freeze({ refCell: assertSafeEntityIdCore(arg, "ref cellId") }) }
+      ? { kind: "primitive", primitive: "string", meta: Object.freeze({ ref_cell: assertSafeEntityIdCore(arg, "ref cellId") }) }
       : contractFail("ref requires cellId string"),
   io_reply: (arg) =>
     isIoReplyArg(arg)

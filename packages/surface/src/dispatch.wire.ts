@@ -10,9 +10,8 @@ import {
 } from "@capcli/protocol";
 import { nowMs, readEnvMap, writeStderrJsonLog } from "@capcli/runtime";
 import type { TransportInvocationInput } from "@dyffr/contracts";
+import { runCapsSyncCycle } from "./caps-sync.wire.js";
 import { DENIAL_CODES, recordDenialForFailure } from "./denial.wire.js";
-import { dispatchControlVerb } from "./dispatch-control.wire.js";
-import { dispatchVerbRoute } from "./dispatch-read.wire.js";
 import { checkEmitPreFlight, runPostEmitSyncFrame } from "./emit-sync.wire.js";
 import { buildPagedHelpResult } from "./help-page.core.js";
 import {
@@ -23,7 +22,18 @@ import {
 } from "./surface-policy.core.js";
 import type { SurfaceContext } from "./surface.types.js";
 import { parseTransportInvocationCore } from "./transport-options.core.js";
-import type { CapcliTransportDeps, CommandRunOutcome, VerbRouteEnv } from "./transport.types.js";
+import type { CapcliTransportDeps, CommandRunOutcome, EmitPreFlightResult, VerbRouteEnv } from "./transport.types.js";
+import { dispatchControlVerb, runQueryInspectVerb } from "./verb-dispatch.wire.js";
+
+async function dispatchVerbRoute(env: VerbRouteEnv, verb: CliCommandSpec["verb"]): Promise<VerbResult> {
+  const { deps, input, ctx, parsed, auth, effectiveTty, remoteArchive } = env;
+  if (verb === "query" || verb === "inspect") return runQueryInspectVerb(env, verb, parsed.positional[0] ?? "");
+  if (parsed.verb === "status" && (parsed.options.caps || parsed.options.attention)) {
+    const scope = narrowScopeKey(auth.scope_key, parsed.options.scopeKey);
+    return runCapsSyncCycle({ deps, input, auth, scopeKey: scope, opts: parsed.options, effectiveTty });
+  }
+  return dispatchControlVerb(deps.store, ctx, parsed, remoteArchive);
+}
 
 function buildTransportContext(
   deps: CapcliTransportDeps,
@@ -65,8 +75,6 @@ function withSharedOptions<C extends ParsedCommand>(cmd: C, patch: Partial<Share
   return { ...cmd, options: { ...cmd.options, ...patch } };
 }
 
-type EmitPreFlight = Extract<Awaited<ReturnType<typeof checkEmitPreFlight>>, { readonly ok: true }>;
-
 function resolveIfState(input: TransportInvocationInput): string | undefined {
   if (input.sync.ifState !== undefined) return input.sync.ifState;
   const arg = input.args["if_state"];
@@ -79,7 +87,7 @@ async function runPostEmitOutcome(args: {
   readonly parsed: ParsedCommand;
   readonly auth: AuthenticatedPermit;
   readonly effectiveTty: boolean;
-  readonly preFlight: EmitPreFlight;
+  readonly preFlight: Extract<EmitPreFlightResult, { readonly ok: true }>;
   readonly result: VerbResult;
 }): Promise<CommandRunOutcome> {
   const { deps, input, parsed, auth, effectiveTty, preFlight, result } = args;

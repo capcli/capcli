@@ -1,19 +1,31 @@
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ALLOWED_WORKSPACE_DEPS, PACKAGE_TIER_RANK } from "./gate/types.core.js";
 import { packPackage } from "./pack-packages.wire.js";
-import { IS_WINDOWS, ROOT_DIR, binCommand, listPackageNames, makeTempDir, nodeCommand, removeTree, tarFileCommand } from "./shared.wire.js";
+import {
+  IS_WINDOWS,
+  ROOT_DIR,
+  binCommand,
+  listPackageNames,
+  makeTempDir,
+  nodeCommand,
+  npmCommand,
+  removeTree,
+  tarFileCommand,
+} from "./shared.wire.js";
 import {
   type PackedManifest,
   checkBinImportFootgun,
   checkInstalledSeedVerify,
   checkNpmPackManifests,
   checkPackedManifest,
+  checkPlatformLogic,
   fail,
-  normalizeTarEntryPath,
   parseTarListing,
+  parseTarVerboseLine,
   run,
+  setStep,
   tarballTargetPath,
   tarballText,
 } from "./verify-pack-checks.wire.js";
@@ -95,6 +107,7 @@ function checkBareImports(pkg: string, tgz: string, files: readonly string[], de
 function packAll(destDir: string): Map<string, string> {
   const tarballs = new Map<string, string>();
   for (const pkg of listPackageNames(rootDir)) {
+    setStep(`pack:${pkg}`);
     try {
       tarballs.set(pkg, packPackage(rootDir, pkg, destDir));
     } catch (error) {
@@ -115,8 +128,7 @@ function checkTarballModes(pkg: string, tgz: string): void {
   const { code, out } = run(tar.cmd, tar.cwd);
   if (code !== 0) fail(`tar modes ${tgz}: ${out}`);
   for (const line of out.split("\n").filter((l) => l.length > 0)) {
-    const mode = line.slice(0, 10);
-    const path = normalizeTarEntryPath(line.trimEnd().split(/\s+/).at(-1) ?? "");
+    const { mode, path } = parseTarVerboseLine(line);
     const expected = mode.startsWith("d") ? "drwxr-xr-x" : expectedTarMode(path);
     if (!IS_WINDOWS && mode !== expected) fail(`${pkg} tarball ${path} mode ${mode} != ${expected}`);
     if (IS_WINDOWS && mode[0] !== expected[0]) fail(`${pkg} tarball ${path} type ${mode} != ${expected}`);
@@ -128,8 +140,13 @@ function fileDep(tgz: string): string {
 }
 
 function installedBin(dir: string, name: string): string[] {
-  const cmd = binCommand(join(dir, "node_modules", ".bin"), name);
-  if (!existsSync(cmd.at(-1) ?? "")) fail(`installed ${name} bin missing`);
+  const binDir = join(dir, "node_modules", ".bin");
+  const cmd = binCommand(binDir, name);
+  const target = (cmd.at(-1) ?? "").replace(/^"|"$/g, "");
+  if (!existsSync(target)) {
+    const listing = existsSync(binDir) ? readdirSync(binDir).join(", ") : "<no .bin dir>";
+    fail(`installed ${name} bin missing at ${target}; .bin contains [${listing}]`);
+  }
   return cmd;
 }
 
@@ -177,7 +194,7 @@ function checkInstalledImports(dir: string, tarballs: ReadonlyMap<string, string
     join(dir, "import-node.mjs"),
     `import "@capcli/protocol";\nimport "@capcli/sdk";\nimport "@capcli/wire";\nimport "@capcli/ext-sdk";\nconsole.log("node protocol+sdk+wire+ext-sdk ok");\n`,
   );
-  const nodeImported = run([nodeCommand(), "import-node.mjs"], dir);
+  const nodeImported = run([...nodeCommand(), "import-node.mjs"], dir);
   if (nodeImported.code !== 0) fail(`node import protocol/sdk/wire/ext-sdk: ${nodeImported.out}`);
 }
 
@@ -189,6 +206,7 @@ function writeSmokeManifest(dir: string, name: string, deps: Readonly<Record<str
 }
 
 function installSmokeDeps(dir: string, label: string, deps: Readonly<Record<string, string>>): void {
+  setStep(`smoke-install:${label}`);
   writeSmokeManifest(dir, label, deps);
   const install = run([process.execPath, "install"], dir);
   if (install.code !== 0) fail(`${label} install: ${install.out}`);
@@ -199,7 +217,9 @@ function smokeInstall(tarballs: ReadonlyMap<string, string>): void {
   const deps: Record<string, string> = {};
   for (const [pkg, tgz] of tarballs) deps[`@capcli/${pkg}`] = fileDep(tgz);
   installSmokeDeps(dir, "pack-smoke", deps);
+  setStep("smoke:imports");
   checkInstalledImports(dir, tarballs);
+  setStep("smoke:bin");
   const bin = installedBin(dir, "capcli");
   const version = run([...bin, "--version"], dir);
   if (version.code !== 0 || !version.out.includes("capcli")) fail(`installed bin --version: ${version.out}`);
@@ -260,17 +280,69 @@ function checkClientGraph(tarballs: ReadonlyMap<string, string>): void {
   removeTree(dir);
 }
 
-function main(): void {
-  const build = run([process.execPath, "run", "scripts/build-packages.wire.ts"], rootDir);
-  if (build.code !== 0) fail(`build before pack: ${build.out}`);
-  const destDir = makeTempDir("capcli-pack-");
-  mkdirSync(destDir, { recursive: true });
-  checkNpmPackManifests(destDir);
-  const tarballs = packAll(destDir);
-  for (const [pkg, tgz] of tarballs) checkTarball(pkg, tgz);
-  smokeInstall(tarballs);
+function expectedPrepack(pkg: string): string {
+  return `bun run ../../scripts/build-packages.wire.ts ${pkg}`;
+}
+
+function checkPrepackScripts(): void {
+  for (const pkg of listPackageNames(rootDir)) {
+    setStep(`prepack-orphan:${pkg}`);
+    const manifestText = readFileSync(join(rootDir, "packages", pkg, "package.json"), "utf8");
+    const manifest: { scripts?: Record<string, string> } = JSON.parse(manifestText);
+    const prepack = manifest.scripts?.["prepack"];
+    if (prepack !== expectedPrepack(pkg))
+      fail(`${pkg} prepack must be exactly "${expectedPrepack(pkg)}" (quote-free, shell-portable), got ${JSON.stringify(prepack)}`);
+    const staging = makeTempDir(`capcli-prepack-${pkg}-`);
+    writeFileSync(join(staging, "package.json"), manifestText);
+    const orphan = run([process.execPath, "run", "prepack"], staging);
+    removeTree(staging);
+    if (orphan.code === 0) fail(`${pkg} prepack exits 0 silently when build script is missing (staging ${staging}): ${orphan.out}`);
+    if (!orphan.out.includes("build-packages.wire.ts"))
+      fail(`${pkg} prepack orphan failure does not name the missing build script (staging ${staging}): ${orphan.out}`);
+  }
+  const wireDir = join(rootDir, "packages", "wire");
+  const wireDistEntry = join(wireDir, "dist", "index.js");
+  setStep("prepack:bun-run-wire");
+  removeTree(join(wireDir, "dist"));
+  const wirePrepack = run([process.execPath, "run", "prepack"], wireDir);
+  if (wirePrepack.code !== 0) fail(`wire prepack via bun run in monorepo: ${wirePrepack.out}`);
+  if (!existsSync(wireDistEntry)) fail(`wire prepack via bun run did not rebuild ${wireDistEntry}: ${wirePrepack.out}`);
+  setStep("prepack:npm-pack-wire");
+  removeTree(join(wireDir, "dist"));
+  const destDir = makeTempDir("capcli-npm-prepack-");
+  const npmPack = run([...npmCommand(), "pack", "--pack-destination", destDir], wireDir);
+  if (npmPack.code !== 0) fail(`npm pack wire with real prepack (npm command ${npmCommand().join(" ")}): ${npmPack.out}`);
+  if (!existsSync(wireDistEntry)) fail(`npm pack wire prepack did not rebuild ${wireDistEntry}: ${npmPack.out}`);
+  const tgz = readdirSync(destDir).find((f) => f.startsWith("capcli-wire-") && f.endsWith(".tgz"));
+  if (tgz === undefined) fail(`npm pack wire produced no tarball in ${destDir}: ${npmPack.out}`);
   removeTree(destDir);
-  console.log(`verify-pack: ok (${tarballs.size} packages packed, installed outside monorepo, imported, bin run)`);
+}
+
+function main(): void {
+  try {
+    setStep("platform-selftest");
+    checkPlatformLogic();
+    setStep("prepack");
+    checkPrepackScripts();
+    setStep("build-before-pack");
+    const build = run([process.execPath, "run", "scripts/build-packages.wire.ts"], rootDir);
+    if (build.code !== 0) fail(`build before pack: ${build.out}`);
+    const destDir = makeTempDir("capcli-pack-");
+    mkdirSync(destDir, { recursive: true });
+    checkNpmPackManifests(destDir);
+    setStep("pack-all");
+    const tarballs = packAll(destDir);
+    for (const [pkg, tgz] of tarballs) {
+      setStep(`tarball:${pkg}`);
+      checkTarball(pkg, tgz);
+    }
+    setStep("smoke-install");
+    smokeInstall(tarballs);
+    removeTree(destDir);
+    console.log(`verify-pack: ok (${tarballs.size} packages packed, installed outside monorepo, imported, bin run)`);
+  } catch (error) {
+    fail(`uncaught: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+  }
 }
 
 main();

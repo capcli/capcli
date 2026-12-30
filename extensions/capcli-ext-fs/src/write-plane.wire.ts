@@ -1,4 +1,4 @@
-import { DiagCode, canonicalizeJcs, isArrayOf, isJcsObject, sha256HexPure } from "@capcli/protocol";
+import { DiagCode, canonicalizeJcs, fromEntries, isArrayOf, isJcsObject, sha256HexPure } from "@capcli/protocol";
 import type { JcsObject, JcsValue, RegistryFieldClass, SchemaNode } from "@capcli/protocol";
 import { nowMs, sleepMs } from "@capcli/runtime";
 import { jsonCodec } from "./codec-json.core.js";
@@ -22,7 +22,7 @@ import {
 import type { FsStateIndex, IndexRow } from "./index-state.wire.js";
 import { isRwMount, resolveMapper, validateMountConfig } from "./mount-config.core.js";
 import type { CellMapper, CellMountConfig, MountConfig } from "./mount-config.core.js";
-import { FsNamespaceError, decodePk, encodePk } from "./namespace.wire.js";
+import { FsNamespaceError, decodePk, encodePk, isWindowsReservedStem } from "./namespace.wire.js";
 import type { CellFormat, FsNamespace, FsNode, WriteBufferStore } from "./namespace.wire.js";
 import { isPickFieldClass, isStripFieldClass } from "./schema.core.js";
 import { asTransportError } from "./transport.core.js";
@@ -34,6 +34,8 @@ export const DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES = 4194304;
 export interface WritePlaneOptions {
   readonly baselineTtlMs?: number | undefined;
   readonly maxBufferBytes?: number | undefined;
+  readonly maxBuffers?: number | undefined;
+  readonly maxTotalBufferBytes?: number | undefined;
   readonly barrierAttempts?: number | undefined;
   readonly barrierSleepMs?: number | undefined;
   readonly now?: (() => number) | undefined;
@@ -93,6 +95,9 @@ export class FsWritePlane implements WriteBufferStore {
   private readonly mounts: MountConfig;
   private readonly baselineTtlMs: number;
   private readonly maxBufferBytes: number;
+  private readonly maxBuffers: number;
+  private readonly maxTotalBufferBytes: number;
+  private readonly pathLocks = new Map<string, Promise<void>>();
   private readonly barrierAttempts: number;
   private readonly barrierSleepMs: number;
   private readonly now: () => number;
@@ -110,8 +115,21 @@ export class FsWritePlane implements WriteBufferStore {
     validateMountConfig(mounts, index.schema);
     this.baselineTtlMs = options.baselineTtlMs ?? 60000;
     this.maxBufferBytes = options.maxBufferBytes ?? DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES;
+    this.maxBuffers = options.maxBuffers ?? 1024;
+    this.maxTotalBufferBytes = options.maxTotalBufferBytes ?? 67108864;
     this.barrierAttempts = options.barrierAttempts ?? 50;
     this.barrierSleepMs = options.barrierSleepMs ?? 20;
+    const bounded: readonly (readonly [string, number, number, number])[] = [
+      ["baselineTtlMs", this.baselineTtlMs, 1, 86400000],
+      ["maxBufferBytes", this.maxBufferBytes, 1, 268435456],
+      ["maxBuffers", this.maxBuffers, 1, 65536],
+      ["maxTotalBufferBytes", this.maxTotalBufferBytes, 1, 1073741824],
+      ["barrierAttempts", this.barrierAttempts, 1, 10000],
+      ["barrierSleepMs", this.barrierSleepMs, 0, 60000],
+    ];
+    for (const [name, value, min, max] of bounded)
+      if (!Number.isInteger(value) || value < min || value > max)
+        throw new FsTransportError(DiagCode.E_CONTRACT_VIOLATION, `${name} must be an integer ${min}..${max}`);
     this.now = options.now ?? nowMs;
     this.sleep = options.sleep ?? sleepMs;
     this.seenGeneration = index.generation;
@@ -129,6 +147,56 @@ export class FsWritePlane implements WriteBufferStore {
     return names.sort();
   }
 
+  private totalBufferBytes(): number {
+    let total = 0;
+    for (const buffer of this.buffers.values()) total += buffer.length;
+    return total;
+  }
+
+  private assertBufferCapacity(path: string, nextLength: number): void {
+    const existing = this.buffers.get(path);
+    if (existing === undefined && this.buffers.size >= this.maxBuffers)
+      this.fail(
+        path,
+        NFS3ERR_FBIG,
+        "E_TOO_LARGE",
+        1,
+        `write buffer count cap ${this.maxBuffers} reached; flush or remove a buffered file first`,
+      );
+    const total = this.totalBufferBytes() - (existing?.length ?? 0) + nextLength;
+    if (total > this.maxTotalBufferBytes)
+      this.fail(path, NFS3ERR_FBIG, "E_TOO_LARGE", 1, `total write buffer bytes ${total} exceeds ${this.maxTotalBufferBytes}`);
+  }
+
+  private setBuffer(path: string, bytes: Uint8Array): void {
+    this.assertBufferCapacity(path, bytes.length);
+    this.buffers.set(path, bytes);
+  }
+
+  private async withPathLocks<Value>(paths: readonly string[], run: () => Promise<Value>): Promise<Value> {
+    const ordered = [...new Set(paths)].sort();
+    const releases: (() => void)[] = [];
+    try {
+      for (const path of ordered) {
+        const prior = this.pathLocks.get(path) ?? Promise.resolve();
+        let release = (): void => {};
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const chained = prior.then(() => gate);
+        this.pathLocks.set(path, chained);
+        await prior;
+        releases.push(() => {
+          release();
+          if (this.pathLocks.get(path) === chained) this.pathLocks.delete(path);
+        });
+      }
+      return await run();
+    } finally {
+      for (const release of releases.reverse()) release();
+    }
+  }
+
   private syncGeneration(): void {
     if (this.seenGeneration === this.index.generation) return;
     this.seenGeneration = this.index.generation;
@@ -139,8 +207,13 @@ export class FsWritePlane implements WriteBufferStore {
     this.syncGeneration();
     if (node.kind !== "row_file" || node.cellType === undefined || node.partitionKey === undefined) return;
     if (!this.isRw(node.cellType)) return;
+    if (this.buffers.has(node.path)) return;
     const row = this.index.get(node.cellType, node.partitionKey);
     if (row === undefined || row.doc === null || row.deletedAt !== null) return;
+    if (!this.baselines.has(node.path) && this.baselines.size >= 4096) {
+      const oldest = this.baselines.keys().next().value;
+      if (oldest !== undefined) this.baselines.delete(oldest);
+    }
     this.baselines.set(node.path, {
       epoch: row.stateEpoch,
       doc: row.doc,
@@ -271,7 +344,7 @@ export class FsWritePlane implements WriteBufferStore {
     if (buffer === undefined) return;
     const next = new Uint8Array(size);
     next.set(buffer.slice(0, size), 0);
-    this.buffers.set(path, next);
+    this.setBuffer(path, next);
   }
 
   private nonCanonicalRowName(cellType: string, name: string): boolean {
@@ -282,7 +355,21 @@ export class FsWritePlane implements WriteBufferStore {
     return pk === null || pk.length === 0 || encodePk(pk) !== stem;
   }
 
+  private assertNotReservedName(name: string, path: string): void {
+    const stem = name.includes(".") ? name.slice(0, name.indexOf(".")) : name;
+    if (
+      name === "_all.jsonl" ||
+      name === "_all.toon" ||
+      name === ".last_error" ||
+      isWindowsReservedStem(stem) ||
+      name.endsWith(".") ||
+      name.endsWith(" ")
+    )
+      this.failInvalid(path, `${path} is a reserved entry name on this filesystem`);
+  }
+
   private assertCreateAllowed(dir: FsNode, name: string, path: string): void {
+    this.assertNotReservedName(name, path);
     if (!dir.isDir) this.fail(path, NFS3ERR_NOTDIR, "E_NOTDIR", 1, `${dir.path} is not a directory`);
     if (dir.kind !== "cell_dir" || !this.isRw(dir.cellType))
       this.fail(path, NFS3ERR_ROFS, "E_READ_ONLY", 1, `${dir.path} is read-only; configure the cell rw in mount config to write`);
@@ -298,7 +385,7 @@ export class FsWritePlane implements WriteBufferStore {
     const buffered = this.buffers.has(path);
     if ((mode === 1 || mode === 2) && (existing !== null || buffered))
       this.fail(path, NFS3ERR_EXIST, "E_EXIST", 1, `${path} already exists`);
-    if (!buffered) this.buffers.set(path, this.createSeed(dir, existing));
+    if (!buffered) this.setBuffer(path, this.createSeed(dir, existing));
     if (size !== undefined) this.resizeBuffer(path, size);
     const node = this.namespace.resolvePath(path);
     if (node === null) this.fail(path, NFS3ERR_IO, DiagCode.E_IO_UPSTREAM, 5, `buffer for ${path} did not resolve`);
@@ -308,9 +395,10 @@ export class FsWritePlane implements WriteBufferStore {
   private stateSchema(cellType: string): SchemaNode {
     const cell = this.index.schema?.cells[cellType];
     if (cell === undefined || cell.state_schema === null) {
-      const properties: Record<string, SchemaNode> = {};
-      for (const key of Object.keys(cell?.field_classes ?? {})) properties[key] = { kind: "opaque", meta: {} };
-      return { kind: "object", properties, required: [], additionalProperties: false, meta: {} };
+      const properties = fromEntries(
+        Object.keys(cell?.field_classes ?? {}).map((key): readonly [string, SchemaNode] => [key, { kind: "opaque", meta: {} }]),
+      );
+      return { kind: "object", properties, required: [], additional_properties: false, meta: {} };
     }
     return cell.state_schema;
   }
@@ -321,7 +409,7 @@ export class FsWritePlane implements WriteBufferStore {
     if (node.kind === "row_file" && this.isRw(node.cellType)) {
       const seed =
         node.cellType !== undefined && node.partitionKey !== undefined ? this.seedFor(node.cellType, node.partitionKey) : new Uint8Array(0);
-      this.buffers.set(node.path, seed);
+      this.setBuffer(node.path, seed);
       return seed;
     }
     this.failReadOnly(node.path);
@@ -346,7 +434,7 @@ export class FsWritePlane implements WriteBufferStore {
     const next = new Uint8Array(Math.max(buffer.length, end));
     next.set(buffer, 0);
     next.set(data, offset);
-    this.buffers.set(node.path, next);
+    this.setBuffer(node.path, next);
     if (stableHow >= 1 && this.targetRefForPath(node.path) !== null && end >= next.length) {
       const flushed = await this.flush(node.path, "write", true);
       return { count: data.length, committed: flushed };
@@ -390,6 +478,18 @@ export class FsWritePlane implements WriteBufferStore {
   async rename(fromDir: FsNode, fromName: string, toDir: FsNode, toName: string): Promise<void> {
     const fromPath = joinPath(fromDir.path, fromName);
     const toPath = joinPath(toDir.path, toName);
+    this.assertNotReservedName(toName, toPath);
+    return this.withPathLocks([fromPath, toPath], () => this.renameLocked(fromDir, fromName, toDir, toName, fromPath, toPath));
+  }
+
+  private async renameLocked(
+    fromDir: FsNode,
+    _fromName: string,
+    toDir: FsNode,
+    toName: string,
+    fromPath: string,
+    toPath: string,
+  ): Promise<void> {
     const fromBuffer = this.buffers.get(fromPath);
     const toRef = this.targetRefForPath(toPath);
     if (fromBuffer === undefined) {
@@ -409,7 +509,7 @@ export class FsWritePlane implements WriteBufferStore {
     this.buffers.delete(fromPath);
     this.buffers.set(toPath, fromBuffer);
     try {
-      await this.flush(toPath, "rename");
+      await this.flushLocked(toPath, "rename");
     } catch (error) {
       const retained = this.buffers.get(toPath);
       if (retained !== undefined) {
@@ -423,6 +523,10 @@ export class FsWritePlane implements WriteBufferStore {
 
   async remove(dir: FsNode, name: string): Promise<void> {
     const path = joinPath(dir.path, name);
+    return this.withPathLocks([path], () => this.removeLocked(dir, name, path));
+  }
+
+  private async removeLocked(_dir: FsNode, _name: string, path: string): Promise<void> {
     if (this.buffers.has(path) && this.targetRefForPath(path) === null) {
       this.buffers.delete(path);
       this.namespace.clearLastError();
@@ -489,6 +593,10 @@ export class FsWritePlane implements WriteBufferStore {
   }
 
   async flush(path: string, op: string, holdInvalid = false): Promise<boolean> {
+    return this.withPathLocks([path], () => this.flushLocked(path, op, holdInvalid));
+  }
+
+  private async flushLocked(path: string, op: string, holdInvalid = false): Promise<boolean> {
     this.syncGeneration();
     const ref = this.targetRefForPath(path);
     if (ref === null) this.failUnmapped(path, `${path} is not a rw cell row file`);
@@ -516,9 +624,15 @@ export class FsWritePlane implements WriteBufferStore {
       if (this.isHeldInvalid(error, holdInvalid)) return false;
       throw error;
     }
-    this.buffers.delete(path);
+    if (this.buffers.get(path) === buffer) {
+      this.buffers.delete(path);
+      if (!this.flushedLengths.has(path) && this.flushedLengths.size >= 4096) {
+        const oldest = this.flushedLengths.keys().next().value;
+        if (oldest !== undefined) this.flushedLengths.delete(oldest);
+      }
+      this.flushedLengths.set(path, buffer.length);
+    }
     this.baselines.delete(path);
-    this.flushedLengths.set(path, buffer.length);
     return true;
   }
 

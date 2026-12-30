@@ -1,4 +1,4 @@
-import { readInstanceConfig } from "@capcli/engine";
+import { assertMirrorFreshForWrite, readInstanceConfig, recordVerifiedBundleSha } from "@capcli/engine";
 import type { EngineStore } from "@capcli/engine";
 import { readActiveRegistry } from "@capcli/engine";
 import { assertRuntimeEnvConfig, assertWorkspaceSystemManifest, matchPermitRightCore } from "@capcli/engine";
@@ -29,7 +29,7 @@ import {
   objectEntries,
 } from "@capcli/protocol";
 import { decodeUtf8, utf8Bytes } from "@capcli/protocol";
-import { collectWorktreeArchive, encodeBase64, join, readOptionalTextFile } from "@capcli/runtime";
+import { collectWorktreeArchive, encodeBase64, join, nowMs, readOptionalTextFile } from "@capcli/runtime";
 import { validateBundleExportFilesCore } from "./archive.core.js";
 import { assertSurfaceAssetsIntegrity, embeddedAssetsDir } from "./assets-integrity.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
@@ -187,15 +187,25 @@ export async function runVerifyVerb(
     );
   }
   if (!opts.noSurface) assertNoSurfaceDrift(store, ctx, report, remoteArchive);
-  const stagedBundle =
-    report.staged_bundle !== undefined && (opts.sliceCell === undefined || opts.sliceCell.length === 0)
-      ? materializeStagedBundle(`${ctx.stateDir}/public/bundles`, report.staged_bundle, readInstanceConfig(store).env)
-      : report.staged_bundle;
+  const stagedBundle = await materializeVerifiedBundle(store, ctx, opts, report);
   const clientFiles =
     opts.bundleOut !== undefined && stagedBundle !== undefined
       ? exportVerifyClientFiles(stagedBundle, opts.bundleOut, remoteArchive !== undefined)
       : undefined;
   return buildVerifyVerbResult(report, clientFiles);
+}
+
+async function materializeVerifiedBundle(
+  store: EngineStore,
+  ctx: SurfaceContext,
+  opts: VerifyCommandOptions,
+  report: VerifyReport,
+): Promise<SignedStagedBundle | undefined> {
+  if (report.staged_bundle === undefined || (opts.sliceCell !== undefined && opts.sliceCell.length > 0)) return report.staged_bundle;
+  const stagedBundle = materializeStagedBundle(`${ctx.stateDir}/public/bundles`, report.staged_bundle, readInstanceConfig(store).env);
+  await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
+  recordVerifiedBundleSha(store, stagedBundle.bundle_sha256);
+  return stagedBundle;
 }
 
 async function executeVerifyArchive(

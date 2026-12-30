@@ -44,7 +44,7 @@ describe("schema string control characters", () => {
     kind: "object",
     properties: { buyer_email: { kind: "primitive", primitive: "string", meta: {} } },
     required: ["buyer_email"],
-    additionalProperties: false,
+    additional_properties: false,
     meta: {},
   };
 

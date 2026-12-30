@@ -32,7 +32,7 @@ const gateSpec = (withGateId: boolean, requireRight?: string): CellMessageManife
     kind: "object",
     properties: withGateId ? { gate_id: { kind: "primitive", primitive: "string", meta: {} } } : {},
     required: [],
-    additionalProperties: false,
+    additional_properties: false,
     meta: {},
   },
   require_clean: false,
@@ -214,7 +214,8 @@ describe("wire-decode fences and preconditions", () => {
   });
   test("precondition decode variants and error remapping", () => {
     expect(decodePrecondition({})).toEqual({});
-    expect(decodePrecondition({ expected_epoch: 3, view_fence: null })).toEqual({ expected_epoch: 3 });
+    expect(() => decodePrecondition({ expected_epoch: 3, view_fence: null })).toThrow("must be a plain object");
+    expect(() => decodePrecondition({ expected_epoch: 3, bogus: 1 })).toThrow("unknown precondition key");
     const full = decodePrecondition({
       expected_epoch: 1,
       view_fence: { view_id: "v", params: {}, expected_result_sha256: sha },

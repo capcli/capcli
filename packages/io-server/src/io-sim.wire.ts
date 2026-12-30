@@ -1,4 +1,5 @@
 import {
+  CapcliDomainError,
   DiagCode,
   type IoExecutionResult,
   type ResourceOpSpec,
@@ -7,6 +8,7 @@ import {
   validateSchemaNode,
 } from "@capcli/protocol";
 import type { IoOutboxRecordInput } from "./driver.types.js";
+import { authorizeOutboxEgress, outboxGenerationOf } from "./io-authorize.wire.js";
 
 export async function executeIoSimCall(
   input: Omit<IoOutboxRecordInput, "binding"> & { readonly opSpec: ResourceOpSpec },
@@ -24,11 +26,23 @@ export async function executeIoSimCall(
     if (errs.length > 0)
       throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: errs[0] ?? "sim_mock schema mismatch", culprit: "cell" });
   }
+  try {
+    await authorizeOutboxEgress(host, record.row.id);
+  } catch (err) {
+    if (!(err instanceof CapcliDomainError) || err.diagnostic.code !== DiagCode.E_PERMIT_REVOKED) throw err;
+    const revoked: IoExecutionResult = {
+      status: "failed",
+      error_code: DiagCode.E_PERMIT_REVOKED,
+      reply_payload: normalizeIoReplyCore(false, undefined, DiagCode.E_PERMIT_REVOKED, undefined, record.row.id),
+    };
+    await host.settle(record.row.id, revoked, nowMs, outboxGenerationOf(record));
+    return { result: revoked };
+  }
   const dryRes: IoExecutionResult = {
     status: "done",
     http_status: 200,
     reply_payload: normalizeIoReplyCore(true, mockData, undefined, 200, record.row.id),
   };
-  await host.settle(record.row.id, dryRes, nowMs);
+  await host.settle(record.row.id, dryRes, nowMs, outboxGenerationOf(record));
   return { result: dryRes };
 }

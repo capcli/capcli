@@ -12,6 +12,7 @@ import {
   type WireServerHandle,
   type WireTransport,
   assertClosedKeys,
+  canonicalizeJcs,
   contractError,
   isJcsObject,
   queryRouteRequestOfParamsCore,
@@ -167,11 +168,22 @@ export async function startSqlViewServer(options: StartSqlViewServerOptions): Pr
   });
   const serverId = options.serverId ?? "view";
 
-  const query = async (req: QueryRouteRequest): Promise<QueryRouteResult> => {
-    const def = req.def !== undefined ? validateViewDefParam(stripUndefined({ ...req.def })) : options.defs()[req.view];
+  const resolveQueryDef = (req: QueryRouteRequest) => {
+    if (req.provider !== serverId) throw contractError(`unknown sql view provider ${req.provider}`);
+    const defs = options.defs();
+    const def = Object.hasOwn(defs, req.view) ? defs[req.view] : undefined;
     if (def === undefined) throw contractError(`unknown sql view ${req.provider}.${req.view}`);
+    if (req.def !== undefined) {
+      const callerDef = validateViewDefParam(stripUndefined({ ...req.def }));
+      if (callerDef === undefined || canonicalizeJcs(stripUndefined({ ...callerDef })) !== canonicalizeJcs(stripUndefined({ ...def })))
+        throw contractError(`query.route def for ${req.provider}.${req.view} does not match the registered view definition`);
+    }
+    return def;
+  };
+
+  const query = async (req: QueryRouteRequest): Promise<QueryRouteResult> => {
+    const def = resolveQueryDef(req);
     if (req.min_commit_seq !== undefined) await waitForCommitSeq(view, req.min_commit_seq, options.minCommitWaitMs ?? 2_000);
-    const readEpoch = view.commitSeq();
     const afterKey = req.after_key ?? req.cursor;
     const envelope = view.execute(def, {
       scope_key: req.scope_key,
@@ -180,13 +192,12 @@ export async function startSqlViewServer(options: StartSqlViewServerOptions): Pr
       ...(afterKey !== undefined ? { after_key: afterKey } : {}),
       ...(req.cut_key !== undefined ? { cut_key: req.cut_key } : {}),
     });
-    return queryResultOf(envelope, readEpoch, req.min_commit_seq);
+    return queryResultOf(envelope, envelope.read_epoch, req.min_commit_seq);
   };
 
   const queryMethod = async (params: JcsObject): Promise<JcsValue> => {
-    const def = validateViewDefParam(params["def"]);
-    const parsed = queryRouteRequestOfParamsCore(params, false);
-    const req: QueryRouteRequest = { ...parsed, ...(def !== undefined ? { def } : {}) };
+    validateViewDefParam(params["def"]);
+    const req: QueryRouteRequest = queryRouteRequestOfParamsCore(params);
     return stripUndefined({ ...(await query(req)) });
   };
 
@@ -197,7 +208,7 @@ export async function startSqlViewServer(options: StartSqlViewServerOptions): Pr
   };
 
   const handleMethod = async (method: IpcMethod, params: JcsObject): Promise<JcsValue> => {
-    const handler = methodHandlers[method];
+    const handler = Object.hasOwn(methodHandlers, method) ? methodHandlers[method] : undefined;
     if (handler === undefined) throw contractError(`sql-view-server does not serve ${method}`);
     return handler(params);
   };

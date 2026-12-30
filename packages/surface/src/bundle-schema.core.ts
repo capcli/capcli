@@ -65,7 +65,7 @@ interface UnwrappedNode {
   readonly secret: boolean;
   readonly noise: boolean;
   readonly volatile: boolean;
-  readonly refCell: string | undefined;
+  readonly ref_cell: string | undefined;
 }
 
 const unwrapNode = (node: SchemaNode): UnwrappedNode => {
@@ -73,16 +73,16 @@ const unwrapNode = (node: SchemaNode): UnwrappedNode => {
   let secret = false;
   let noise = false;
   let volatile = false;
-  let refCell: string | undefined;
+  let ref_cell: string | undefined;
   for (;;) {
     secret = secret || current.meta.secret === true;
     noise = noise || current.meta.noise === true;
     volatile = volatile || current.meta.volatile === true;
-    refCell = refCell ?? current.meta.refCell;
+    ref_cell = ref_cell ?? current.meta.ref_cell;
     if (current.kind !== "optional" && current.kind !== "nullable") break;
     current = current.inner;
   }
-  return { node: current, secret, noise, volatile, refCell };
+  return { node: current, secret, noise, volatile, ref_cell };
 };
 
 const classifyField = (
@@ -95,7 +95,7 @@ const classifyField = (
   if (unwrapped.noise) return "noise";
   if (unwrapped.volatile) return "volatile";
   if (topLevelName !== null && partitionBy !== null && topLevelName === partitionBy) return "key";
-  if (unwrapped.refCell !== undefined) return "identity";
+  if (unwrapped.ref_cell !== undefined) return "identity";
   return "semantic";
 };
 

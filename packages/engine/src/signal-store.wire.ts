@@ -10,6 +10,7 @@ import {
 } from "@capcli/protocol";
 import type { SqliteSession } from "@capcli/runtime";
 import { reqSignalPriority } from "./row-decode.core.js";
+import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import { bumpMutationSeq, countRows, inImmediateTxn, withEngineDb } from "./store-txn.wire.js";
 import type { CorrIdSqlRow, CorrSignalRecord, EngineStore, SignalInsert } from "./store.types.js";
 import { cachedRegistry } from "./store.wire.js";
@@ -73,34 +74,44 @@ export const readReplySourceInTxn = (db: SqliteSession, signalId: string): Reply
   db.get<ReplySourceRow>("SELECT permit_id, root_id, corr_id, priority, schema_ver, taint FROM signals WHERE id = ? LIMIT 1", [signalId]);
 
 export function replayDlqSignal(store: EngineStore, signalId: string, dryRun: boolean, atMs: number): AdmissionEmitResult {
-  return inImmediateTxn(store, (db) => {
+  if (!dryRun) assertMirrorSyncVerifiableSync(store);
+  const find = (db: SqliteSession): CorrIdSqlRow => {
     const row = db.get<CorrIdSqlRow>(
       "SELECT id, corr_id FROM signals WHERE status = 'dlq' AND (id = ? OR target = ?) ORDER BY deliver_at DESC LIMIT 1",
       [signalId, signalId],
     );
     if (row === null)
       throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `dlq signal not found ${signalId}`, culprit: "caller" });
-    if (!dryRun) {
-      db.run("UPDATE signals SET status = 'queued', attempts = 0, leased_until = NULL, deliver_at = ? WHERE id = ? AND status = 'dlq'", [
-        atMs,
-        row.id,
-      ]);
-      bumpMutationSeq(db, "meta");
-    }
-    return { signal_id: row.id, corr_id: row.corr_id, state_modified: !dryRun, deduplicated: false };
+    return row;
+  };
+  if (dryRun) {
+    const row = withEngineDb(store, "ro", find);
+    return { signal_id: row.id, corr_id: row.corr_id, state_modified: false, deduplicated: false };
+  }
+  return inImmediateTxn(store, (db) => {
+    const row = find(db);
+    const changes = db.run(
+      "UPDATE signals SET status = 'queued', attempts = 0, leased_until = NULL, deliver_at = ? WHERE id = ? AND status = 'dlq'",
+      [atMs, row.id],
+    ).changes;
+    if (changes !== 1)
+      throw createCapcliError({ code: DiagCode.E_CAS_DRIFT, remedy: `dlq signal changed during replay ${row.id}`, culprit: "caller" });
+    bumpMutationSeq(db, "meta");
+    return { signal_id: row.id, corr_id: row.corr_id, state_modified: true, deduplicated: false };
   });
 }
 
-export const cancelSignal = (store: EngineStore, cancelKey: string, scopeKey: string): number =>
-  inImmediateTxn(
-    store,
-    (db) =>
-      db.run("UPDATE signals SET status = 'cancelled' WHERE cancel_key = ? AND (? = '*' OR scope_key = ?) AND status = 'queued'", [
-        cancelKey,
-        scopeKey,
-        scopeKey,
-      ]).changes,
-  );
+export const cancelSignal = (store: EngineStore, cancelKey: string, scopeKey: string): number => {
+  assertMirrorSyncVerifiableSync(store);
+  return inImmediateTxn(store, (db) => {
+    const changes = db.run(
+      "UPDATE signals SET status = 'cancelled' WHERE cancel_key = ? AND (? = '*' OR scope_key = ?) AND status = 'queued'",
+      [cancelKey, scopeKey, scopeKey],
+    ).changes;
+    if (changes > 0) bumpMutationSeq(db, "meta");
+    return changes;
+  });
+};
 
 export const readLeasedTurnCount = (store: EngineStore): number =>
   withEngineDb(store, "ro", (db) => countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status = 'leased'"));
@@ -144,12 +155,19 @@ const deriveInsertPartition = (
   }
   const targetCell = s.target_cell ?? (parsed?.kind === "cell" ? parsed.cellId : null);
   try {
+    const concurrency =
+      (s.partition_key !== undefined && s.partition_key !== null) || targetCell === null
+        ? undefined
+        : registryConcurrency(store, db, targetCell);
     const resolved = resolveInsertPartition({
       parsed: parsed ?? undefined,
       targetCell: s.target_cell,
       stored: s.partition_key,
-      concurrency: () => (targetCell === null ? undefined : registryConcurrency(store, db, targetCell)),
-      payload: () => parseJcs(s.payload_ref),
+      concurrency,
+      payload:
+        concurrency?.mode === "partitioned" && !(parsed?.kind === "cell" && parsed.partitionKey !== undefined)
+          ? parseJcs(s.payload_ref)
+          : undefined,
     });
     return { targetCell: resolved.cellId, partitionKey: resolved.partitionKey };
   } catch {
@@ -217,12 +235,18 @@ export const resolveSignalCellPart = (
   if (target.startsWith("io.")) return null;
   const parsed = parseSignalTarget(target);
   const cellId = tc ?? (parsed.kind === "cell" ? parsed.cellId : null);
+  const concurrency = cellId === null ? undefined : reg?.cells[cellId]?.concurrency;
+  const needsPayload =
+    payload !== undefined &&
+    !stored &&
+    concurrency?.mode === "partitioned" &&
+    !(parsed.kind === "cell" && parsed.partitionKey !== undefined);
   const resolved = resolveClaimPartition({
     parsed,
     targetCell: tc,
     stored,
-    concurrency: cellId === null ? undefined : reg?.cells[cellId]?.concurrency,
-    payload: payload === undefined ? undefined : () => parseJcs(payload),
+    concurrency,
+    payload: needsPayload ? parseJcs(payload) : undefined,
   });
   return resolved.cellId === null || resolved.partitionKey === null ? null : { cellId: resolved.cellId, pk: resolved.partitionKey };
 };

@@ -40,7 +40,7 @@ const objSchema = {
   kind: "object",
   properties: { total: { kind: "primitive", primitive: "number", meta: {} }, status: { kind: "primitive", primitive: "string", meta: {} } },
   required: [],
-  additionalProperties: true,
+  additional_properties: false,
   meta: {},
 };
 

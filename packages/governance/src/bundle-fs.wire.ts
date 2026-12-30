@@ -5,17 +5,15 @@ import {
   assertBundleSha64,
   canonicalizeJcs,
   createCapcliError,
-  isJcsObject,
   objectEntries,
-  parseJcs,
   utf8Bytes,
 } from "@capcli/protocol";
 import {
   dirname,
   ensureDir,
+  existsSync,
   join,
   newTraceId,
-  pathExists,
   readFileBytes,
   readOptionalTextFile,
   removeTree,
@@ -27,22 +25,15 @@ import {
 
 const PUBLIC_FILE_MODE = 0o644;
 
-const registryShaOfText = (regText: string): string | null => {
-  try {
-    const raw: unknown = parseJcs(regText);
-    return isJcsObject(raw) && typeof raw["bundle_sha256"] === "string" ? raw["bundle_sha256"] : null;
-  } catch {
-    return null;
-  }
-};
-
 const bundleDirMatches = (dir: string, staged: StagedBundleArtifact): boolean => {
   try {
     const regText = readOptionalTextFile(join(dir, "registry.json"));
     const dtsText = readOptionalTextFile(join(dir, "contracts.d.ts"));
-    if (regText === null || dtsText === null) return false;
-    if (registryShaOfText(regText) !== staged.bundle_sha256) return false;
+    const vaultRefsText = readOptionalTextFile(join(dir, "vault_refs.json"));
+    if (regText === null || dtsText === null || vaultRefsText === null) return false;
+    if (regText !== canonicalizeJcs(staged.registry)) return false;
     if (dtsText !== staged.contracts_dts) return false;
+    if (vaultRefsText !== canonicalizeJcs(staged.vault_refs)) return false;
     for (const [rel, bytes] of objectEntries(staged.cell_js_files)) {
       const existing = readFileBytes(join(dir, rel), { maxBytes: bytes.byteLength + 1 });
       if (existing.byteLength !== bytes.byteLength) return false;
@@ -64,7 +55,7 @@ const bundleDirMatches = (dir: string, staged: StagedBundleArtifact): boolean =>
 export function materializeBundleDir(bundlesDir: string, staged: StagedBundleArtifact): void {
   assertBundleSha64(staged.bundle_sha256, "engine");
   const finalDir = join(bundlesDir, staged.bundle_sha256);
-  if (pathExists(finalDir) && bundleDirMatches(finalDir, staged)) return;
+  if (existsSync(finalDir) && bundleDirMatches(finalDir, staged)) return;
   ensureDir(bundlesDir);
   const tmpDir = join(bundlesDir, `.${staged.bundle_sha256}.tmp-${newTraceId()}`);
   ensureDir(tmpDir);
@@ -77,7 +68,7 @@ export function materializeBundleDir(bundlesDir: string, staged: StagedBundleArt
       ensureDir(dirname(dest));
       writeAtomicBytes(dest, bytes, { mode: PUBLIC_FILE_MODE });
     }
-    if (pathExists(finalDir)) {
+    if (existsSync(finalDir)) {
       const staleDir = join(bundlesDir, `.${staged.bundle_sha256}.stale-${newTraceId()}`);
       rename(finalDir, staleDir);
       try {
@@ -116,7 +107,7 @@ interface StagedBundleDirBytes {
 export function readStagedBundleDir(bundlesDir: string, bundleSha: string): StagedBundleDirBytes {
   assertBundleSha64(bundleSha, "caller");
   const dir = join(bundlesDir, bundleSha);
-  if (!pathExists(dir)) {
+  if (!existsSync(dir)) {
     throw createCapcliError({
       code: DiagCode.E_NEEDS_INPUT,
       remedy: `staged bundle ${bundleSha} missing: ${dir} does not exist; run capcli verify first`,
@@ -141,8 +132,18 @@ export function readStagedBundleDir(bundlesDir: string, bundleSha: string): Stag
   }
   const cellJsFiles: Record<string, Uint8Array> = {};
   for (const entry of walkWorktreeEntries(dir)) {
-    if ((entry.path.startsWith("cells/") && entry.path.endsWith(".js")) || (entry.path.startsWith("views/") && entry.path.endsWith(".sql")))
+    if (
+      (entry.path.startsWith("cells/") && entry.path.endsWith(".js")) ||
+      (entry.path.startsWith("views/") && entry.path.endsWith(".sql"))
+    ) {
       cellJsFiles[entry.path] = entry.bytes;
+    } else if (!["registry.json", "contracts.d.ts", "vault_refs.json", BUNDLE_SIG_FILENAME].includes(entry.path)) {
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `staged bundle ${bundleSha} carries unexpected file ${entry.path}; refusing unverified bundle bytes`,
+        culprit: "caller",
+      });
+    }
   }
   return {
     dir,

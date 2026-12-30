@@ -30,7 +30,14 @@ export const decodeOpts = (label: string): { readonly label: string; readonly fa
   fail: failTransport,
 });
 
-export const strField = (record: unknown, key: string): string | undefined => {
+export const prefixedDecodeOpts = (
+  prefix: string,
+): ((label: string) => { readonly label: string; readonly fail: (message: string) => never }) => {
+  const fail = (message: string): never => failTransport(`${prefix}: ${message}`);
+  return (label: string) => ({ label, fail });
+};
+
+const strField = (record: unknown, key: string): string | undefined => {
   const value = propertyValueCore(record, key);
   return typeof value === "string" ? value : undefined;
 };

@@ -23,7 +23,7 @@ const secretSchema: SchemaNode = {
   kind: "object",
   properties: { token: { kind: "primitive", primitive: "string", meta: { secret: true } } },
   required: ["token"],
-  additionalProperties: false,
+  additional_properties: false,
   meta: {},
 };
 

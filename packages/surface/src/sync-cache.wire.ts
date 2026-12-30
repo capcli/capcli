@@ -5,7 +5,7 @@ import { openRawSyncCacheDb } from "./sync-db.wire.js";
 import { loadOrCreateHmacKey } from "./sync-key.wire.js";
 import { readBaselineCandidates, readBaselineEntities, readScopeMetaCandidates, writeStateAtomic } from "./sync-rows.wire.js";
 import { parseScopeMetadataCore, resolveBaselinePrefixHitCore, resolveScopeMetaPrefixHitCore } from "./sync-scope-meta.core.js";
-import type { CachedBaselineRecord, SurfaceSyncDbConfig, SyncDbHandle } from "./transport.types.js";
+import type { CachedBaselineRecord, SurfaceSyncDbConfig, SyncDbHandle, SyncRebuildOutcome } from "./transport.types.js";
 
 const SYNC_CACHE_DDL = [
   "CREATE TABLE IF NOT EXISTS baselines (scope TEXT NOT NULL, state_digest TEXT NOT NULL, cas TEXT NOT NULL, read_epoch INTEGER NOT NULL, bundle_sha TEXT NOT NULL, entities_json TEXT NOT NULL, PRIMARY KEY (scope, state_digest))",
@@ -15,6 +15,7 @@ const SYNC_CACHE_DDL = [
 export function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { readonly allowRebuild?: boolean }): SyncDbHandle {
   let opened: ReturnType<typeof openRawSyncCacheDb> | undefined;
   let hmacKey: string | undefined;
+  let rebuildReported = false;
   const raw = (): ReturnType<typeof openRawSyncCacheDb> => {
     if (opened === undefined) {
       opened = openRawSyncCacheDb(config.dbPath, SYNC_CACHE_DDL, options?.allowRebuild ?? config.allowRebuild ?? true);
@@ -22,8 +23,10 @@ export function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { readonl
     return opened;
   };
   return {
-    get rebuiltFromCorruption() {
-      return opened?.rebuiltFromCorruption ?? null;
+    consumeRebuildOutcome: (): SyncRebuildOutcome | null => {
+      if (rebuildReported || opened === undefined) return null;
+      rebuildReported = true;
+      return opened.rebuiltFromCorruption;
     },
     hmacKey: (): string => {
       if (hmacKey === undefined) hmacKey = loadOrCreateHmacKey(config.hmacKeyPath);

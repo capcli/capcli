@@ -6,8 +6,10 @@ import {
   VIEW_SYNC_FLAGS,
   specAppliesToVerb,
 } from "./cli-flags.core.js";
+import { contractError } from "./diagnostics.core.js";
 import { MAX_BUDGET_TOKENS, MAX_LIMIT_ROWS, MAX_TURN_BUDGET } from "./limits.core.js";
 import type { CapcliVerb, CliFlagSpec } from "./protocol.types.js";
+import { utf8Bytes } from "./utf8.core.js";
 
 const FLAG_NOTES: Readonly<Record<string, string>> = {
   "--permit": "permit token (default: CAPCLI_PERMIT, then local root.key on a human TTY)",
@@ -283,4 +285,49 @@ function buildRemoteCliHelpText(verb: CapcliVerb | undefined, envLines: readonly
 
 export function renderHelpTextCore(opts: RenderHelpOpts = {}): string {
   return opts.remote === true ? buildRemoteCliHelpText(opts.verb, opts.envLines ?? []) : buildCliHelpText(opts.verb, opts.envLines ?? []);
+}
+
+export interface HelpPage {
+  readonly text: string;
+  readonly offset: number;
+  readonly nextOffset: number | null;
+  readonly totalLines: number;
+}
+
+const helpOffsetCore = (after: string | undefined, lineCount: number): number => {
+  const rawAfter = after ?? "0";
+  if (!/^(0|[1-9]\d*)$/.test(rawAfter))
+    throw contractError(`sync.after for help must be a line offset (0..${lineCount}); got ${JSON.stringify(rawAfter)}`);
+  const offset = Number(rawAfter);
+  if (!Number.isSafeInteger(offset) || offset > lineCount)
+    throw contractError(`sync.after for help must be a line offset (0..${lineCount}); got ${rawAfter}`);
+  return offset;
+};
+
+const helpPageLinesCore = (lines: readonly string[], offset: number, budget: number | undefined): readonly string[] => {
+  if (budget !== undefined && (!Number.isSafeInteger(budget) || budget < 1 || budget > MAX_BUDGET_TOKENS))
+    throw contractError(`sync.budget for help must be an integer 1..${MAX_BUDGET_TOKENS}`);
+  const budgetBytes = Math.min((budget ?? MAX_BUDGET_TOKENS) * 4, MAX_BUDGET_TOKENS * 4);
+  const page: string[] = [];
+  let used = 0;
+  for (let idx = offset; idx < lines.length; idx++) {
+    const line = lines[idx] ?? "";
+    const cost = utf8Bytes(line).byteLength + 1;
+    if (page.length > 0 && used + cost > budgetBytes - 96) break;
+    page.push(line);
+    used += cost;
+  }
+  return page;
+};
+
+export function pageHelpTextCore(text: string, after: string | undefined, budget: number | undefined): HelpPage {
+  const lines = text.trimEnd().split("\n");
+  const offset = helpOffsetCore(after, lines.length);
+  const page = helpPageLinesCore(lines, offset, budget);
+  const nextOffset = offset + page.length;
+  const hasMore = nextOffset < lines.length;
+  const footer = hasMore
+    ? `[help lines ${offset}-${nextOffset} of ${lines.length}; next page: sync.after=${nextOffset}]`
+    : `[help lines ${offset}-${nextOffset} of ${lines.length}; end]`;
+  return { text: `${page.join("\n")}\n${footer}`, offset, nextOffset: hasMore ? nextOffset : null, totalLines: lines.length };
 }

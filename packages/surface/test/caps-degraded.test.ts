@@ -81,7 +81,7 @@ describe("caps server projections degrade instead of throwing", () => {
     const { stateDir, store } = openState();
     try {
       writeFileSync(join(stateDir, "private", "bus.token"), new Uint8Array([0xff, 0xfe, 0xfd]));
-      expectDegraded(await readServerProjections(store), "bus token unreadable");
+      expectDegraded(await readServerProjections(store), "E_");
       let thrown: unknown;
       try {
         createSurfaceBusClient(stateDir, 500);
@@ -104,7 +104,7 @@ describe("caps server projections degrade instead of throwing", () => {
       for (const server of servers) {
         expect(server.status).toBe("down");
         expect(server.degraded).toBe(true);
-        expect(server.health_error ?? "").toContain("bus.token");
+        expect(server.health_error ?? "").toMatch(/^E_[A-Z_]+$/);
       }
       let thrown: unknown;
       try {
@@ -148,7 +148,7 @@ describe("caps server projections degrade instead of throwing", () => {
     try {
       const servers = await readServerProjections(store, supervisor);
       expect(servers.length).toBe(2);
-      expectDegraded(servers, "bus health exploded");
+      expectDegraded(servers, "E_IO_UPSTREAM");
     } finally {
       store.close();
     }

@@ -10,6 +10,7 @@ import {
   type VaultRef,
   WEBHOOK_SCHEMES,
   type WebhookSpec,
+  assertClosedKeys,
   assertStrictJcs,
   assertVaultRef,
   contractFail,
@@ -40,11 +41,14 @@ interface ResourceState {
 
 const normalizeHttp = (input: unknown): HttpTransportSpec => {
   const spec = reqObjValue(input, "http");
+  assertClosedKeys(spec, ["baseUrlRef", "auth", "rateLimit"], "http", { fail: (m) => contractFail(m) });
   const baseUrlRef = assertNonEmptyCore(reqNonEmptyStr(spec, "baseUrlRef", { label: "http.baseUrlRef" }), "http.baseUrlRef");
   if (!isEndpointRef(baseUrlRef)) return contractFail(`invalid baseUrlRef ${baseUrlRef}; expected endpoint://<id>`);
   const auth = reqObj(spec, "auth", { label: "http.auth" });
+  assertClosedKeys(auth, ["type", "vaultRef"], "http.auth", { fail: (m) => contractFail(m) });
   const authType = reqEnum(auth, "type", AUTH_TYPES, { fail: () => contractFail(`invalid http.auth.type ${String(auth["type"])}`) });
   const rateLimit = reqObj(spec, "rateLimit", { label: "http.rateLimit" });
+  assertClosedKeys(rateLimit, ["callsPerMin", "callsPerMonth"], "http.rateLimit", { fail: (m) => contractFail(m) });
   return Object.freeze({
     base_url_ref: baseUrlRef,
     auth: Object.freeze({
@@ -62,6 +66,7 @@ const normalizeHttp = (input: unknown): HttpTransportSpec => {
 
 const normalizeLock = (input: unknown): OpenApiLockSpec => {
   const spec = reqObjValue(input, "openapiLock");
+  assertClosedKeys(spec, ["specSha256", "ops"], "openapiLock", { fail: (m) => contractFail(m) });
   const ops = reqStrArr(spec, "ops", { fail: () => contractFail("openapiLock.ops must be string[]") });
   return Object.freeze({
     spec_sha256: assertNonEmptyCore(reqNonEmptyStr(spec, "specSha256", { label: "openapiLock.specSha256" }), "openapiLock.specSha256"),
@@ -77,6 +82,9 @@ const normalizeOps = (input: unknown): Readonly<Record<string, ResourceOpSpec>> 
     fromEntries(
       entries.map(([name, rawOp]): readonly [string, ResourceOpSpec] => {
         const op = reqObjValue(rawOp, `operation ${name}`);
+        assertClosedKeys(op, ["method", "path", "delivery", "req", "res", "idempotencyHeader", "simMock"], `operation ${name}`, {
+          fail: (m) => contractFail(m),
+        });
         const method = reqEnum(op, "method", HTTP_METHODS, { fail: () => contractFail(`invalid operation ${name} method/delivery`) });
         const delivery = reqEnum(op, "delivery", DELIVERY_MODES, { fail: () => contractFail(`invalid operation ${name} method/delivery`) });
         if (!isSchemaNodeCarrier(op["req"]) || !isSchemaNodeCarrier(op["res"])) return contractFail(`missing req/res schema on ${name}`);
@@ -133,6 +141,12 @@ const webhookPayloadMap = (spec: JcsObject): Readonly<Record<string, string>> | 
 
 const normalizeWebhook = (input: unknown): { readonly webhook: WebhookSpec; readonly refs: readonly VaultRef[] } => {
   const spec = reqObjValue(input, "webhook");
+  assertClosedKeys(
+    spec,
+    ["signatureHeader", "scheme", "vaultRef", "toleranceSeconds", "target", "scopeKey", "scopeKeyFrom", "partitionKeyFrom", "payloadMap"],
+    "webhook",
+    { fail: (m) => contractFail(m) },
+  );
   const scheme = reqEnum(spec, "scheme", WEBHOOK_SCHEMES, { fail: () => contractFail(`invalid webhook.scheme ${String(spec["scheme"])}`) });
   const refs = extractWebhookRefs(spec);
   const single = typeof spec["vaultRef"] === "string" ? assertVaultRef(spec["vaultRef"]) : undefined;

@@ -3,8 +3,9 @@ import { DiagCode, canonicalizeJcs, createCapcliError, parseSystemManifest } fro
 import { readOptionalTextFile } from "@capcli/runtime";
 import { stderrLog } from "@capcli/runtime";
 import { parseRuntimeInstanceConfigCore } from "./instance-config.core.js";
+import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import { assertEnvMatchCore, assertTopologySupportedCore, deriveStateDirFromDbPathCore } from "./store-policy.core.js";
-import { withEngineDb } from "./store-txn.wire.js";
+import { bumpMutationSeq, withEngineDb } from "./store-txn.wire.js";
 import type { EngineStore } from "./store.types.js";
 import { readInstanceConfig } from "./store.wire.js";
 
@@ -48,8 +49,10 @@ export function syncInstanceConfigFromFile(store: EngineStore, stateDir: string)
     assertTopologySupportedCore(fileConfig.topology_mode);
     const updated = canonicalizeJcs(fileConfig);
     if (updated === canonicalizeJcs(stored)) return stored;
+    assertMirrorSyncVerifiableSync(store);
     withEngineDb(store, "immediate", (db) => {
       db.run("UPDATE runtime_meta SET instance_config_json = ? WHERE id = 1", [updated]);
+      bumpMutationSeq(db, "meta");
     });
     store.caches.writeConfig(fileConfig);
     stderrLog("instance_config_synced_from_file", { env: fileConfig.env, sim_mode: fileConfig.sim.mode });

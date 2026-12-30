@@ -31,6 +31,12 @@ const expectSigningKeyMode = (keyPath: string): void => {
   else expect(mode).toBe(0o600);
 };
 
+const writeSigningKey = (stateDir: string): void => {
+  const keyPath = join(stateDir, "private", "keys", "bundle-signing.key");
+  mkdirSync(join(stateDir, "private", "keys"), { recursive: true });
+  writeFileSync(keyPath, generateEd25519KeyPairSync().privateKeyPem, { mode: 0o600 });
+};
+
 const loadBundle = (bundlesDir: string, sha: string, env: RuntimeEnv = "dev") => loadStagedBundle(bundlesDir, sha, env);
 const VIEW_SQL =
   "SELECT id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key ORDER BY id ASC LIMIT :limit";
@@ -44,6 +50,7 @@ interface Fixture {
 
 const makeFixture = (cellJs: string): Fixture => {
   const stateDir = mkdtempSync(join(tmpdir(), "capcli-bundle-sign-"));
+  writeSigningKey(stateDir);
   const bundlesDir = join(stateDir, "public", "bundles");
   const views = { v_signals: proveViewEntryCore("v_signals", VIEW_SQL, {}) };
   const staged = buildBundleMetadata({

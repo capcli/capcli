@@ -3,8 +3,8 @@ import { DiagCode, EXIT_CODES, type ExitCode, FROZEN_LIMITS, WEBHOOK_ALLOW_PLAIN
 import {
   awaitShutdownStop,
   createIpcSocketTransport,
+  existsSync,
   openSqliteDatabase,
-  pathExists,
   readEnvVar,
   readFileSize,
   readFreeDiskPct,
@@ -48,7 +48,7 @@ const METRIC_QUERIES = {
 } as const;
 
 export function renderReadonlySvcMetrics(dbPath: string): string {
-  if (!pathExists(dbPath))
+  if (!existsSync(dbPath))
     throw createCapcliError({
       code: DiagCode.E_IO_UPSTREAM,
       remedy: `svc metrics snapshot unavailable: daemon store ${dbPath} does not exist; run capcli init and capcli up`,

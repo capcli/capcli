@@ -12,19 +12,27 @@ export function executeReadonlyViewQuery(input: {
 }): ReadonlyViewRows {
   const { db, sql, params, limit, after_key, cut_key } = input;
   const positional = positionalizeViewSqlCore(sql, params, limit, after_key, cut_key);
-  db.exec("SAVEPOINT capcli_view_read");
+  const priorQueryOnly = db.get<{ query_only: number }>("PRAGMA query_only")?.query_only ?? 0;
+  db.exec("PRAGMA query_only = ON");
+  let inTxn = false;
   try {
-    const read_epoch = db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1")?.write_seq ?? 0;
+    db.exec("BEGIN");
+    inTxn = true;
+    const read_epoch = db.get<{ commit_seq: number }>("SELECT commit_seq FROM runtime_meta WHERE id = 1")?.commit_seq ?? 0;
     const items = db.all<Record<string, SqlScalar>>(positional.sql, [...positional.binds]).map(sanitizeViewRowCore);
-    db.exec("RELEASE capcli_view_read");
+    db.exec("ROLLBACK");
+    inTxn = false;
     return { items, read_epoch, stale_snapshot: false };
   } catch (err) {
-    try {
-      db.exec("ROLLBACK TO capcli_view_read");
-      db.exec("RELEASE capcli_view_read");
-    } catch {
-      void 0;
+    if (inTxn) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        void 0;
+      }
     }
     throw err;
+  } finally {
+    db.exec(priorQueryOnly === 1 ? "PRAGMA query_only = ON" : "PRAGMA query_only = OFF");
   }
 }

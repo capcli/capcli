@@ -99,11 +99,13 @@ export const assertMaxTaintCore = (maxTaint: LogMaxTaint | undefined): void => {
     });
 };
 
+export const SNAPSHOT_PAGE_CAP = 10_000;
+
 export const assertSnapshotLimitCore = (limit: number | undefined): void => {
-  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1))
+  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > SNAPSHOT_PAGE_CAP))
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `log.snapshot limit must be a positive integer, got ${JSON.stringify(limit)}`,
+      remedy: `log.snapshot limit must be an integer 1..${SNAPSHOT_PAGE_CAP}, got ${JSON.stringify(limit)}`,
       culprit: "caller",
     });
 };
@@ -185,11 +187,4 @@ export const paginateSnapshotEntriesCore = (
     hasMore,
     nextCursor: hasMore && last !== undefined ? canonicalizeJcs([...snapshotKeyOf(last)]) : null,
   };
-};
-
-export const afterSnapshotCursorCore = (entries: readonly ChangefeedRowEntry[], afterKey: string): readonly ChangefeedRowEntry[] => {
-  const cursor = parseSnapshotCursorCore(afterKey);
-  return [...entries]
-    .sort((a, b) => compareSnapshotKeys(snapshotKeyOf(a), snapshotKeyOf(b)))
-    .filter((entry) => compareSnapshotKeys(snapshotKeyOf(entry), cursor) > 0);
 };

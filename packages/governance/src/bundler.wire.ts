@@ -5,9 +5,9 @@ import {
   currentExecPath,
   currentPlatform,
   dirname,
+  existsSync,
   join,
-  mkdtemp,
-  pathExists,
+  mkdtempSync,
   readCappedStream,
   readEnvVar,
   relativePosix,
@@ -15,7 +15,7 @@ import {
   spawnProcess,
   spawnSyncProcess,
   stderrLog,
-  tmpDir,
+  tmpdir,
   unlinkFile,
   writeAtomicBytes,
 } from "@capcli/runtime";
@@ -68,7 +68,7 @@ async function spawnIsolatedLoader(
 ): Promise<SpawnOutcome> {
   assertLoaderSandboxPolicy();
   const bootstrapFile = join(stagingDir, bootstrapPath);
-  const cwd = mkdtemp(join(tmpDir(), "capcli-loader-"));
+  const cwd = mkdtempSync(join(tmpdir(), "capcli-loader-"));
   chmodPath(cwd, 0o700);
   try {
     const proc = spawnProcess({
@@ -194,7 +194,7 @@ export function bundleCellWorkers(stagingDir: string, entryPaths: Readonly<Recor
       out[id] = stripBunBanner(res.stdout);
     } finally {
       try {
-        if (pathExists(wrapper)) unlinkFile(wrapper);
+        if (existsSync(wrapper)) unlinkFile(wrapper);
       } catch (cleanupErr) {
         stderrLog("worker_wrapper_cleanup_failed", { file: wrapper, error: String(cleanupErr) });
       }

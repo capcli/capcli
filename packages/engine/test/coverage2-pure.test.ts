@@ -36,7 +36,7 @@ const objSchema = (props: readonly string[]): SchemaNode => ({
   kind: "object",
   properties: Object.fromEntries(props.map((p) => [p, strSchema])),
   required: [],
-  additionalProperties: false,
+  additional_properties: false,
   meta: {},
 });
 
@@ -163,13 +163,13 @@ describe("pii synthesis", () => {
       tags: { kind: "array", items: piiStr, meta: {} },
       nested: {
         kind: "optional",
-        inner: { kind: "object", properties: { secret: piiStr }, required: [], additionalProperties: false, meta: {} },
+        inner: { kind: "object", properties: { secret: piiStr }, required: [], additional_properties: false, meta: {} },
         meta: {},
       },
       wrapped: { kind: "nullable", inner: piiStr, meta: {} },
     },
     required: [],
-    additionalProperties: false,
+    additional_properties: false,
     meta: {},
   };
   test("pii scalars replaced deterministically, plain values untouched", () => {
@@ -197,7 +197,7 @@ describe("pii synthesis", () => {
     expect(synthesizePii(5, strSchema, "s", fakeHmac)).toBe(5);
     const wrapped = synthesizePii("hidden", { kind: "nullable", inner: piiStr, meta: {} }, "s", fakeHmac);
     expect(String(wrapped)).toMatch(/^pii_/);
-    const objPii: SchemaNode = { kind: "object", properties: {}, required: [], additionalProperties: false, meta: { pii: true } };
+    const objPii: SchemaNode = { kind: "object", properties: {}, required: [], additional_properties: false, meta: { pii: true } };
     expect(synthesizePii({ a: 1 }, objPii, "s", fakeHmac)).toEqual({ a: 1 });
     expect(synthesizePii([1, 2], { kind: "array", items: strSchema, meta: {} }, "s", fakeHmac)).toEqual([1, 2]);
   });

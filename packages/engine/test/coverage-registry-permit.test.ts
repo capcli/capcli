@@ -14,9 +14,9 @@ import {
 } from "../src/permit.core.js";
 import { decodeRegistryView, decodeResourceSpecCore, parseRegistryJsonCore } from "../src/registry.core.js";
 
-const objSchema = { kind: "object", properties: {}, required: [], additionalProperties: true, meta: {} };
+const objSchema = { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} };
 const strSchema = { kind: "primitive", primitive: "string", meta: {} };
-const closedObjSchema = { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} };
+const closedObjSchema = { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} };
 
 const richRegistry = (): JcsObject => ({
   bundle_sha256: "a".repeat(64),

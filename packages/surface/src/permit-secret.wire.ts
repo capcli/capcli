@@ -1,8 +1,9 @@
 import type { EngineStore } from "@capcli/engine";
-import { readActiveRegistry, readInstanceConfig } from "@capcli/engine";
+import { assertMirrorFreshForWrite, readActiveRegistry, readInstanceConfig } from "@capcli/engine";
 import { createVaultCacheCore, writeVaultSecret } from "@capcli/io-server";
 import type { AuthenticatedPermit, JcsObject, VaultRef, VerbResult } from "@capcli/protocol";
 import { DiagCode, createCapcliError, fromEntries, objectValues, unknownArrayOf } from "@capcli/protocol";
+import { nowMs } from "@capcli/runtime";
 import { createSurfaceBusClient } from "./bus-client.wire.js";
 import { readPipedStdin } from "./dispatch-timer.wire.js";
 import type { SurfaceContext } from "./surface.types.js";
@@ -85,11 +86,13 @@ export async function runPermitSecretSetVerb(
     });
   const ref: VaultRef = target.startsWith("vault://") ? `vault://${target.slice(8)}` : `vault://${target}`;
   const config = readInstanceConfig(store);
-  const ops = await vaultOpsOf(ctx);
+  await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
   const result: JcsObject =
-    ops !== undefined
-      ? await ops.vaultSecretSet(ref, secretValue)
-      : (() => {
+    ctx.supervisor !== undefined
+      ? { ...(await ctx.supervisor.vaultSecretSet(ref, secretValue)) }
+      : await (async (): Promise<JcsObject> => {
+          const ops = await daemonVaultOps(ctx);
+          if (ops !== undefined) return ops.vaultSecretSet(ref, secretValue);
           writeVaultSecret(ctx.stateDir, ref, secretValue, { backend: config.vault.backend }, createVaultCacheCore());
           return {};
         })();

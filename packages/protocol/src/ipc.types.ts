@@ -2,7 +2,7 @@ import type { AdmissionEmitInput, AdmissionEmitResult, ViewEnvelope, ViewQueryIn
 import type { IoReply, VaultRef } from "./resource.types.js";
 import type { SchemaMetaMap } from "./schema.types.js";
 import type { ResolvedViewSpec, ServerKind, VaultBackend } from "./system.types.js";
-import type { DiagnosticCode, JcsObject, JcsValue, JournalOutcome, Taint } from "./wire.types.js";
+import type { DiagnosticCode, JcsObject, JcsValue, JournalOutcome, SecretLeakConfidence, Taint } from "./wire.types.js";
 
 export type ServerStatus = "up" | "down" | "degraded" | "rebuilding";
 
@@ -111,6 +111,8 @@ export interface OutboxClaimResponse {
 
 export interface OutboxCompleteRequest {
   readonly io_id: string;
+  readonly attempts: number;
+  readonly leased_until: number;
   readonly status: "done" | "retry" | "ambiguous" | "failed";
   readonly http_status?: number | undefined;
   readonly error_code?: DiagnosticCode | undefined;
@@ -189,6 +191,8 @@ export interface VaultScanRequest {
 export interface VaultScanResponse {
   readonly leaked: boolean;
   readonly redacted?: string | undefined;
+  readonly confidence?: SecretLeakConfidence | undefined;
+  readonly kind?: string | undefined;
 }
 
 export interface VaultSecretSetRequest {

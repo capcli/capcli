@@ -7,7 +7,7 @@ export interface WebhookCryptoDeps {
   readonly timingSafeEqBuf: (a: Uint8Array, b: Uint8Array) => boolean;
   readonly decodeBase64: (encoded: string) => Uint8Array;
   readonly decodeHex: (encoded: string) => Uint8Array;
-  readonly verifyEd25519: (publicKey: string, signedPayload: string, signature: Uint8Array) => Promise<boolean>;
+  readonly verify_ed25519_sig: (publicKey: string, signedPayload: string, signature: Uint8Array) => Promise<boolean>;
 }
 
 const assertTs = (rawTs: string, toleranceSeconds: number, nowMs: number): void => {
@@ -29,7 +29,8 @@ interface WebhookVerifyInput {
 type SchemeVerifier = (input: WebhookVerifyInput) => Promise<boolean> | boolean;
 
 const SCHEME_VERIFIERS: Readonly<Record<WebhookScheme, SchemeVerifier>> = {
-  hmac_sha256: ({ headers, signedPayload, secrets, deps }) => {
+  hmac_sha256: ({ headers, signedPayload, secrets, toleranceSeconds: tol, nowMs: now, deps }) => {
+    assertTs(webhookHeaderCore(headers, "x-signature-timestamp") || webhookHeaderCore(headers, "webhook-timestamp"), tol, now);
     const given = (
       webhookHeaderCore(headers, "x-hub-signature-256") ||
       webhookHeaderCore(headers, "x-signature") ||
@@ -66,7 +67,7 @@ const SCHEME_VERIFIERS: Readonly<Record<WebhookScheme, SchemeVerifier>> = {
     const rawSig = webhookHeaderCore(headers, "x-signature-ed25519") || webhookHeaderCore(headers, "webhook-signature");
     if (rawSig.length === 0) return false;
     const sigBytes = /^[0-9a-f]+$/i.test(rawSig) && rawSig.length === 128 ? deps.decodeHex(rawSig) : deps.decodeBase64(rawSig);
-    for (const pub of secrets) if (await deps.verifyEd25519(pub, signedPayload, sigBytes)) return true;
+    for (const pub of secrets) if (await deps.verify_ed25519_sig(pub, signedPayload, sigBytes)) return true;
     return false;
   },
 };

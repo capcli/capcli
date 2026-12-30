@@ -102,12 +102,12 @@ function parseBlobs(raw: JcsValue): SystemBlobConfig {
   });
 }
 
-function parseViewProviders(raw: JcsValue | undefined): readonly string[] | undefined {
+export function parseViewProvidersCore(raw: JcsValue | undefined, label: string): readonly string[] | undefined {
   if (raw === undefined) return undefined;
   if (!isArrayOf(raw) || !raw.every((item): item is string => typeof item === "string"))
-    contractFail("system.manifest view_providers must be a string array");
-  const providers = raw.map((provider) => assertEntityId(provider, "system.manifest view_providers entry"));
-  if (new Set(providers).size !== providers.length) contractFail("system.manifest view_providers must be unique");
+    contractFail(`${label} view_providers must be an array of provider id strings`);
+  const providers = raw.map((provider) => assertEntityId(provider, `${label} view_providers entry`));
+  if (new Set(providers).size !== providers.length) contractFail(`${label} view_providers must be unique`);
   return Object.freeze(providers);
 }
 
@@ -130,7 +130,7 @@ export function parseSystemManifest(rawJson: string | null): SystemManifest {
   const limitsRaw = doc["limits"];
   const blobsRaw = doc["blobs"];
   if (limitsRaw === undefined || blobsRaw === undefined) contractFail("system.manifest requires limits and blobs");
-  const viewProviders = parseViewProviders(doc["view_providers"]);
+  const viewProviders = parseViewProvidersCore(doc["view_providers"], "system.manifest");
   return Object.freeze({
     capcli_version: version,
     ...(viewProviders !== undefined ? { view_providers: viewProviders } : {}),

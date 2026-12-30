@@ -1,14 +1,14 @@
 import {
   DiagCode,
-  type DiagnosticCode,
   type JcsObject,
   type RpcRemoteResult,
+  assertClosedKeys,
   assertJcsObject,
   canonicalizeJcs,
   createCapcliError,
-  findDiagnosticCode,
   isJcsObject,
   parseJcs,
+  rpcErrorOfTransportPayloadCore,
 } from "@capcli/protocol";
 import { encodeBase64 } from "@capcli/runtime";
 import { normalizeRpcAddr } from "./addr.core.js";
@@ -41,6 +41,22 @@ export async function invokeRpcControlVerb(
       culprit: "engine",
     });
   }
+  try {
+    assertClosedKeys(
+      record,
+      ["outcome", "exitCode", "error", "frame", "renderEntities", "clientFiles", "state_modified", "data"],
+      "rpc control response",
+      {
+        code: DiagCode.E_IO_UPSTREAM,
+      },
+    );
+  } catch (err) {
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `invalid RPC control response: ${err instanceof Error ? err.message : "unknown keys"}`,
+      culprit: "engine",
+    });
+  }
   if (record["outcome"] !== undefined) {
     if (record["outcome"] === "OK") {
       throw createCapcliError({
@@ -49,13 +65,9 @@ export async function invokeRpcControlVerb(
         culprit: "engine",
       });
     }
-    const errObj = isJcsObject(record["error"]) ? record["error"] : {};
-    const rawCode = typeof errObj["code"] === "string" ? errObj["code"] : "";
-    const code: DiagnosticCode = findDiagnosticCode(rawCode) ?? DiagCode.E_IO_UPSTREAM;
-    const hint = typeof errObj["hint"] === "string" ? errObj["hint"] : "remote control error";
-    throw createCapcliError({ code, remedy: hint, culprit: "engine" });
+    throw rpcErrorOfTransportPayloadCore(record["error"]);
   }
-  if (typeof record["state_modified"] !== "boolean" || !isJcsObject(record["data"])) {
+  if (record["error"] !== undefined || typeof record["state_modified"] !== "boolean" || !isJcsObject(record["data"])) {
     throw createCapcliError({
       code: DiagCode.E_IO_UPSTREAM,
       remedy: "invalid RPC control response: missing state_modified/data",

@@ -138,14 +138,14 @@ describe("canonical helpers", () => {
             kind: "object",
             properties: { token: { kind: "primitive", primitive: "string", meta: { secret: true } } },
             required: [],
-            additionalProperties: false,
+            additional_properties: false,
             meta: {},
           },
           meta: {},
         },
       },
       required: [],
-      additionalProperties: false,
+      additional_properties: false,
       meta: {},
     };
     expect(secretPathsCore(schema, "row")).toEqual(["row.api_key", "row.nested[].token"]);
@@ -196,7 +196,7 @@ describe("view spec", () => {
         columns: [{ name: "id", type: "string", field_class: "key" }],
       }),
     ).toEqual(spec);
-    expect(
+    expect(() =>
       resolvedViewSpecOfJcsCore({
         id: "orders",
         sql: "SELECT id",
@@ -208,7 +208,7 @@ describe("view spec", () => {
         secretCols: [],
         columns: [],
       }),
-    ).toBeUndefined();
+    ).toThrow("unknown view def key");
     expect(resolvedViewSpecOfJcsCore(undefined)).toBeUndefined();
   });
   test("external view decode uses registered key semantics", () => {
@@ -217,8 +217,8 @@ describe("view spec", () => {
       view: "nodes",
       doc: "nodes",
       taint_policy: "aggregate",
-      params: { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} },
-      row: { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} },
+      params: { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} },
+      row: { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} },
       sim_mock: [],
     });
     expect(registeredViewKeyCore(decoded.provider, decoded.view)).toBe("graph.nodes");

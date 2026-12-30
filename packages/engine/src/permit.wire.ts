@@ -4,12 +4,12 @@ import { newTraceId, sha256Hex } from "@capcli/runtime";
 import { findApprovalGateCandidatesCore } from "./approval-gate.core.js";
 import { readActiveCells } from "./cell.wire.js";
 import type { ApprovalGateCandidateFact, MirrorBinding } from "./driver.types.js";
-import { refreshMirrorHeartbeat, verifyMirrorHeadFreshness, withMirrorFenceLatch } from "./mirror.wire.js";
+import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
 import { grantPermitFromGrantorRow, insertPermit, readPermitByHash, revokePermitRow } from "./permit-table.wire.js";
 import { assertActivePermitCore, assertAgentIntentCore, buildNewPermitRecordCore, narrowScopeKey } from "./permit.core.js";
+import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 
 import type { EngineStore } from "./store.types.js";
-import { assertMirrorNotFenced } from "./store.wire.js";
 
 export function authenticatePermit(store: EngineStore, ctx: PermitAuthContext, nowMs: number): AuthenticatedPermit {
   const hash = ctx.bearerToken !== undefined && ctx.bearerToken.length > 0 ? sha256Hex(ctx.bearerToken) : "";
@@ -28,21 +28,21 @@ function buildGrantRecord(input: PermitGrantInput): {
 }
 
 export function grantPermit(store: EngineStore, input: PermitGrantInput): PermitGrantResult {
+  assertMirrorSyncVerifiableSync(store);
   const built = buildGrantRecord(input);
   return insertPermit(store, built.row, built.result);
 }
 
 export function grantPermitFromGrantor(store: EngineStore, grantorPermitId: string, input: PermitGrantInput): PermitGrantResult {
+  assertMirrorSyncVerifiableSync(store);
   const built = buildGrantRecord(input);
   return grantPermitFromGrantorRow(store, grantorPermitId, built);
 }
 
 export async function revokePermit(store: EngineStore, permitId: string, nowMs: number, mirror?: MirrorBinding): Promise<boolean> {
-  assertMirrorNotFenced(store);
-  if (mirror !== undefined) await withMirrorFenceLatch(store, () => verifyMirrorHeadFreshness(store, mirror));
+  const lease = await assertMirrorFreshForWrite(store, mirror, nowMs);
   const revoked = revokePermitRow(store, permitId, nowMs);
-  if (revoked && mirror !== undefined)
-    await withMirrorFenceLatch(store, () => refreshMirrorHeartbeat(mirror.config, mirror.lease, nowMs, mirror.s3));
+  if (revoked) await shipMirrorForWrite(store, mirror, nowMs, lease);
   return revoked;
 }
 

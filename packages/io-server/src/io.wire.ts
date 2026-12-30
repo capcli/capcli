@@ -4,6 +4,7 @@ import {
   type EndpointBinding,
   type IoExecutionResult,
   type IoOutboxQuotaRecord,
+  type OutboxGeneration,
   type ReconcileIoInput,
   type ResourceSpec,
   type SimMode,
@@ -14,6 +15,7 @@ import {
   validateSchemaNode,
 } from "@capcli/protocol";
 import type { IoHost, IoOutboxRecordInput } from "./driver.types.js";
+import { outboxGenerationOf, settleOnceHost } from "./io-authorize.wire.js";
 import { executeIoOutboxRecord } from "./io-exec.wire.js";
 import { resolveOutboxEndpointCore } from "./io.core.js";
 
@@ -24,15 +26,23 @@ export async function executeIoOutboxItem(input: IoOutboxRecordInput): Promise<I
 const markOutboxRetry = async (host: IoHost, record: IoOutboxQuotaRecord, err: Error, nowMs: number): Promise<void> => {
   const errorCode = err instanceof CapcliDomainError ? err.diagnostic.code : DiagCode.E_IO_UPSTREAM;
   const attempts = Math.max(1, record.row.attempts);
+  const exhausted = attempts >= host.limits().max_attempts;
   await host.settle(
     record.row.id,
-    {
-      status: "retry",
-      error_code: errorCode,
-      next_deliver_at: nowMs + Math.min(300_000, 5_000 * 2 ** Math.min(6, attempts - 1)),
-      reply_payload: normalizeIoReplyCore(false, undefined, errorCode, undefined, record.row.id),
-    },
+    exhausted
+      ? {
+          status: "failed",
+          error_code: errorCode,
+          reply_payload: normalizeIoReplyCore(false, undefined, errorCode, undefined, record.row.id),
+        }
+      : {
+          status: "retry",
+          error_code: errorCode,
+          next_deliver_at: nowMs + Math.min(300_000, 5_000 * 2 ** Math.min(6, attempts - 1)),
+          reply_payload: normalizeIoReplyCore(false, undefined, errorCode, undefined, record.row.id),
+        },
     nowMs,
+    outboxGenerationOf(record),
   );
 };
 
@@ -52,11 +62,12 @@ export async function runIoOutboxTick(input: IoOutboxTickInput): Promise<{ reado
   const limit = Math.max(1, Math.min(64, Math.trunc(maxWorkers)));
   const records = await claim(limit, nowMs);
   const runOne = async (record: IoOutboxQuotaRecord): Promise<void> => {
+    const guarded = settleOnceHost(host);
     try {
       const target = resolveOutboxEndpointCore(record, resources, endpoints, simMode);
-      await executeIoOutboxRecord({ host, record, binding: target.binding, spec: target.spec, simMode, nowMs });
+      await executeIoOutboxRecord({ host: guarded, record, binding: target.binding, spec: target.spec, simMode, nowMs });
     } catch (err) {
-      await markOutboxRetry(host, record, err instanceof Error ? err : new Error(String(err)), nowMs);
+      await markOutboxRetry(guarded, record, err instanceof Error ? err : new Error(String(err)), nowMs);
     }
   };
   if (input.sequential === true) {
@@ -89,18 +100,20 @@ export async function reconcileAmbiguousIo(
   },
   input: ReconcileIoInput,
   nowMs: number,
+  generation: OutboxGeneration,
 ): Promise<boolean> {
   const normalizedReply =
     input.resolution === "ok"
       ? normalizeIoReplyCore(true, assertStrictJcs(input.payload ?? null), undefined, undefined, input.io_id)
       : normalizeIoReplyCore(false, undefined, input.error_code ?? DiagCode.E_IO_UPSTREAM, undefined, input.io_id);
   if (host.reconcileAmbiguous !== undefined) return host.reconcileAmbiguous(input, normalizedReply, nowMs);
-  await host.settle(
+  await settleOnceHost(host).settle(
     input.io_id,
     input.resolution === "ok"
       ? { status: "done", reply_payload: normalizedReply }
       : { status: "failed", error_code: input.error_code ?? DiagCode.E_IO_UPSTREAM, reply_payload: normalizedReply },
     nowMs,
+    generation,
   );
   return true;
 }

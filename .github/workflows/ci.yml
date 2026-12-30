@@ -61,9 +61,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-bun
-      - run: bun run build
-      - run: bun run verify:pack
-      - run: bun run compile
-      - run: bun run scripts/compile-smoke.wire.ts
-      - run: bun examples/escrow-system/server/e2e.wire.ts
-      - run: bun examples/knowledge-graph-ext/server/e2e.wire.ts
+      - name: Build packages
+        run: bun run build
+      - name: Verify pack
+        run: bun run verify:pack
+      - name: Compile binary
+        run: bun run compile
+      - name: Compile smoke
+        run: bun run scripts/compile-smoke.wire.ts
+      - name: Examples e2e escrow-system
+        run: bun examples/escrow-system/server/e2e.wire.ts
+      - name: Examples e2e knowledge-graph-ext
+        run: bun examples/knowledge-graph-ext/server/e2e.wire.ts

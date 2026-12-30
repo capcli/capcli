@@ -12,11 +12,13 @@ import { writeAtomicBytes, zstdCompressBytes } from "@capcli/runtime";
 import type { MirrorBinding } from "./driver.types.js";
 import { deleteArchivedJournalRows, readColdJournalRows } from "./journal.wire.js";
 import { buildMirrorArchiveKeyCore } from "./mirror.core.js";
+import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
 import { s3PutObject } from "./s3.wire.js";
+import { mirrorSyncEnabledForStore } from "./store-policy.core.js";
 import { buildJournalArchiveFilenameCore } from "./store-policy.core.js";
-import { bumpMutationSeq, inImmediateTxn } from "./store-txn.wire.js";
+import { bumpMutationSeq, inImmediateTxn, readWriteSeq } from "./store-txn.wire.js";
 import type { EngineStore } from "./store.types.js";
-import { assertMirrorNotFenced, latchMirrorFenceOnError, readActiveRegistry } from "./store.wire.js";
+import { latchMirrorFenceOnError, readActiveRegistry } from "./store.wire.js";
 
 export async function runLifecycleSweep(
   store: EngineStore,
@@ -25,38 +27,53 @@ export async function runLifecycleSweep(
   mirror?: MirrorBinding,
   maxJournalHotDays?: number,
 ): Promise<LifecycleSweepResult> {
-  assertMirrorNotFenced(store);
-  let archived_journal_rows = 0;
-  if (journalArchiveDir !== null) {
-    const hotDays =
-      maxJournalHotDays ?? readActiveRegistry(store)?.limits.max_journal_hot_days ?? DEFAULT_SYSTEM_LIMITS.max_journal_hot_days;
-    const coldRows = readColdJournalRows(store, nowMs, hotDays);
-    if (coldRows.length > 0) {
-      const seqs = coldRows.map((r) => r.seq);
-      const archiveName = buildJournalArchiveFilenameCore(seqs[0] ?? 0, seqs[seqs.length - 1] ?? 0);
-      const archiveBytes = zstdCompressBytes(utf8Bytes(canonicalizeJcs(coldRows)));
-      writeAtomicBytes(`${journalArchiveDir}/${assertSafeRelativePath(archiveName)}`, archiveBytes, { mode: 0o600 });
-      if (mirror !== undefined) {
-        const url = buildMirrorArchiveKeyCore(mirror.config.uri, archiveName);
-        let etag: string | null;
-        try {
-          etag = await s3PutObject(url, {}, archiveBytes, mirror.s3);
-        } catch (err) {
-          latchMirrorFenceOnError(store, err);
-          throw err;
-        }
-        if (etag === null || etag.length === 0)
-          throw createCapcliError({
-            code: DiagCode.E_MIRROR_IO,
-            remedy: `mirror archive PUT missing etag ${archiveName}`,
-            culprit: "engine",
-          });
-      }
-      archived_journal_rows = deleteArchivedJournalRows(store, seqs);
-    }
-  }
+  const lease = await assertMirrorFreshForWrite(store, mirror, nowMs);
+  const writeSeqBefore = readWriteSeq(store);
+  const archived_journal_rows =
+    journalArchiveDir === null ? 0 : await archiveColdJournal(store, nowMs, journalArchiveDir, mirror, maxJournalHotDays);
   const swept = sweepLifecycleRows(store, nowMs);
+  if (mirrorSyncEnabledForStore(store) && readWriteSeq(store) !== writeSeqBefore) await shipMirrorForWrite(store, mirror, nowMs, lease);
   return { ...swept, archived_journal_rows };
+}
+
+async function archiveColdJournal(
+  store: EngineStore,
+  nowMs: number,
+  journalArchiveDir: string,
+  mirror: MirrorBinding | undefined,
+  maxJournalHotDays: number | undefined,
+): Promise<number> {
+  const hotDays = maxJournalHotDays ?? readActiveRegistry(store)?.limits.max_journal_hot_days ?? DEFAULT_SYSTEM_LIMITS.max_journal_hot_days;
+  const coldRows = readColdJournalRows(store, nowMs, hotDays);
+  if (coldRows.length === 0) return 0;
+  const seqs = coldRows.map((r) => r.seq);
+  const archiveName = buildJournalArchiveFilenameCore(seqs[0] ?? 0, seqs[seqs.length - 1] ?? 0);
+  const archiveBytes = zstdCompressBytes(utf8Bytes(canonicalizeJcs(coldRows)));
+  writeAtomicBytes(`${journalArchiveDir}/${assertSafeRelativePath(archiveName)}`, archiveBytes, { mode: 0o600 });
+  if (mirror !== undefined) await shipArchiveToMirror(store, mirror, archiveName, archiveBytes);
+  return deleteArchivedJournalRows(store, seqs, true);
+}
+
+async function shipArchiveToMirror(
+  store: EngineStore,
+  mirror: MirrorBinding,
+  archiveName: string,
+  archiveBytes: Uint8Array,
+): Promise<void> {
+  const url = buildMirrorArchiveKeyCore(mirror.config.uri, archiveName);
+  let etag: string | null;
+  try {
+    etag = await s3PutObject(url, {}, archiveBytes, mirror.s3);
+  } catch (err) {
+    latchMirrorFenceOnError(store, err);
+    throw err;
+  }
+  if (etag === null || etag.length === 0)
+    throw createCapcliError({
+      code: DiagCode.E_MIRROR_IO,
+      remedy: `mirror archive PUT missing etag ${archiveName}`,
+      culprit: "engine",
+    });
 }
 
 function sweepLifecycleRows(store: EngineStore, nowMs: number): { readonly tombstones_deleted: number; readonly blobs_deleted: number } {

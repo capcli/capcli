@@ -10,7 +10,7 @@ import { validateVerbArgs } from "./cli-verbs.core.js";
 import { contractError } from "./diagnostics.core.js";
 import { TRANSPORT_HEADERS } from "./enums.core.js";
 import { canonicalizeJcs } from "./jcs.core.js";
-import { isJcsObject, objectEntries, objectValues } from "./object.core.js";
+import { isArrayOf, isJcsObject, objectEntries, objectValues } from "./object.core.js";
 import type { CapcliVerb, CliFlagSpec, ScaffoldTargetKind, VerifyOptions } from "./protocol.types.js";
 import { suggestionSuffix } from "./suggest.core.js";
 import type { RuntimeEnv } from "./system.types.js";
@@ -224,7 +224,13 @@ export interface HelpOnlySpec {
 
 export function assertHelpOnlyWireCore(verb: CapcliVerb, spec: HelpOnlySpec): void {
   const extraArg = Object.keys(spec.args).find(
-    (key) => key !== "help" && key !== "format" && !(spec.mode === "mcp" && key === "_sync") && spec.args[key] !== false,
+    (key) =>
+      key !== "help" &&
+      key !== "format" &&
+      key !== "budget" &&
+      key !== "after" &&
+      !(spec.mode === "mcp" && key === "_sync") &&
+      spec.args[key] !== false,
   );
   const extraHeader = spec.headerKeys.find((key) => key !== TRANSPORT_HEADERS.TTY && key !== TRANSPORT_HEADERS.EXPLICIT_FORMAT);
   const extraSync = spec.syncKeys.find((key) => key !== "format" && key !== "budget" && key !== "after");
@@ -461,3 +467,217 @@ export type ParsedCommand =
   | { readonly verb: "data"; readonly positional: readonly string[]; readonly options: DataCommandOptions };
 
 export type CommandOptions = ParsedCommand["options"];
+
+const optionOf = <T extends JcsValue>(
+  args: JcsObject,
+  key: string,
+  valid: (value: JcsValue) => value is T,
+  expectation: string,
+): T | undefined => {
+  const value = args[key];
+  if (value === undefined) return undefined;
+  if (!valid(value)) throw contractError(`argument ${JSON.stringify(key)} must be ${expectation}`);
+  return value;
+};
+
+const optionStr = (args: JcsObject, key: string): string | undefined =>
+  optionOf(args, key, (value): value is string => typeof value === "string" && value.length > 0, "a non-empty string");
+
+const optionBool = (args: JcsObject, key: string): boolean | undefined =>
+  optionOf(args, key, (value): value is boolean => typeof value === "boolean", "a boolean");
+
+const optionFlag = (args: JcsObject, key: string): boolean => optionBool(args, key) === true;
+
+const optionNum = (args: JcsObject, key: string): number | undefined =>
+  optionOf(
+    args,
+    key,
+    (value): value is number => typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0),
+    "a finite number",
+  );
+
+const optionList = (args: JcsObject, key: string): readonly string[] | undefined => {
+  const value = args[key];
+  if (value === undefined) return undefined;
+  if (!isArrayOf(value) || !value.every((item): item is string => typeof item === "string"))
+    throw contractError(`argument ${JSON.stringify(key)} must be a string array`);
+  return value;
+};
+
+const optionEnum = <T extends string>(args: JcsObject, key: string, allowed: readonly T[]): T | undefined => {
+  const value = optionStr(args, key);
+  if (value === undefined) return undefined;
+  const hit = allowed.find((candidate) => candidate === value);
+  if (hit === undefined) throw contractError(`argument ${JSON.stringify(key)} must be one of: ${allowed.join(", ")}`);
+  return hit;
+};
+
+const sharedOptionsOf = (args: JcsObject): SharedCommandOptions => ({
+  env: optionEnum(args, "env", ["dev", "sim", "prod"] as const),
+  permit: optionStr(args, "permit"),
+  scopeKey: optionStr(args, "scope_key"),
+  intent: optionStr(args, "intent"),
+  corrId: optionStr(args, "corr"),
+  pick: optionStr(args, "pick"),
+  out: optionStr(args, "out"),
+  quiet: optionFlag(args, "quiet"),
+  noColor: optionFlag(args, "no_color"),
+  dryRun: optionFlag(args, "dry_run"),
+  confirm: optionFlag(args, "confirm"),
+  help: optionBool(args, "help"),
+  session: optionStr(args, "session"),
+});
+
+const scaffoldKindOf = (args: JcsObject): ScaffoldTargetKind | undefined => {
+  const kinds = (
+    [
+      ["to_cell", "cell"],
+      ["to_scenario", "scenario"],
+      ["to_fixture", "fixture"],
+      ["to_mock", "mock"],
+    ] as const
+  ).filter(([key]) => optionBool(args, key) === true);
+  if (kinds.length > 1) throw contractError("scaffold kind flags are mutually exclusive");
+  return kinds[0]?.[1];
+};
+
+type ParsedCommandBuilder = (positional: readonly string[], args: JcsObject, shared: SharedCommandOptions) => ParsedCommand;
+
+const PARSED_COMMAND_BUILDERS: Readonly<Record<CapcliVerb, ParsedCommandBuilder>> = {
+  init: (positional, args, shared) => ({
+    verb: "init",
+    positional,
+    options: {
+      ...shared,
+      sliceCell: optionStr(args, "slice"),
+      seed: optionBool(args, "seed"),
+      mirror: optionStr(args, "mirror"),
+      refreshSurface: optionBool(args, "refresh_surface"),
+      fromCorr: optionStr(args, "from_corr"),
+      toKind: scaffoldKindOf(args),
+      openapi: optionStr(args, "openapi"),
+      ops: optionList(args, "ops"),
+      fetchRemote: optionBool(args, "fetch"),
+      rpcAddr: optionStr(args, "rpc_addr"),
+      profile: optionStr(args, "profile"),
+      template: optionStr(args, "template"),
+    },
+  }),
+  up: (positional, args, shared) => ({
+    verb: "up",
+    positional,
+    options: {
+      ...shared,
+      mirror: optionStr(args, "mirror"),
+      recovery: optionBool(args, "recovery"),
+      webhookAddr: optionStr(args, "webhook_addr"),
+      rpcAddr: optionStr(args, "rpc_addr"),
+    },
+  }),
+  down: (positional, args, shared) => ({ verb: "down", positional, options: { ...shared, mirror: optionStr(args, "mirror") } }),
+  mcp: (positional, args, shared) => ({ verb: "mcp", positional, options: { ...shared, mcpAddr: optionStr(args, "mcp_addr") } }),
+  status: (positional, args, shared) => ({
+    verb: "status",
+    positional,
+    options: {
+      ...shared,
+      sliceCell: optionStr(args, "slice"),
+      attention: optionBool(args, "attention"),
+      caps: optionBool(args, "caps"),
+      drift: optionBool(args, "drift"),
+      receipt: optionBool(args, "receipt"),
+      watch: optionBool(args, "watch"),
+    },
+  }),
+  inspect: (positional, args, shared) => ({
+    verb: "inspect",
+    positional,
+    options: {
+      ...shared,
+      forPermit: optionStr(args, "for"),
+      turns: optionBool(args, "turns"),
+      within: optionStr(args, "within"),
+      outcome: optionEnum(args, "outcome", [
+        "committed",
+        "denied",
+        "cell_fault",
+        "engine_fault",
+        "cancelled",
+        "cancelled_revoked",
+        "dlq",
+        "expired",
+        "ambiguous",
+      ] as const),
+      limit: optionNum(args, "limit"),
+    },
+  }),
+  query: (positional, _args, shared) => ({ verb: "query", positional, options: shared }),
+  emit: (positional, args, shared) => ({
+    verb: "emit",
+    positional,
+    options: {
+      ...shared,
+      target: optionStr(args, "target"),
+      expectedEpoch: optionNum(args, "expected_epoch"),
+      dedupKey: optionStr(args, "dedup_key"),
+      wait: optionBool(args, "wait"),
+      replayDlq: optionStr(args, "replay_dlq"),
+      fixture: optionStr(args, "fixture"),
+      state: optionStr(args, "state"),
+    },
+  }),
+  verify: (positional, args, shared) => ({
+    verb: "verify",
+    positional,
+    options: {
+      ...shared,
+      sliceCell: optionStr(args, "slice"),
+      fast: optionBool(args, "fast"),
+      contractsOnly: optionBool(args, "contracts_only"),
+      inferRights: optionBool(args, "infer_rights"),
+      noSurface: optionBool(args, "no_surface"),
+      bundleOut: optionStr(args, "bundle_out"),
+    },
+  }),
+  apply: (positional, args, shared) => ({
+    verb: "apply",
+    positional,
+    options: {
+      ...shared,
+      stageOnly: optionBool(args, "stage"),
+      approveId: optionStr(args, "approve"),
+      rejectId: optionStr(args, "reject"),
+    },
+  }),
+  permit: (positional, args, shared) => ({
+    verb: "permit",
+    positional,
+    options: {
+      ...shared,
+      principal: optionEnum(args, "principal", ["human", "agent", "service"] as const),
+      taint: optionEnum(args, "taint", ["clean", "untrusted"] as const),
+      rights: optionList(args, "rights"),
+      turnBudget: optionNum(args, "turn_budget"),
+      webhook: optionStr(args, "webhook"),
+      note: optionStr(args, "note"),
+      wait: optionBool(args, "wait"),
+      dedupKey: optionStr(args, "dedup_key"),
+      secretValue: optionStr(args, "secret_value"),
+    },
+  }),
+  data: (positional, args, shared) => ({
+    verb: "data",
+    positional,
+    options: {
+      ...shared,
+      mime: optionStr(args, "mime"),
+      dropPoison: optionBool(args, "drop_poison"),
+      resolution: optionEnum(args, "resolution", ["ok", "fail"] as const),
+      payload: optionStr(args, "payload"),
+    },
+  }),
+};
+
+export function parsedCommandOfWireCore(verb: CapcliVerb, positional: readonly string[], args: JcsObject): ParsedCommand {
+  return PARSED_COMMAND_BUILDERS[verb](positional, args, sharedOptionsOf(args));
+}

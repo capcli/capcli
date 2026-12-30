@@ -1,6 +1,6 @@
-import { canonicalizeJcs, cmpLex, decodeUtf8, decodeUtf8Lossy, utf8Bytes } from "@capcli/protocol";
+import { canonicalizeJcs, cmpLex, decodeUtf8, fromEntries, hmacSha256HexPure, utf8Bytes } from "@capcli/protocol";
 import type { JcsObject, SchemaNode } from "@capcli/protocol";
-import { nowMs } from "@capcli/runtime";
+import { nowMs, randomBytes } from "@capcli/runtime";
 import { jsonCodec } from "./codec-json.core.js";
 import { jsonlCodec } from "./codec-jsonl.core.js";
 import { toonCodec } from "./codec-toon.core.js";
@@ -37,6 +37,7 @@ export interface FsNamespaceOptions {
   readonly cellFormats?: Readonly<Record<string, CellFormat>> | undefined;
   readonly startTimeMs?: number | undefined;
   readonly mounts?: MountConfig | undefined;
+  readonly handleSecret?: string | undefined;
 }
 
 export interface WriteBufferStore {
@@ -72,8 +73,12 @@ export interface FsNodeStat {
 }
 
 const FSID = 0x63617066n;
-const HANDLE_MAGIC = utf8Bytes("CFS1");
-const HANDLE_HASH_MAGIC = utf8Bytes("CFS1H");
+const HANDLE_MAGIC = utf8Bytes("CFS2");
+const HANDLE_HASH_MAGIC = utf8Bytes("CFS2H");
+const HANDLE_MAC_BYTES = 16;
+const MAX_CONTENT_CACHE_ENTRIES = 512;
+const MAX_VIEW_CACHE_ENTRIES = 128;
+const MAX_HASH_HANDLES = 4096;
 const MAX_HANDLE = 64;
 
 const sortedNodes = (entries: FsNode[]): readonly FsNode[] => entries.sort((a, b) => cmpLex(a.name, b.name));
@@ -116,15 +121,6 @@ const cellFileNode = (path: string, name: string, kind: "buffer_file" | "all_jso
   format: undefined,
 });
 
-const fnv1a32 = (bytes: Uint8Array): number => {
-  let hash = 0x811c9dc5;
-  for (const byte of bytes) {
-    hash ^= byte;
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash;
-};
-
 const fnv1a64 = (text: string): bigint => {
   let hash = 0xcbf29ce484222325n;
   for (const byte of utf8Bytes(text)) {
@@ -144,17 +140,27 @@ const concat = (parts: readonly Uint8Array[]): Uint8Array => {
   return out;
 };
 
-const checksumBytes = (bytes: Uint8Array): Uint8Array => {
-  const out = new Uint8Array(4);
-  new DataView(out.buffer).setUint32(0, fnv1a32(bytes), false);
-  return out;
-};
+const WINDOWS_RESERVED_STEMS: readonly string[] = Object.freeze([
+  "CON",
+  "PRN",
+  "AUX",
+  "NUL",
+  "CLOCK$",
+  ...Array.from({ length: 9 }, (_unused, index) => `COM${index + 1}`),
+  ...Array.from({ length: 9 }, (_unused, index) => `LPT${index + 1}`),
+]);
+
+export const isWindowsReservedStem = (stem: string): boolean => WINDOWS_RESERVED_STEMS.includes(stem.toUpperCase());
 
 export const encodePk = (pk: string): string => {
+  const escapeFirst = isWindowsReservedStem(pk);
   let out = "";
+  let first = true;
   for (const byte of utf8Bytes(pk)) {
     const char = String.fromCharCode(byte);
-    out += /[A-Za-z0-9._-]/.test(char) ? char : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+    const plain = /[a-z0-9_-]/.test(char) && !(first && escapeFirst);
+    out += plain ? char : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+    first = false;
   }
   return out;
 };
@@ -189,7 +195,7 @@ const objectSchema = (properties: Readonly<Record<string, SchemaNode>>): SchemaN
   kind: "object",
   properties,
   required: [],
-  additionalProperties: false,
+  additional_properties: false,
   meta: {},
 });
 
@@ -201,18 +207,21 @@ function cellSchemaNode(cell: BundleCellSchema, rows: readonly IndexRow[]): Sche
   for (const row of rows) {
     if (typeof row.doc === "object" && row.doc !== null && !Array.isArray(row.doc)) for (const key of Object.keys(row.doc)) keys.add(key);
   }
-  const properties: Record<string, SchemaNode> = {};
-  for (const key of [...keys].sort()) properties[key] = { kind: "opaque", meta: {} };
-  return objectSchema(properties);
+  return objectSchema(fromEntries([...keys].sort().map((key): readonly [string, SchemaNode] => [key, { kind: "opaque", meta: {} }])));
 }
 
 function viewSchemaNode(view: BundleViewSchema): SchemaNode {
-  const properties: Record<string, SchemaNode> = {};
-  for (const column of view.columns) {
-    if (column.field_class === "secret" || column.field_class === "noise" || column.field_class === "volatile") continue;
-    properties[column.name] = column.type === "json" ? { kind: "opaque", meta: {} } : primitiveSchema(column.type);
-  }
-  return objectSchema(properties);
+  const visible = view.columns.filter(
+    (column) => column.field_class !== "secret" && column.field_class !== "noise" && column.field_class !== "volatile",
+  );
+  return objectSchema(
+    fromEntries(
+      visible.map((column): readonly [string, SchemaNode] => [
+        column.name,
+        column.type === "json" ? { kind: "opaque", meta: {} } : primitiveSchema(column.type),
+      ]),
+    ),
+  );
 }
 
 interface CachedContent {
@@ -237,6 +246,7 @@ export class FsNamespace {
   private readonly viewCache = new Map<string, CachedViewContent>();
   private readonly hashHandles = new Map<string, string>();
   private hashHandleGeneration = 0;
+  private readonly handleSecret: string;
   readonly mounts: MountConfig;
   private writeStore: WriteBufferStore | null = null;
 
@@ -245,6 +255,9 @@ export class FsNamespace {
     this.cellFormats = options.cellFormats ?? {};
     this.mounts = options.mounts ?? {};
     validateMountConfig(this.mounts, index.schema);
+    if (options.handleSecret !== undefined && options.handleSecret.length < 32)
+      throw new FsNamespaceError(NFS3ERR_IO, "handleSecret must be at least 32 characters");
+    this.handleSecret = options.handleSecret ?? [...randomBytes(32)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
     this.startSec = Math.floor((options.startTimeMs ?? nowMs()) / 1000);
   }
 
@@ -292,40 +305,73 @@ export class FsNamespace {
     return out;
   }
 
+  private handleMac(body: Uint8Array): Uint8Array {
+    const hexBody = [...body].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    const macHex = hmacSha256HexPure(this.handleSecret, hexBody).slice(0, HANDLE_MAC_BYTES * 2);
+    const out = new Uint8Array(HANDLE_MAC_BYTES);
+    for (let index = 0; index < HANDLE_MAC_BYTES; index += 1) out[index] = Number.parseInt(macHex.slice(index * 2, index * 2 + 2), 16);
+    return out;
+  }
+
+  private signedHandle(body: Uint8Array): Uint8Array {
+    return concat([body, this.handleMac(body)]);
+  }
+
   handleForPath(path: string): Uint8Array {
     if (this.hashHandleGeneration !== this.index.generation) {
       this.hashHandles.clear();
       this.hashHandleGeneration = this.index.generation;
     }
     const body = concat([HANDLE_MAGIC, this.generationBytes(), utf8Bytes(path)]);
-    const handle = concat([body, checksumBytes(body)]);
+    const handle = this.signedHandle(body);
     if (handle.length <= MAX_HANDLE) return handle;
-    const digest = fnv1a64(path).toString(16).padStart(16, "0");
-    this.hashHandles.set(digest, path);
-    const hashBody = concat([HANDLE_HASH_MAGIC, this.generationBytes(), utf8Bytes(digest)]);
-    return concat([hashBody, checksumBytes(hashBody)]);
+    const digestHex = hmacSha256HexPure(this.handleSecret, `path:${path}`).slice(0, 32);
+    if (!this.hashHandles.has(digestHex) && this.hashHandles.size >= MAX_HASH_HANDLES) {
+      const oldest = this.hashHandles.keys().next().value;
+      if (oldest !== undefined) this.hashHandles.delete(oldest);
+    }
+    this.hashHandles.set(digestHex, path);
+    const digest = new Uint8Array(16);
+    for (let index = 0; index < 16; index += 1) digest[index] = Number.parseInt(digestHex.slice(index * 2, index * 2 + 2), 16);
+    return this.signedHandle(concat([HANDLE_HASH_MAGIC, this.generationBytes(), digest]));
+  }
+
+  private handleMagicOf(body: Uint8Array): { readonly isHash: boolean; readonly magicLength: number } | null {
+    const isHash = HANDLE_HASH_MAGIC.every((byte, index) => body[index] === byte);
+    if (!isHash && !HANDLE_MAGIC.every((byte, index) => body[index] === byte)) return null;
+    return { isHash, magicLength: isHash ? HANDLE_HASH_MAGIC.length : HANDLE_MAGIC.length };
+  }
+
+  private handleMacValid(handle: Uint8Array, body: Uint8Array): boolean {
+    const mac = handle.slice(handle.length - HANDLE_MAC_BYTES);
+    const expected = this.handleMac(body);
+    let diff = 0;
+    for (let index = 0; index < HANDLE_MAC_BYTES; index += 1) diff |= (mac[index] ?? 0) ^ (expected[index] ?? 0);
+    return diff === 0;
+  }
+
+  private hashHandlePath(payload: Uint8Array): string | null {
+    if (payload.length !== 16) return null;
+    const digestHex = [...payload].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    const path = this.hashHandles.get(digestHex);
+    if (path === undefined || this.hashHandleGeneration !== this.index.generation) return null;
+    return path;
   }
 
   pathForHandle(handle: Uint8Array): string {
     const stale = (): never => {
       throw new FsNamespaceError(NFS3ERR_STALE, "stale or tampered file handle");
     };
-    if (handle.length < HANDLE_MAGIC.length + 9 || handle.length > MAX_HANDLE) return stale();
-    const body = handle.slice(0, handle.length - 4);
-    const checksum = new DataView(handle.buffer, handle.byteOffset + handle.length - 4, 4).getUint32(0, false);
-    if (fnv1a32(body) !== checksum) return stale();
-    const isHash = HANDLE_HASH_MAGIC.every((byte, index) => body[index] === byte);
-    const magicLength = isHash ? HANDLE_HASH_MAGIC.length : HANDLE_MAGIC.length;
-    if (!isHash && !HANDLE_MAGIC.every((byte, index) => body[index] === byte)) return stale();
+    if (handle.length < HANDLE_MAGIC.length + 4 + HANDLE_MAC_BYTES + 1 || handle.length > MAX_HANDLE) return stale();
+    const body = handle.slice(0, handle.length - HANDLE_MAC_BYTES);
+    if (!this.handleMacValid(handle, body)) return stale();
+    const magic = this.handleMagicOf(body);
+    if (magic === null) return stale();
+    const { isHash, magicLength } = magic;
     const generation = new DataView(body.buffer, body.byteOffset + magicLength, 4).getUint32(0, false);
     if (generation !== this.index.generation >>> 0) return stale();
     const payload = body.slice(magicLength + 4);
-    if (isHash) {
-      const digest = decodeUtf8Lossy(payload);
-      const path = this.hashHandles.get(digest);
-      if (path === undefined || this.hashHandleGeneration !== this.index.generation) return stale();
-      return path;
-    }
+    if (isHash) return this.hashHandlePath(payload) ?? stale();
     try {
       return decodeUtf8(payload);
     } catch {
@@ -612,6 +658,10 @@ export class FsNamespace {
     const generationAtQuery = this.index.generation;
     const rows = await this.queryViewRows(node, viewId);
     const bytes = toon.encode(rows, viewSchemaNode(this.viewSchemaFor(viewId)));
+    if (!this.viewCache.has(viewId) && this.viewCache.size >= MAX_VIEW_CACHE_ENTRIES) {
+      const oldest = this.viewCache.keys().next().value;
+      if (oldest !== undefined) this.viewCache.delete(oldest);
+    }
     this.viewCache.set(viewId, {
       change: this.changeFor(node),
       generation: generationAtQuery,
@@ -639,6 +689,10 @@ export class FsNamespace {
     const cached = this.contentCache.get(node.path);
     if (cached !== undefined && cached.change === change && cached.generation === this.index.generation) return cached.bytes;
     const bytes = this.encodeNodeContent(node);
+    if (!this.contentCache.has(node.path) && this.contentCache.size >= MAX_CONTENT_CACHE_ENTRIES) {
+      const oldest = this.contentCache.keys().next().value;
+      if (oldest !== undefined) this.contentCache.delete(oldest);
+    }
     this.contentCache.set(node.path, { change, generation: this.index.generation, bytes });
     return bytes;
   }

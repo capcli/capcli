@@ -31,7 +31,7 @@ afterAll(() => {
 });
 
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
-const idSchema: SchemaNode = { kind: "object", properties: { id: str }, required: ["id"], additionalProperties: false, meta: {} };
+const idSchema: SchemaNode = { kind: "object", properties: { id: str }, required: ["id"], additional_properties: false, meta: {} };
 const secret = "dummy-secret-value-1234567890";
 
 const makeResource = (overrides?: Partial<ResourceSpec>): ResourceSpec => ({
@@ -65,6 +65,7 @@ const makeRecord = (overrides?: RecordOverrides): IoOutboxQuotaRecord => ({
     reply_to: "",
     idempotency_key: "idem1",
     attempts: 1,
+    leased_until: 999999,
     ...overrides?.row,
   },
   permitId: overrides?.permitId ?? "",
@@ -371,15 +372,22 @@ describe("io tick, sim mocks, reconcile", () => {
     ).toThrow("sim_mock");
     const settled: Settled[] = [];
     const host = makeHost(settled);
-    expect(await reconcileAmbiguousIo(host, { io_id: "io1", resolution: "ok", payload: { id: "x" } }, 1000)).toBe(true);
+    expect(
+      await reconcileAmbiguousIo(host, { io_id: "io1", resolution: "ok", payload: { id: "x" } }, 1000, {
+        attempts: 1,
+        leased_until: 999999,
+      }),
+    ).toBe(true);
     expect(settled[0]?.result.status).toBe("done");
-    expect(await reconcileAmbiguousIo(host, { io_id: "io2", resolution: "fail" }, 1000)).toBe(true);
+    expect(await reconcileAmbiguousIo(host, { io_id: "io2", resolution: "fail" }, 1000, { attempts: 1, leased_until: 999999 })).toBe(true);
     expect(settled[1]?.result.status).toBe("failed");
     const custom = {
       ...host,
       reconcileAmbiguous: async () => false,
     };
-    expect(await reconcileAmbiguousIo(custom, { io_id: "io3", resolution: "ok", payload: null }, 1000)).toBe(false);
+    expect(
+      await reconcileAmbiguousIo(custom, { io_id: "io3", resolution: "ok", payload: null }, 1000, { attempts: 1, leased_until: 999999 }),
+    ).toBe(false);
   });
 });
 
@@ -405,7 +413,11 @@ describe("webhook ingress and server", () => {
   });
   test("ingress status mapping", async () => {
     const body = JSON.stringify({ id: "evt1" });
-    const headers = { "content-type": "application/json", "x-signature": hmacSha256Hex(secret, body) };
+    const headers = {
+      "content-type": "application/json",
+      "x-signature-timestamp": "1000",
+      "x-signature": hmacSha256Hex(secret, `1000.${body}`),
+    };
     const ok = await handleWebhookIngress({
       host: makeWebhookHost(),
       resource: webhookResource,
@@ -420,7 +432,7 @@ describe("webhook ingress and server", () => {
         await handleWebhookIngress({
           host: makeWebhookHost(),
           resource: makeResource(),
-          input: { headers, raw_body: body, now_ms: 0 },
+          input: { headers, raw_body: body, now_ms: 1_000_000 },
           secrets: [secret],
           targetSchema: idSchema,
           requireClean: false,
@@ -470,7 +482,7 @@ describe("webhook ingress and server", () => {
         await handleWebhookIngress({
           host: makeWebhookHost(queueFull),
           resource: webhookResource,
-          input: { headers, raw_body: body, now_ms: 0 },
+          input: { headers, raw_body: body, now_ms: 1_000_000 },
           secrets: [secret],
           targetSchema: idSchema,
           requireClean: false,
@@ -482,7 +494,7 @@ describe("webhook ingress and server", () => {
         await handleWebhookIngress({
           host: makeWebhookHost(new Error("boom")),
           resource: webhookResource,
-          input: { headers, raw_body: body, now_ms: 0 },
+          input: { headers, raw_body: body, now_ms: 1_000_000 },
           secrets: [secret],
           targetSchema: idSchema,
           requireClean: false,
@@ -506,9 +518,14 @@ describe("webhook ingress and server", () => {
       expect(metrics.status).toBe(200);
       expect(await metrics.text()).toContain("capcli_up");
       const body = JSON.stringify({ id: "evt2" });
+      const ts = String(Math.floor(Date.now() / 1000));
       const posted = await fetch(`${base}/webhooks/probe`, {
         method: "POST",
-        headers: { "content-type": "application/json", "x-signature": hmacSha256Hex(secret, body) },
+        headers: {
+          "content-type": "application/json",
+          "x-signature-timestamp": ts,
+          "x-signature": hmacSha256Hex(secret, `${ts}.${body}`),
+        },
         body,
       });
       expect(posted.status).toBe(202);

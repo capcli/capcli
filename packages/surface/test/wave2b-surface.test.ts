@@ -59,7 +59,7 @@ describe("sync cache corruption", () => {
     writeFileSync(join(dir, "sync.db"), "garbage-not-sqlite........");
     const rebuilt = openSyncCacheDb(config(dir));
     expect(rebuilt.getScopeMeta("scope")).toBeNull();
-    expect(rebuilt.rebuiltFromCorruption).not.toBeNull();
+    expect(rebuilt.consumeRebuildOutcome()).not.toBeNull();
     rebuilt.close();
     expect(readdirSync(dir).some((n) => n.includes(".corrupt-"))).toBe(true);
   });

@@ -464,11 +464,19 @@ describe("sandbox detect and worker spawn", () => {
     try {
       expect(detectStoreIsolation(dbPath)).toBe("host-confined");
     } finally {
-      if (prior === undefined) Reflect.deleteProperty(process.env, "CAPCLI_CONFINED");
-      else process.env["CAPCLI_CONFINED"] = prior;
+      Reflect.deleteProperty(process.env, "CAPCLI_CONFINED");
     }
-    expect(["host-confined", "cooperative"]).toContain(detectStoreIsolation(dbPath));
-    expect(["host-confined", "cooperative"]).toContain(detectStoreIsolation(join(dir, "missing.db")));
+    try {
+      if (process.platform === "linux") {
+        expect(["host-confined", "cooperative"]).toContain(detectStoreIsolation(dbPath));
+        expect(["host-confined", "cooperative"]).toContain(detectStoreIsolation(join(dir, "missing.db")));
+      } else {
+        expect(detectStoreIsolation(dbPath)).toBe("cooperative");
+        expect(detectStoreIsolation(join(dir, "missing.db"))).toBe("cooperative");
+      }
+    } finally {
+      if (prior !== undefined) process.env["CAPCLI_CONFINED"] = prior;
+    }
   });
   test("prepareWorkerSpawn cooperative plan and cleanup", async () => {
     const dir = makeDir();

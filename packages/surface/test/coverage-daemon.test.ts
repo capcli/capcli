@@ -33,7 +33,13 @@ import { isStaleSocketCleanupAllowed, normalizeRpcSocketPath, startRpcSocketServ
 import { hydrateBundleDir, listPendingAppliesForSurface, readAttentionForSurface } from "../src/store.wire.js";
 import type { LocalSurfaceContext, SurfaceContext } from "../src/surface.types.js";
 import { buildSyncCryptoProvider, openSyncCacheDb } from "../src/sync-cache.wire.js";
-import { loadOrCreateHmacKey } from "../src/sync-key.wire.js";
+import {
+  type HmacKeyAclDeps,
+  assertHmacKeyPermissions,
+  hardenHmacKeyAcl,
+  loadOrCreateHmacKey,
+  parseIcaclsAces,
+} from "../src/sync-key.wire.js";
 import { buildSyncDbConfig } from "../src/sync-options.core.js";
 import { runUpCommand } from "../src/up-command.wire.js";
 
@@ -473,8 +479,14 @@ describe("server supervisor (engine) with injected vault handler", () => {
       commitSeq: () => 42,
       vaultHandler: async (method, params) => {
         seen.push(method);
-        if (method === "vault.scan") return { leaked: String(params["text"] ?? "").includes("secret") };
-        return { ok: true, method };
+        if (method === "vault.scan")
+          return String(params["text"] ?? "").includes("secret")
+            ? { leaked: true, redacted: "[redacted]", confidence: "high", kind: "raw" }
+            : { leaked: false };
+        if (method === "vault.secret_set")
+          return { vault_ref: String(params["vault_ref"] ?? ""), set: true, vault_backend: "plaintext", source: "vault_file" };
+        if (method === "vault.reload") return { reloaded_count: 1, vault_backend: "plaintext", env_sourced_refs: [] };
+        return { ok: true, checked_count: 1 };
       },
     });
     try {
@@ -513,8 +525,8 @@ describe("server supervisor (engine) with injected vault handler", () => {
       );
       expect(await codeOf(supervisor.repair({ provider: "graph" }))).toContain("unknown view provider");
       expect((await supervisor.vaultScan("clean")).leaked).toBe(false);
-      expect((await supervisor.vaultSecretSet("vault://api_sk", "x"))["ok"]).toBe(true);
-      expect((await supervisor.vaultReload(["vault://api_sk"]))["ok"]).toBe(true);
+      expect((await supervisor.vaultSecretSet("vault://api_sk", "x"))["set"]).toBe(true);
+      expect((await supervisor.vaultReload(["vault://api_sk"]))["reloaded_count"]).toBe(1);
       await supervisor.vaultCheck(["vault://api_sk"]);
       expect(seen).toContain("vault.scan");
       expect(seen).toContain("vault.check");
@@ -774,7 +786,7 @@ describe("sync cache db + hmac key", () => {
     const config = buildSyncDbConfig(dir);
     const db = openSyncCacheDb(config);
     try {
-      expect(db.rebuiltFromCorruption).toBeNull();
+      expect(db.consumeRebuildOutcome()).toBeNull();
       expect(db.hmacKey().length).toBeGreaterThan(0);
       expect(db.getBaseline("scope_aaa", "state_111")).toBeNull();
       expect(db.getScopeMeta("scope_aaa")).toBeNull();
@@ -828,6 +840,7 @@ describe("sync cache db + hmac key", () => {
     expect(loadOrCreateHmacKey(keyPath)).toBe(key);
     const emptyPath = join(dir, "empty.key");
     writeFileSync(emptyPath, "", { mode: 0o600 });
+    if (process.platform === "win32") hardenHmacKeyAcl(emptyPath);
     expect(() => loadOrCreateHmacKey(emptyPath)).toThrow(/empty hmac key/);
     const openPath = join(dir, "open.key");
     writeFileSync(openPath, "abc123", { mode: 0o644 });
@@ -842,5 +855,80 @@ describe("sync cache db + hmac key", () => {
     );
     expect(typeof client.health).toBe("function");
     expect(typeof client.queryRoute).toBe("function");
+  });
+
+  test("win32 hmac key ACL: created keys hardened owner-only, broad pre-existing ACL refused, POSIX mode still enforced", () => {
+    const dir = tempWs();
+    const keyPath = join(dir, "keys", "sync_hmac.key");
+    const calls: string[][] = [];
+    let aces: { principal: string; rights: string }[] = [
+      { principal: "NT AUTHORITY\\Authenticated Users", rights: "(I)(RX)" },
+      { principal: "BUILTIN\\Users", rights: "(I)(RX)" },
+      { principal: "BUILTIN\\Administrators", rights: "(I)(F)" },
+    ];
+    const deps: HmacKeyAclDeps = {
+      platform: "win32",
+      principal: "DESKTOP-1\\alice",
+      runIcacls: (cmd) => {
+        calls.push([...cmd]);
+        if (cmd.includes("/inheritance:r")) {
+          aces = [
+            ...aces.filter((a) => a.principal !== "DESKTOP-1\\alice").map((a) => ({ ...a, rights: a.rights.replace("(I)", "") })),
+            { principal: "DESKTOP-1\\alice", rights: "(R,W)" },
+          ];
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd.includes("/remove")) {
+          const removed = cmd.filter((_, i) => cmd[i - 1] === "/remove");
+          aces = aces.filter((a) => !removed.includes(a.principal));
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        const lines = aces.map((a, i) => (i === 0 ? `${cmd[1]} ${a.principal}:${a.rights}` : `    ${a.principal}:${a.rights}`));
+        return {
+          exitCode: 0,
+          stdout: `${lines.join("\r\n")}\r\nSuccessfully processed 1 files; failed processing 0 files\r\n`,
+          stderr: "",
+        };
+      },
+    };
+    const key = loadOrCreateHmacKey(keyPath, deps);
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    expect(readFileSync(keyPath, "utf8")).toBe(key);
+    expect(aces).toEqual([{ principal: "DESKTOP-1\\alice", rights: "(R,W)" }]);
+    expect(calls[0]).toEqual(["icacls", keyPath, "/inheritance:r", "/remove:d", "DESKTOP-1\\alice", "/grant:r", "DESKTOP-1\\alice:(R,W)"]);
+    expect(calls).toContainEqual([
+      "icacls",
+      keyPath,
+      "/remove",
+      "NT AUTHORITY\\Authenticated Users",
+      "/remove",
+      "BUILTIN\\Users",
+      "/remove",
+      "BUILTIN\\Administrators",
+    ]);
+    expect(loadOrCreateHmacKey(keyPath, deps)).toBe(key);
+    aces = [...aces, { principal: "BUILTIN\\Users", rights: "(RX)" }];
+    expect(() => loadOrCreateHmacKey(keyPath, deps)).toThrow(/permissions too open.*BUILTIN\\Users.*icacls/);
+    expect(readFileSync(keyPath, "utf8")).toBe(key);
+    aces = [{ principal: "DESKTOP-1\\alice", rights: "(R,W)" }];
+    expect(() => assertHmacKeyPermissions(keyPath, 0o666, deps)).not.toThrow();
+    expect(parseIcaclsAces("C:\\a b\\k.key", "C:\\a b\\k.key NT AUTHORITY\\SYSTEM:(F)\r\n    Everyone:(DENY)(W)\r\n")).toEqual([
+      { principal: "NT AUTHORITY\\SYSTEM", rights: ["F"], deny: false },
+      { principal: "Everyone", rights: ["DENY", "W"], deny: true },
+    ]);
+    expect(() => assertHmacKeyPermissions(keyPath, 0o666, { ...deps, principal: undefined })).toThrow(/unverifiable/);
+    expect(() =>
+      assertHmacKeyPermissions(keyPath, 0o666, { ...deps, runIcacls: () => ({ exitCode: 5, stdout: "", stderr: "Access is denied" }) }),
+    ).toThrow(/unverifiable.*Access is denied/);
+    const posix: HmacKeyAclDeps = {
+      platform: "linux",
+      principal: undefined,
+      runIcacls: () => {
+        throw new Error("icacls must not run on POSIX");
+      },
+    };
+    expect(() => assertHmacKeyPermissions(keyPath, 0o600, posix)).not.toThrow();
+    expect(() => assertHmacKeyPermissions(keyPath, 0o644, posix)).toThrow(/permissions too open.*chmod 600/);
+    expect(() => hardenHmacKeyAcl(keyPath, posix)).toThrow(/win32-only/);
   });
 });

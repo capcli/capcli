@@ -1,4 +1,4 @@
-import { readInstanceConfig } from "@capcli/engine";
+import { assertMirrorFreshForWrite, readInstanceConfig } from "@capcli/engine";
 import type { EngineStore } from "@capcli/engine";
 import {
   findApprovalGateCandidates,
@@ -8,6 +8,7 @@ import {
   matchPermitRightCore,
   narrowScopeKey,
   readActiveRegistry,
+  readRuntimeMeta,
   revokePermit,
 } from "@capcli/engine";
 import { loadStagedBundle } from "@capcli/governance";
@@ -27,11 +28,11 @@ import {
 import { nowMs } from "@capcli/runtime";
 import { admitOptionsOf, runAdmitVerb } from "./admit-signal.wire.js";
 import { authorizePermitInspect, resolveRequestPermit } from "./auth.wire.js";
-import { readLatestBundleSha } from "./bundle.wire.js";
 import { projectInspectPermit } from "./inspect-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "./permit-secret.wire.js";
-import { assertGrantableRightsCore } from "./rights.core.js";
+import { assertGrantableRightsCore, grantableWithoutRegistryCore } from "./rights.core.js";
+import { listPendingAppliesForSurface } from "./store.wire.js";
 
 import type { SurfaceContext } from "./surface.types.js";
 
@@ -62,6 +63,7 @@ function runPermitInspectVerb(store: EngineStore, auth: AuthenticatedPermit, tar
 
 async function runPermitRevokeVerb(
   store: EngineStore,
+  ctx: SurfaceContext,
   auth: AuthenticatedPermit,
   target: string,
   opts: PermitCommandOptions,
@@ -76,7 +78,8 @@ async function runPermitRevokeVerb(
       nextCommand: `capcli permit revoke ${target} --confirm`,
     };
   if (!opts.confirm) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "permit revoke requires --dry-run or --confirm" });
-  const revoked = await revokePermit(store, target, nowMs());
+  await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
+  const revoked = await revokePermit(store, target, nowMs(), ctx.mirror);
   return { ok: true, verb: "permit", stateModified: revoked, data: { permit_id: target, revoked }, nextCommand: "capcli permit list" };
 }
 
@@ -147,14 +150,25 @@ function resolveGrantRegistry(store: EngineStore, ctx: SurfaceContext): Registry
   const active = readActiveRegistry(store);
   if (active !== null) return active;
   const bundlesDir = `${ctx.stateDir}/public/bundles`;
-  const latestSha = readLatestBundleSha(bundlesDir);
-  return latestSha !== null ? loadStagedBundle(bundlesDir, latestSha, readInstanceConfig(store).env).registry : null;
+  const stagedSha = listPendingAppliesForSurface(store)[0]?.bundle_sha256 ?? readRuntimeMeta(store).verified_bundle_sha;
+  if (stagedSha === null) return null;
+  return loadStagedBundle(bundlesDir, stagedSha, readInstanceConfig(store).env).registry;
 }
 
-function runPermitGrantVerb(store: EngineStore, ctx: SurfaceContext, auth: AuthenticatedPermit, opts: PermitCommandOptions): VerbResult {
+async function runPermitGrantVerb(
+  store: EngineStore,
+  ctx: SurfaceContext,
+  auth: AuthenticatedPermit,
+  opts: PermitCommandOptions,
+): Promise<VerbResult> {
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const rights = opts.rights ?? [];
-  assertGrantableRightsCore(resolveGrantRegistry(store, ctx), auth.rights, rights, matchPermitRightCore);
+  assertGrantableRightsCore(
+    grantableWithoutRegistryCore(rights) ? null : resolveGrantRegistry(store, ctx),
+    auth.rights,
+    rights,
+    matchPermitRightCore,
+  );
   const turnBudget = resolveGrantTurnBudget(auth, opts);
   const taint = opts.taint ?? auth.taint;
   if (auth.taint === "untrusted" && taint === "clean")
@@ -185,6 +199,7 @@ function runPermitGrantVerb(store: EngineStore, ctx: SurfaceContext, auth: Authe
       nextCommand: "capcli permit grant --rights <a,b>",
     };
   }
+  await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
   const granted = auth.scope_key === "*" ? grantPermit(store, grantSpec) : grantPermitFromGrantor(store, auth.id, grantSpec);
   return {
     ok: true,
@@ -220,7 +235,7 @@ export async function runPermitVerb(
     list: () => runPermitListVerb(store, auth, opts),
     inspect: () => runPermitInspectVerb(store, auth, target),
     grant: () => runPermitGrantVerb(store, ctx, auth, opts),
-    revoke: () => runPermitRevokeVerb(store, auth, target, opts),
+    revoke: () => runPermitRevokeVerb(store, ctx, auth, target, opts),
     "secret-reload": () => runPermitSecretReloadVerb(store, auth, ctx, target),
     "secret-set": () => runPermitSecretSetVerb(store, auth, ctx, target, opts.secretValue),
     approve: () =>

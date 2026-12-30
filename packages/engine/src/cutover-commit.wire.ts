@@ -9,10 +9,11 @@ import {
 } from "@capcli/protocol";
 import type { SqliteSession } from "@capcli/runtime";
 import type { MirrorBinding, PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types.js";
-import { insertJournalInTxn } from "./journal.wire.js";
+import { insertJournalInTxn, systemJournalInsert } from "./journal.wire.js";
 import { BUNDLE_CHANGED_TARGET } from "./log.core.js";
-import { assertMirrorFreshForWrite } from "./mirror.wire.js";
+import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
 import { decodeCellRow } from "./row-decode.core.js";
+import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import { bumpMutationSeq, inImmediateTxn, withEngineDb } from "./store-txn.wire.js";
 import type { CellSqlRow, EngineStore, SignalIdTargetSqlRow, StaleSignalSqlRow } from "./store.types.js";
 
@@ -101,14 +102,18 @@ export interface CutoverCommitResult {
   readonly toSha: string;
 }
 
+const bytesEqual = (a: Uint8Array, b: Uint8Array): boolean => a.byteLength === b.byteLength && a.every((byte, idx) => byte === b[idx]);
+
 export async function commitCutoverAtomic(
   store: EngineStore,
   input: FullCutoverCommitInput,
   swap: CutoverSwapFact = FORWARD_CUTOVER_SWAP,
   mirror?: MirrorBinding,
+  ddlStatements: readonly string[] = [],
 ): Promise<CutoverCommitResult> {
-  await assertMirrorFreshForWrite(store, mirror);
-  return inImmediateTxn(store, (db) => {
+  const lease = await assertMirrorFreshForWrite(store, mirror, input.now_ms);
+  const result = inImmediateTxn(store, (db) => {
+    for (const stmt of ddlStatements) db.exec(stmt);
     const base =
       db.get<{ active_bundle_sha: string | null }>("SELECT active_bundle_sha FROM runtime_meta WHERE id = 1")?.active_bundle_sha ?? null;
     if (base !== input.expected_base_sha)
@@ -117,10 +122,26 @@ export async function commitCutoverAtomic(
         remedy: `cutover base ${base ?? "none"} != ${input.expected_base_sha ?? "none"}`,
         culprit: "caller",
       });
-    db.run(
-      "INSERT OR IGNORE INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, ?, ?, ?)",
-      [input.bundle.bundle_sha256, input.bundle.registry_json, input.bundle.contracts_dts, input.bundle.artifacts_zst, input.now_ms],
+    const existingBundle = db.get<{ registry_json: string; contracts_dts: string; artifacts_zst: Uint8Array }>(
+      "SELECT registry_json, contracts_dts, artifacts_zst FROM applied_bundles WHERE bundle_sha256 = ? LIMIT 1",
+      [input.bundle.bundle_sha256],
     );
+    if (existingBundle === null) {
+      db.run(
+        "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, ?, ?, ?)",
+        [input.bundle.bundle_sha256, input.bundle.registry_json, input.bundle.contracts_dts, input.bundle.artifacts_zst, input.now_ms],
+      );
+    } else if (
+      existingBundle.registry_json !== input.bundle.registry_json ||
+      existingBundle.contracts_dts !== input.bundle.contracts_dts ||
+      !bytesEqual(existingBundle.artifacts_zst, input.bundle.artifacts_zst)
+    ) {
+      throw createCapcliError({
+        code: DiagCode.E_CAS_DRIFT,
+        remedy: `applied bundle ${input.bundle.bundle_sha256} already exists with different content; refusing to swap to divergent bundle content under the same sha`,
+        culprit: "caller",
+      });
+    }
     upcastCellsInTxn(db, input.cell_upgrades);
     upcastSignalsInTxn(db, input.signal_upgrades);
     expireStaleQueuedSignalsInTxn(db, input.cell_schema_vers);
@@ -135,45 +156,35 @@ export async function commitCutoverAtomic(
     }
     db.run("UPDATE runtime_meta SET active_bundle_sha = ? WHERE id = 1", [input.bundle.bundle_sha256]);
     const commitSeq = bumpMutationSeq(db, "state");
-    insertJournalInTxn(db, {
-      turn_id: `bundle_changed_${commitSeq}`,
-      signal_id: "",
-      corr_id: "",
-      target: BUNDLE_CHANGED_TARGET,
-      cell_type: "",
-      partition_key: "",
-      scope_key: "",
-      permit_id: "",
-      audit_meta_json: null,
-      input_json: "{}",
-      pre_state_json: null,
-      prefetched_json: null,
-      ctx_ts: input.now_ms,
-      outcome: "committed",
-      duration_ms: 0,
-      attempts: 0,
-      budget_spent: 0,
-      error_code: null,
-      state_diff_json: JSON.stringify({
-        from_sha: base,
-        to_sha: input.bundle.bundle_sha256,
-        direction: swap.direction,
-        schema_hash: swap.schemaHash,
+    insertJournalInTxn(
+      db,
+      systemJournalInsert({
+        turn_id: `bundle_changed_${commitSeq}`,
+        target: BUNDLE_CHANGED_TARGET,
+        cell_type: "",
+        partition_key: "",
+        scope_key: "",
+        nowMs: input.now_ms,
+        state_diff_json: JSON.stringify({
+          from_sha: base,
+          to_sha: input.bundle.bundle_sha256,
+          direction: swap.direction,
+          schema_hash: swap.schemaHash,
+        }),
+        commit_seq: commitSeq,
+        state_epoch: 0,
+        schema_ver: 1,
+        taint: "clean",
+        post_state_zst: null,
       }),
-      effects_json: "[]",
-      logs_json: "[]",
-      ingest_ts: input.now_ms,
-      commit_seq: commitSeq,
-      state_epoch: 0,
-      schema_ver: 1,
-      taint: "clean",
-      deleted_at: null,
-      post_state_zst: null,
-    });
+    );
     return { commitSeq, fromSha: base, toSha: input.bundle.bundle_sha256 };
   });
+  await shipMirrorForWrite(store, mirror, input.now_ms, lease);
+  return result;
 }
 export function expireStaleSignals(store: EngineStore): number {
+  assertMirrorSyncVerifiableSync(store);
   return inImmediateTxn(store, (db) => {
     const expired = expireStaleQueuedSignalsInTxn(db);
     if (expired > 0) bumpMutationSeq(db, "meta");

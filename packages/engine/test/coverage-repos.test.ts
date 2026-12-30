@@ -168,10 +168,10 @@ describe("blob and cell repos", () => {
       expect(readCellJsonState(store, "order", "tenant", "missing")).toBeNull();
       expect(readActiveCells(store, "tenant").length).toBe(2);
       expect(readActiveCells(store, "*").length).toBe(2);
-      const repaired = repairQuarantinedCell(store, "tenant", "order:ord_2", false);
+      const repaired = repairQuarantinedCell(store, "tenant", "order:ord_2", false, 1_000);
       expect(repaired).toMatchObject({ cell_type: "order", scope_key: "tenant", partition_key: "ord_2", status: "active" });
       expect(readActiveCells(store, "tenant").length).toBe(3);
-      expect(() => repairQuarantinedCell(store, "tenant", "order:missing", true)).toThrow();
+      expect(() => repairQuarantinedCell(store, "tenant", "order:missing", true, 1_000)).toThrow();
     } finally {
       store.close();
     }
@@ -411,13 +411,16 @@ describe("outbox and turn-commit helpers", () => {
       expect(item.row.resource_id).toBe("probe");
       expect(() => readIoOutboxItem(store, "missing", 2000)).toThrow();
       expect(claimPendingScenarioOutbox(store, new Set(), 2000).length).toBeGreaterThanOrEqual(0);
-      markIoOutboxResult(store, "out1", { status: "done", http_status: 200, reply_payload: { ok: true, data: { id: "x" } } }, 3000);
-      expect(settleOutboxFromServer(store, { io_id: "out1", status: "done" }, 4000)).toBe(true);
+      markIoOutboxResult(store, "out1", { status: "done", http_status: 200, reply_payload: { ok: true, data: { id: "x" } } }, 3000, {
+        attempts: item.row.attempts,
+        leased_until: item.row.leased_until ?? 0,
+      });
+      expect(settleOutboxFromServer(store, { io_id: "out1", status: "done", attempts: 1, leased_until: 62000 }, 4000)).toBe(false);
       expect(createOutboxError("boom").message).toContain("boom");
       expect(
         reconcileAmbiguousIoRow(store, { io_id: "out1", resolution: "ok", payload: { id: "y" } }, { ok: true, data: { id: "y" } }, 5000),
       ).toBe(false);
-      settleScenarioOutboxItem(store, "out1", "done", { ok: true, data: null }, 6000);
+      expect(() => settleScenarioOutboxItem(store, "out1", "done", { ok: true, data: null }, 6000)).toThrow("not in_flight");
     } finally {
       store.close();
     }
@@ -436,9 +439,9 @@ describe("store meta, bundle archive, cutover, lifecycle", () => {
       setCutoverLocked(store, false, 3000);
       touchHeartbeat(store, 4000);
       clearHeartbeat(store);
-      expect(readBootPragmas(store)).toMatchObject({ journalMode: "wal", userVersion: 3 });
+      expect(readBootPragmas(store)).toMatchObject({ journalMode: "wal", userVersion: 4 });
       applyBootPragmas(store);
-      expect(readSchemaState(store)).toMatchObject({ userVersion: 3, tableCount: 11 });
+      expect(readSchemaState(store)).toMatchObject({ userVersion: 4, tableCount: 11 });
       execSqliteDdl(store, ["CREATE TABLE IF NOT EXISTS cov_extra (id INTEGER)"]);
       applyFreshSchema(store, ["CREATE TABLE IF NOT EXISTS cov_extra2 (id INTEGER)"], 1);
       expect(reconcileCellIndexes(store, "order", [["status"]], (text) => sha256Bytes(utf8Bytes(text)))).toEqual([

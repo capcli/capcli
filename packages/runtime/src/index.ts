@@ -9,13 +9,14 @@ export {
   fileExists,
   listDir,
   lstat,
-  mkdtempSync as mkdtemp,
+  makeSocketSafeTempDir,
+  mkdtempSync,
   overwriteFileBytes,
-  existsSync as pathExists,
+  existsSync,
   privateAwareFileMode,
   readConfinedBytes,
   readDirEntries,
-  readdirSync as readDirNames,
+  readdirSync,
   readFileBytes,
   readFileRange,
   readFileSize,
@@ -42,7 +43,7 @@ export type {
 export {
   dirname,
   dirOfPath,
-  isAbsolute as isAbsolutePath,
+  isAbsolute,
   isPathInsideDir,
   join,
   joinPosix,
@@ -111,7 +112,8 @@ export {
   SOCKET_PATH_MAX_BYTES,
   connectSocket,
   ensurePrivateSocketDir,
-  isIP as ipAddressFamily,
+  isIP,
+  awaitListenerReady,
   listenSocket,
   namedPipePath,
 } from "./socket.adapter.js";
@@ -164,7 +166,7 @@ export type {
   SpawnSyncProcessResult,
   SpawnedProcess,
 } from "./process.adapter.js";
-export { homedir as homeDir, readEnvMap, readEnvVar, readEnvVarStrict, tmpdir as tmpDir } from "./env.adapter.js";
+export { homedir, readEnvMap, readEnvVar, readEnvVarStrict, tmpdir } from "./env.adapter.js";
 export { collectCappedBytes, fdIsOpen, readCappedStream, readFdText, readStdinLines, writeFdText } from "./stream.adapter.js";
 export type {
   AfterMsFn,

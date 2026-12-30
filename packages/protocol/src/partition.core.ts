@@ -43,8 +43,8 @@ export function partitionKeyFromPayloadValueCore(
 
 export interface TargetPartitionInput {
   readonly parsed?: ParsedSignalTarget | undefined;
-  readonly concurrency?: CellConcurrency | undefined | (() => CellConcurrency | undefined);
-  readonly payload?: JcsValue | undefined | (() => JcsValue);
+  readonly concurrency?: CellConcurrency | undefined;
+  readonly payload?: JcsValue | undefined;
   readonly state?: JcsValue | undefined;
   readonly strictPayload?: JcsValue | undefined;
   readonly stored?: string | null | undefined;
@@ -56,12 +56,6 @@ export interface TargetPartition {
   readonly cellId: string | null;
   readonly partitionKey: string | null;
 }
-
-const concOf = (input: TargetPartitionInput): CellConcurrency | undefined =>
-  typeof input.concurrency === "function" ? input.concurrency() : input.concurrency;
-
-const payloadOf = (input: TargetPartitionInput): JcsValue | undefined =>
-  typeof input.payload === "function" ? input.payload() : input.payload;
 
 const explicitOf = (input: TargetPartitionInput): string | undefined =>
   input.parsed?.kind === "cell" ? input.parsed.partitionKey : undefined;
@@ -76,14 +70,15 @@ const explicitPart = (input: TargetPartitionInput): TargetPartition | undefined 
   return explicit === undefined ? undefined : part(cellIdOf(input), explicit);
 };
 
-const payloadKeyOf = (input: TargetPartitionInput): string | undefined => partitionKeyFromPayloadValueCore(concOf(input), payloadOf(input));
+const payloadKeyOf = (input: TargetPartitionInput): string | undefined =>
+  partitionKeyFromPayloadValueCore(input.concurrency, input.payload);
 
 const resolveParsedCellPartition = (input: TargetPartitionInput, statelessKey: string | null): TargetPartition => {
   if (input.parsed?.kind !== "cell") return part("", "");
-  const concurrency = concOf(input);
+  const concurrency = input.concurrency;
   if (concurrency === undefined) return part(input.parsed.cellId, explicitOf(input) ?? "");
   if (statelessKey !== null && concurrency.mode === "stateless") return part(input.parsed.cellId, statelessKey);
-  return part(input.parsed.cellId, resolveCellPartitionKey(concurrency, payloadOf(input) ?? null, explicitOf(input)));
+  return part(input.parsed.cellId, resolveCellPartitionKey(concurrency, input.payload ?? null, explicitOf(input)));
 };
 
 export function resolveAdmissionPartition(input: TargetPartitionInput): TargetPartition {
@@ -97,10 +92,9 @@ export function resolveDryRunPartition(input: TargetPartitionInput): TargetParti
 export function resolveTurnPartition(input: TargetPartitionInput): TargetPartition {
   const explicit = explicitPart(input);
   if (explicit !== undefined) return explicit;
-  const concurrency = concOf(input);
+  const concurrency = input.concurrency;
   if (concurrency?.mode === "singleton") return part(cellIdOf(input), "_singleton");
-  if (concurrency?.mode === "partitioned")
-    return part(cellIdOf(input), partitionKeyFromPayloadValueCore(concurrency, payloadOf(input)) ?? "");
+  if (concurrency?.mode === "partitioned") return part(cellIdOf(input), partitionKeyFromPayloadValueCore(concurrency, input.payload) ?? "");
   return part(cellIdOf(input), "");
 }
 
@@ -109,13 +103,13 @@ export function resolveClaimPartition(input: TargetPartitionInput): TargetPartit
   const cellId = cellIdOf(input);
   if (cellId === null) return part(null, null);
   if (input.stored) return part(cellId, input.stored);
-  const concurrency = concOf(input);
+  const concurrency = input.concurrency;
   const fixed = fixedPartitionKey(concurrency);
   if (fixed !== undefined) return part(cellId, fixed);
   const explicit = explicitPart(input);
   if (explicit !== undefined) return explicit;
   if (concurrency?.mode !== "partitioned" || input.payload === undefined) return part(cellId, null);
-  return part(cellId, partitionKeyFromPayloadValueCore(concurrency, payloadOf(input)) ?? null);
+  return part(cellId, partitionKeyFromPayloadValueCore(concurrency, input.payload) ?? null);
 }
 
 export function resolveInsertPartition(input: TargetPartitionInput): TargetPartition {
@@ -124,16 +118,16 @@ export function resolveInsertPartition(input: TargetPartitionInput): TargetParti
   const explicit = explicitPart(input);
   if (explicit !== undefined) return explicit;
   if (cellId === null) return part(cellId, null);
-  const concurrency = concOf(input);
+  const concurrency = input.concurrency;
   if (concurrency === undefined) return part(cellId, null);
   const fixed = fixedPartitionKey(concurrency);
   if (fixed !== undefined) return part(cellId, fixed);
-  return part(cellId, partitionKeyFromPayloadValueCore(concurrency, payloadOf(input)) ?? null);
+  return part(cellId, partitionKeyFromPayloadValueCore(concurrency, input.payload) ?? null);
 }
 
 export function resolveFixturePartition(input: TargetPartitionInput): TargetPartition {
-  const concurrency = concOf(input);
-  const fromPayload = partitionKeyFromPayloadValueCore(concurrency, payloadOf(input));
+  const concurrency = input.concurrency;
+  const fromPayload = partitionKeyFromPayloadValueCore(concurrency, input.payload);
   const fromState = partitionKeyFromPayloadValueCore(concurrency, input.state);
   if (fromPayload !== undefined) return part(cellIdOf(input), fromPayload);
   if (fromState !== undefined) return part(cellIdOf(input), fromState);

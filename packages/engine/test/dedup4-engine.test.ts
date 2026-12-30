@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, canonicalizeJcs } from "@capcli/protocol";
 import { restoreSnapshotFile } from "../src/backup-snapshot.wire.js";
-import { busSocketPath, busTokenPath } from "../src/bus-paths.core.js";
+import { busSocketPath, busTokenPath } from "../src/bus.core.js";
 import { createKernelBus, readBusToken, writeBusToken } from "../src/bus.wire.js";
 import { repairQuarantinedCell } from "../src/cell-repair.wire.js";
 import { admitSignalWithoutVaultScanSync } from "../src/dispatch-admit.wire.js";
@@ -142,7 +142,7 @@ describe("dedup-4 engine", () => {
           "INSERT INTO permits (id, root_id, token_hash, principal, taint, scope_key, rights_json, turn_budget) VALUES ('leaf1', 'root1', 'h2', 'agent', 'clean', 'tenant', '[\"*\"]', 100)",
         );
         db.run(
-          "INSERT INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, status, created_at) VALUES ('io1', 'sig1', 'leaf1', 'pay', 'charge', 'tenant', '{}', 'order.done', 'k1', 0, 1, 'in_flight', 0)",
+          "INSERT INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, status, leased_until, created_at) VALUES ('io1', 'sig1', 'leaf1', 'pay', 'charge', 'tenant', '{}', 'order.done', 'k1', 0, 1, 'in_flight', 100000, 0)",
         );
       });
       expect(authorizeOutbox(store, "io1", 1_000)).toEqual({ authorized: true, resource_id: "pay" });
@@ -188,16 +188,16 @@ describe("dedup-4 engine", () => {
           transport: async () => ({ status: 200, headers: { etag: "etag2" }, body: encodeMirrorHeadCore({ ...head, epoch }) }),
         },
       });
-      await verifyMirrorHeadFreshness(store, binding(3));
+      await verifyMirrorHeadFreshness(store, binding(3), 1_000);
       expect(store.caches.mirrorFenced()).toBe(false);
-      await expect(verifyMirrorHeadFreshness(store, binding(4))).rejects.toMatchObject({
+      await expect(verifyMirrorHeadFreshness(store, binding(4), 1_000)).rejects.toMatchObject({
         diagnostic: { code: DiagCode.E_MIRROR_FENCED },
       });
       expect(store.caches.mirrorFenced()).toBe(true);
-      await expect(assertMirrorFreshForWrite(store, binding(3))).rejects.toMatchObject({
+      await expect(assertMirrorFreshForWrite(store, binding(3), 1_000)).rejects.toMatchObject({
         diagnostic: { code: DiagCode.E_MIRROR_FENCED },
       });
-      expect(codeOf(() => repairQuarantinedCell(store, "tenant", "order:ord1", false))).toBe(DiagCode.E_MIRROR_FENCED);
+      expect(codeOf(() => repairQuarantinedCell(store, "tenant", "order:ord1", false, 1_000))).toBe(DiagCode.E_MIRROR_FENCED);
       expect(
         codeOf(() =>
           admitSignalWithoutVaultScanSync(
@@ -205,7 +205,7 @@ describe("dedup-4 engine", () => {
             {
               target: "order.create",
               payload: {},
-              schema: { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} },
+              schema: { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} },
               permit_id: "perm1",
               signal_id: "sig1",
               taint: "clean",
@@ -225,7 +225,9 @@ describe("dedup-4 engine", () => {
     const dir = makeDir("mirror-nobinding");
     const store = openLive(dir, { mirror_sync: true });
     try {
-      await expect(assertMirrorFreshForWrite(store)).rejects.toMatchObject({ diagnostic: { code: DiagCode.E_MIRROR_FENCED } });
+      await expect(assertMirrorFreshForWrite(store, undefined, 1_000)).rejects.toMatchObject({
+        diagnostic: { code: DiagCode.E_MIRROR_FENCED },
+      });
       expect(store.caches.mirrorFenced()).toBe(true);
     } finally {
       store.close();

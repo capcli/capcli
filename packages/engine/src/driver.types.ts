@@ -18,6 +18,7 @@ import type {
   TurnInputEnvelope,
   TurnViewData,
   VaultRef,
+  VaultScanResponse,
   ViewEnvelope,
   ViewFenceSpec,
   ViewQueryInput,
@@ -257,6 +258,7 @@ export interface MirrorTarget {
 
 export interface MirrorBinding extends MirrorTarget {
   readonly lease: MirrorLease;
+  readonly onLease?: ((lease: MirrorLease) => void) | undefined;
 }
 
 export type WorkerMode = "turn" | "upcast";
@@ -278,14 +280,7 @@ export interface ApprovalGateCandidateFact {
   readonly stateStatus: string | null;
 }
 
-export interface VaultScanResult {
-  readonly leaked: boolean;
-  readonly redacted?: string | undefined;
-  readonly confidence?: "high" | "low" | undefined;
-  readonly kind?: string | undefined;
-}
-
-export type VaultScanFn = (text: string) => Promise<VaultScanResult>;
+export type VaultScanFn = (text: string) => Promise<VaultScanResponse>;
 
 export type SqlViewQueryInput = ViewQueryInput & {
   readonly def: ResolvedViewSpec;

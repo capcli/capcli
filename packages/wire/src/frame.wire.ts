@@ -5,12 +5,13 @@ import {
   type IpcRequestFrame,
   type JcsObject,
   type JcsValue,
+  assertClosedKeys,
   assertStrictJcs,
   createCapcliError,
   decodeIpcFrame,
   decodeIpcRequestFrame,
   encodeIpcFrame,
-  extractErrCode,
+  findDiagnosticCode,
   isJcsObject,
   optBool,
   optStr,
@@ -39,16 +40,18 @@ export interface WireFrameAuth {
 
 const normalizeQueryRequest = (params: JcsObject): WireServeRequest => ({
   method: "query",
-  ...queryRouteRequestOfParamsCore(params, true),
+  ...queryRouteRequestOfParamsCore(params),
 });
 
 const SERVE_NORMALIZERS: Partial<Record<IpcMethod, (params: JcsObject) => WireServeRequest>> = {
   health: (params) => {
-    const serverId = optStr(params, "server_id");
+    assertClosedKeys(params, ["server_id"], "health params");
+    const serverId = optStr(params, "server_id", { label: "health server_id", nonEmpty: true });
     return { method: "health", ...(serverId !== undefined ? { server_id: serverId } : {}) };
   },
   repair: (params) => {
-    const dropPoison = optBool(params, "drop_poison");
+    assertClosedKeys(params, ["provider", "drop_poison"], "repair params");
+    const dropPoison = optBool(params, "drop_poison", { label: "repair drop_poison" });
     return {
       method: "repair",
       provider: reqStr(params, "provider"),
@@ -70,14 +73,11 @@ const normalizeServeRequest = (frame: IpcRequestFrame): WireServeRequest => {
 };
 
 const errorPayload = (err: unknown): { readonly code: string; readonly message: string; readonly retryable: boolean } => {
-  if (err instanceof WireRpcError) return { code: err.code, message: err.message, retryable: err.retryable };
+  if (err instanceof WireRpcError && findDiagnosticCode(err.code) !== undefined)
+    return { code: err.code, message: err.message, retryable: err.retryable };
   if (err instanceof CapcliDomainError)
-    return { code: err.diagnostic.code, message: err.message, retryable: err.diagnostic.retryable === true };
-  return {
-    code: extractErrCode(err) ?? DiagCode.E_IO_UPSTREAM,
-    message: err instanceof Error ? err.message : String(err),
-    retryable: false,
-  };
+    return { code: err.diagnostic.code, message: err.diagnostic.remedy, retryable: err.diagnostic.retryable === true };
+  return { code: DiagCode.E_IO_UPSTREAM, message: "ipc handler failed", retryable: false };
 };
 
 export async function handleIpcFrame(

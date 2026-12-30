@@ -24,10 +24,12 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import {
   DiagCode,
   type DiagnosticCode,
+  assertByteCapCore,
   assertSafeRelativePath,
   createCapcliError,
   decodeUtf8,
@@ -153,7 +155,15 @@ export function lstat(path: string): FileStat {
   return toFileStat(lstatSync(path, { bigint: true }));
 }
 
-export { existsSync };
+export { existsSync, mkdtempSync, readdirSync };
+
+export function makeSocketSafeTempDir(prefix: string, shortPrefix: string): string {
+  const socketPathFits = (dir: string): boolean => join(dir, ".capcli", "public", "capcli.sock").length <= 100;
+  if (socketPathFits(join(tmpdir(), `${prefix}XXXXXX`))) return mkdtempSync(join(tmpdir(), prefix));
+  if (socketPathFits(join(tmpdir(), `${shortPrefix}XXXXXX`)) || process.platform === "win32")
+    return mkdtempSync(join(tmpdir(), shortPrefix));
+  return mkdtempSync(`/tmp/${shortPrefix}`);
+}
 
 export function readTextFile(path: string): string {
   return readFileSync(path, "utf8");
@@ -192,8 +202,6 @@ export function copyFile(fromPath: string, toPath: string): void {
 export function cpTree(fromPath: string, toPath: string, opts?: { readonly dereference?: boolean | undefined }): void {
   cpSync(fromPath, toPath, { recursive: true, dereference: opts?.dereference === true });
 }
-
-export { mkdtempSync, readdirSync };
 
 export function readDirEntries(path: string): readonly DirEntry[] {
   return readdirSync(path, { withFileTypes: true }).map((entry) => ({
@@ -269,6 +277,7 @@ function readFdBytes(fd: number, size: number): Uint8Array {
 }
 
 function readRegularFileBytes(filePath: string, displayPath: string, noFollow: boolean, maxBytes: number): Uint8Array {
+  assertByteCapCore(maxBytes, "file read");
   if (noFollow && lstatSync(filePath).isSymbolicLink())
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink forbidden: ${displayPath}`, culprit: "caller" });
   const flags = constants.O_RDONLY | constants.O_NONBLOCK | (noFollow ? constants.O_NOFOLLOW : 0);

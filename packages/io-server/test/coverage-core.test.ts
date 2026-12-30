@@ -40,7 +40,7 @@ import {
 import { type WebhookCryptoDeps, assertWebhookSignature } from "../src/webhook-verify.wire.js";
 
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
-const idSchema: SchemaNode = { kind: "object", properties: { id: str }, required: ["id"], additionalProperties: false, meta: {} };
+const idSchema: SchemaNode = { kind: "object", properties: { id: str }, required: ["id"], additional_properties: false, meta: {} };
 
 const resource: ResourceSpec = {
   id: "probe",
@@ -66,6 +66,7 @@ const record = {
     reply_to: "",
     idempotency_key: "idem1",
     attempts: 1,
+    leased_until: 999999,
   },
   permitId: "",
   minCount: 0,
@@ -225,7 +226,7 @@ const deps: WebhookCryptoDeps = {
   timingSafeEqBuf: timingSafeEqBytes,
   decodeBase64,
   decodeHex,
-  verifyEd25519: async (publicKey, signedPayload, signature) => {
+  verify_ed25519_sig: async (publicKey, signedPayload, signature) => {
     const { verifyEd25519Sync } = await import("@capcli/runtime");
     return verifyEd25519Sync(publicKey, signedPayload, encodeBase64(signature));
   },
@@ -233,7 +234,8 @@ const deps: WebhookCryptoDeps = {
 
 describe("webhook core", () => {
   test("signature payloads per scheme", () => {
-    expect(buildWebhookSignaturePayloadCore("hmac_sha256", {}, "body")).toBe("body");
+    expect(buildWebhookSignaturePayloadCore("hmac_sha256", { "x-signature-timestamp": "123" }, "body")).toBe("123.body");
+    expect(() => buildWebhookSignaturePayloadCore("hmac_sha256", {}, "body")).toThrow("missing hmac timestamp");
     expect(buildWebhookSignaturePayloadCore("stripe_v1", { "stripe-signature": "t=123,v1=abc" }, "body")).toBe("123.body");
     expect(() => buildWebhookSignaturePayloadCore("stripe_v1", {}, "body")).toThrow("missing stripe timestamp");
     expect(buildWebhookSignaturePayloadCore("rfc_standard", { "webhook-id": "evt1", "webhook-timestamp": "123" }, "body")).toBe(
@@ -262,7 +264,8 @@ describe("webhook core", () => {
     expect(isWebhookJsonContentTypeCore({ "content-type": "text/plain" })).toBe(false);
     expect(isWebhookJsonContentTypeCore({})).toBe(false);
     const sha = (text: string): string => sha256Bytes(utf8Bytes(text));
-    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "evt9" }, "{}", sha)).toBe("wh:res:evt:evt9");
+    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "evt9" }, "{}", sha, "rfc_standard")).toBe("wh:res:evt:evt9");
+    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "evt9" }, "{}", sha, "hmac_sha256")).toContain("wh:res:sig:");
     expect(deriveWebhookDedupKeyCore("res", {}, '{"id":"evt1"}', sha)).toBe("wh:res:evt:evt1");
     expect(deriveWebhookDedupKeyCore("res", {}, '{"id":7}', sha)).toBe("wh:res:evt:7");
     expect(deriveWebhookDedupKeyCore("res", {}, '{"other":1}', sha)).toContain("wh:res:sig:");
@@ -275,11 +278,11 @@ describe("webhook core", () => {
     const nowMs = 1_800_000_000_000;
     const ts = String(nowMs / 1000);
     const body = '{"id":"evt1"}';
-    const hmacSig = hmacSha256Hex("whsec", body);
+    const hmacSig = hmacSha256Hex("whsec", `${ts}.${body}`);
     await assertWebhookSignature({
       scheme: "hmac_sha256",
-      headers: { "x-hub-signature-256": `sha256=${hmacSig}` },
-      signedPayload: body,
+      headers: { "x-hub-signature-256": `sha256=${hmacSig}`, "x-signature-timestamp": ts },
+      signedPayload: `${ts}.${body}`,
       secrets: ["whsec"],
       toleranceSeconds: 300,
       nowMs,
@@ -288,8 +291,8 @@ describe("webhook core", () => {
     await expect(
       assertWebhookSignature({
         scheme: "hmac_sha256",
-        headers: {},
-        signedPayload: body,
+        headers: { "x-signature-timestamp": ts },
+        signedPayload: `${ts}.${body}`,
         secrets: ["whsec"],
         toleranceSeconds: 300,
         nowMs,
@@ -299,8 +302,8 @@ describe("webhook core", () => {
     await expect(
       assertWebhookSignature({
         scheme: "hmac_sha256",
-        headers: {},
-        signedPayload: body,
+        headers: { "x-signature-timestamp": ts },
+        signedPayload: `${ts}.${body}`,
         secrets: [],
         toleranceSeconds: 300,
         nowMs,
@@ -384,6 +387,7 @@ describe("io sim call", () => {
     settle: (id, result) => {
       settled.push({ id, result });
     },
+    authorizeOutbox: async () => ({ authorized: true }),
     vaultSecrets: () => ({}),
     limits: () => DEFAULT_SYSTEM_LIMITS,
     env: () => "dev",

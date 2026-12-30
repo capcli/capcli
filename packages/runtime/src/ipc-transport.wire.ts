@@ -4,7 +4,7 @@ import { timingSafeTokenEq } from "./crypto.adapter.js";
 import { appendTextFile, ensureDir, readOptionalTextFile, unlinkFile } from "./fs.adapter.js";
 import { dirname } from "./path.adapter.js";
 import { afterMs, sleepMs } from "./process.adapter.js";
-import { type RuntimeSocket, connectSocket, ensurePrivateSocketDir, listenSocket } from "./socket.adapter.js";
+import { type RuntimeSocket, awaitListenerReady, connectSocket, ensurePrivateSocketDir, listenSocket } from "./socket.adapter.js";
 
 export interface IpcSocketTransportOptions {
   readonly kernelSocketPath: string;
@@ -75,7 +75,7 @@ export function ipcSocketRequest(socketPath: string, frame: Uint8Array, timeoutM
   });
 }
 
-export function serveIpcSocket(socketPath: string, handler: (frame: Uint8Array) => Promise<Uint8Array>): Promise<IpcServeHandle> {
+export async function serveIpcSocket(socketPath: string, handler: (frame: Uint8Array) => Promise<Uint8Array>): Promise<IpcServeHandle> {
   ensurePrivateSocketDir(dirname(socketPath));
   try {
     unlinkFile(socketPath);
@@ -104,7 +104,8 @@ export function serveIpcSocket(socketPath: string, handler: (frame: Uint8Array) 
       error: () => undefined,
     },
   });
-  return Promise.resolve({ stop: () => listener.stop(true) });
+  await awaitListenerReady(listener);
+  return { stop: () => listener.stop(true) };
 }
 
 export function createIpcSocketTransport(options: IpcSocketTransportOptions): WireTransport {

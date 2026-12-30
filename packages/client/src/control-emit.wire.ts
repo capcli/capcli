@@ -6,6 +6,7 @@ import {
   type OutputFormat,
   type VerbResult,
   assertTokenCage,
+  pageHelpTextCore,
   pickJsonField,
   utf8Bytes,
 } from "@capcli/protocol";
@@ -25,9 +26,27 @@ export function emitHelp(
   helpText: (verb: CapcliVerb | undefined) => string,
   verb: CapcliVerb | undefined,
   format: OutputFormat | undefined,
+  wireArgs: Readonly<Record<string, unknown>> = {},
 ): ExitCode {
-  const text = helpText(verb);
-  writePrimaryFrame(format === "json" ? JSON.stringify({ verb: verb ?? null, help: text }) : text.trimEnd());
+  const budget = typeof wireArgs["budget"] === "number" ? wireArgs["budget"] : undefined;
+  const after = typeof wireArgs["after"] === "string" ? wireArgs["after"] : undefined;
+  if (budget === undefined && after === undefined) {
+    const text = helpText(verb);
+    writePrimaryFrame(format === "json" ? JSON.stringify({ verb: verb ?? null, help: text }) : text.trimEnd());
+    return EXIT_CODES.OK;
+  }
+  const page = pageHelpTextCore(helpText(verb), after, budget);
+  writePrimaryFrame(
+    format === "json"
+      ? JSON.stringify({
+          verb: verb ?? null,
+          help: page.text,
+          help_offset: page.offset,
+          help_next_offset: page.nextOffset,
+          help_total_lines: page.totalLines,
+        })
+      : page.text,
+  );
   return EXIT_CODES.OK;
 }
 

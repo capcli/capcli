@@ -7,7 +7,7 @@ import { FsNfsServer } from "../src/nfs-server.wire.js";
 import type { NfsServerOptions } from "../src/nfs-server.wire.js";
 import { FsTransportError } from "../src/transport.core.js";
 import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
-import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.core.js";
+import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.wire.js";
 
 type Handler = (payload: JcsObject) => unknown;
 
@@ -31,7 +31,7 @@ const schemaNode = (properties: Record<string, unknown>): unknown => ({
   kind: "object",
   properties,
   required: Object.keys(properties),
-  additionalProperties: false,
+  additional_properties: false,
   meta: {},
 });
 
@@ -101,7 +101,11 @@ const policyRow = (): unknown => ({
   post_state: { id: "_singleton", limit: 5 },
 });
 
+const processUid = typeof process.getuid === "function" ? process.getuid() : 0;
+
 class NfsClient {
+  uid = processUid;
+
   constructor(private readonly port: number) {}
 
   private socket: Bun.Socket<undefined> | null = null;
@@ -137,7 +141,7 @@ class NfsClient {
     return new Promise((resolve) => this.waiters.push(resolve));
   }
 
-  buildCall(prog: number, vers: number, proc: number, args: XdrWriter, authFlavor = 0): Uint8Array {
+  buildCall(prog: number, vers: number, proc: number, args: XdrWriter, authFlavor = 1): Uint8Array {
     this.xid += 1;
     const writer = new XdrWriter();
     writer.uint32(this.xid).uint32(0).uint32(2).uint32(prog).uint32(vers).uint32(proc);
@@ -145,7 +149,7 @@ class NfsClient {
       const cred = new XdrWriter()
         .uint32(123)
         .string("testhost")
-        .uint32(1000)
+        .uint32(this.uid)
         .uint32(1000)
         .array([1000], (item, gid) => item.uint32(gid))
         .build();
@@ -167,7 +171,7 @@ class NfsClient {
     vers: number,
     proc: number,
     args: XdrWriter,
-    authFlavor = 0,
+    authFlavor = 1,
   ): Promise<{ reader: XdrReader; acceptStat: number }> {
     const reader = await this.sendRaw(encodeRecord(this.buildCall(prog, vers, proc, args, authFlavor)));
     reader.uint32();
@@ -271,17 +275,14 @@ async function withNfs(
 describe("nfs mount and lookup", () => {
   test("mount mnt export and root getattr", async () => {
     await withNfs(async (client, _rootHandle, _server) => {
-      const mnt = await client.mount(1, new XdrWriter().string("/"));
+      const mnt = await client.mount(1, new XdrWriter().string(_server.mountPath));
       expect(mnt.uint32()).toBe(0);
       const rootHandle = mnt.opaqueVariable();
       expect(rootHandle.length).toBeGreaterThan(0);
-      expect(mnt.array((item) => item.uint32())).toEqual([0, 1]);
-      const badMount = await client.mount(1, new XdrWriter().string("/nope"));
+      expect(mnt.array((item) => item.uint32())).toEqual([1]);
+      const badMount = await client.mount(1, new XdrWriter().string("/"));
       expect(badMount.uint32()).toBe(2);
       const exp = await client.mount(5, new XdrWriter());
-      expect(exp.bool()).toBe(true);
-      expect(exp.string()).toBe("/");
-      expect(exp.bool()).toBe(false);
       expect(exp.bool()).toBe(false);
       const dump = await client.mount(2, new XdrWriter());
       expect(dump.bool()).toBe(false);
@@ -581,7 +582,7 @@ describe("nfs owner ids and readdir stat count", () => {
         expect(attr.uid).toBe(1234);
         expect(attr.gid).toBe(5678);
       },
-      { ownerUid: 1234, ownerGid: 5678 },
+      { ownerUid: 1234, ownerGid: 5678, allowedUids: [processUid] },
     );
   });
 
@@ -663,9 +664,8 @@ describe("fs cli", () => {
     expect(match).not.toBeNull();
     const port = match?.[1] ?? "";
     expect(Number(port)).toBeGreaterThan(0);
-    expect(stdout).toContain(
-      `mount -t nfs -o vers=3,proto=tcp,port=${port},mountport=${port},ro,actimeo=0,noac,nolock 127.0.0.1:/ /mnt/capcli`,
-    );
+    expect(stdout).toContain(`mount -t nfs -o vers=3,proto=tcp,port=${port},mountport=${port},ro,actimeo=0,noac,nolock 127.0.0.1:/`);
+    expect(stdout).toMatch(/127\.0\.0\.1:\/[A-Za-z0-9_-]{32,} \/mnt\/capcli/);
     expect(stdout).not.toContain("mount_nfs");
     if (shutdownRef.current === null) throw new Error("shutdown hook was not registered");
     await shutdownRef.current();
@@ -676,8 +676,9 @@ describe("fs cli", () => {
     const boot = async (platform: string): Promise<string> => {
       let stdout = "";
       const shutdownRef: { current: (() => Promise<void>) | null } = { current: null };
-      const running = runFsCli([], {
+      const running = runFsCli(["--config", "fs.json"], {
         env: { CAPCLI_FS_PERMIT: "permit-token", CAPCLI_FS_ENDPOINT: "/state/public/capcli.sock" },
+        readConfigText: () => '{"scope_key":"tenant_a"}',
         platform,
         createInvoker: () => makeInvoker(),
         writeStdout: (text) => {
@@ -708,8 +709,9 @@ describe("fs cli", () => {
   test("cli failure prints no mount command and exits nonzero", async () => {
     let stdout = "";
     let stderr = "";
-    const code = await runFsCli([], {
+    const code = await runFsCli(["--config", "fs.json"], {
       env: { CAPCLI_FS_ENDPOINT: "/nonexistent/capcli.sock", CAPCLI_FS_PERMIT: "permit-token" },
+      readConfigText: () => '{"scope_key":"tenant_a"}',
       createInvoker: () => ({
         invoke: async () => {
           throw new FsTransportError("E_IO_UPSTREAM", "rpc endpoint unreachable", undefined, { exitCode: 5 });
@@ -753,5 +755,43 @@ describe("fs cli", () => {
     expect(unreachable.exitCode).not.toBe(0);
     expect(new TextDecoder().decode(unreachable.stdout)).not.toContain("mount -t nfs");
     expect(new TextDecoder().decode(unreachable.stderr)).toContain("capcli-ext-fs:");
+  });
+});
+
+describe("trust boundary", () => {
+  test("AUTH_NULL and foreign uid are denied, token mount path is required", async () => {
+    await withNfs(async (client, rootHandle, server) => {
+      const nullAuth = await client.sendRaw(encodeRecord(client.buildCall(100003, 3, 1, handleArg(rootHandle), 0)));
+      nullAuth.uint32();
+      expect(nullAuth.uint32()).toBe(1);
+      expect(nullAuth.uint32()).toBe(1);
+      expect(nullAuth.uint32()).toBe(1);
+      client.uid = processUid + 4242;
+      const foreign = await client.sendRaw(encodeRecord(client.buildCall(100003, 3, 1, handleArg(rootHandle), 1)));
+      foreign.uint32();
+      expect(foreign.uint32()).toBe(1);
+      expect(foreign.uint32()).toBe(1);
+      client.uid = processUid;
+      const wrongToken = await client.mount(1, new XdrWriter().string("/wrong-token-wrong-token-wrong-token"));
+      expect(wrongToken.uint32()).toBe(2);
+      const rightToken = await client.mount(1, new XdrWriter().string(server.mountPath));
+      expect(rightToken.uint32()).toBe(0);
+    });
+  });
+
+  test("forged and foreign-server handles are stale", async () => {
+    await withNfs(async (client, rootHandle, server) => {
+      const forged = rootHandle.slice();
+      forged[forged.length - 1] = (forged[forged.length - 1] ?? 0) ^ 0xff;
+      const forgedReader = await client.nfs(1, handleArg(forged));
+      expect(forgedReader.uint32()).toBe(70);
+      const buyer = await lookup(client, rootHandle, "buyer");
+      const guessed = server.namespace.handleForPath("/buyer/acct_1.json");
+      const tamperedPath = guessed.slice();
+      tamperedPath[9] = (tamperedPath[9] ?? 0) ^ 0x01;
+      const tamperedReader = await client.nfs(1, handleArg(tamperedPath));
+      expect(tamperedReader.uint32()).toBe(70);
+      expect(buyer.status).toBe(0);
+    });
   });
 });

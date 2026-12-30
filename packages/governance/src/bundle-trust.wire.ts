@@ -11,14 +11,12 @@ import { type RuntimeEnv, canonicalizeJcs } from "@capcli/protocol";
 import {
   assertPrivateKeyFileMode,
   deriveEd25519PublicKeySync,
-  generateEd25519KeyPairSync,
   normalizeEd25519PublicKeySync,
   readOptionalTextFile,
   sha256Bytes,
   signEd25519Sync,
   stderrLog,
   verifyEd25519Sync,
-  writePrivateKeyFileAtomic,
 } from "@capcli/runtime";
 import { localBundleSigningKeyPath, readBundleTrustEnv } from "./bundle-env.wire.js";
 
@@ -105,26 +103,23 @@ export function resolveBundlePublicKeyPin(stateDir: string): string | undefined 
   return deriveEd25519PublicKeySync(privateKeyPem).publicKeyBase64;
 }
 
-const loadOrCreateSigningKey = (policy: LocalKeyPolicy): string => {
+const loadSigningKey = (policy: LocalKeyPolicy): string => {
   const existing = readOptionalTextFile(policy.keyPath);
   if (existing !== null) {
     assertPrivateKeyFileMode(policy.keyPath, "bundle signing key");
     return existing;
   }
-  if (policy.custody === "explicit") {
-    sigContractFailCore(
-      `bundle signing key not found at CAPCLI_BUNDLE_SIGNING_KEY path ${policy.keyPath}; create it or unset CAPCLI_BUNDLE_SIGNING_KEY`,
-    );
-  }
-  const pair = generateEd25519KeyPairSync();
-  writePrivateKeyFileAtomic(policy.keyPath, pair.privateKeyPem);
-  return readOptionalTextFile(policy.keyPath) ?? pair.privateKeyPem;
+  sigContractFailCore(
+    policy.custody === "explicit"
+      ? `bundle signing key not found at CAPCLI_BUNDLE_SIGNING_KEY path ${policy.keyPath}; create it or unset CAPCLI_BUNDLE_SIGNING_KEY`
+      : `bundle signing key not found at ${policy.keyPath}; signing never mints a trust anchor, run capcli init to create the key`,
+  );
 };
 
 export function signBundleFiles(input: TrustBundleFilesInput, trust: BundleTrustResolution): string {
   const manifest = buildBundleManifestFromFilesCore(input, sha256Bytes);
   if (trust.signKey === null) sigContractFailCore("no bundle signing key path configured");
-  const privateKeyPem = loadOrCreateSigningKey(trust.signKey);
+  const privateKeyPem = loadSigningKey(trust.signKey);
   const publicKey = deriveEd25519PublicKeySync(privateKeyPem).publicKeyBase64;
   if (trust.pinnedPublicKey !== undefined && normalizeEd25519PublicKeySync(trust.pinnedPublicKey) !== publicKey) {
     sigContractFailCore("local signing key does not match CAPCLI_BUNDLE_PUBKEY pin");

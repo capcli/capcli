@@ -1,0 +1,81 @@
+import { describe, expect, test } from "bun:test";
+import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "@capcli/protocol";
+import type { TransportApp } from "@dyffr/contracts";
+import { buildCliHelpText } from "../src/cli-help.core.js";
+import { parseShellInvocation } from "../src/cli-parse.core.js";
+import { emitHelp } from "../src/control-emit.wire.js";
+import { handleMcpLine } from "../src/mcp-jsonrpc.wire.js";
+
+const app: TransportApp = {
+  name: "capcli",
+  version: 1,
+  capabilities: TRANSPORT_CAPABILITIES,
+  commands: buildTransportCommands(),
+  invoke: async (input) => ({
+    outcome: "OK" as const,
+    exitCode: 0 as const,
+    frame: { kind: "snapshot" as const, token: "tok", text: `ran ${input.command}`, json: JSON.stringify({ command: input.command }) },
+    renderEntities: [],
+  }),
+};
+
+type WriteFn = typeof process.stdout.write;
+const captureStdout = (fn: () => void): string => {
+  const original = process.stdout.write.bind(process.stdout);
+  const chunks: string[] = [];
+  const capture: WriteFn = (
+    chunk: string | Uint8Array,
+    encodingOrCallback?: BufferEncoding | ((err?: Error | null) => void),
+    callback?: (err?: Error | null) => void,
+  ): boolean => {
+    chunks.push(String(chunk));
+    const cb = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+    cb?.(null);
+    return true;
+  };
+  process.stdout.write = capture;
+  try {
+    fn();
+  } finally {
+    process.stdout.write = original;
+  }
+  return chunks.join("");
+};
+
+describe("client strict surfaces", () => {
+  test("mcp initialize negotiates only supported protocol versions", async () => {
+    const ok = await handleMcpLine(
+      app,
+      undefined,
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }),
+    );
+    expect(ok).toContain('"protocolVersion":"2025-06-18"');
+    const missing = await handleMcpLine(app, undefined, JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: {} }));
+    expect(missing).toContain("protocolVersion must be a non-empty string");
+    const unsupported = await handleMcpLine(
+      app,
+      undefined,
+      JSON.stringify({ jsonrpc: "2.0", id: 3, method: "initialize", params: { protocolVersion: "1999-01-01" } }),
+    );
+    expect(unsupported).toContain("unsupported initialize protocolVersion");
+    expect(unsupported).not.toContain('"protocolVersion":"1999-01-01"');
+  });
+
+  test("shell invocation carries parsed command from one argv parse", () => {
+    const shell = parseShellInvocation(["emit", "orders.place", "--dedup-key", "k1", "--wait"]);
+    expect(shell.command.verb).toBe("emit");
+    if (shell.command.verb === "emit") {
+      expect(shell.command.positional).toEqual(["orders.place"]);
+      expect(shell.command.options.dedupKey).toBe("k1");
+      expect(shell.command.options.wait).toBe(true);
+    }
+  });
+
+  test("help budget pages output and rejects invalid budget", () => {
+    const out = captureStdout(() => {
+      emitHelp(buildCliHelpText, undefined, "json", { help: true, budget: 50, after: "0" });
+    });
+    expect(out).toContain("help_next_offset");
+    expect(() => emitHelp(buildCliHelpText, undefined, "json", { help: true, budget: 0 })).toThrow("budget");
+  });
+});

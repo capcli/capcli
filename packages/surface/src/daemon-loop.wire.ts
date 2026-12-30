@@ -11,7 +11,7 @@ import {
   shipWalChunks,
   touchHeartbeat,
 } from "@capcli/engine";
-import { FROZEN_LIMITS, type ResourceSpec, type ServerConfig } from "@capcli/protocol";
+import { DiagCode, FROZEN_LIMITS, type ResourceSpec, type ServerConfig, createCapcliError } from "@capcli/protocol";
 import { writeStderrJsonLog } from "@capcli/runtime";
 import { startDispatchInterval } from "./dispatch-timer.wire.js";
 import { engineOptionsFor } from "./engine-options.wire.js";
@@ -20,14 +20,23 @@ import { type MirrorController, isFatalMirrorFailure } from "./mirror-controller
 import type { DaemonRuntimeSnapshot, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
 
 export async function restartBundlePeers(supervisor: ServerSupervisor, servers: readonly ServerConfig[]): Promise<void> {
-  const ids = [
-    "io",
-    "sql_view",
-    ...servers.filter((server) => server.kind === "io" || server.kind === "sql_view").map((server) => server.id),
-  ];
+  const ids = ["io", "sql_view", ...servers.map((server) => server.id)];
+  const failures: string[] = [];
   for (const id of [...new Set(ids)]) {
-    if (supervisor.serverConfig(id) !== undefined) await supervisor.restartServer(id);
+    if (supervisor.serverConfig(id) === undefined) continue;
+    try {
+      await supervisor.restartServer(id);
+    } catch (err) {
+      failures.push(`${id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
+  if (failures.length > 0)
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `bundle peer restart failed: ${failures.join("; ")}`,
+      culprit: "engine",
+      retryable: true,
+    });
 }
 
 interface DaemonLoopInput {
@@ -45,6 +54,71 @@ interface DaemonLoopInput {
   readonly onFatal: () => void;
 }
 
+interface RetryState {
+  sha: string | null;
+  attempts: number;
+  nextAt: number;
+}
+
+const MAX_RETRY_ATTEMPTS = 5;
+
+const retryDue = (state: RetryState, sha: string | null, now: number): boolean =>
+  state.sha !== sha || (state.attempts < MAX_RETRY_ATTEMPTS && now >= state.nextAt);
+
+const armRetry = (state: RetryState, sha: string | null): void => {
+  state.sha = sha;
+  state.attempts = 0;
+  state.nextAt = 0;
+};
+
+const recordRetryFailure = (state: RetryState, now: number, event: string, err: unknown): void => {
+  state.attempts += 1;
+  state.nextAt = now + Math.min(30_000, 1_000 * 2 ** state.attempts);
+  writeStderrJsonLog(event, {
+    attempts: state.attempts,
+    message: err instanceof Error ? err.message : String(err),
+  });
+};
+
+interface LoopRuntime {
+  bundleSha: string | null;
+  resources: Readonly<Record<string, ResourceSpec>>;
+  activeTick: Promise<void>;
+}
+
+async function attemptBundleReload(
+  input: DaemonLoopInput,
+  rt: LoopRuntime,
+  bundleReload: RetryState,
+  peerRestart: RetryState,
+  currSha: string | null,
+  now: number,
+): Promise<void> {
+  if (currSha === rt.bundleSha || !retryDue(bundleReload, currSha, now)) return;
+  if (bundleReload.sha !== currSha) armRetry(bundleReload, currSha);
+  try {
+    const reloaded = input.reloadRuntime();
+    rt.bundleSha = reloaded.activeBundleSha;
+    rt.resources = reloaded.resources;
+    armRetry(peerRestart, reloaded.activeBundleSha);
+    await input.onReloadWebhooks(reloaded.webhooks);
+    armRetry(bundleReload, null);
+  } catch (err) {
+    recordRetryFailure(bundleReload, now, "daemon_bundle_reload_error", err);
+  }
+}
+
+async function attemptPeerRestart(input: DaemonLoopInput, peerRestart: RetryState, now: number): Promise<void> {
+  if (input.supervisor === undefined || peerRestart.sha === null) return;
+  if (peerRestart.attempts >= MAX_RETRY_ATTEMPTS || now < peerRestart.nextAt) return;
+  try {
+    await restartBundlePeers(input.supervisor, readInstanceConfig(input.activeStore).servers);
+    armRetry(peerRestart, null);
+  } catch (err) {
+    recordRetryFailure(peerRestart, now, "daemon_peer_restart_error", err);
+  }
+}
+
 export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => void; readonly waitActive: () => Promise<void> } {
   const {
     activeStore,
@@ -56,8 +130,6 @@ export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => 
     initialResources,
     mirror,
     withMirrorLock,
-    reloadRuntime,
-    onReloadWebhooks,
     onFatal,
   } = input;
   if (opts.recovery === true) {
@@ -66,7 +138,10 @@ export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => 
   let lastHeartbeat = 0;
   let lastConfigSync = 0;
   let lastSweep = 0;
-  const rt = { bundleSha: initialBundleSha, resources: initialResources, activeTick: Promise.resolve() };
+  let driftFatal = false;
+  const peerRestart: RetryState = { sha: null, attempts: 0, nextAt: 0 };
+  const bundleReload: RetryState = { sha: null, attempts: 0, nextAt: 0 };
+  const rt: LoopRuntime = { bundleSha: initialBundleSha, resources: initialResources, activeTick: Promise.resolve() };
   const stopTimer = startDispatchInterval(
     async (now) => {
       const tick = (async () => {
@@ -78,16 +153,15 @@ export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => 
             writeStderrJsonLog("instance_config_drift", {
               message: err instanceof Error ? err.message : String(err),
             });
+            if (!driftFatal) {
+              driftFatal = true;
+              onFatal();
+            }
           }
         }
         const currSha = readRuntimeMeta(activeStore).active_bundle_sha;
-        if (currSha !== rt.bundleSha) {
-          const reloaded = reloadRuntime();
-          await onReloadWebhooks(reloaded.webhooks);
-          if (supervisor !== undefined) await restartBundlePeers(supervisor, readInstanceConfig(activeStore).servers);
-          rt.bundleSha = reloaded.activeBundleSha;
-          rt.resources = reloaded.resources;
-        }
+        await attemptBundleReload(input, rt, bundleReload, peerRestart, currSha, now);
+        await attemptPeerRestart(input, peerRestart, now);
         const bundleDir = rt.bundleSha !== null ? `${bundlesDir}/${rt.bundleSha}` : bundlesDir;
         const mirrorUri = opts.mirrorUri;
         const activeMirror = () => mirror.activeMirror(mirrorUri);

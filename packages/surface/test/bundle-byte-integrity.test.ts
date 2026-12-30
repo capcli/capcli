@@ -1,0 +1,65 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ServerSupervisor } from "@capcli/engine";
+import { readLatestBundleSha } from "../src/bundle-dir.wire.js";
+import { restartBundlePeers } from "../src/daemon-loop.wire.js";
+
+describe("surface bundle byte integrity", () => {
+  test("readLatestBundleSha ignores mtime: touched old bundle does not become latest", () => {
+    const dir = mkdtempSync(join(tmpdir(), "capcli-latest-sha-"));
+    try {
+      const bundles = join(dir, "bundles");
+      const shaA = "a".repeat(64);
+      const shaB = "b".repeat(64);
+      mkdirSync(join(bundles, shaA), { recursive: true });
+      writeFileSync(join(bundles, shaA, "registry.json"), "{}");
+      expect(readLatestBundleSha(bundles)).toBe(shaA);
+      mkdirSync(join(bundles, shaB), { recursive: true });
+      writeFileSync(join(bundles, shaB, "registry.json"), "{}");
+      writeFileSync(join(bundles, shaA, "registry.json"), "{}");
+      expect(readLatestBundleSha(bundles)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  test("restartBundlePeers attempts every peer even when one restart fails", async () => {
+    const attempted: string[] = [];
+    const supervisor: ServerSupervisor = {
+      stateDir: "/tmp",
+      token: "test-token",
+      profile: "embedded",
+      projections: async () => [],
+      queryRoute: async () => ({ items: [], pagination: { has_more: false, next_cursor: null }, read_epoch: 0, taint: "clean" }),
+      sqlViewQuery: async () => ({
+        items: [],
+        pagination: { has_more: false, next_cursor: null },
+        view_sha256: "0".repeat(64),
+        result_sha256: "0".repeat(64),
+        read_epoch: 0,
+        taint: "clean",
+      }),
+      repair: async () => ({ rebuilt: true, high_water_commit_seq: 0, quarantined_count: 0 }),
+      vaultScan: async () => ({ leaked: false }),
+      vaultSecretSet: async () => ({}),
+      vaultReload: async () => ({}),
+      vaultCheck: async () => undefined,
+      serverConfig: (id: string) => ({
+        id,
+        kind: "io",
+        data_dir: `private/servers/${id}`,
+        read_after_write: false,
+        max_restart_attempts: 5,
+      }),
+      restartServer: async (id: string) => {
+        attempted.push(id);
+        if (id === "io") throw new Error("io peer down");
+      },
+      stop: async () => undefined,
+    };
+    await expect(restartBundlePeers(supervisor, [])).rejects.toThrow("io peer down");
+    expect(attempted).toEqual(["io", "sql_view"]);
+  });
+});

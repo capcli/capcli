@@ -44,7 +44,7 @@ const objSchema = (props: Record<string, SchemaNode>, required: string[] = []): 
   kind: "object",
   properties: props,
   required,
-  additionalProperties: false,
+  additional_properties: false,
   meta: {},
 });
 
@@ -193,7 +193,7 @@ describe("diff delta and graph checks", () => {
     refs: [{ path: "$.owner", target_cell: "user" }],
     outbound_edges: ["user"],
     transitions: { create: [["init", "open"]] },
-    state_schema: objSchema({ status: strSchema, owner: { ...strSchema, meta: { refCell: "user" } } }),
+    state_schema: objSchema({ status: strSchema, owner: { ...strSchema, meta: { ref_cell: "user" } } }),
     messages: { create: { schema: objSchema({ id: strSchema }, ["id"]), require_clean: true } },
     subscribes: { "topic.order.created": { schema: strSchema, require_clean: false } },
     fixtures: [{ name: "golden1", golden: true, state: null, message: "create", payload: { id: "1" }, expect_effects: [] }],
@@ -259,8 +259,8 @@ describe("diff delta and graph checks", () => {
         indexes: [["status"]],
         limits: { turn_budget_ceiling: 10 },
         state_schema: objSchema({
-          owner: { ...strSchema, meta: { refCell: "user" } },
-          items: { kind: "array", items: { ...strSchema, meta: { refCell: "item" } }, meta: {} },
+          owner: { ...strSchema, meta: { ref_cell: "user" } },
+          items: { kind: "array", items: { ...strSchema, meta: { ref_cell: "item" } }, meta: {} },
         }),
         messages: { create: { schema: objSchema({ id: strSchema }), require_clean: true, transitions: [["init", "open"]] } },
         subscribes: {},

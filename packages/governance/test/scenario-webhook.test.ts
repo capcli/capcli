@@ -26,7 +26,7 @@ const cellEntry: RegistryCellEntry = {
         kind: "object",
         properties: { order_id: str },
         required: ["order_id"],
-        additionalProperties: false,
+        additional_properties: false,
         meta: {},
       },
     },

@@ -34,7 +34,7 @@ const externalSpec = (): ExternalViewSpec => ({
     kind: "object",
     properties: { root: { kind: "primitive", primitive: "string", meta: {} } },
     required: ["root"],
-    additionalProperties: false,
+    additional_properties: false,
     meta: {},
   },
   row: {
@@ -44,7 +44,7 @@ const externalSpec = (): ExternalViewSpec => ({
       depth: { kind: "primitive", primitive: "int", meta: {} },
     },
     required: ["id", "depth"],
-    additionalProperties: false,
+    additional_properties: false,
     meta: {},
   },
 });
@@ -152,14 +152,12 @@ describe("bus transport roundtrip", () => {
     });
     const server = await createWireServer(transport, async (req) => {
       if (req.method === "health") return { ok: true, high_water_commit_seq: 7, quarantined_count: 1 };
-      if (req.method === "repair") return { provider: req.provider, rebuilt: true, high_water_commit_seq: 7, quarantined_count: 1 };
+      if (req.method === "repair") return { rebuilt: true, high_water_commit_seq: 7, quarantined_count: 1 };
       return {
         items: [{ id: "n2", depth: 1 }],
-        pagination: { has_more: false },
+        pagination: { has_more: false, next_cursor: null },
         read_epoch: 7,
-        doc: "impact",
-        taint_policy: "aggregate",
-        sim_mock: [],
+        taint: "clean",
       };
     });
     try {

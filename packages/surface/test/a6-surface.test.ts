@@ -16,7 +16,14 @@ import type { TransportInvocationInput } from "@dyffr/contracts";
 import { renderPrometheusMetrics } from "../src/metrics.core.js";
 import { createRpcGate, drainActive } from "../src/rpc-gate.wire.js";
 import { createDaemonRpcLineHandler, trustedUidFromPeer } from "../src/rpc-server.wire.js";
-import { isStaleSocketCleanupAllowed, normalizeRpcSocketPath, startRpcSocketServer } from "../src/rpc-socket.wire.js";
+import {
+  type RpcSocketFileDeps,
+  assertRpcSocketUnbound,
+  cleanupRpcSocketFile,
+  isStaleSocketCleanupAllowed,
+  normalizeRpcSocketPath,
+  startRpcSocketServer,
+} from "../src/rpc-socket.wire.js";
 
 import { classifySyncError, mapViewSigCode } from "../src/sync-error.core.js";
 import { buildParsedCommandFromTransport } from "../src/transport-options.core.js";
@@ -160,6 +167,120 @@ describe("rpc socket path and stale cleanup", () => {
     const server = await startRpcSocketServer(sockPath, handler, formatError, deps);
     await server.stop();
   }, 15_000);
+
+  test("win32 lstat EACCES: live socket held, probe-dead stale socket cleaned, unprovable socket never unlinked", async () => {
+    const denied = (): Error => Object.assign(new Error("lstat EACCES"), { code: "EACCES" });
+    const makeDeps = (over: Partial<RpcSocketFileDeps>): { deps: RpcSocketFileDeps; removed: string[] } => {
+      const removed: string[] = [];
+      return {
+        removed,
+        deps: {
+          platform: "win32",
+          stat: () => {
+            throw denied();
+          },
+          probe: async () => false,
+          remove: async (p) => {
+            removed.push(p);
+          },
+          ...over,
+        },
+      };
+    };
+    const live = makeDeps({ probe: async () => true });
+    await expect(assertRpcSocketUnbound("C:\\state\\rpc.sock", live.deps)).rejects.toThrow(/already bound by live daemon/);
+    expect(live.removed).toEqual([]);
+    const stale = makeDeps({});
+    await assertRpcSocketUnbound("C:\\state\\rpc.sock", stale.deps);
+    expect(stale.removed).toEqual(["C:\\state\\rpc.sock"]);
+    const unprovable = makeDeps({
+      probe: async () => {
+        throw denied();
+      },
+    });
+    await expect(assertRpcSocketUnbound("C:\\state\\rpc.sock", unprovable.deps)).rejects.toThrow(
+      /held by another process.*stop the daemon holding it/,
+    );
+    expect(unprovable.removed).toEqual([]);
+    const posixDenied = makeDeps({ platform: "linux" });
+    await expect(assertRpcSocketUnbound("/tmp/rpc.sock", posixDenied.deps)).rejects.toThrow(/held by another process/);
+    expect(posixDenied.removed).toEqual([]);
+    const ioErr = makeDeps({
+      stat: () => {
+        throw Object.assign(new Error("lstat EIO"), { code: "EIO" });
+      },
+    });
+    await expect(assertRpcSocketUnbound("C:\\state\\rpc.sock", ioErr.deps)).rejects.toThrow(/cannot inspect rpc socket file.*EIO/);
+    const gone = makeDeps({
+      stat: () => {
+        throw Object.assign(new Error("lstat ENOENT"), { code: "ENOENT" });
+      },
+      probe: async () => {
+        throw new Error("probe must not run for a missing socket file");
+      },
+    });
+    await assertRpcSocketUnbound("C:\\state\\rpc.sock", gone.deps);
+    expect(gone.removed).toEqual([]);
+    const removeDenied = makeDeps({
+      remove: async () => {
+        throw Object.assign(new Error("unlink EACCES"), { code: "EACCES" });
+      },
+    });
+    await assertRpcSocketUnbound("C:\\state\\rpc.sock", removeDenied.deps);
+    const cleanupRemoveDenied = makeDeps({
+      remove: async () => {
+        throw Object.assign(new Error("unlink EPERM"), { code: "EPERM" });
+      },
+    });
+    await cleanupRpcSocketFile("C:\\state\\rpc.sock", cleanupRemoveDenied.deps);
+  });
+
+  test("stop cleanup: win32 EACCES and regular .sock removed, POSIX regular file and missing file left alone", async () => {
+    const denied = (): Error => Object.assign(new Error("lstat EACCES"), { code: "EACCES" });
+    const makeDeps = (over: Partial<RpcSocketFileDeps>): { deps: RpcSocketFileDeps; removed: string[] } => {
+      const removed: string[] = [];
+      return {
+        removed,
+        deps: {
+          platform: "win32",
+          stat: () => ({ isSocket: false, isFile: true }),
+          probe: async () => false,
+          remove: async (p) => {
+            removed.push(p);
+          },
+          ...over,
+        },
+      };
+    };
+    const winRegular = makeDeps({});
+    await cleanupRpcSocketFile("C:\\state\\rpc.sock", winRegular.deps);
+    expect(winRegular.removed).toEqual(["C:\\state\\rpc.sock"]);
+    const winDenied = makeDeps({
+      stat: () => {
+        throw denied();
+      },
+    });
+    await cleanupRpcSocketFile("C:\\state\\rpc.sock", winDenied.deps);
+    expect(winDenied.removed).toEqual(["C:\\state\\rpc.sock"]);
+    const posixRegular = makeDeps({ platform: "linux" });
+    await cleanupRpcSocketFile("/tmp/rpc.sock", posixRegular.deps);
+    expect(posixRegular.removed).toEqual([]);
+    const posixDenied = makeDeps({
+      platform: "linux",
+      stat: () => {
+        throw denied();
+      },
+    });
+    await expect(cleanupRpcSocketFile("/tmp/rpc.sock", posixDenied.deps)).rejects.toThrow(/held by another process/);
+    expect(posixDenied.removed).toEqual([]);
+    const gone = makeDeps({
+      stat: () => {
+        throw Object.assign(new Error("lstat ENOENT"), { code: "ENOENT" });
+      },
+    });
+    await cleanupRpcSocketFile("C:\\state\\rpc.sock", gone.deps);
+    expect(gone.removed).toEqual([]);
+  });
 });
 
 describe("ParsedCommand discrimination", () => {
@@ -277,13 +398,13 @@ describe("sync-error mapping and approval ranking", () => {
         kind: "object",
         properties: { gate_id: { kind: "primitive", primitive: "string", meta: {} } },
         required: ["gate_id"],
-        additionalProperties: false,
+        additional_properties: false,
         meta: {},
       },
       require_clean: false,
     };
     const plainSpec: CellMessageManifest = {
-      schema: { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} },
+      schema: { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} },
       require_clean: false,
     };
     const approveRightSpec: CellMessageManifest = { ...plainSpec, require_right: "approve:escrow" };

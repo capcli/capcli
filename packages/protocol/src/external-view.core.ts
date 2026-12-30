@@ -32,8 +32,8 @@ export function decodeExternalViewSpecCore(raw: unknown, fail: SchemaDecodeFail 
     view,
     doc: reqNonEmptyStr(raw, "doc", { label: `${label} doc`, fail }),
     taint_policy: taintPolicy,
-    params: decodeSchemaNodeCore(paramsRaw, `${label} params`, fail, 0, { strictClosedObjects: true }),
-    row: decodeSchemaNodeCore(rowRaw, `${label} row`, fail, 0, { strictClosedObjects: true }),
+    params: decodeSchemaNodeCore(paramsRaw, `${label} params`, fail),
+    row: decodeSchemaNodeCore(rowRaw, `${label} row`, fail),
     sim_mock: simMockRaw,
   };
 }

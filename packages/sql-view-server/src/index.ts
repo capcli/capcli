@@ -1,4 +1,4 @@
-export { buildViewDefinition, executeSqlViewQueryInput, executeViewQuery, viewSqlIsRootOnly } from "./view.wire.js";
+export { assertReadonlyViewSql, buildViewDefinition, executeSqlViewQueryInput, executeViewQuery, viewSqlIsRootOnly } from "./view.wire.js";
 export { executeReadonlyViewQuery } from "./view-table.wire.js";
 export {
   assembleViewEnvelopeCore,
@@ -8,6 +8,7 @@ export {
   convertViewRowTypesCore,
   positionalizeViewSqlCore,
   sanitizeViewRowCore,
+  stripSecretColsCore,
 } from "./view.core.js";
 export { openSqlViewHandle, startSqlViewServer, validateViewDefParam } from "./server.wire.js";
 export type { SqlViewHandle, SqlViewServerHandle, StartSqlViewServerOptions } from "./server.wire.js";

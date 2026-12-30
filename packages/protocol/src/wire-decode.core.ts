@@ -1,5 +1,5 @@
-import { optStr, reqNonEmptyStr, reqNonNegInt, reqObj, reqStrArr } from "./decode.core.js";
-import { contractFail, createCapcliError } from "./diagnostics.core.js";
+import { assertClosedKeys, optField, optStr, reqNonEmptyStr, reqNonNegInt, reqObj, reqStrArr } from "./decode.core.js";
+import { contractFail, createCapcliError, errorMessageOfCore } from "./diagnostics.core.js";
 import { SHA256_HEX_RE } from "./ids.core.js";
 import { isJcsObject } from "./object.core.js";
 import type { JcsObject, JcsValue, PreconditionDecodeOpts, SignalPrecondition, ViewFenceSpec, ViewFenceWindow } from "./wire.types.js";
@@ -11,32 +11,43 @@ const wrapDecode = <T>(opts: PreconditionDecodeOpts | undefined, fn: () => T): T
     return fn();
   } catch (err) {
     if (code === "E_CONTRACT_VIOLATION" && culprit === "caller") throw err;
-    throw createCapcliError({ code, remedy: err instanceof Error ? err.message : String(err), culprit });
+    throw createCapcliError({ code, remedy: errorMessageOfCore(err), culprit });
   }
 };
 
 const reqPlainObject = (raw: JcsValue, label: string): JcsObject =>
   isJcsObject(raw) ? raw : contractFail(`${label} must be a plain object`);
 
-export function decodeViewFenceWindow(raw: JcsValue, label = "window", opts?: PreconditionDecodeOpts): ViewFenceWindow {
-  return wrapDecode(opts, () => {
+const decodeClosedObject = <T>(
+  raw: JcsValue,
+  label: string,
+  keys: readonly string[],
+  opts: PreconditionDecodeOpts | undefined,
+  decode: (obj: JcsObject) => T,
+): T =>
+  wrapDecode(opts, () => {
     const obj = reqPlainObject(raw, label);
+    assertClosedKeys(obj, keys, label);
+    return decode(obj);
+  });
+
+export function decodeViewFenceWindow(raw: JcsValue, label = "window", opts?: PreconditionDecodeOpts): ViewFenceWindow {
+  return decodeClosedObject(raw, label, ["key_cell", "after_key", "cut_key", "fields"], opts, (obj) => {
     const key_cell = optStr(obj, "key_cell");
     const after_key = optStr(obj, "after_key");
     const cut_key = optStr(obj, "cut_key");
     const fields = obj["fields"] !== undefined ? reqStrArr(obj, "fields") : undefined;
     return Object.freeze({
-      ...(key_cell !== undefined ? { key_cell } : {}),
-      ...(after_key !== undefined ? { after_key } : {}),
-      ...(cut_key !== undefined ? { cut_key } : {}),
-      ...(fields !== undefined ? { fields } : {}),
+      ...optField("key_cell", key_cell),
+      ...optField("after_key", after_key),
+      ...optField("cut_key", cut_key),
+      ...optField("fields", fields),
     });
   });
 }
 
 export function decodeViewFence(raw: JcsValue, label = "view_fence", opts?: PreconditionDecodeOpts): ViewFenceSpec {
-  return wrapDecode(opts, () => {
-    const obj = reqPlainObject(raw, label);
+  return decodeClosedObject(raw, label, ["view_id", "params", "expected_result_sha256", "window"], opts, (obj) => {
     const view_id = reqNonEmptyStr(obj, "view_id");
     const params = reqObj(obj, "params");
     const sha = reqNonEmptyStr(obj, "expected_result_sha256");
@@ -44,21 +55,17 @@ export function decodeViewFence(raw: JcsValue, label = "view_fence", opts?: Prec
       contractFail(`${label}.expected_result_sha256 must be 64-char lowercase hex`);
     }
     const window = obj["window"] !== undefined ? decodeViewFenceWindow(obj["window"], `${label}.window`) : undefined;
-    return Object.freeze({ view_id, params, expected_result_sha256: sha, ...(window !== undefined ? { window } : {}) });
+    return Object.freeze({ view_id, params, expected_result_sha256: sha, ...optField("window", window) });
   });
 }
 
 export function decodePrecondition(raw: JcsValue, label = "precondition", opts?: PreconditionDecodeOpts): SignalPrecondition {
-  return wrapDecode(opts, () => {
-    const obj = reqPlainObject(raw, label);
+  return decodeClosedObject(raw, label, ["expected_epoch", "view_fence"], opts, (obj) => {
     const expected_epoch = obj["expected_epoch"] !== undefined ? reqNonNegInt(obj, "expected_epoch") : undefined;
     const view_fence =
-      obj["view_fence"] !== undefined && obj["view_fence"] !== null
+      obj["view_fence"] !== undefined
         ? decodeViewFence(obj["view_fence"], `${label}.view_fence`, { requireSha64: opts?.requireSha64 })
         : undefined;
-    return Object.freeze({
-      ...(expected_epoch !== undefined ? { expected_epoch } : {}),
-      ...(view_fence !== undefined ? { view_fence } : {}),
-    });
+    return Object.freeze({ ...optField("expected_epoch", expected_epoch), ...optField("view_fence", view_fence) });
   });
 }

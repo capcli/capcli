@@ -2,11 +2,13 @@ import { DEFAULT_SYSTEM_LIMITS, type DispatchCycleResult, type MirrorLease, type
 import { claimDispatchBatch } from "./dispatch-claim.wire.js";
 import { executeSingleTurn } from "./dispatch-turn.wire.js";
 import type { EngineHandleOptions, MirrorBinding } from "./driver.types.js";
+import { mirrorSyncEnabledForStore } from "./store-policy.core.js";
 
-import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire.js";
+import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
 
+import { readWriteSeq } from "./store-txn.wire.js";
 import type { EngineStore } from "./store.types.js";
-import { assertMirrorNotFenced, latchMirrorFenceOnError, readActiveRegistry, readInstanceConfig } from "./store.wire.js";
+import { readActiveRegistry } from "./store.wire.js";
 
 const assertAllSettledCore = <T>(settled: readonly PromiseSettledResult<T>[], label: string): void => {
   const reasons: readonly unknown[] = settled
@@ -24,7 +26,8 @@ export async function runDispatchTick(
   mirror?: MirrorBinding,
   options: EngineHandleOptions = {},
 ): Promise<DispatchCycleResult & { readonly mirror?: MirrorLease | undefined }> {
-  assertMirrorNotFenced(store);
+  const lease = await assertMirrorFreshForWrite(store, mirror, tickNow);
+  const writeSeqBefore = readWriteSeq(store);
   const effectiveLimits = limits ?? readActiveRegistry(store)?.limits ?? DEFAULT_SYSTEM_LIMITS;
   const claimed = claimDispatchBatch(store, tickNow, effectiveLimits);
   const settled = await Promise.allSettled(
@@ -37,17 +40,10 @@ export async function runDispatchTick(
         : acc,
     { claimed: claimed.length, committed: 0, failed: 0 },
   );
-  if (mirror !== undefined && (summary.committed > 0 || summary.failed > 0) && readInstanceConfig(store).mirror_sync) {
-    let refreshed: MirrorLease;
-    try {
-      const shipped = await shipWalChunks(mirror.config, store.dbPath, mirror.lease, tickNow, mirror.s3);
-      refreshed = await refreshMirrorHeartbeat(mirror.config, shipped, tickNow, mirror.s3);
-    } catch (err) {
-      latchMirrorFenceOnError(store, err);
-      throw err;
-    }
+  if (mirrorSyncEnabledForStore(store) && readWriteSeq(store) !== writeSeqBefore) {
+    const refreshed = await shipMirrorForWrite(store, mirror, tickNow, lease);
     assertAllSettledCore(settled, "dispatch turn");
-    return { ...summary, mirror: refreshed };
+    return { ...summary, ...(refreshed !== undefined ? { mirror: refreshed } : {}) };
   }
   assertAllSettledCore(settled, "dispatch turn");
   return summary;

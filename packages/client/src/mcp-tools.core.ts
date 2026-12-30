@@ -2,14 +2,15 @@ import {
   CapcliDomainError,
   type CapcliVerb,
   DiagCode,
+  type ErrorDetailFields,
   type JcsObject,
   type JcsValue,
   type JsonSchemaObject,
   type JsonSchemaProperty,
   type OutputFormat,
   allowedSyncWireKeysCore,
+  capcliErrorPayloadCore,
   contractError,
-  extractErrCode,
   isArrayOf,
   resolveCommandSpec,
   validateMcpArgsCore,
@@ -89,7 +90,7 @@ export function prepareMcpToolCall(cmd: TransportCommandSpec, rawArgs: JcsObject
   return { args, sync: axisFlagsOf(sync, format), format };
 }
 
-interface McpErrorPayload {
+interface McpErrorPayload extends ErrorDetailFields {
   readonly code: string;
   readonly message: string;
   readonly retryable: boolean;
@@ -99,14 +100,7 @@ interface McpErrorPayload {
 const RETRYABLE_CODES: readonly string[] = [DiagCode.E_STALE_FENCE, DiagCode.E_CAS_DRIFT, DiagCode.E_IO_RATE_LIMIT, DiagCode.E_TXN_TIMEOUT];
 
 export function mcpErrorPayload(err: unknown): McpErrorPayload {
-  if (err instanceof CapcliDomainError) {
-    return {
-      code: err.diagnostic.code,
-      message: err.diagnostic.remedy,
-      retryable: err.diagnostic.retryable ?? RETRYABLE_CODES.includes(err.diagnostic.code),
-    };
-  }
-  const code = extractErrCode(err);
-  const message = err instanceof Error ? err.message : String(err);
-  return { code: code ?? DiagCode.E_CONTRACT_VIOLATION, message, retryable: false };
+  if (err instanceof CapcliDomainError)
+    return capcliErrorPayloadCore(err, err.diagnostic.retryable ?? RETRYABLE_CODES.includes(err.diagnostic.code));
+  return { code: DiagCode.E_IO_UPSTREAM, message: "mcp tool call failed", retryable: false };
 }

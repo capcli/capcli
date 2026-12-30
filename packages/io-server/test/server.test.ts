@@ -20,7 +20,7 @@ afterAll(() => {
 });
 
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
-const idSchema: SchemaNode = { kind: "object", properties: { id: str }, required: ["id"], additionalProperties: false, meta: {} };
+const idSchema: SchemaNode = { kind: "object", properties: { id: str }, required: ["id"], additional_properties: false, meta: {} };
 
 describe("vault scan/secret_set/reload handlers", () => {
   test("scan reports leaked + redacted only; secret_set and reload round-trip", async () => {
@@ -99,6 +99,7 @@ describe("startIoServer embedded tick", () => {
               reply_to: "",
               idempotency_key: "idem1",
               attempts: 1,
+              leased_until: 999999,
             },
             permitId: "",
             minCount: 0,
@@ -110,6 +111,7 @@ describe("startIoServer embedded tick", () => {
         settle: (id, result) => {
           settled.push({ id, status: result.status });
         },
+        authorizeOutbox: async () => ({ authorized: true }),
         limits: () => DEFAULT_SYSTEM_LIMITS,
         env: () => "sim",
       },

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { RecordReassembler, XdrError, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.core.js";
+import { RecordReassembler, XdrError, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.wire.js";
 
 const hex = (bytes: Uint8Array): string => [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 

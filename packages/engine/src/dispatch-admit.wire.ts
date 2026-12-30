@@ -19,12 +19,14 @@ import {
 } from "./dispatch-admit.core.js";
 import type { EngineHandleOptions } from "./driver.types.js";
 import { assertVaultScanClean, loadExecutionContext, redactVaultText } from "./execution-context.wire.js";
-import { assertMirrorFreshForWrite, assertMirrorSyncVerifiableSync } from "./mirror.wire.js";
+import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
 import { redactSecrets, secretLeakConfidenceOfReasonCore } from "./schema-redact.core.js";
 import { insertAdmittedSignalInTxn, insertDeniedJournal, readAdmissionRowsInTxn, resolveDedupSignalInTxn } from "./signal-admit.wire.js";
+import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import { assertDiskMarginCore } from "./store-policy.core.js";
 import { inImmediateTxn } from "./store-txn.wire.js";
 import type { EngineStore } from "./store.types.js";
+
 import { cachedRegistry } from "./store.wire.js";
 
 interface AdmitInTxnInput {
@@ -191,12 +193,14 @@ export async function admitSignal(
   now: number,
   options: EngineHandleOptions = {},
 ): Promise<AdmissionEmitResult> {
-  await assertMirrorFreshForWrite(store, options.mirror);
+  const lease = await assertMirrorFreshForWrite(store, options.mirror, now);
   const rawPayloadJson = canonicalizeJcs(input.payload);
   const exec = loadExecutionContext(store, options);
   try {
     await assertVaultScanClean(exec, leakScanTextOf(input, rawPayloadJson));
-    return admitSignalInner(store, input, rawPayloadJson, now, options);
+    const admitted = admitSignalInner(store, input, rawPayloadJson, now, options);
+    if (admitted.state_modified) await shipMirrorForWrite(store, options.mirror, now, lease);
+    return admitted;
   } catch (err) {
     if (err instanceof CapcliDomainError) {
       const redact = async (text: string): Promise<string> => {
@@ -215,7 +219,12 @@ export async function admitSignal(
         redact(raw.inputJson),
         raw.auditMetaJson !== null ? redact(raw.auditMetaJson) : Promise.resolve(null),
       ]);
-      throwDeniedOrRethrow(store, input, now, err, { target, scopeKey, corrId, signalId, inputJson, auditMetaJson });
+      try {
+        throwDeniedOrRethrow(store, input, now, err, { target, scopeKey, corrId, signalId, inputJson, auditMetaJson });
+      } catch (denied) {
+        await shipMirrorForWrite(store, options.mirror, now, lease);
+        throw denied;
+      }
     }
     throw err;
   }

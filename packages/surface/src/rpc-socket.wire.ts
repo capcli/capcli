@@ -13,6 +13,7 @@ import {
   type SocketWriter,
   type TimerHandle,
   afterMs,
+  awaitListenerReady,
   createSocketWriter,
   currentPlatform,
   dirname,
@@ -104,6 +105,15 @@ export function normalizeRpcSocketPath(socketPath: string): string {
   return /^\/[a-zA-Z]:[\\/]/.test(raw) ? raw.slice(1) : raw;
 }
 
+function socketFileError(action: string, rawPath: string, code: string | undefined, advice: string): Error {
+  return createCapcliError({
+    code: DiagCode.E_IO_UPSTREAM,
+    remedy: `cannot ${action} rpc socket file ${rawPath}${code !== undefined ? ` (${code})` : ""}; ${advice}`,
+    culprit: "engine",
+    retryable: true,
+  });
+}
+
 async function unlinkSocketFile(rawPath: string): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -112,13 +122,8 @@ async function unlinkSocketFile(rawPath: string): Promise<void> {
     } catch (err) {
       const code = extractErrCode(err);
       if (code === "ENOENT") return;
-      if ((code !== "EBUSY" && code !== "EPERM") || attempt >= 4)
-        throw createCapcliError({
-          code: DiagCode.E_IO_UPSTREAM,
-          remedy: `cannot remove rpc socket file ${rawPath}${code !== undefined ? ` (${code})` : ""}; stop the process holding it and retry`,
-          culprit: "engine",
-          retryable: true,
-        });
+      if ((code !== "EBUSY" && code !== "EPERM" && code !== "EACCES") || attempt >= 4)
+        throw socketFileError("remove", rawPath, code, "stop the process holding it and retry");
       await sleepMs(50 * (attempt + 1));
     }
   }
@@ -133,19 +138,96 @@ export function isStaleSocketCleanupAllowed(
   return platform === "win32" && stat.isFile && /\.sock$/i.test(rawPath);
 }
 
-async function assertSocketUnbound(rawPath: string): Promise<void> {
-  let stat: ReturnType<typeof lstat>;
+export interface RpcSocketFileDeps {
+  readonly platform: string;
+  readonly stat: (rawPath: string) => { readonly isSocket: boolean; readonly isFile: boolean };
+  readonly probe: (rawPath: string) => Promise<boolean>;
+  readonly remove: (rawPath: string) => Promise<void>;
+}
+
+function defaultSocketFileDeps(): RpcSocketFileDeps {
+  return { platform: currentPlatform(), stat: lstat, probe: probeUnixSocket, remove: unlinkSocketFile };
+}
+
+function heldSocketError(rawPath: string, detail: string): Error {
+  return createCapcliError({
+    code: DiagCode.E_IO_UPSTREAM,
+    remedy: `rpc socket held by another process: ${rawPath} (${detail}); stop the daemon holding it and retry`,
+    culprit: "engine",
+    retryable: true,
+  });
+}
+
+const isAccessDenied = (err: unknown): boolean => {
+  const code = extractErrCode(err);
+  return code === "EACCES" || code === "EPERM";
+};
+
+const isWin32SockPath = (platform: string, rawPath: string): boolean => platform === "win32" && /\.sock$/i.test(rawPath);
+
+async function removeStaleSocketFile(rawPath: string, deps: RpcSocketFileDeps): Promise<void> {
+  if (!isWin32SockPath(deps.platform, rawPath)) {
+    await deps.remove(rawPath);
+    return;
+  }
   try {
-    stat = lstat(rawPath);
+    await deps.remove(rawPath);
   } catch (err) {
-    if (extractErrCode(err) === "ENOENT") return;
+    const code = extractErrCode(err);
+    const message = err instanceof Error ? err.message : String(err);
+    if (code === "EACCES" || code === "EPERM" || message.includes("(EACCES)") || message.includes("(EPERM)")) return;
     throw err;
   }
-  if (await probeUnixSocket(rawPath))
-    throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `rpc socket already bound by live daemon: ${rawPath}` });
-  if (!isStaleSocketCleanupAllowed(currentPlatform(), rawPath, stat))
+}
+
+type SocketStat = { readonly isSocket: boolean; readonly isFile: boolean };
+
+function statSocketFile(rawPath: string, deps: RpcSocketFileDeps): SocketStat | "missing" | "denied" {
+  try {
+    return deps.stat(rawPath);
+  } catch (err) {
+    const code = extractErrCode(err);
+    if (code === "ENOENT") return "missing";
+    if (isAccessDenied(err)) return "denied";
+    throw socketFileError("inspect", rawPath, code, "fix its permissions and retry");
+  }
+}
+
+async function removeDeniedSocketFile(rawPath: string, deps: RpcSocketFileDeps): Promise<void> {
+  if (!isWin32SockPath(deps.platform, rawPath)) throw heldSocketError(rawPath, "lstat denied access");
+  await removeStaleSocketFile(rawPath, deps);
+}
+
+async function handleMissingOrDenied(stat: SocketStat | "missing" | "denied", rawPath: string, deps: RpcSocketFileDeps): Promise<boolean> {
+  if (stat === "missing") return true;
+  if (stat !== "denied") return false;
+  await removeDeniedSocketFile(rawPath, deps);
+  return true;
+}
+
+export async function assertRpcSocketUnbound(rawPath: string, deps: RpcSocketFileDeps = defaultSocketFileDeps()): Promise<void> {
+  const stat = statSocketFile(rawPath, deps);
+  if (stat === "missing") return;
+  let live: boolean;
+  try {
+    live = await deps.probe(rawPath);
+  } catch (err) {
+    throw heldSocketError(rawPath, err instanceof Error ? err.message : String(err));
+  }
+  if (live) throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `rpc socket already bound by live daemon: ${rawPath}` });
+  if (stat === "denied") {
+    await removeDeniedSocketFile(rawPath, deps);
+    return;
+  }
+  if (!isStaleSocketCleanupAllowed(deps.platform, rawPath, stat))
     throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `refusing non-socket rpc path: ${rawPath}`, culprit: "engine" });
-  await unlinkSocketFile(rawPath);
+  await removeStaleSocketFile(rawPath, deps);
+}
+
+export async function cleanupRpcSocketFile(rawPath: string, deps: RpcSocketFileDeps = defaultSocketFileDeps()): Promise<void> {
+  const stat = statSocketFile(rawPath, deps);
+  if (await handleMissingOrDenied(stat, rawPath, deps)) return;
+  if (typeof stat === "object" && isStaleSocketCleanupAllowed(deps.platform, rawPath, stat)) await removeStaleSocketFile(rawPath, deps);
 }
 
 function extractLines(
@@ -236,7 +318,7 @@ export async function startRpcSocketServer(
   ensureDir(sockDir, { mode: 0o700 });
   if (lstat(sockDir).isSymbolicLink)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink rpc dir forbidden: ${sockDir}`, culprit: "engine" });
-  await assertSocketUnbound(rawPath);
+  await assertRpcSocketUnbound(rawPath);
   const stateMap = new WeakMap<RuntimeSocket, SocketState>();
   const active = new Set<Promise<void>>();
   const gate = deps.createGate(MAX_CONCURRENT_RPCS);
@@ -293,19 +375,14 @@ export async function startRpcSocketServer(
       },
     },
   });
+  await awaitListenerReady(listener);
   return {
     endpoint: rawPath,
     stop: async () => {
       await listener.stop(false);
       await deps.drainActive(active);
       await listener.stop(true);
-      let isSocket = false;
-      try {
-        isSocket = lstat(rawPath).isSocket;
-      } catch (err) {
-        if (extractErrCode(err) !== "ENOENT") throw err;
-      }
-      if (isSocket) await unlinkSocketFile(rawPath);
+      await cleanupRpcSocketFile(rawPath);
     },
   };
 }

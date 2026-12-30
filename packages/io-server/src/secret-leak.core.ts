@@ -1,6 +1,6 @@
 import { DiagCode, type SecretLeakConfidence, createCapcliError, encodeBase64Pure, hexOfBytesCore, utf8Bytes } from "@capcli/protocol";
 
-const MIN_SECRET_SCAN_LEN = 8;
+const MIN_SECRET_SCAN_LEN = 1;
 const HIGH_CONFIDENCE_SECRET_LEN = 16;
 
 type SecretLeakKind =
@@ -114,7 +114,10 @@ const secretForms = (sec: string): readonly SecretForm[] => {
 const matchOf = (sec: string, form: SecretForm): SecretLeakMatch => ({
   kind: form.kind,
   confidence:
-    sec.length >= HIGH_CONFIDENCE_SECRET_LEN || (form.kind !== "raw" && form.kind !== "reversed" && form.kind !== "split") ? "high" : "low",
+    sec.length >= HIGH_CONFIDENCE_SECRET_LEN ||
+    (sec.length >= 8 && form.kind !== "raw" && form.kind !== "reversed" && form.kind !== "split")
+      ? "high"
+      : "low",
 });
 
 const SEPARATOR_RE = /(?:[\s\-_.,;:/\\|'\"\[\]{}()<>\u200b\ufeff]|\u200c|\u200d)+/g;
@@ -186,6 +189,74 @@ const redactSplitSecret = (text: string, sec: string): string => {
     return redactSplitSecret(out, sec);
   }
 };
+
+const SHORT_SECRET_SCAN_LEN = 8;
+
+const SECRET_CONTEXT_KEYS: readonly string[] = [
+  "secret",
+  "token",
+  "password",
+  "passwd",
+  "apikey",
+  "api_key",
+  "api-key",
+  "auth",
+  "credential",
+  "vault",
+];
+
+const isAlnumCore = (char: string): boolean => /[A-Za-z0-9]/.test(char);
+
+const wordBeforeCore = (text: string, end: number): string => {
+  let start = end;
+  while (start > 0 && /[A-Za-z0-9_-]/.test(text[start - 1] ?? "")) start -= 1;
+  return text.slice(start, end).toLowerCase();
+};
+
+const skipBackCore = (text: string, end: number, chars: string): number => {
+  let idx = end;
+  while (idx > 0 && chars.includes(text[idx - 1] ?? "")) idx -= 1;
+  return idx;
+};
+
+const secretKeyedContextCore = (text: string, at: number): boolean => {
+  let idx = skipBackCore(text, at, "\"'");
+  idx = skipBackCore(text, idx, " \t\r\n");
+  if (idx === 0 || (text[idx - 1] !== ":" && text[idx - 1] !== "=")) return false;
+  idx = skipBackCore(text, idx - 1, " \t\r\n");
+  idx = skipBackCore(text, idx, "\"'");
+  const word = wordBeforeCore(text, idx);
+  return SECRET_CONTEXT_KEYS.some((key) => word === key || word.endsWith(`_${key}`) || word.endsWith(`-${key}`));
+};
+
+const bearerContextCore = (text: string, at: number): boolean => {
+  const idx = skipBackCore(text, at, " \t\r\n");
+  return idx < at && wordBeforeCore(text, idx) === "bearer";
+};
+
+const shortSecretContextualCore = (payloadText: string, sec: string): boolean => {
+  if (payloadText.trim() === sec) return true;
+  let at = payloadText.indexOf(sec);
+  while (at >= 0) {
+    const after = payloadText[at + sec.length] ?? "";
+    if (!isAlnumCore(after) && (secretKeyedContextCore(payloadText, at) || bearerContextCore(payloadText, at))) return true;
+    at = payloadText.indexOf(sec, at + 1);
+  }
+  return false;
+};
+
+export function findVaultScanLeakCore(payloadText: string, vaultLiterals: readonly string[]): SecretLeakMatch | null {
+  const match = findVaultLeakCore(
+    payloadText,
+    vaultLiterals.filter((sec) => sec.length >= SHORT_SECRET_SCAN_LEN),
+  );
+  if (match !== null) return match;
+  for (const sec of vaultLiterals) {
+    if (sec.length >= MIN_SECRET_SCAN_LEN && sec.length < SHORT_SECRET_SCAN_LEN && shortSecretContextualCore(payloadText, sec))
+      return { kind: "raw", confidence: "low" };
+  }
+  return null;
+}
 
 export function assertNoVaultLeak(payloadText: string, vaultLiterals: readonly string[]): void {
   const match = findVaultLeakCore(payloadText, vaultLiterals);

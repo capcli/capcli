@@ -1,7 +1,8 @@
-import { DAY_MS, type SqlScalar, messageOfTarget } from "@capcli/protocol";
+import { DAY_MS, type SqlScalar, type Taint, messageOfTarget } from "@capcli/protocol";
 import type { SqliteSession } from "@capcli/runtime";
 import { inFilterClauseCore, mergeClauseSetsCore, whereSqlOf, withScopeClauseCore } from "./query-scope.core.js";
 import { decodeJournalRow } from "./row-decode.core.js";
+import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import type { EngineStore, JournalInsert, JournalSqlRow, TransitionCountRecord, TransitionGroupSqlRow } from "./store.types.js";
 import type { JournalRow } from "./store.types.js";
 
@@ -62,16 +63,66 @@ export function readColdJournalRows(store: EngineStore, cutoffTs: number, maxJou
       .map(decodeJournalRow),
   );
 }
-export function deleteArchivedJournalRows(store: EngineStore, seqs: readonly number[]): number {
+export function deleteArchivedJournalRows(store: EngineStore, seqs: readonly number[], mirrorVerified = false): number {
   if (seqs.length === 0) return 0;
+  if (!mirrorVerified) assertMirrorSyncVerifiableSync(store);
   return store.txn.withDb("immediate", (db) => {
     let total = 0;
     for (let i = 0; i < seqs.length; i += 500) {
       const chunk = seqs.slice(i, i + 500);
       total += db.run(`DELETE FROM journal WHERE seq IN (${chunk.map(() => "?").join(", ")})`, chunk).changes;
     }
+    if (total > 0) store.txn.bumpSeq(db, "meta");
     return total;
   });
+}
+
+interface SystemJournalInput {
+  readonly turn_id: string;
+  readonly target: string;
+  readonly cell_type: string;
+  readonly partition_key: string;
+  readonly scope_key: string;
+  readonly nowMs: number;
+  readonly state_diff_json: string;
+  readonly commit_seq: number;
+  readonly state_epoch: number;
+  readonly schema_ver: number;
+  readonly taint: Taint;
+  readonly post_state_zst: Uint8Array | null;
+}
+
+export function systemJournalInsert(input: SystemJournalInput): JournalInsert {
+  return {
+    turn_id: input.turn_id,
+    signal_id: "",
+    corr_id: "",
+    target: input.target,
+    cell_type: input.cell_type,
+    partition_key: input.partition_key,
+    scope_key: input.scope_key,
+    permit_id: "",
+    audit_meta_json: null,
+    input_json: "{}",
+    pre_state_json: null,
+    prefetched_json: null,
+    ctx_ts: input.nowMs,
+    outcome: "committed",
+    duration_ms: 0,
+    attempts: 0,
+    budget_spent: 0,
+    error_code: null,
+    state_diff_json: input.state_diff_json,
+    effects_json: "[]",
+    logs_json: "[]",
+    ingest_ts: input.nowMs,
+    commit_seq: input.commit_seq,
+    state_epoch: input.state_epoch,
+    schema_ver: input.schema_ver,
+    taint: input.taint,
+    deleted_at: null,
+    post_state_zst: input.post_state_zst,
+  };
 }
 
 export function insertJournalInTxn(db: SqliteSession, row: JournalInsert): void {

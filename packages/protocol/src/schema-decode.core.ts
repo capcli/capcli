@@ -38,14 +38,14 @@ const decodeTags = (raw: JcsValue | undefined, label: string, fail: SchemaDecode
 const decodeMeta = (raw: JcsValue | undefined, label: string, fail: SchemaDecodeFail): SchemaMeta => {
   if (raw === undefined) return {};
   if (!isJcsObject(raw)) return fail(`${label} meta must be an object`);
-  assertClosedKeys(raw, ["pii", "secret", "volatile", "noise", "indexed", "refCell", "doc", "tags"], `${label} meta`);
+  assertClosedKeys(raw, ["pii", "secret", "volatile", "noise", "indexed", "ref_cell", "doc", "tags"], `${label} meta`);
   const meta: {
     pii?: boolean;
     secret?: boolean;
     volatile?: boolean;
     noise?: boolean;
     indexed?: boolean;
-    refCell?: string;
+    ref_cell?: string;
     doc?: string;
     tags?: SchemaMetaMap;
   } = {};
@@ -56,7 +56,7 @@ const decodeMeta = (raw: JcsValue | undefined, label: string, fail: SchemaDecode
       meta[key] = value;
     }
   }
-  for (const key of ["refCell", "doc"] as const) {
+  for (const key of ["ref_cell", "doc"] as const) {
     const value = raw[key];
     if (value !== undefined) {
       if (typeof value !== "string") return fail(`${label} meta.${key} must be a string`);
@@ -68,17 +68,12 @@ const decodeMeta = (raw: JcsValue | undefined, label: string, fail: SchemaDecode
   return meta;
 };
 
-interface SchemaDecodeOptions {
-  readonly strictClosedObjects?: boolean | undefined;
-}
-
 interface DecodeCtx {
   readonly raw: JcsObject;
   readonly label: string;
   readonly depth: number;
   readonly meta: SchemaMeta;
   readonly fail: SchemaDecodeFail;
-  readonly options: SchemaDecodeOptions;
 }
 
 type KindDecoder = (ctx: DecodeCtx) => SchemaNode;
@@ -106,41 +101,48 @@ const decodeLiteral: KindDecoder = ({ raw, label, meta, fail }) => {
     : fail(`${label} schema literal value invalid`);
 };
 
-const decodeArray: KindDecoder = ({ raw, label, depth, meta, fail, options }) => {
+const decodeArray: KindDecoder = ({ raw, label, depth, meta, fail }) => {
   assertClosedKeys(raw, ["kind", "items", "meta"], label);
   const items = raw["items"];
   return items !== undefined && items !== null
-    ? { kind: "array", items: decodeSchemaNodeCore(items, label, fail, depth + 1, options), meta }
+    ? { kind: "array", items: decodeSchemaNodeCore(items, label, fail, depth + 1), meta }
     : fail(`${label} schema array items missing`);
 };
 
-const decodeObject: KindDecoder = ({ raw, label, depth, meta, fail, options }) => {
-  assertClosedKeys(raw, ["kind", "properties", "required", "additionalProperties", "meta"], label);
+const assertClosedObjectKeyword = (raw: JcsObject, label: string, fail: SchemaDecodeFail): void => {
+  const closed = raw["additional_properties"];
+  const closedExternal = raw["additionalProperties"];
+  if (closed !== undefined && closedExternal !== undefined)
+    fail(`${label} schema object must carry exactly one of additional_properties or additionalProperties`);
+  if ((closed ?? closedExternal) !== false) fail(`${label} schema object additional_properties must be false`);
+};
+
+const decodeObject: KindDecoder = ({ raw, label, depth, meta, fail }) => {
+  assertClosedKeys(raw, ["kind", "properties", "required", "additional_properties", "additionalProperties", "meta"], label);
   const propsRaw = raw["properties"];
   const requiredRaw = raw["required"];
   if (!isJcsObject(propsRaw)) return fail(`${label} schema object properties must be an object`);
   if (!isArrayOf(requiredRaw) || !requiredRaw.every((r): r is string => typeof r === "string"))
     return fail(`${label} schema object required must be a string array`);
-  if (options.strictClosedObjects === true && raw["additionalProperties"] !== false)
-    return fail(`${label} schema object additionalProperties must be false`);
+  assertClosedObjectKeyword(raw, label, fail);
   const properties: Record<string, SchemaNode> = {};
   for (const [key, prop] of objectEntries(propsRaw)) {
     if (prop === undefined || prop === null) return fail(`${label} schema object property ${key} missing`);
-    properties[key] = decodeSchemaNodeCore(prop, `${label}.${key}`, fail, depth + 1, options);
+    properties[key] = decodeSchemaNodeCore(prop, `${label}.${key}`, fail, depth + 1);
   }
   for (const key of requiredRaw) {
     if (!Object.hasOwn(properties, key)) return fail(`${label} schema object required ${key} is not a property`);
   }
-  return { kind: "object", properties, required: requiredRaw, additionalProperties: false, meta };
+  return { kind: "object", properties, required: requiredRaw, additional_properties: false, meta };
 };
 
 const decodeWrapper =
   (kind: "optional" | "nullable"): KindDecoder =>
-  ({ raw, label, depth, meta, fail, options }) => {
+  ({ raw, label, depth, meta, fail }) => {
     assertClosedKeys(raw, ["kind", "inner", "meta"], label);
     const inner = raw["inner"];
     return inner !== undefined && inner !== null
-      ? { kind, inner: decodeSchemaNodeCore(inner, label, fail, depth + 1, options), meta }
+      ? { kind, inner: decodeSchemaNodeCore(inner, label, fail, depth + 1), meta }
       : fail(`${label} schema ${kind} inner missing`);
   };
 
@@ -171,18 +173,12 @@ const KIND_DECODERS: Readonly<Record<SchemaNode["kind"], KindDecoder>> = {
   opaque: decodeOpaque,
 };
 
-export function decodeSchemaNodeCore(
-  raw: JcsValue,
-  label: string,
-  fail: SchemaDecodeFail,
-  depth = 0,
-  options: SchemaDecodeOptions = {},
-): SchemaNode {
+export function decodeSchemaNodeCore(raw: JcsValue, label: string, fail: SchemaDecodeFail, depth = 0): SchemaNode {
   if (depth > MAX_SCHEMA_DEPTH) return fail(`${label} schema nesting exceeds ${MAX_SCHEMA_DEPTH}`);
   if (!isJcsObject(raw)) return fail(`${label} schema node must be an object`);
   const kind = raw["kind"];
   const known = typeof kind === "string" ? pickOneOf(SCHEMA_KINDS, kind) : undefined;
   const decoder = known !== undefined ? KIND_DECODERS[known] : undefined;
   if (decoder === undefined) return fail(`${label} schema kind invalid: ${String(kind)}`);
-  return decoder({ raw, label, depth, meta: decodeMeta(raw["meta"], label, fail), fail, options });
+  return decoder({ raw, label, depth, meta: decodeMeta(raw["meta"], label, fail), fail });
 }

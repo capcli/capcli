@@ -120,7 +120,7 @@ const buildV1Db = (dbPath: string): void => {
 };
 
 describe("schema version gate", () => {
-  test("fresh empty database opens at v3 and reopens", () => {
+  test("fresh empty database opens at v4 and reopens", () => {
     const dbPath = join(makeDir("fresh"), "capcli.db");
     const store = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     initRuntimeMeta(store, "inst_fresh", CONFIG_JSON);
@@ -128,12 +128,12 @@ describe("schema version gate", () => {
     const again = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     again.close();
     const db = new Database(dbPath, { readonly: true });
-    expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(3);
+    expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(4);
     db.close();
   });
 
-  test("v1 and v2 databases reject typed and leave files untouched", () => {
-    for (const version of [1, 2]) {
+  test("v1, v2 and v3 databases reject typed and leave files untouched", () => {
+    for (const version of [1, 2, 3]) {
       const dir = makeDir(`v${version}`);
       const dbPath = join(dir, "capcli.db");
       buildV1Db(dbPath);
@@ -256,17 +256,28 @@ describe("claimNextSignals", () => {
     reopened.close();
   });
 
-  test("registry parse is cached by bundle sha", () => {
+  test("registry parse is cached by content hash; corrupt content under same sha fails closed", () => {
     const { dbPath, store } = makeClaimStore("regcache");
     const db = new Database(dbPath);
     insertSignal(db, "sig_r1", "solo.go", "solo", canonicalizeJcs({ ok: true }));
     insertSignal(db, "sig_r2", "solo.go", "solo", canonicalizeJcs({ ok: true }));
     db.close();
     expect(claimNextSignals(store, 2_000, 1, 1_500).map((s) => s.id)).toEqual(["sig_r1"]);
+    const original = new Database(dbPath);
+    const originalRow: unknown = original.query("SELECT registry_json FROM applied_bundles WHERE bundle_sha256 = ?").get(SHA64);
+    const originalJson =
+      typeof originalRow === "object" && originalRow !== null && "registry_json" in originalRow
+        ? String(Reflect.get(originalRow, "registry_json"))
+        : "";
+    original.close();
     const corrupt = new Database(dbPath);
     corrupt.run("UPDATE applied_bundles SET registry_json = 'not json' WHERE bundle_sha256 = ?", [SHA64]);
     corrupt.exec("UPDATE signals SET status = 'queued', leased_until = NULL WHERE id = 'sig_r1';");
     corrupt.close();
+    expect(() => claimNextSignals(store, 3_000, 1, 1_600)).toThrow("invalid JSON");
+    const restore = new Database(dbPath);
+    restore.run("UPDATE applied_bundles SET registry_json = ? WHERE bundle_sha256 = ?", [originalJson, SHA64]);
+    restore.close();
     expect(claimNextSignals(store, 3_000, 1, 1_600).map((s) => s.id)).toEqual(["sig_r1"]);
     store.close();
   });

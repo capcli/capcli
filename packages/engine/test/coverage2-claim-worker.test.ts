@@ -268,7 +268,7 @@ describe("claimDispatchBatch", () => {
             state_schema: null,
             messages: {
               create: {
-                schema: { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} },
+                schema: { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} },
                 require_clean: false,
               },
             },

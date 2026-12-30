@@ -7,7 +7,7 @@ import type { MountConfig } from "../src/mount-config.core.js";
 import { FsNfsServer } from "../src/nfs-server.wire.js";
 import { FsTransportError } from "../src/transport.core.js";
 import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
-import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.core.js";
+import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.wire.js";
 
 const prim = (primitive: string): unknown => ({ kind: "primitive", primitive, meta: {} });
 const optPrim = (primitive: string): unknown => ({ kind: "optional", inner: prim(primitive), meta: {} });
@@ -33,7 +33,7 @@ const objSchema = (properties: Record<string, unknown>, required = Object.keys(p
   kind: "object",
   properties,
   required,
-  additionalProperties: false,
+  additional_properties: false,
   meta: {},
 });
 
@@ -236,7 +236,15 @@ class Client {
     this.xid += 1;
     const writer = new XdrWriter();
     writer.uint32(this.xid).uint32(0).uint32(2).uint32(100003).uint32(3).uint32(proc);
-    writer.uint32(0).opaqueVariable(new Uint8Array(0)).uint32(0).opaqueVariable(new Uint8Array(0)).raw(args.build());
+    const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+    const cred = new XdrWriter()
+      .uint32(123)
+      .string("testhost")
+      .uint32(uid)
+      .uint32(1000)
+      .array([1000], (item, gid) => item.uint32(gid))
+      .build();
+    writer.uint32(1).opaqueVariable(cred).uint32(0).opaqueVariable(new Uint8Array(0)).raw(args.build());
     this.socket?.write(encodeRecord(writer.build()));
     const queued = this.queued.shift();
     const record = queued ?? (await new Promise<Uint8Array>((resolve) => this.waiters.push(resolve)));
@@ -1035,6 +1043,78 @@ describe("baseline, partial, chunking, generation regressions", () => {
       const after = new TextDecoder().decode(await h.server.namespace.readContent(node));
       expect(after).toContain("Grace");
       expect(after).not.toContain("Ada");
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe("reserved names, buffer bounds, lost update", () => {
+  test("create and rename reject reserved aggregate and windows names", async () => {
+    const h = await makeHarness(policyMounts());
+    try {
+      const dir = await h.dir("policy");
+      for (const name of ["_all.jsonl", "_all.toon", ".last_error", "CON.json", "aux", "trailing."]) {
+        expect((await createFile(h, dir, name)).status).toBe(22);
+        expect(await rename(h, dir, "sedReserved1", dir, name)).toBe(22);
+      }
+      expect(h.backend.emits).toHaveLength(0);
+    } finally {
+      h.close();
+    }
+  });
+
+  test("buffer count cap rejects new buffers with FBIG", async () => {
+    const backend = new FakeBackend();
+    const index = new FsStateIndex(backend, { scopeKey: "tenant_a" });
+    await index.bootstrap();
+    const server = new FsNfsServer(index, {
+      port: 0,
+      mounts: policyMounts(),
+      invoker: backend,
+      writePlane: { maxBuffers: 1, barrierAttempts: 5, barrierSleepMs: 1, sleep: async () => {} },
+    });
+    try {
+      const plane = server.writePlane;
+      if (plane === null) throw new Error("write plane missing");
+      const dir = server.namespace.resolvePath("/policy");
+      if (dir === null) throw new Error("policy dir missing");
+      plane.create(dir, "temp_one", 0, 0);
+      expect(() => plane.create(dir, "temp_two", 0, 0)).toThrow(/buffer count cap/);
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("write during an in-flight flush is retained, not deleted with the flushed buffer", async () => {
+    const h = await makeHarness(policyMounts());
+    try {
+      const dir = await h.dir("policy");
+      const file = await h.lookup(dir, "acct_1.json");
+      await h.read(file.handle);
+      let releaseEmit = (): void => {};
+      const emitGate = new Promise<void>((resolve) => {
+        releaseEmit = resolve;
+      });
+      let emitStarted = false;
+      h.backend.emitOverride = async (payload, backend) => {
+        emitStarted = true;
+        await emitGate;
+        return backend.applyEmit(payload);
+      };
+      const plane = h.server.writePlane;
+      if (plane === null) throw new Error("write plane missing");
+      const node = h.server.namespace.resolvePath("/policy/acct_1.json");
+      if (node === null) throw new Error("row node missing");
+      await plane.write(node, 0, new TextEncoder().encode('{"id":"acct_1","limit":6}\n'), 0);
+      const flushing = plane.flush(node.path, "commit");
+      for (let attempt = 0; attempt < 100 && !emitStarted; attempt += 1) await Bun.sleep(1);
+      expect(emitStarted).toBe(true);
+      await plane.write(node, 0, new TextEncoder().encode('{"id":"acct_1","limit":7}\n'), 0);
+      releaseEmit();
+      expect(await flushing).toBe(true);
+      expect(new TextDecoder().decode(plane.bufferBytes(node.path))).toBe('{"id":"acct_1","limit":7}\n');
+      expect(h.index.get("policy", "acct_1")?.doc).toEqual({ id: "acct_1", limit: 6 });
     } finally {
       h.close();
     }

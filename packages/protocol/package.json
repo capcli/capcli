@@ -17,7 +17,7 @@
   },
   "files": ["dist", "src"],
   "scripts": {
-    "prepack": "node -e \"const fs=require('fs'),cp=require('child_process');const s='../../scripts/build-packages.wire.ts';if(fs.existsSync(s)){const r=cp.spawnSync('bun run '+s+' protocol',{stdio:'inherit',shell:true});if(r.error)throw r.error;process.exit(r.status??1)}\""
+    "prepack": "bun run ../../scripts/build-packages.wire.ts protocol"
   },
   "exports": {
     ".": {

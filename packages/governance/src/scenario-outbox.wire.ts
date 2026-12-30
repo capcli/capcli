@@ -33,6 +33,16 @@ const ioFailureReply = (errorCode: string, httpStatus: number | undefined, ioId:
   io_id: ioId,
 });
 
+const generationOfRow = (row: IoOutboxRow): { readonly attempts: number; readonly leased_until: number } => {
+  if (row.leased_until === null)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `io_outbox ${row.id} settle requires a claimed lease generation; leased_until is null`,
+      culprit: "engine",
+    });
+  return { attempts: row.attempts, leased_until: row.leased_until };
+};
+
 const settleFaultRow = (store: EngineStore, row: IoOutboxRow, fault: ScenarioIoFault, clock: number): void => {
   const ambiguous = fault.kind === "timeout_post_egress" || (fault.kind === "upstream_status" && (fault.status ?? 500) >= 500);
   if (ambiguous) {
@@ -49,6 +59,7 @@ const settleFaultRow = (store: EngineStore, row: IoOutboxRow, fault: ScenarioIoF
       reply_payload: ioFailureReply(DiagCode.E_IO_UPSTREAM, fault.status, row.id),
     },
     clock,
+    generationOfRow(row),
   );
 };
 
@@ -98,9 +109,23 @@ const settleMockRow = (
   }
   const status = queued?.status ?? 200;
   const body = queued?.body ?? defBody;
-  const base = classifyIoResponse(status, mockDelivery(row, artifacts), clock, mockRetryAfter(queued));
+  const base = classifyIoResponse(
+    status,
+    mockDelivery(row, artifacts),
+    clock,
+    mockRetryAfter(queued),
+    undefined,
+    row.attempts,
+    artifacts.systemManifest.limits.max_attempts,
+  );
   const replyPayload = mockReplyPayload(base, body, status, row.id);
-  markIoOutboxResult(store, row.id, { ...base, ...(replyPayload !== undefined ? { reply_payload: replyPayload } : {}) }, clock);
+  markIoOutboxResult(
+    store,
+    row.id,
+    { ...base, ...(replyPayload !== undefined ? { reply_payload: replyPayload } : {}) },
+    clock,
+    generationOfRow(row),
+  );
 };
 
 export function processScenarioOutbox(

@@ -135,7 +135,11 @@ describe("unix rpc client", () => {
 
   test("control error outcome, OK without payload, non-json, missing fields, empty sha", async () => {
     const errSock = await stubUnix(() =>
-      JSON.stringify({ outcome: "ERROR", exitCode: 1, error: { code: "E_PERMISSION_DENIED", hint: "denied here" } }),
+      JSON.stringify({
+        outcome: "ERROR",
+        exitCode: 1,
+        error: { code: "E_PERMISSION_DENIED", hint: "denied here", retryable: false, trace_id: "t1" },
+      }),
     );
     expect(await codeOf(invokeRpcControlVerb(errSock, "down", {}, "tok"))).toContain("denied here");
     const okSock = await stubUnix(() => JSON.stringify({ outcome: "OK", exitCode: 0 }));
@@ -143,7 +147,7 @@ describe("unix rpc client", () => {
     const junkSock = await stubUnix(() => "not json at all");
     expect(await codeOf(invokeRpcControlVerb(junkSock, "down", {}, "tok"))).toContain("not a JSON object");
     const missingSock = await stubUnix(() => JSON.stringify({ hello: "world" }));
-    expect(await codeOf(invokeRpcControlVerb(missingSock, "down", {}, "tok"))).toContain("missing state_modified");
+    expect(await codeOf(invokeRpcControlVerb(missingSock, "down", {}, "tok"))).toContain("unknown rpc control response key");
     const emptySha = await stubUnix(() => JSON.stringify({ state_modified: true, data: {} }));
     expect(await codeOf(uploadBlob(emptySha, "tok", undefined, new Uint8Array([1])))).toContain("empty blob sha256");
   });

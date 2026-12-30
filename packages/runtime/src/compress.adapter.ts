@@ -1,5 +1,5 @@
 import { zstdDecompressSync } from "node:zlib";
-import { DiagCode, createCapcliError, propertyValueCore } from "@capcli/protocol";
+import { DiagCode, assertByteCapCore, createCapcliError, propertyValueCore } from "@capcli/protocol";
 
 export function zstdCompressBytes(bytes: Uint8Array): Uint8Array {
   return new Uint8Array(Bun.zstdCompressSync(bytes));
@@ -23,12 +23,7 @@ const decompressOverflow = (maxBytes: number, measured: number): Error =>
   });
 
 export function zstdDecompressBytesCapped(bytes: Uint8Array, maxBytes: number): Uint8Array {
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `zstd decompress cap must be a non-negative integer, got ${maxBytes}`,
-      culprit: "caller",
-    });
+  assertByteCapCore(maxBytes, "zstd decompress");
   let out: Uint8Array;
   try {
     out = zstdDecompressCappedSync(bytes, { maxOutputLength: Math.min(Math.max(maxBytes, 1), MAX_ZLIB_OUTPUT_BYTES) });

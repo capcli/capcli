@@ -17,10 +17,12 @@ import {
   objectEntries,
   optBool,
   optEnum,
+  optField,
   optInt,
   optStr,
   optStrArr,
   reqStr,
+  serverHealthOptionalsCore,
   toJcsValue,
   validateSchemaNode,
 } from "@capcli/protocol";
@@ -288,22 +290,12 @@ export function createMemoryWireTransport(options: MemoryTransportOptions = {}):
   return Object.freeze(transport);
 }
 
-const healthOf = (raw: JcsObject): ServerHealth => {
-  const id = optStr(raw, "id");
-  const lag = optInt(raw, "lag_commit_seq", { min: 0 });
-  const quarantined = optInt(raw, "quarantined_count", { min: 0 });
-  const degraded = optBool(raw, "degraded");
-  const rebuilding = optBool(raw, "rebuilding");
-  return {
-    ...(id !== undefined ? { id } : {}),
-    ok: optBool(raw, "ok") ?? false,
-    high_water_commit_seq: optInt(raw, "high_water_commit_seq", { min: 0 }) ?? 0,
-    ...(lag !== undefined ? { lag_commit_seq: lag } : {}),
-    ...(quarantined !== undefined ? { quarantined_count: quarantined } : {}),
-    ...(degraded !== undefined ? { degraded } : {}),
-    ...(rebuilding !== undefined ? { rebuilding } : {}),
-  };
-};
+const healthOf = (raw: JcsObject): ServerHealth => ({
+  ...optField("id", optStr(raw, "id")),
+  ok: optBool(raw, "ok") ?? false,
+  high_water_commit_seq: optInt(raw, "high_water_commit_seq", { min: 0 }) ?? 0,
+  ...serverHealthOptionalsCore(raw, false),
+});
 
 export async function testExtension(spec: ExtensionSpec<string, unknown>, options: TestExtensionOptions = {}): Promise<ExtensionHarness> {
   const transport = options.transport ?? createMemoryWireTransport({ manualSleep: options.manualSleep });
@@ -344,7 +336,7 @@ export async function testExtension(spec: ExtensionSpec<string, unknown>, option
     });
   let runner = await startRunner();
 
-  const viewDefOf = (view: string) => (spec.kind === "view" ? spec.views[view] : undefined);
+  const viewDefOf = (view: string) => (spec.kind === "view" && Object.hasOwn(spec.views, view) ? spec.views[view] : undefined);
 
   const assertSchemaValid = (schema: Parameters<typeof validateSchemaNode>[0], value: JcsValue, label: string): void => {
     const errs = validateSchemaNode(schema, value);

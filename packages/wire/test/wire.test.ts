@@ -180,9 +180,21 @@ describe("wire server", () => {
 describe("wire client method surface", () => {
   test("every RPC method frames through the transport", async () => {
     const state: MemoryState = { cursor: null, quarantine: "", requests: [] };
-    const client = createWireClient(memoryTransport(state, (method) => (method === "outbox.authorize" ? { authorized: true } : {})));
+    const results: Record<string, JcsValue> = {
+      "outbox.claim": { leases: [] },
+      "outbox.complete": { settled: true },
+      "outbox.authorize": { authorized: true },
+      "bundle.swap": { commit_seq: 1, from_sha: null, to_sha: "a".repeat(64), direction: "forward", schema_hash: "b".repeat(64) },
+      "query.route": { items: [], pagination: { has_more: false, next_cursor: null }, read_epoch: 1, taint: "clean" },
+      health: { ok: true, high_water_commit_seq: 1 },
+      repair: { rebuilt: true, high_water_commit_seq: 1, quarantined_count: 0 },
+      "vault.secret_set": { vault_ref: "vault://stripe/key", set: true, vault_backend: "aes256gcm", source: "vault_file" },
+      "vault.reload": { reloaded_count: 1, vault_backend: "aes256gcm", env_sourced_refs: [] },
+      "vault.check": { ok: true, checked_count: 1 },
+    };
+    const client = createWireClient(memoryTransport(state, (method) => results[method] ?? {}));
     await client.outboxClaim({ resource_ids: ["stripe"], limit: 1 });
-    await client.outboxComplete({ io_id: "io1", status: "done", http_status: 200 });
+    await client.outboxComplete({ io_id: "io1", attempts: 1, leased_until: 5000, status: "done", http_status: 200 });
     await client.outboxAuthorize({ io_id: "io1" });
     await client.bundleSwap({ bundle_sha256: "a".repeat(64), direction: "forward", schema_hash: "b".repeat(64) });
     await client.queryRoute({ provider: "graph", view: "impact", scope_key: "*", params: { root: "n1" }, min_commit_seq: 3 });

@@ -2,7 +2,14 @@ import { type CapcliVerb, type ExitCode, TRANSPORT_HEADERS, resolveSessionId } f
 import { wireStr } from "@capcli/protocol";
 import { awaitShutdownStop } from "@capcli/runtime";
 import type { TransportApp } from "@dyffr/contracts";
-import { type ShellInvocation, parseMetaAction, parseShellInvocation, rejectBannedFlags, scanOutputFormat } from "./cli-parse.core.js";
+import {
+  type ShellInvocation,
+  parseMetaAction,
+  parseShellInvocation,
+  rejectBannedFlags,
+  scanOutputFormat,
+  validateShellInvocation,
+} from "./cli-parse.core.js";
 import { emitHelp, emitVersion, handleShellFailure } from "./control-emit.wire.js";
 import { parseMcpHttpAddr } from "./flag-values.core.js";
 import { serveMcpHttp } from "./mcp-http.wire.js";
@@ -32,7 +39,7 @@ async function serveMcpHttpUntilStopped(app: TransportApp, mcpAddr: string, perm
 export async function runMcpWithApp(app: TransportApp, mcpAddr: string | undefined, permitToken: string | undefined): Promise<void> {
   if (mcpAddr !== undefined) parseMcpHttpAddr(mcpAddr);
   if (mcpAddr !== undefined) await serveMcpHttpUntilStopped(app, mcpAddr, permitToken);
-  else await serveMcpStdio(app, { transport: "stdio" });
+  else await serveMcpStdio(app, { transport: "stdio", ...(permitToken !== undefined ? { authHeader: permitToken } : {}) });
 }
 
 export interface ShellMainSpec {
@@ -46,9 +53,10 @@ export async function runShellMain(argv: readonly string[], spec: ShellMainSpec)
     const meta = parseMetaAction(argv);
     if (meta.kind === "help") return emitHelp(spec.helpText, meta.verb, meta.format);
     if (meta.kind === "version") return emitVersion(meta.format);
-    const lenient = parseShellInvocation(meta.argv, { allowMissingRequired: true });
-    if (lenient.wireArgs["help"] === true) return emitHelp(spec.helpText, lenient.verb, lenient.format);
-    return await spec.dispatch(parseShellInvocation(meta.argv), meta.argv);
+    const shell = parseShellInvocation(meta.argv, { allowMissingRequired: true });
+    if (shell.wireArgs["help"] === true) return emitHelp(spec.helpText, shell.verb, shell.format, shell.wireArgs);
+    validateShellInvocation(shell);
+    return await spec.dispatch(shell, meta.argv);
   } catch (error) {
     return handleShellFailure(error instanceof Error ? error : null, scanOutputFormat(argv));
   }

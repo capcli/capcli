@@ -130,6 +130,19 @@ describe("collectCappedBytes", () => {
     expect(state.cancelled).toBe(true);
   });
 
+  test("NaN and negative caps reject before reading", async () => {
+    const state = { cancelled: false };
+    await expect(collectCappedBytes(readerOf([utf8Bytes("ab")], state), Number.NaN, "too big")).rejects.toThrow(
+      "stream byte cap must be a non-negative integer",
+    );
+    await expect(collectCappedBytes(readerOf([utf8Bytes("ab")], state), -1, "too big")).rejects.toThrow(
+      "stream byte cap must be a non-negative integer",
+    );
+    await expect(collectCappedBytes(readerOf([utf8Bytes("ab")], state), 1.5, "too big")).rejects.toThrow(
+      "stream byte cap must be a non-negative integer",
+    );
+  });
+
   test("overflow throws typed with measured/ceiling, fires onOverflow, cancels", async () => {
     const state = { cancelled: false };
     let overflowed = false;
@@ -157,6 +170,8 @@ describe("readFileBytes options", () => {
     writeFileSync(file, "12345");
     expect(readFileBytes(file, { maxBytes: 5 }).byteLength).toBe(5);
     expect(codeOf(thrown(() => readFileBytes(file, { maxBytes: 4 })))).toBe("E_EGRESS_OVERFLOW");
+    expect(codeOf(thrown(() => readFileBytes(file, { maxBytes: Number.NaN })))).toBe("E_CONTRACT_VIOLATION");
+    expect(codeOf(thrown(() => readFileBytes(file, { maxBytes: -1 })))).toBe("E_CONTRACT_VIOLATION");
   });
 
   test("noFollow defaults on, explicit false follows symlink", () => {

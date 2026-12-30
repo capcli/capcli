@@ -318,8 +318,8 @@ describe("sink runtime", () => {
       .limits({ checkpointEveryOps: 2 })
       .lifecycle({
         open: () => exported,
-        onBatch: ({ handle, entries, idempotencyKey }) => {
-          handle.keys.push(idempotencyKey);
+        onBatch: ({ handle, entries, idempotency_key }) => {
+          handle.keys.push(idempotency_key);
           for (const entry of entries) handle.seqs.push(entry.commit_seq);
         },
         onCheckpoint: ({ handle, cursor }) => {
@@ -547,7 +547,7 @@ describe("taint laws", () => {
     await harness.stop();
   });
 
-  test("tombstone precedes untrusted entry in onBatch", async () => {
+  test("tombstone only, untrusted live entry withheld from clean_only onBatch", async () => {
     const batches: string[][] = [];
     const spec = viewExtension("flip_view")
       .doc("flip")
@@ -579,11 +579,11 @@ describe("taint laws", () => {
     await harness.catchUp();
     harness.pushRows([noteRow("a", "Alpha", { taint: "untrusted" })]);
     await harness.catchUp();
-    expect(batches[batches.length - 1]).toEqual(["a:untrusted:tomb", "a:untrusted:live"]);
+    expect(batches[batches.length - 1]).toEqual(["a:untrusted:tomb"]);
     await harness.stop();
   });
 
-  test("aggregate max_taint clean and clean_only both reject untrusted", async () => {
+  test("aggregate max_taint clean rejects untrusted; clean_only withholds untrusted at ingest", async () => {
     const aggregate = await testExtension(makeViewSpec());
     aggregate.pushRows([noteRow("a", "Alpha", { taint: "untrusted" })]);
     await aggregate.catchUp();
@@ -593,7 +593,9 @@ describe("taint laws", () => {
     const cleanOnly = await testExtension(makeViewSpec({ taintPolicy: "clean_only" }));
     cleanOnly.pushRows([noteRow("a", "Alpha", { taint: "untrusted" })]);
     await cleanOnly.catchUp();
-    await rejectsWithCode(cleanOnly.query("search", { prefix: "Al" }), DiagCode.E_TAINT_REJECTED);
+    const cleanResult = await cleanOnly.query("search", { prefix: "Al" });
+    expect(cleanResult.items).toEqual([]);
+    expect(cleanResult.taint).toBe("clean");
     await cleanOnly.assertTaintWall("search", { prefix: "Al" });
     await cleanOnly.stop();
   });
@@ -844,11 +846,11 @@ describe("checkpoint, repair, stop, polling", () => {
     const msHarness = await testExtension(spec, { now: () => nowMs });
     msHarness.pushRows([noteRow("a", "Alpha")]);
     await msHarness.step();
-    expect(checkpoints).toEqual([]);
+    expect(checkpoints).toEqual([1]);
     nowMs += 600;
     msHarness.pushRows([noteRow("b", "Beta")]);
     await msHarness.step();
-    expect(checkpoints).toEqual([2]);
+    expect(checkpoints).toEqual([1, 2]);
     await msHarness.stop();
   });
 
@@ -1710,11 +1712,10 @@ describe("dedup-4 runner laws", () => {
     expect(store.rows.get("a")?.taint).toBe("clean");
     transport.pushRows([noteRow("a", "Alpha", { taint: "untrusted" })]);
     await second.catchUp();
-    expect(store.batches[store.batches.length - 1]).toEqual(["a:untrusted:tomb", "a:untrusted:live"]);
-    await rejectsWithCode(
-      second.query({ provider: "rows_view", view: "search", scope_key: "default", params: { prefix: "Al" } }),
-      DiagCode.E_TAINT_REJECTED,
-    );
+    expect(store.batches[store.batches.length - 1]).toEqual(["a:untrusted:tomb"]);
+    const afterFlip = await second.query({ provider: "rows_view", view: "search", scope_key: "default", params: { prefix: "Al" } });
+    expect(afterFlip.items).toEqual([]);
+    expect(afterFlip.taint).toBe("clean");
     await second.stop();
   });
 
