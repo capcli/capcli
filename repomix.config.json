@@ -27,12 +27,23 @@
       "includeLogsCount": 50
     }
   },
-  "include": ["packages/"],
+  "include": [
+   //     "docs/"
+   //     "packages/",
+ //   "docs/extension/capcli-ext-fs.md",
+    //    "examples/knowledge-graph-ext"
+   //     "extensions/",
+        "scripts/"
+    ],
   "ignore": {
     "useGitignore": true,
     "useDotIgnore": true,
     "useDefaultPatterns": true,
-    "customPatterns": ["**/**/*.test.ts"]
+    "customPatterns": [
+            "**/**/*.test.ts",
+       //                 "**/**/*.core.ts",
+       //       "**/**/*.adapter.ts",
+        ]
   },
   "security": {
     "enableSecurityCheck": true

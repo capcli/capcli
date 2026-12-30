@@ -1,4 +1,5 @@
 [test]
+onlyFailures = true
 coverage = true
 coverageThreshold = 0.90
 coveragePathIgnorePatterns = ["packages/*/assets/**"]
