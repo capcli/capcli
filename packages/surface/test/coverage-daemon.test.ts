@@ -4,43 +4,39 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readActiveRegistry } from "@capcli/engine";
-import { type ServerSupervisor, startServerSupervisor } from "@capcli/engine";
-import { openEngineStore } from "@capcli/engine";
-import { busSocketPath, readBusToken, writeBusToken } from "@capcli/engine";
-import type { JcsObject, QueryRouteResult } from "@capcli/protocol";
-import { extractErrCode } from "@capcli/protocol";
-import { createIpcSocketTransport, kernelSocketTransport } from "@capcli/runtime";
+import {
+  type ServerSupervisor,
+  busSocketPath,
+  openEngineStore,
+  readActiveRegistry,
+  readBusToken,
+  startServerSupervisor,
+  writeBusToken,
+} from "@capcli/engine";
+import { type JcsObject, type QueryRouteResult, extractErrCode } from "@capcli/protocol";
+import { createIpcSocketTransport, createSemaphore } from "@capcli/runtime";
 import { createWireClient } from "@capcli/wire";
 import { resolveRequestPermit } from "../src/auth.wire.js";
 import { handleDaemonControlVerb } from "../src/daemon-control.wire.js";
-import { loadDaemonRuntime } from "../src/daemon-runtime.wire.js";
+import { loadRuntimeSnapshot } from "../src/daemon-runtime.wire.js";
+import { dispatchVerb } from "../src/dispatch.wire.js";
 import { engineOptionsFor } from "../src/engine-options.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
-import { dispatchVerb } from "../src/lifecycle.wire.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "../src/permit-secret.wire.js";
-import { createRpcGate, drainActive } from "../src/rpc-gate.wire.js";
 import { startRpcHttpServer } from "../src/rpc-http.wire.js";
 import {
+  type RpcTransportHandler,
   createDaemonRpcLineHandler,
   resolveDaemonBindSocket,
   startDaemonRpcHttpListener,
   startDaemonRpcListener,
   trustedUidFromPeer,
 } from "../src/rpc-server.wire.js";
-import type { RpcTransportHandler } from "../src/rpc-server.wire.js";
 import { isStaleSocketCleanupAllowed, normalizeRpcSocketPath, startRpcSocketServer } from "../src/rpc-socket.wire.js";
 import { hydrateBundleDir, listPendingAppliesForSurface, readAttentionForSurface } from "../src/store.wire.js";
 import type { LocalSurfaceContext, SurfaceContext } from "../src/surface.types.js";
-import { buildSyncCryptoProvider, openSyncCacheDb } from "../src/sync-cache.wire.js";
-import {
-  type HmacKeyAclDeps,
-  assertHmacKeyPermissions,
-  hardenHmacKeyAcl,
-  loadOrCreateHmacKey,
-  parseIcaclsAces,
-} from "../src/sync-key.wire.js";
-import { buildSyncDbConfig } from "../src/sync-options.core.js";
+import { assertHmacKeyPermissions, buildSyncCryptoProvider, loadOrCreateHmacKey, openSyncCacheDb } from "../src/sync-cache.wire.js";
+import { buildSyncDbConfig } from "../src/sync.core.js";
 import { runUpCommand } from "../src/up-command.wire.js";
 
 const roots: string[] = [];
@@ -155,8 +151,8 @@ import { cell, int, s } from "@capcli/sdk";
 export default cell("order").doc("Order approval cell.").summary("Orders").partitioned("id")
 .state(s.object({ id: s.string(), status: s.enum(["awaiting_approval","approved","open"]).index(), amount: s.int(), gate_id: s.string().nullable() }))
 .messages({
- open: { schema: s.object({ id: s.string(), amount: s.int() }), requireClean: true, transitions: [["null","awaiting_approval"]] },
- approve: { schema: s.object({ id: s.string(), gate_id: s.string(), decision: s.string(), note: s.string().optional() }), requireClean: true, requireRight: "approve:order.gate", transitions: [["awaiting_approval","approved"]] },
+ open: { schema: s.object({ id: s.string(), amount: s.int() }), require_clean: true, transitions: [["null","awaiting_approval"]] },
+ approve: { schema: s.object({ id: s.string(), gate_id: s.string(), decision: s.string(), note: s.string().optional() }), require_clean: true, require_right: "approve:order.gate", transitions: [["awaiting_approval","approved"]] },
  ping2: { schema: s.object({ id: s.string() }), transitions: [["approved","open"],["open","open"]] },
 })
 .handlers({
@@ -305,11 +301,7 @@ describe("daemon up/down over unix rpc", () => {
 
 describe("daemon control + permit-secret seams", () => {
   test.serial("control verb validation, blob_put, worktree_sync, down gates", async () => {
-    const store = openEngineStore({
-      dbPath: ctx.storePath,
-      mustExist: true,
-      policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir },
-    });
+    const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir });
     try {
       const base = { activeStore: store, ctx: ctxFor(ws, { mode: "remote" }), stopFn: undefined };
       expect(await codeOf(handleDaemonControlVerb({ ...base, verb: "bogus", payload: {}, token: rootToken }))).toContain(
@@ -344,11 +336,7 @@ describe("daemon control + permit-secret seams", () => {
   });
 
   test.serial("permit secret reload/set via fake supervisor; gates without supervisor", async () => {
-    const store = openEngineStore({
-      dbPath: ctx.storePath,
-      mustExist: true,
-      policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir },
-    });
+    const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir });
     const calls: string[] = [];
     const secretStateDir = join(tempWs(), ".capcli");
     const secretCtx: SurfaceContext = {
@@ -383,11 +371,7 @@ describe("daemon control + permit-secret seams", () => {
 
   test.serial("engine options vault scan + sql view query; store helpers", async () => {
     const fakeStateDir = join(tempWs(), ".capcli");
-    const store = openEngineStore({
-      dbPath: ctx.storePath,
-      mustExist: true,
-      policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir },
-    });
+    const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir });
     try {
       expect(readActiveRegistry(store)?.cells["order"]?.schema_ver).toBeGreaterThanOrEqual(1);
       expect(listPendingAppliesForSurface(store)).toEqual([]);
@@ -403,7 +387,7 @@ describe("daemon control + permit-secret seams", () => {
       );
       expect((await options.vaultScan?.("clean text"))?.leaked).toBe(false);
       expect((await options.vaultScan?.("a secret here"))?.leaked).toBe(true);
-      const runtime = loadDaemonRuntime(store, ctx.stateDir);
+      const runtime = loadRuntimeSnapshot(store, ctx.stateDir);
       expect(runtime.activeBundleSha).toBe(sha);
     } finally {
       store.close();
@@ -418,13 +402,12 @@ describe("rpc server units", () => {
     expect(trustedUidFromPeer(501)).toBe(501);
     expect(trustedUidFromPeer(null)).toBeUndefined();
     expect(trustedUidFromPeer(undefined)).toBeUndefined();
-    const gate = createRpcGate(1);
+    const gate = createSemaphore(1);
     const release = gate.tryAcquire();
     expect(release).not.toBeNull();
     expect(gate.tryAcquire()).toBeNull();
     release?.();
     expect(gate.tryAcquire()).not.toBeNull();
-    await drainActive(new Set([Promise.resolve()]));
     expect(normalizeRpcSocketPath(join(ws, "x.sock"))).toContain("x.sock");
     expect(isStaleSocketCleanupAllowed("linux", join(ws, "x.sock"), { isSocket: true, isFile: false })).toBe(true);
     expect(isStaleSocketCleanupAllowed("linux", join(ws, "x.sock"), { isSocket: false, isFile: true })).toBe(false);
@@ -453,13 +436,12 @@ describe("rpc server units", () => {
     });
     expect(await res.text()).toContain("status");
     await http.stop();
-    const raw = await startRpcHttpServer("127.0.0.1:0", handler, (msg) => JSON.stringify({ error: msg }));
+    const raw = await startRpcHttpServer("127.0.0.1:0", handler, (error) => JSON.stringify({ error: error.message }));
     expect(raw.endpoint.length).toBeGreaterThan(0);
     await raw.stop();
-    const socketServer = await startRpcSocketServer(join(sockDir, "raw.sock"), handler, (msg) => JSON.stringify({ error: msg }), {
-      createGate: createRpcGate,
-      drainActive,
-    });
+    const socketServer = await startRpcSocketServer(join(sockDir, "raw.sock"), handler, (error) =>
+      JSON.stringify({ error: error.message }),
+    );
     expect(await rpcLine(socketServer.endpoint, transportLine("status", {}, rootToken))).toContain("status");
     await socketServer.stop();
   }, 30_000);
@@ -493,7 +475,7 @@ describe("server supervisor (engine) with injected vault handler", () => {
       expect(supervisor.stateDir).toBe(stateDir);
       expect(readBusToken(stateDir)).toBe(supervisor.token);
       const bus = createWireClient(
-        kernelSocketTransport({
+        createIpcSocketTransport({
           kernelSocketPath: busSocketPath(stateDir),
           dataDir: join(stateDir, "private", "servers", "surface"),
           token: supervisor.token,
@@ -509,7 +491,7 @@ describe("server supervisor (engine) with injected vault handler", () => {
       expect(await codeOf(bus.queryRoute({ provider: "graph", view: "impact", scope_key: "*", params: {} }))).toContain("E_");
       expect(await codeOf(bus.repair({ provider: "graph" }))).toContain("E_");
       const wrong = createWireClient(
-        kernelSocketTransport({
+        createIpcSocketTransport({
           kernelSocketPath: busSocketPath(stateDir),
           dataDir: join(stateDir, "private", "servers", "surface"),
           token: "wrong-token",
@@ -840,7 +822,6 @@ describe("sync cache db + hmac key", () => {
     expect(loadOrCreateHmacKey(keyPath)).toBe(key);
     const emptyPath = join(dir, "empty.key");
     writeFileSync(emptyPath, "", { mode: 0o600 });
-    if (process.platform === "win32") hardenHmacKeyAcl(emptyPath);
     expect(() => loadOrCreateHmacKey(emptyPath)).toThrow(/empty hmac key/);
     const openPath = join(dir, "open.key");
     writeFileSync(openPath, "abc123", { mode: 0o644 });
@@ -857,78 +838,15 @@ describe("sync cache db + hmac key", () => {
     expect(typeof client.queryRoute).toBe("function");
   });
 
-  test("win32 hmac key ACL: created keys hardened owner-only, broad pre-existing ACL refused, POSIX mode still enforced", () => {
+  test("win32 hmac key: operator owns NTFS ACLs, no ACL enforcement; POSIX mode still enforced", () => {
     const dir = tempWs();
     const keyPath = join(dir, "keys", "sync_hmac.key");
-    const calls: string[][] = [];
-    let aces: { principal: string; rights: string }[] = [
-      { principal: "NT AUTHORITY\\Authenticated Users", rights: "(I)(RX)" },
-      { principal: "BUILTIN\\Users", rights: "(I)(RX)" },
-      { principal: "BUILTIN\\Administrators", rights: "(I)(F)" },
-    ];
-    const deps: HmacKeyAclDeps = {
-      platform: "win32",
-      principal: "DESKTOP-1\\alice",
-      runIcacls: (cmd) => {
-        calls.push([...cmd]);
-        if (cmd.includes("/inheritance:r")) {
-          aces = [
-            ...aces.filter((a) => a.principal !== "DESKTOP-1\\alice").map((a) => ({ ...a, rights: a.rights.replace("(I)", "") })),
-            { principal: "DESKTOP-1\\alice", rights: "(R,W)" },
-          ];
-          return { exitCode: 0, stdout: "", stderr: "" };
-        }
-        if (cmd.includes("/remove")) {
-          const removed = cmd.filter((_, i) => cmd[i - 1] === "/remove");
-          aces = aces.filter((a) => !removed.includes(a.principal));
-          return { exitCode: 0, stdout: "", stderr: "" };
-        }
-        const lines = aces.map((a, i) => (i === 0 ? `${cmd[1]} ${a.principal}:${a.rights}` : `    ${a.principal}:${a.rights}`));
-        return {
-          exitCode: 0,
-          stdout: `${lines.join("\r\n")}\r\nSuccessfully processed 1 files; failed processing 0 files\r\n`,
-          stderr: "",
-        };
-      },
-    };
-    const key = loadOrCreateHmacKey(keyPath, deps);
+    const key = loadOrCreateHmacKey(keyPath, "win32");
     expect(key).toMatch(/^[0-9a-f]{64}$/);
     expect(readFileSync(keyPath, "utf8")).toBe(key);
-    expect(aces).toEqual([{ principal: "DESKTOP-1\\alice", rights: "(R,W)" }]);
-    expect(calls[0]).toEqual(["icacls", keyPath, "/inheritance:r", "/remove:d", "DESKTOP-1\\alice", "/grant:r", "DESKTOP-1\\alice:(R,W)"]);
-    expect(calls).toContainEqual([
-      "icacls",
-      keyPath,
-      "/remove",
-      "NT AUTHORITY\\Authenticated Users",
-      "/remove",
-      "BUILTIN\\Users",
-      "/remove",
-      "BUILTIN\\Administrators",
-    ]);
-    expect(loadOrCreateHmacKey(keyPath, deps)).toBe(key);
-    aces = [...aces, { principal: "BUILTIN\\Users", rights: "(RX)" }];
-    expect(() => loadOrCreateHmacKey(keyPath, deps)).toThrow(/permissions too open.*BUILTIN\\Users.*icacls/);
-    expect(readFileSync(keyPath, "utf8")).toBe(key);
-    aces = [{ principal: "DESKTOP-1\\alice", rights: "(R,W)" }];
-    expect(() => assertHmacKeyPermissions(keyPath, 0o666, deps)).not.toThrow();
-    expect(parseIcaclsAces("C:\\a b\\k.key", "C:\\a b\\k.key NT AUTHORITY\\SYSTEM:(F)\r\n    Everyone:(DENY)(W)\r\n")).toEqual([
-      { principal: "NT AUTHORITY\\SYSTEM", rights: ["F"], deny: false },
-      { principal: "Everyone", rights: ["DENY", "W"], deny: true },
-    ]);
-    expect(() => assertHmacKeyPermissions(keyPath, 0o666, { ...deps, principal: undefined })).toThrow(/unverifiable/);
-    expect(() =>
-      assertHmacKeyPermissions(keyPath, 0o666, { ...deps, runIcacls: () => ({ exitCode: 5, stdout: "", stderr: "Access is denied" }) }),
-    ).toThrow(/unverifiable.*Access is denied/);
-    const posix: HmacKeyAclDeps = {
-      platform: "linux",
-      principal: undefined,
-      runIcacls: () => {
-        throw new Error("icacls must not run on POSIX");
-      },
-    };
-    expect(() => assertHmacKeyPermissions(keyPath, 0o600, posix)).not.toThrow();
-    expect(() => assertHmacKeyPermissions(keyPath, 0o644, posix)).toThrow(/permissions too open.*chmod 600/);
-    expect(() => hardenHmacKeyAcl(keyPath, posix)).toThrow(/win32-only/);
+    expect(loadOrCreateHmacKey(keyPath, "win32")).toBe(key);
+    expect(() => assertHmacKeyPermissions(keyPath, 0o666, "win32")).not.toThrow();
+    expect(() => assertHmacKeyPermissions(keyPath, 0o600, "linux")).not.toThrow();
+    expect(() => assertHmacKeyPermissions(keyPath, 0o644, "linux")).toThrow(/permissions too open.*chmod 600/);
   });
 });

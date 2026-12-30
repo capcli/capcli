@@ -47,7 +47,7 @@ describe("vault scan/secret_set/reload handlers", () => {
       diagnostic: { code: DiagCode.E_MISSING_SECRET },
     });
     await expect(handleVaultMethod(ctx, "vault.check", { vault_refs: ["junk"] })).rejects.toThrow("vault://");
-    await expect(handleVaultMethod(ctx, "vault.check", {})).rejects.toThrow("vault://");
+    await expect(handleVaultMethod(ctx, "vault.check", {})).rejects.toThrow("vault.check params vault_refs is required");
     await expect(handleVaultMethod(ctx, "health", {})).resolves.toMatchObject({ ok: true });
   });
 });

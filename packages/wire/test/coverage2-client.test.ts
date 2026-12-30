@@ -99,7 +99,7 @@ describe("wire client decoders", () => {
     const client = createWireClient(
       makeTransport({ "log.snapshot": { entries: [rowEntry, "junk", 7], snapshot_commit_seq: 11, bundle_sha: null } }, captured, state),
     );
-    await expect(client.logSnapshot({ mode: "state" })).rejects.toThrow("entries must be object[]");
+    await expect(client.logSnapshot({ mode: "state" })).rejects.toThrow("log row entry must be a plain object");
   });
   test("outboxAuthorize frames io_id and strictly decodes authorized/error_code", async () => {
     const captured: Captured[] = [];

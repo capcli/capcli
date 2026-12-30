@@ -1,5 +1,4 @@
-import { readActiveRegistry } from "@capcli/engine";
-import { readRuntimeMeta } from "@capcli/engine";
+import { readActiveRegistry, readRuntimeMeta } from "@capcli/engine";
 import {
   DiagCode,
   type JcsObject,
@@ -19,8 +18,8 @@ import { runQueryCycle } from "./query-sync.wire.js";
 
 import { buildSyncCryptoProvider } from "./sync-cache.wire.js";
 import { checkEmitIfState } from "./sync-emit.wire.js";
-import { resolveRegisteredViewEntryCore, scalarFenceColsCore } from "./sync-entity-policy.core.js";
-import { extractScopeParamsCore } from "./sync-scope-meta.core.js";
+import { resolveRegisteredViewEntryCore, scalarFenceColsCore } from "./sync.core.js";
+import { extractScopeParamsCore } from "./sync.core.js";
 import type { CapcliTransportDeps, EmitPreFlightResult } from "./transport.types.js";
 import { loadWorkspaceSnapshot } from "./view-exec.wire.js";
 

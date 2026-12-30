@@ -1,4 +1,4 @@
-import { DiagCode, createCapcliError } from "./diagnostics.core.js";
+import { DiagCode, contractError, createCapcliError } from "./diagnostics.core.js";
 import { hasCtrlChar } from "./ids.core.js";
 import type { UrlLike } from "./url.types.js";
 import { utf8Bytes } from "./utf8.core.js";
@@ -160,13 +160,6 @@ const isUnixSchemeSocketPath = (path: string): boolean => {
   return isBareSocketPath(path);
 };
 
-const invalidRpcAddr = (raw: string): Error =>
-  createCapcliError({
-    code: DiagCode.E_CONTRACT_VIOLATION,
-    remedy: `invalid --rpc-addr ${JSON.stringify(raw)}; ${RPC_ADDR_HINT}`,
-    culprit: "caller",
-  });
-
 const formatAddrHost = (hostname: string): string => (hostname.includes(":") ? `[${hostname}]` : hostname);
 
 const isHostPortAddr = (raw: string): boolean =>
@@ -181,7 +174,7 @@ function normalizeHttpRpcAddr(raw: string, allowHttps: boolean): string {
   try {
     parsed = parseBindAddr(raw, { allowHttps });
   } catch {
-    throw invalidRpcAddr(raw);
+    throw contractError(`invalid --rpc-addr ${JSON.stringify(raw)}; ${RPC_ADDR_HINT}`);
   }
   return `${parsed.protocol}://${formatAddrHost(parsed.hostname)}:${parsed.port}${parsed.path === "/" ? "" : parsed.path}`;
 }
@@ -193,18 +186,19 @@ export function normalizeRpcAddrCore(raw: string, opts?: { readonly allowHttps?:
       remedy: `unsupported ssh:// rpc endpoint ${JSON.stringify(raw)}; ssh transport is not supported; use unix://<socket-path>, <dir>/<name>.sock, <drive>:\\<dir>\\<name>.sock, host:port[/path], http://host:port[/path], or https://host:port[/path]`,
       culprit: "caller",
     });
-  if (raw.length === 0 || hasCtrlChar(raw) || raw.includes("?") || raw.includes("#")) throw invalidRpcAddr(raw);
+  if (raw.length === 0 || hasCtrlChar(raw) || raw.includes("?") || raw.includes("#"))
+    throw contractError(`invalid --rpc-addr ${JSON.stringify(raw)}; ${RPC_ADDR_HINT}`);
   if (raw.startsWith("unix://")) return normalizeUnixSchemeAddr(raw);
   if (isBareSocketPath(raw)) return raw;
-  if (raw.includes(" ") || raw.includes("\\")) throw invalidRpcAddr(raw);
+  if (raw.includes(" ") || raw.includes("\\")) throw contractError(`invalid --rpc-addr ${JSON.stringify(raw)}; ${RPC_ADDR_HINT}`);
   if (isHostPortAddr(raw)) return normalizeHttpRpcAddr(raw, opts?.allowHttps === true);
-  throw invalidRpcAddr(raw);
+  throw contractError(`invalid --rpc-addr ${JSON.stringify(raw)}; ${RPC_ADDR_HINT}`);
 }
 
 function normalizeUnixSchemeAddr(raw: string): string {
   const path = raw.slice("unix://".length);
   const native = /^\/([A-Za-z]:[\\/].*)$/.exec(path)?.[1] ?? path;
-  if (!isUnixSchemeSocketPath(native)) throw invalidRpcAddr(raw);
+  if (!isUnixSchemeSocketPath(native)) throw contractError(`invalid --rpc-addr ${JSON.stringify(raw)}; ${RPC_ADDR_HINT}`);
   return `unix://${native}`;
 }
 

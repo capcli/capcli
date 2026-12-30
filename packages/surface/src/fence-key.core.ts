@@ -6,7 +6,7 @@ import {
   normalizeDotPath,
   parseSignalTarget,
   parseTargetPrefix,
-  resolveFencePartition,
+  resolvePartition,
 } from "@capcli/protocol";
 
 function resolvePayloadStringPath(payload: JcsObject, pathExpr: string): string | undefined {
@@ -54,5 +54,5 @@ export function extractFenceTargetKeyCore(target: string, payload: JcsObject, vi
   const cell = registry?.cells[parsed.cellId];
   const refKey = resolveKeyCellRefKey(payload, parsed, viewEntry, cell);
   if (refKey !== undefined) return refKey;
-  return resolveFencePartition({ parsed, concurrency: cell?.concurrency, payload }).partitionKey ?? target;
+  return resolvePartition({ parsed, concurrency: cell?.concurrency, payload }, "fence").partition_key ?? target;
 }

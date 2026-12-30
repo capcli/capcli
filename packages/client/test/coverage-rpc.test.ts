@@ -4,7 +4,8 @@ import { type Server, type Socket, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "@capcli/protocol";
-import type { TransportApp, TransportInvocationInput } from "@dyffr/contracts";
+import type { TransportInvocationInput } from "@dyffr/contracts";
+import type { TransportApp } from "../src/client.types.js";
 import { serveMcpHttp } from "../src/mcp-http.wire.js";
 import { serveMcpStdio } from "../src/mcp-stdio.wire.js";
 import { createRemoteTransportApp } from "../src/remote-app.wire.js";
@@ -138,7 +139,7 @@ describe("unix rpc client", () => {
       JSON.stringify({
         outcome: "ERROR",
         exitCode: 1,
-        error: { code: "E_PERMISSION_DENIED", hint: "denied here", retryable: false, trace_id: "t1" },
+        error: { code: "E_PERMISSION_DENIED", message: "denied here", retryable: false, trace_id: "t1" },
       }),
     );
     expect(await codeOf(invokeRpcControlVerb(errSock, "down", {}, "tok"))).toContain("denied here");
@@ -178,7 +179,7 @@ describe("http rpc client", () => {
         seen.push(req.headers.get("authorization") ?? "");
         const body = await req.text();
         if (body.includes("typed-error")) {
-          return new Response(JSON.stringify({ outcome: "ERROR", exitCode: 1, error: { code: "E_PERMISSION_DENIED", hint: "no" } }), {
+          return new Response(JSON.stringify({ outcome: "ERROR", exitCode: 1, error: { code: "E_PERMISSION_DENIED", message: "no" } }), {
             status: 403,
             headers: { "content-type": "application/json" },
           });
@@ -225,7 +226,7 @@ describe("remote app + arg resolve + remote main", () => {
         return JSON.stringify({
           outcome: "ERROR",
           exitCode: 1,
-          error: { code: "E_CONTRACT_VIOLATION", hint: "unknown view", retryable: false, trace_id: "t" },
+          error: { code: "E_CONTRACT_VIOLATION", message: "unknown view", retryable: false, trace_id: "t" },
           frame: { kind: "snapshot", token: null, text: "! err", json: "{}" },
         });
       }

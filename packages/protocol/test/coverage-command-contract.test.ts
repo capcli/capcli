@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
+  CLI_COMBO_RULES,
+  CLI_SUBCOMMAND_RULES,
   acceptedFlagsForVerb,
   allowedSyncWireKeysCore,
-  assertCombos,
+  assertCliComboRules,
   assertHelpOnlyWireCore,
-  assertSubcommandFlagRules,
   bannedFlagsInText,
   mergeSyncArgsCore,
   resolveEmitPositionals,
@@ -28,8 +29,8 @@ const t = (verb: Parameters<typeof validateTransportArgs>[0], args: JcsObject, e
 
 describe("flag value validation", () => {
   const numSpec = (extra: Partial<CliFlagSpec> = {}): CliFlagSpec => ({
-    cliFlag: "--ratio",
-    wireKey: "ratio",
+    cli_flag: "--ratio",
+    wire_key: "ratio",
     kind: "number",
     description: "ratio",
     verbs: ["emit"],
@@ -69,10 +70,15 @@ describe("flag value validation", () => {
 });
 
 describe("combos, emit positionals, up tls, subcommand rules", () => {
-  test("assertCombos", () => {
-    expect(() => assertCombos([[false, "no"]])).not.toThrow();
-    expect(() => assertCombos([[true, "bad combo"]], "usage-x")).toThrow("bad combo");
-    expect(() => assertCombos([[true, "bad combo", "usage-y"]])).toThrow("bad combo");
+  test("assertCliComboRules declarative tables", () => {
+    expect(() => assertCliComboRules(CLI_COMBO_RULES.emit ?? [], { wait: true })).not.toThrow();
+    expect(() => assertCliComboRules(CLI_COMBO_RULES.emit ?? [], { wait: true, dry_run: true })).toThrow(
+      "--wait is invalid with --dry-run",
+    );
+    expect(() => assertCliComboRules(CLI_COMBO_RULES.status ?? [], { drift: true, caps: true })).toThrow("--drift cannot combine");
+    expect(() => assertCliComboRules(CLI_COMBO_RULES.apply ?? [], { approve: "p1" }, ["bundle"])).toThrow("take no positional");
+    expect(CLI_SUBCOMMAND_RULES.permit.subs).toContain("grant");
+    expect(CLI_SUBCOMMAND_RULES.data.context.length).toBeGreaterThan(0);
   });
   test("resolveEmitPositionals", () => {
     expect(resolveEmitPositionals(["cell1.msg"], {})).toEqual(["cell1.msg"]);
@@ -92,11 +98,6 @@ describe("combos, emit positionals, up tls, subcommand rules", () => {
     expect(() =>
       validateUpTls({ rpc_tls_cert: "c", rpc_tls_key: "k", rpc_tls_ca: "ca", rpc_addr: "https://127.0.0.1:8443" }),
     ).not.toThrow();
-  });
-  test("assertSubcommandFlagRules", () => {
-    expect(() => assertSubcommandFlagRules("grant", [[["grant"], true, "nope"]])).not.toThrow();
-    expect(() => assertSubcommandFlagRules("list", [[["grant"], false, "nope"]])).not.toThrow();
-    expect(() => assertSubcommandFlagRules("list", [[["grant"], true, "flag invalid here"]])).toThrow("flag invalid here");
   });
 });
 

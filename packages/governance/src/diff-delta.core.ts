@@ -90,6 +90,13 @@ const cellStateSchemaDelta = (cid: string, pCell: RegistryCellEntry, nCell: Regi
   return mergeDelta(EMPTY_DELTA, { tightening: sc === "tightening", loosening: sc === "loosening" });
 };
 
+type SetDelta = ReturnType<typeof setDelta>;
+const taggedSetTags = (specs: readonly (readonly [SetDelta, string, string])[]): readonly string[] =>
+  specs.flatMap(([delta, addedTag, removedTag]) => [
+    ...delta.added.map((item) => `${addedTag}${item}`),
+    ...delta.removed.map((item) => `${removedTag}${item}`),
+  ]);
+
 const cellSetDelta = (cid: string, pCell: RegistryCellEntry, nCell: RegistryCellEntry): DeltaAcc => {
   const md = setDelta(Object.keys(pCell.messages), Object.keys(nCell.messages));
   const sd = setDelta(Object.keys(pCell.subscribes), Object.keys(nCell.subscribes));
@@ -98,12 +105,11 @@ const cellSetDelta = (cid: string, pCell: RegistryCellEntry, nCell: RegistryCell
     tightening: md.removed.length > 0 || sd.removed.length > 0 || rd.removed.length > 0,
     loosening: rd.added.length > 0,
     additiveSurface: md.added.length > 0 || sd.added.length > 0,
-    authority: [
-      ...md.removed.map((m) => `-msg:${cid}.${m}`),
-      ...sd.removed.map((s) => `-sub:${cid}.${s}`),
-      ...rd.added.map((r) => `+right:${cid}:${r}`),
-      ...rd.removed.map((r) => `-right:${cid}:${r}`),
-    ],
+    authority: taggedSetTags([
+      [md, `+msg:${cid}.`, `-msg:${cid}.`],
+      [sd, `+sub:${cid}.`, `-sub:${cid}.`],
+      [rd, `+right:${cid}:`, `-right:${cid}:`],
+    ]).filter((tag) => !tag.startsWith("+msg:") && !tag.startsWith("+sub:")),
   });
 };
 
@@ -140,12 +146,10 @@ const resourceSetDelta = (rid: string, p: ResourceSpec, n: ResourceSpec): DeltaA
     additiveSurface: od.added.length > 0,
     tightening: od.removed.length > 0 || vd.removed.length > 0,
     loosening: vd.added.length > 0,
-    egress: [
-      ...od.added.map((op) => `+op:${rid}.${op}`),
-      ...od.removed.map((op) => `-op:${rid}.${op}`),
-      ...vd.added.map((v) => `+vault:${v}`),
-      ...vd.removed.map((v) => `-vault:${v}`),
-    ],
+    egress: taggedSetTags([
+      [od, `+op:${rid}.`, `-op:${rid}.`],
+      [vd, "+vault:", "-vault:"],
+    ]),
   });
 };
 

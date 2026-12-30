@@ -72,7 +72,7 @@ const resolveQueryWindow = (limits: ResolvedLimits, req: QueryRouteRequest): Que
     min: 0,
     fail: () => contractFail("query min_commit_seq must be a non-negative integer"),
   });
-  const limit = Math.min(declaredLimit ?? limits.maxViewRows, limits.maxViewRows);
+  const limit = Math.min(declaredLimit ?? limits.max_view_rows, limits.max_view_rows);
   const cursor = req.cursor ?? req.after_key;
   return { limit, fetchLimit: limit + 1, ...(cursor !== undefined ? { cursor } : {}) };
 };
@@ -80,13 +80,13 @@ const resolveQueryWindow = (limits: ResolvedLimits, req: QueryRouteRequest): Que
 const queryCtxOf = (state: QueryState, req: QueryRouteRequest, window: QueryWindow): QueryCtx => ({
   provider: req.provider,
   view: req.view,
-  scopeKey: req.scope_key,
+  scope_key: req.scope_key,
   ...(window.cursor !== undefined ? { cursor: window.cursor } : {}),
   limit: window.limit,
-  fetchLimit: window.fetchLimit,
-  ...(req.min_commit_seq !== undefined ? { minCommitSeq: req.min_commit_seq } : {}),
-  ...(req.max_taint !== undefined ? { maxTaint: req.max_taint } : {}),
-  highWaterCommitSeq: state.highWaterCommitSeq,
+  fetch_limit: window.fetchLimit,
+  ...(req.min_commit_seq !== undefined ? { min_commit_seq: req.min_commit_seq } : {}),
+  ...(req.max_taint !== undefined ? { max_taint: req.max_taint } : {}),
+  high_water_commit_seq: state.high_water_commit_seq,
 });
 
 const validateRows = (def: ResolvedViewDef, req: QueryRouteRequest, fetched: readonly JcsObject[]): void => {
@@ -105,16 +105,16 @@ const nextCursorOf = (
   hasMore: boolean,
 ): string | null => {
   if (!hasMore) return null;
-  const declared: unknown = output.nextCursor;
+  const declared: unknown = output.next_cursor;
   if (typeof declared === "string" && declared.length > 0) return declared;
   const last: JcsObject | undefined = items[items.length - 1];
   const derived = last === undefined ? undefined : cursorOfRow(def, last);
-  if (derived === undefined) contractFail(`view ${viewLabel(req)} cannot derive next_cursor from key/cursorOf/nextCursor`);
+  if (derived === undefined) contractFail(`view ${viewLabel(req)} cannot derive next_cursor from key/cursorOf/next_cursor`);
   return derived;
 };
 
 const assertTaintAllowed = (def: ResolvedViewDef, req: QueryRouteRequest, taint: Taint): void => {
-  if (taint === "untrusted" && def.taintPolicy === "clean_only")
+  if (taint === "untrusted" && def.taint_policy === "clean_only")
     throw createCapcliError({
       code: DiagCode.E_TAINT_REJECTED,
       remedy: `view ${viewLabel(req)} is clean_only and result taint is untrusted`,
@@ -139,10 +139,10 @@ export async function executeQuery(
   const window = resolveQueryWindow(spec.limits, req);
   const startedAt = now();
   const output: unknown = await def.query({ handle, params: req.params, ctx: queryCtxOf(state, req, window) });
-  if (now() - startedAt > spec.limits.maxQueryMs)
+  if (now() - startedAt > spec.limits.max_query_ms)
     throw createCapcliError({
       code: DiagCode.E_WORKER_TIMEOUT,
-      remedy: `view ${viewLabel(req)} query exceeded maxQueryMs ${spec.limits.maxQueryMs}`,
+      remedy: `view ${viewLabel(req)} query exceeded max_query_ms ${spec.limits.max_query_ms}`,
       culprit: "caller",
       retryable: true,
     });
@@ -154,14 +154,14 @@ export async function executeQuery(
   const nextCursor = nextCursorOf(def, req, output, items, hasMore);
   const taint = taintOf(output.taint, items);
   assertTaintAllowed(def, req, taint);
-  const stale = state.staleSnapshot || (req.min_commit_seq !== undefined && state.highWaterCommitSeq < req.min_commit_seq);
+  const stale = state.stale_snapshot || (req.min_commit_seq !== undefined && state.high_water_commit_seq < req.min_commit_seq);
   return Object.freeze({
     items: Object.freeze(items),
     pagination: Object.freeze({ has_more: hasMore, next_cursor: nextCursor }),
-    read_epoch: state.highWaterCommitSeq,
+    read_epoch: state.high_water_commit_seq,
     taint,
     ...(stale ? { stale_snapshot: true } : {}),
     ...(state.degraded || stale ? { degraded: true } : {}),
-    ...(state.quarantinedCount > 0 ? { quarantined_count: state.quarantinedCount } : {}),
+    ...(state.quarantined_count > 0 ? { quarantined_count: state.quarantined_count } : {}),
   });
 }

@@ -4,12 +4,12 @@ import {
   acquireExclusiveFileLock,
   chmodPath,
   copyFile,
-  dirname,
   ensureDir,
-  existsSync,
-  join,
+  fileExists,
+  joinPath,
   openSqliteDatabase,
-  resolve,
+  parentDir,
+  resolvePath,
   stat,
   unlinkFile,
   vacuumSqliteInto,
@@ -23,14 +23,14 @@ export function unlinkStaleWalSidecars(dbPath: string): void {
 
 export const dbFileExists = (path: string): boolean => {
   try {
-    return existsSync(path) && stat(path).size > 0;
+    return fileExists(path) && stat(path).size > 0;
   } catch {
     return false;
   }
 };
 
 export function stageVerifiedSnapshotCopy(snapshotPath: string, tmpPath: string): void {
-  if (!existsSync(snapshotPath))
+  if (!fileExists(snapshotPath))
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `snapshot not found ${snapshotPath}`, culprit: "caller" });
   const check = openSqliteDatabase(snapshotPath, { readonly: true });
   try {
@@ -76,10 +76,10 @@ export function checkpointSqliteTruncate(dbPath: string): void {
 }
 
 export function vacuumDbFileInto(dbPath: string, destPath: string): void {
-  ensureDir(dirname(destPath), { mode: 0o700 });
+  ensureDir(parentDir(destPath), { mode: 0o700 });
   const db = openSqliteDatabase(dbPath, { pragmas: { busyTimeoutMs: 500 } });
   try {
-    vacuumSqliteInto(db.session, dirname(destPath), destPath);
+    vacuumSqliteInto(db.session, parentDir(destPath), destPath);
   } finally {
     db.close();
   }
@@ -115,17 +115,17 @@ export function readDbInstanceId(dbPath: string): string {
 const DB_FILE_LOCK_OFFSET = 0x4000000000000000n;
 
 function canonicalDbPath(dbPath: string): string {
-  const abs = resolve(dbPath);
+  const abs = resolvePath(dbPath);
   let cursor = abs;
   const suffix: string[] = [];
-  while (!existsSync(cursor)) {
-    const parent = dirname(cursor);
+  while (!fileExists(cursor)) {
+    const parent = parentDir(cursor);
     if (parent === cursor) break;
     suffix.unshift(cursor.slice(parent.length).replace(/^[\\/]+/, ""));
     cursor = parent;
   }
   const real = resolveCanonicalPath(cursor);
-  return suffix.length === 0 ? real : join(real, ...suffix);
+  return suffix.length === 0 ? real : joinPath(real, ...suffix);
 }
 
 export const isLiveDbPath = (dbPath: string): boolean => isLiveDbPathCore(canonicalDbPath(dbPath));

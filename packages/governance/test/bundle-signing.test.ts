@@ -299,7 +299,8 @@ describe("bundle signing key custody and closed schema", () => {
         writeFileSync(path, JSON.stringify(mutateSig(label, sig)));
         const info = errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256));
         expect(`${label}:${info.code}`).toBe(`${label}:E_CONTRACT_VIOLATION`);
-        expect(info.remedy.includes("unknown field")).toBe(true);
+        expect(info.remedy.includes("unknown")).toBe(true);
+        expect(info.remedy.includes('"evil"')).toBe(true);
       } finally {
         rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }

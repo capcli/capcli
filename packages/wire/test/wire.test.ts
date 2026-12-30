@@ -33,7 +33,7 @@ const memoryTransport = (
       const result = kernel(req.method, { ...req.params });
       return encodeIpcFrame({ id: req.id, ok: true, result });
     } catch (err) {
-      const code = err instanceof WireRpcError ? err.code : "E_IO_UPSTREAM";
+      const code = err instanceof WireRpcError ? err.payload.code : "E_IO_UPSTREAM";
       return encodeIpcFrame({
         id: req.id,
         ok: false,
@@ -114,14 +114,14 @@ describe("wire client", () => {
     const state: MemoryState = { cursor: null, quarantine: "", requests: [] };
     const client = createWireClient(
       memoryTransport(state, () => {
-        throw new WireRpcError("E_CURSOR_EXPIRED", "cursor expired", false);
+        throw new WireRpcError({ code: "E_CURSOR_EXPIRED", message: "cursor expired", retryable: false });
       }),
     );
     const err: unknown = await client.logTail({ after_seq: 1, limit: 1, mode: "state" }).catch((e: unknown) => e);
     expect(err instanceof WireRpcError).toBe(true);
     if (err instanceof WireRpcError) {
-      expect(err.code).toBe("E_CURSOR_EXPIRED");
-      expect(err.retryable).toBe(false);
+      expect(err.payload.code).toBe("E_CURSOR_EXPIRED");
+      expect(err.payload.retryable).toBe(false);
     }
   });
 });
@@ -230,7 +230,7 @@ describe("wire client method surface", () => {
     expect(repair?.value).toMatchObject({ ok: true, result: { rebuilt: true } });
     const boom = decodeIpcFrame(
       await handleWireFrame(encodeIpcFrame({ id: "h", method: "health", params: {} }), async () => {
-        throw new WireRpcError("E_IO_UPSTREAM", "down", true);
+        throw new WireRpcError({ code: "E_IO_UPSTREAM", message: "down", retryable: true });
       }),
     );
     expect(boom?.value).toMatchObject({ ok: false, error: { code: "E_IO_UPSTREAM", retryable: true } });

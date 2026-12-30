@@ -2,23 +2,16 @@
   "$schema": "https://unpkg.com/knip@5/schema.json",
   "workspaces": {
     ".": {
-      "entry": [
-        "scripts/test-invariants.wire.ts",
-        "scripts/gate.wire.ts",
-        "scripts/gate/package-graph.wire.ts",
-        "scripts/compile-smoke.wire.ts",
-        "scripts/test-preload.wire.ts",
-        "scripts/ci-minimal-verify.wire.ts"
-      ],
+      "entry": ["scripts/test-invariants.wire.ts", "scripts/gate/package-graph.wire.ts", "scripts/test-preload.wire.ts"],
       "project": ["scripts/**/*.ts"]
     },
     "packages/*": {
       "project": ["src/**/*.ts", "test/**/*.ts"],
-      "entry": ["src/index.ts", "test/**/*.test.ts"]
+      "entry": ["test/**/*.test.ts"]
     },
     "extensions/*": {
       "project": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"],
-      "entry": ["src/index.ts", "test/**/*.test.ts", "scripts/**/*.wire.ts"]
+      "entry": ["test/**/*.test.ts", "scripts/**/*.wire.ts"]
     }
   },
   "ignoreDependencies": ["@biomejs/biome", "@capcli/sdk", "@capcli/protocol"]

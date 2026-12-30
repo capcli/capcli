@@ -5,19 +5,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs } from "@capcli/protocol";
 import { restoreSnapshotFile } from "../src/backup-snapshot.wire.js";
-import { putBlob } from "../src/blob-store.wire.js";
+import { putBlob } from "../src/blob.wire.js";
 import { repairQuarantinedCell } from "../src/cell-repair.wire.js";
 import type { MirrorBinding } from "../src/driver.types.js";
 import { handleLogTail } from "../src/log.wire.js";
 import { encodeMirrorHeadCore } from "../src/mirror.core.js";
 import { verifyMirrorHeadFreshness } from "../src/mirror.wire.js";
-import { authorizeOutbox, settleOutboxFromServer } from "../src/outbox.wire.js";
+import { authorizeOutbox, settleOutboxFromServer } from "../src/outbox-ops.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
+import { cachedRegistry } from "../src/registry.core.js";
 import { cancelSignal } from "../src/signal-store.wire.js";
 import { acquireLiveDbPathLock, isLiveDbPath } from "../src/sqlite-file.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { inImmediateTxn, withEngineDb } from "../src/store-txn.wire.js";
-import { cachedRegistry, initRuntimeMeta } from "../src/store.wire.js";
+import { initRuntimeMeta } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (label: string): string => {
@@ -52,7 +53,7 @@ const configJson = (over: Record<string, unknown> = {}): string =>
   });
 const openLive = (dir: string, over: Record<string, unknown> = {}) => {
   mkdirSync(join(dir, "private"), { recursive: true });
-  const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_lmo", configJson(over));
   return store;
 };
@@ -71,20 +72,20 @@ describe("lock alias identity", () => {
       expect(isLiveDbPath(join(dir, "private", "CAPCLI.DB"))).toBe(true);
       expect(isLiveDbPath(join(dir, "private", "other.db"))).toBe(true);
       for (const alias of [join(dir, "private", "other.db"), join(dir, "private", "CAPCLI.DB"), join(dir, "linkdir", "capcli.db")]) {
-        expect(codeOf(() => openEngineStore({ dbPath: alias, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_TXN_TIMEOUT);
+        expect(codeOf(() => openEngineStore(alias, { kind: "bootstrap" }))).toBe(DiagCode.E_TXN_TIMEOUT);
       }
       const cwd = process.cwd();
       try {
         process.chdir(join(dir, "private"));
-        expect(codeOf(() => openEngineStore({ dbPath: "capcli.db", policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_TXN_TIMEOUT);
-        expect(codeOf(() => openEngineStore({ dbPath: "./CAPCLI.DB", policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_TXN_TIMEOUT);
+        expect(codeOf(() => openEngineStore("capcli.db", { kind: "bootstrap" }))).toBe(DiagCode.E_TXN_TIMEOUT);
+        expect(codeOf(() => openEngineStore("./CAPCLI.DB", { kind: "bootstrap" }))).toBe(DiagCode.E_TXN_TIMEOUT);
       } finally {
         process.chdir(cwd);
       }
     } finally {
       store.close();
     }
-    const reopened = openEngineStore({ dbPath, policy: { kind: "bootstrap" } });
+    const reopened = openEngineStore(dbPath, { kind: "bootstrap" });
     reopened.close();
   });
 
@@ -96,13 +97,13 @@ describe("lock alias identity", () => {
     const held = acquireLiveDbPathLock(dbPath);
     expect(held).not.toBeNull();
     try {
-      expect(codeOf(() => openEngineStore({ dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_TXN_TIMEOUT);
+      expect(codeOf(() => openEngineStore(dbPath, { kind: "bootstrap" }))).toBe(DiagCode.E_TXN_TIMEOUT);
       expect(existsSync(`${dbPath}-wal`)).toBe(true);
       expect(readFileSync(`${dbPath}-wal`, "utf8")).toBe("orphan");
     } finally {
       held?.release();
     }
-    expect(codeOf(() => openEngineStore({ dbPath, policy: { kind: "bootstrap" } }))).not.toBe(DiagCode.E_TXN_TIMEOUT);
+    expect(codeOf(() => openEngineStore(dbPath, { kind: "bootstrap" }))).not.toBe(DiagCode.E_TXN_TIMEOUT);
     expect(existsSync(`${dbPath}-wal`)).toBe(false);
   });
 
@@ -130,7 +131,7 @@ describe("persisted mirror fence", () => {
     store.caches.markMirrorFenced();
     expect(store.caches.mirrorFenced()).toBe(true);
     store.close();
-    const reopened = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+    const reopened = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
     try {
       expect(reopened.caches.mirrorFenced()).toBe(true);
       expect(codeOf(() => inImmediateTxn(reopened, () => 1))).toBe(DiagCode.E_MIRROR_FENCED);

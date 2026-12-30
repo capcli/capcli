@@ -3,23 +3,29 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  BANNED_FLAGS,
+  CLI_FLAG_SPECS,
+  DiagCode,
+  EXIT_CODES,
+  TOKEN_CAGE,
+  TRANSPORT_HEADERS,
   buildTransportCommands,
   buildTransportOkResult,
   classifyErrorInstance,
+  createCapcliError,
+  hasRequestedOutFileCore,
   mapTransportFailure,
   mapWaitFailure,
+  pickJsonField,
+  resolveStateDir,
 } from "@capcli/protocol";
-import { DiagCode, TOKEN_CAGE, TRANSPORT_HEADERS, createCapcliError, hasRequestedOutFileCore } from "@capcli/protocol";
-import { BANNED_FLAGS, CLI_FLAG_SPECS, EXIT_CODES } from "@capcli/protocol";
-import { pickJsonField, resolveStateDir } from "@capcli/protocol";
 import { assertBudgetCore, assertFieldsKnownCore } from "../src/args.core.js";
-import { CAPS_VIEW_ENTRY } from "../src/caps-sync.core.js";
+import { CAPS_VIEW_ENTRY } from "../src/caps-projection.core.js";
 import { isFatalMirrorFailure } from "../src/mirror-controller.wire.js";
-import { assertGrantableRightsCore } from "../src/rights.core.js";
-import { checkSkillDriftCore, renderSkillMd } from "../src/skill.core.js";
+import { assertGrantableRightsCore } from "../src/permit.wire.js";
+import { checkSkillDriftCore, renderSkillMd } from "../src/skill.wire.js";
 import { openSyncCacheDb } from "../src/sync-cache.wire.js";
-import { classifySyncError, mapViewSigCode } from "../src/sync-error.core.js";
-import { buildSyncDbConfig, decodeTransportInput, enforceHeadlessBudget } from "../src/sync-options.core.js";
+import { buildSyncDbConfig, classifySyncError, decodeTransportInput, enforceHeadlessBudget, mapViewSigCode } from "../src/sync.core.js";
 
 describe("pickJsonFieldCore distinguishes missing key from literal null", () => {
   test("literal null resolves and is returned as null", () => {
@@ -43,7 +49,7 @@ describe("error-frame.core maps transport failures", () => {
     expect(res.outcome).toBe("ERROR");
     expect(res.exitCode).toBe(EXIT_CODES.ERROR);
     expect(res.error?.code).toBe(DiagCode.E_IO_UPSTREAM);
-    expect(res.error?.hint).toBe("boom");
+    expect(res.error?.message).toBe("boom");
     expect(res.frame?.text).toContain(DiagCode.E_IO_UPSTREAM);
     expect(res.frame?.json).toContain("trace-1");
   });
@@ -126,7 +132,7 @@ describe("sync-options transport parsing", () => {
 });
 
 describe("skill.md and CLI flags stay aligned", () => {
-  const knownFlags: ReadonlySet<string> = new Set([...CLI_FLAG_SPECS.map((s) => s.cliFlag), ...BANNED_FLAGS]);
+  const knownFlags: ReadonlySet<string> = new Set([...CLI_FLAG_SPECS.map((s) => s.cli_flag), ...BANNED_FLAGS]);
   test("every --flag documented in SKILL.md exists in the protocol flag specs", () => {
     const md = renderSkillMd(null);
     const documented = [...md.matchAll(/--[a-z][a-z0-9-]*/g)].map((m) => m[0]);
@@ -239,7 +245,7 @@ describe("buildTransportOkResultCore failure results", () => {
     expect(res.outcome).toBe("ERROR");
     expect(res.exitCode).toBe(EXIT_CODES.ERROR);
     expect(res.error?.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    expect(res.error?.hint).toBe("domain invalid");
+    expect(res.error?.message).toBe("domain invalid");
     expect(res.error?.trace_id).toBe("trace-9");
     expect(res.frame?.text).toContain("emit sig_1");
     expect(res.frame?.text).toContain("err=E_CONTRACT_VIOLATION");
@@ -248,7 +254,7 @@ describe("buildTransportOkResultCore failure results", () => {
       code: DiagCode.E_CONTRACT_VIOLATION,
       retryable: false,
       trace_id: "trace-9",
-      hint: "domain invalid",
+      message: "domain invalid",
     });
   });
   test("conflict and parked exits map outcomes; sync frame dropped on failure", () => {
@@ -275,7 +281,7 @@ describe("buildTransportOkResultCore failure results", () => {
       code: DiagCode.E_STALE_FENCE,
       retryable: true,
       trace_id: "trace-10",
-      hint: "fence drifted",
+      message: "fence drifted",
     });
     const parked = buildTransportOkResult(
       {
@@ -333,12 +339,12 @@ describe("protocol flag registry alignment", () => {
     const commands = buildTransportCommands();
     expect(commands.length).toBeGreaterThan(0);
     for (const command of commands) {
-      expect(Object.hasOwn(command.inputSchema.properties, "state_dir")).toBe(false);
-      expect(command.argKeys.includes("state_dir")).toBe(false);
+      expect(Object.hasOwn(command.input_schema.properties, "state_dir")).toBe(false);
+      expect(command.arg_keys.includes("state_dir")).toBe(false);
     }
     const query = commands.find((command) => command.name === "query");
-    expect(query?.inputSchema.properties["repair"]?.type).toBe("string");
+    expect(query?.input_schema.properties["repair"]?.type).toBe("string");
     const emit = commands.find((command) => command.name === "emit");
-    expect(emit?.inputSchema.properties["dedup_key"]?.type).toBe("string");
+    expect(emit?.input_schema.properties["dedup_key"]?.type).toBe("string");
   });
 });

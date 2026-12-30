@@ -3,16 +3,21 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readBusToken, writeBusToken } from "@capcli/engine";
-import { type CapsResult, DEFAULT_SYSTEM_LIMITS, type ExternalViewSpec, type RegistryJson, TOKEN_CAGE } from "@capcli/protocol";
-import { parseExternalViewTargetCore } from "@capcli/protocol";
-import { extractErrCode } from "@capcli/protocol";
+import {
+  type CapsResult,
+  DEFAULT_SYSTEM_LIMITS,
+  type ExternalViewSpec,
+  type RegistryJson,
+  TOKEN_CAGE,
+  extractErrCode,
+  parseExternalViewTargetCore,
+} from "@capcli/protocol";
 import { createIpcSocketTransport } from "@capcli/runtime";
-import { createWireClient, createWireServer } from "@capcli/wire";
-import { projectServersCore } from "../src/caps-projection.core.js";
-import { toCapsSyncEntitiesCore } from "../src/caps-sync.core.js";
-import { assertGrantableRightsCore } from "../src/rights.core.js";
-import { SKILL_MD_CARD, checkSkillDriftCore, renderSkillMd } from "../src/skill.core.js";
-import { externalViewEntryCore, resolveExternalViewSpecCore } from "../src/sync-entity-policy.core.js";
+import { WireRpcError, createWireClient, createWireServer } from "@capcli/wire";
+import { projectServersCore, toCapsSyncEntitiesCore } from "../src/caps-projection.core.js";
+import { assertGrantableRightsCore } from "../src/permit.wire.js";
+import { SKILL_MD_CARD, checkSkillDriftCore, renderSkillMd } from "../src/skill.wire.js";
+import { externalViewEntryCore, resolveExternalViewSpecCore } from "../src/sync.core.js";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -171,7 +176,7 @@ describe("bus transport roundtrip", () => {
       try {
         await wrong.health({});
       } catch (err) {
-        code = extractErrCode(err);
+        code = err instanceof WireRpcError ? err.payload.code : extractErrCode(err);
       }
       expect(code).toBe("E_PERMISSION_DENIED");
       await client.saveCursorAtomic({ after_seq: 7, bundle_sha: "abc" });

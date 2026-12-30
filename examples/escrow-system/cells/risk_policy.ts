@@ -11,10 +11,10 @@ export const { manifest, handle, fixtures } = cell("risk_policy")
   .messages({
     configure: {
       schema: riskPolicySchema,
-      requireClean: true,
-      requireRight: "approve:escrow.policy",
+      require_clean: true,
+      require_right: "approve:escrow.policy",
     },
-    reset: { schema: s.object({}), requireClean: true, requireRight: "approve:escrow.policy" },
+    reset: { schema: s.object({}), require_clean: true, require_right: "approve:escrow.policy" },
   })
   .handlers({
     configure: ({ payload, ctx }) => [ctx.mutate({ ...payload })],

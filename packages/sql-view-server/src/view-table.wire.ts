@@ -1,4 +1,5 @@
 import type { JcsObject, ReadonlyViewRows, SqlScalar } from "@capcli/protocol";
+import { encodeBase64Pure } from "@capcli/protocol";
 import type { SqliteSession } from "@capcli/runtime";
 import { positionalizeViewSqlCore, sanitizeViewRowCore } from "./view.core.js";
 
@@ -19,7 +20,9 @@ export function executeReadonlyViewQuery(input: {
     db.exec("BEGIN");
     inTxn = true;
     const read_epoch = db.get<{ commit_seq: number }>("SELECT commit_seq FROM runtime_meta WHERE id = 1")?.commit_seq ?? 0;
-    const items = db.all<Record<string, SqlScalar>>(positional.sql, [...positional.binds]).map(sanitizeViewRowCore);
+    const items = db
+      .all<Record<string, SqlScalar>>(positional.sql, [...positional.binds])
+      .map((row) => sanitizeViewRowCore(row, encodeBase64Pure));
     db.exec("ROLLBACK");
     inTxn = false;
     return { items, read_epoch, stale_snapshot: false };

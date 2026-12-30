@@ -136,7 +136,7 @@ describe("view execution scope enforcement", () => {
   test("seeded tenants see zero cross-scope rows and custom pending view is root-only", () => {
     const dir = mkdtempSync(join(tmpdir(), "capcli-view-scope-"));
     const dbPath = join(dir, "capcli.db");
-    const store = openEngineStore({ dbPath, policy: { kind: "bootstrap" } });
+    const store = openEngineStore(dbPath, { kind: "bootstrap" });
     try {
       const raw = new Database(dbPath);
       const insertSignal =

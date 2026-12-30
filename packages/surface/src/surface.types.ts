@@ -1,14 +1,21 @@
 import type { MirrorBinding, ServerSupervisor } from "@capcli/engine";
 import type {
   AuthenticatedPermit,
+  InstanceConfig,
   JcsObject,
+  ResolvedViewSpec,
   ResourceSpec,
+  RpcErrorPayload,
   RpcRemoteResult,
   RuntimeEnv,
-  SchemaNode,
+  SimMode,
+  SystemLimits,
   TlsOptions,
+  VaultBackend,
+  VaultRef,
   VerbResult,
   ViewFenceSpec,
+  WebhookEntry,
 } from "@capcli/protocol";
 
 export type SurfaceTextRenderer = (result: VerbResult, isTty: boolean) => string;
@@ -21,7 +28,7 @@ export interface UpBindPlan {
   readonly webhookAddr: string;
   readonly rpcAddr?: string | undefined;
   readonly tls?: TlsOptions | undefined;
-  readonly allowPlaintextNonLoopback?: boolean | undefined;
+  readonly allow_plaintext_non_loopback?: boolean | undefined;
 }
 
 export interface UpCommandEmit {
@@ -29,16 +36,7 @@ export interface UpCommandEmit {
   readonly writeLine: (text: string) => void;
 }
 
-export type LineErrorFormatter = (msg: string, code?: string, retryable?: boolean) => string;
-
-export interface RpcGate {
-  readonly tryAcquire: () => (() => void) | null;
-}
-
-export interface RpcSocketDeps {
-  readonly createGate: (max: number) => RpcGate;
-  readonly drainActive: (active: ReadonlySet<Promise<void>>) => Promise<void>;
-}
+export type LineErrorFormatter = (error: RpcErrorPayload) => string;
 
 export type RpcLineHandler = (line: string, peerUid: number | null) => Promise<string>;
 
@@ -77,19 +75,15 @@ export type SurfaceContext = LocalSurfaceContext | RemoteSurfaceContext;
 
 export interface RpcHttpOptions {
   readonly tls?: TlsOptions | undefined;
-  readonly allowPlaintextNonLoopback?: boolean | undefined;
+  readonly allow_plaintext_non_loopback?: boolean | undefined;
 }
 
-export interface DaemonStartOptions {
+export interface DaemonStartOptions extends UpBindPlan {
   readonly env: RuntimeEnv;
   readonly workspaceDir: string;
   readonly stateDir: string;
   readonly mirrorUri?: string | undefined;
-  readonly webhookAddr: string;
-  readonly rpcAddr?: string | undefined;
   readonly recovery?: boolean | undefined;
-  readonly tls?: TlsOptions | undefined;
-  readonly allowPlaintextNonLoopback?: boolean | undefined;
   readonly selfExe?: string | undefined;
 }
 
@@ -104,12 +98,17 @@ export type InspectProjectionDispatch =
   | { readonly kind: "result"; readonly result: VerbResult }
   | { readonly kind: "view"; readonly viewId: string; readonly params: JcsObject; readonly limit?: number | undefined };
 
-export type WebhookEntry = { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean };
-export type MirrorLock = <T>(fn: () => Promise<T>) => Promise<T>;
-
-export interface DaemonRuntimeSnapshot {
+export interface RuntimeSnapshot extends Pick<InstanceConfig, "endpoints" | "env"> {
   readonly activeBundleSha: string | null;
   readonly journalArchiveDir: string | null;
+  readonly instance: InstanceConfig;
+  readonly simMode: SimMode;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
+  readonly maxWorkers: number;
+  readonly limits: SystemLimits;
+  readonly vaultBackend: VaultBackend;
+  readonly vaultRefs: readonly VaultRef[];
   readonly webhooks: readonly WebhookEntry[];
+  readonly viewDefs: Readonly<Record<string, ResolvedViewSpec>>;
+  readonly dbPath: string;
 }

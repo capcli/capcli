@@ -1,4 +1,4 @@
-import type { TlsEnvValues } from "@capcli/runtime";
+import type { TlsConfig } from "@capcli/protocol";
 
 export interface RemoteClientContext {
   readonly workspaceDir: string;
@@ -8,6 +8,6 @@ export interface RemoteClientContext {
   readonly permitToken?: string | undefined;
 }
 
-export interface RpcTlsFlagOptions extends TlsEnvValues {
-  readonly allowPlaintextNonLoopback?: boolean | undefined;
+export interface RpcTlsFlagOptions extends TlsConfig {
+  readonly allow_plaintext_nonloopback?: boolean | undefined;
 }

@@ -1,4 +1,4 @@
-import type { CellManifest, ExpectedEffectSpec, TransitionPair } from "./cell.types.js";
+import type { CellManifest, CellMessageManifest, ExpectedEffectSpec, TransitionPair } from "./cell.types.js";
 import type { ExternalViewSpec } from "./external-view.types.js";
 import type { ResourceSpec } from "./resource.types.js";
 import type { SchemaMetaMap } from "./schema.types.js";
@@ -59,7 +59,7 @@ export interface WaitFailure {
   readonly reason?: string | undefined;
 }
 
-interface WaitParkedFields {
+export interface WaitParkedFields {
   readonly next_deliver_at?: number | undefined;
   readonly reason?: string | undefined;
   readonly retry_after_ms?: number | undefined;
@@ -214,4 +214,19 @@ export interface RegistryJson {
   readonly views: Readonly<Record<string, ViewSpec>>;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
   readonly external_views?: Readonly<Record<string, ExternalViewSpec>> | undefined;
+}
+
+export type BundleMessageSchema = Omit<CellMessageManifest, "prefetch">;
+
+export type BundleCellSchema = Pick<CellManifest, "schema_ver" | "concurrency" | "state_schema" | "meta" | "retired"> & {
+  readonly field_classes: Readonly<Record<string, RegistryFieldClass>>;
+  readonly messages: Readonly<Record<string, BundleMessageSchema>>;
+};
+
+export type BundleViewSchema = Pick<ViewSpec, "key_col" | "key_cell" | "optional_params" | "columns">;
+
+export interface BundleSchema {
+  readonly bundle_sha256: string | null;
+  readonly cells: Readonly<Record<string, BundleCellSchema>>;
+  readonly views: Readonly<Record<string, BundleViewSchema>>;
 }

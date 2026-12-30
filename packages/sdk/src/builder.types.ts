@@ -1,6 +1,7 @@
 import type {
   BuiltCellModule,
   CellFixtureTurn,
+  CellLimits,
   CellMode,
   CellViewSlot,
   InferSchema,
@@ -66,7 +67,7 @@ export interface SchemaDsl {
   readonly array: <TItem>(items: SchemaDef<TItem>) => SchemaDef<readonly TItem[]>;
   readonly object: <TShape extends Readonly<Record<string, SchemaNodeCarrier>>>(shape: TShape) => SchemaDef<InferObjectShape<TShape>>;
   readonly ref: (cellId: ContractCellId) => SchemaDef<string>;
-  readonly ioReply: <
+  readonly io_reply: <
     TResource extends keyof ContractIoMap & string,
     TOp extends keyof ContractIoMap[TResource] & string,
     TData = JcsValue extends ContractIoRes<TResource, TOp> ? JcsObject : ContractIoRes<TResource, TOp>,
@@ -79,10 +80,6 @@ export interface SchemaDsl {
   readonly nullable: <TInner>(inner: SchemaDef<TInner>) => SchemaDef<TInner | null>;
 }
 
-export interface CellLimitsInput {
-  readonly turnBudget?: number | undefined;
-}
-
 export interface CellBuilder<
   TCellId extends string,
   TMode extends CellMode,
@@ -93,7 +90,7 @@ export interface CellBuilder<
   TPhase extends CellBuildPhase = InitialCellPhase,
   TPartitionBy extends string = string,
 > {
-  readonly doc: TPhase["hasDoc"] extends false
+  readonly doc: TPhase["has_doc"] extends false
     ? (
         text: string,
       ) => CellBuilder<
@@ -103,7 +100,7 @@ export interface CellBuilder<
         TMsgs,
         TSubs,
         TViews,
-        Omit<TPhase, "hasDoc"> & PatchPhase<CellBuildPhase, { readonly hasDoc: true }>,
+        Omit<TPhase, "has_doc"> & PatchPhase<CellBuildPhase, { readonly has_doc: true }>,
         TPartitionBy
       >
     : never;
@@ -114,9 +111,9 @@ export interface CellBuilder<
   ) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
   readonly supersedes: (cellId: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
   readonly retired: () => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
-  readonly limits: (limits: CellLimitsInput) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
+  readonly limits: (limits: CellLimits) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
   readonly rights: (rights: readonly TypedCellRight[]) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
-  readonly partitioned: TPhase["modeSet"] extends false
+  readonly partitioned: TPhase["mode_set"] extends false
     ? <const TKey extends string>(
         partitionBy: TKey,
       ) => CellBuilder<
@@ -126,12 +123,12 @@ export interface CellBuilder<
         TMsgs,
         TSubs,
         TViews,
-        Omit<TPhase, "modeSet" | "partitionKeySatisfied"> &
-          PatchPhase<CellBuildPhase, { readonly modeSet: true; readonly partitionKeySatisfied: false }>,
+        Omit<TPhase, "mode_set" | "partition_key_satisfied"> &
+          PatchPhase<CellBuildPhase, { readonly mode_set: true; readonly partition_key_satisfied: false }>,
         TKey
       >
     : never;
-  readonly stateless: TPhase["modeSet"] extends false
+  readonly stateless: TPhase["mode_set"] extends false
     ? () => CellBuilder<
         TCellId,
         "stateless",
@@ -139,11 +136,11 @@ export interface CellBuilder<
         TMsgs,
         TSubs,
         TViews,
-        Omit<TPhase, "modeSet" | "hasState"> & PatchPhase<CellBuildPhase, { readonly modeSet: true; readonly hasState: true }>,
+        Omit<TPhase, "mode_set" | "has_state"> & PatchPhase<CellBuildPhase, { readonly mode_set: true; readonly has_state: true }>,
         TPartitionBy
       >
     : never;
-  readonly singleton: TPhase["modeSet"] extends false
+  readonly singleton: TPhase["mode_set"] extends false
     ? () => CellBuilder<
         TCellId,
         "singleton",
@@ -151,12 +148,12 @@ export interface CellBuilder<
         TMsgs,
         TSubs,
         TViews,
-        Omit<TPhase, "modeSet"> & PatchPhase<CellBuildPhase, { readonly modeSet: true }>,
+        Omit<TPhase, "mode_set"> & PatchPhase<CellBuildPhase, { readonly mode_set: true }>,
         TPartitionBy
       >
     : never;
-  readonly state: TPhase["modeSet"] extends true
-    ? TPhase["hasState"] extends false
+  readonly state: TPhase["mode_set"] extends true
+    ? TPhase["has_state"] extends false
       ? <TNextState>(
           schema: SchemaDef<TNextState>,
           configure?: (st: StateConfigBuilder<TNextState>) => StateConfigBuilder<TNextState>,
@@ -167,19 +164,19 @@ export interface CellBuilder<
           TMsgs,
           TSubs,
           TViews,
-          Omit<TPhase, "hasState" | "partitionKeySatisfied"> &
+          Omit<TPhase, "has_state" | "partition_key_satisfied"> &
             PatchPhase<
               CellBuildPhase,
               {
-                readonly hasState: true;
-                readonly partitionKeySatisfied: TMode extends "partitioned" ? PartitionKeyIn<TNextState, TPartitionBy> : true;
+                readonly has_state: true;
+                readonly partition_key_satisfied: TMode extends "partitioned" ? PartitionKeyIn<TNextState, TPartitionBy> : true;
               }
             >,
           TPartitionBy
         >
       : never
     : never;
-  readonly prefetch: TPhase["hasState"] extends true
+  readonly prefetch: TPhase["has_state"] extends true
     ? <const TNextViews extends PrefetchMap>(
         views: TNextViews,
       ) => CellBuilder<
@@ -193,8 +190,8 @@ export interface CellBuilder<
         TPartitionBy
       >
     : never;
-  readonly messages: TPhase["hasState"] extends true
-    ? TPhase["hasMessages"] extends false
+  readonly messages: TPhase["has_state"] extends true
+    ? TPhase["has_messages"] extends false
       ? <const TNextMsgs extends Readonly<Record<string, CellMessageSpec<unknown>>>>(
           messages: TNextMsgs,
         ) => CellBuilder<
@@ -204,13 +201,13 @@ export interface CellBuilder<
           TNextMsgs,
           TSubs,
           TViews,
-          Omit<TPhase, "hasMessages" | "partitionKeySatisfied"> &
+          Omit<TPhase, "has_messages" | "partition_key_satisfied"> &
             PatchPhase<
               CellBuildPhase,
               {
-                readonly hasMessages: true;
-                readonly partitionKeySatisfied: TMode extends "partitioned"
-                  ? TPhase["partitionKeySatisfied"] extends true
+                readonly has_messages: true;
+                readonly partition_key_satisfied: TMode extends "partitioned"
+                  ? TPhase["partition_key_satisfied"] extends true
                     ? true
                     : PartitionKeyInMessages<TNextMsgs, TPartitionBy>
                   : true;
@@ -220,8 +217,8 @@ export interface CellBuilder<
         >
       : never
     : never;
-  readonly handlers: TPhase["hasMessages"] extends true
-    ? TPhase["hasHandlers"] extends false
+  readonly handlers: TPhase["has_messages"] extends true
+    ? TPhase["has_handlers"] extends false
       ? (
           handlers: CellHandlersMap<TMode, TState, TMsgs, TViews, TCellId>,
         ) => CellBuilder<
@@ -231,13 +228,13 @@ export interface CellBuilder<
           TMsgs,
           TSubs,
           TViews,
-          Omit<TPhase, "hasHandlers"> & PatchPhase<CellBuildPhase, { readonly hasHandlers: true }>,
+          Omit<TPhase, "has_handlers"> & PatchPhase<CellBuildPhase, { readonly has_handlers: true }>,
           TPartitionBy
         >
       : never
     : never;
-  readonly subscribes: TPhase["hasState"] extends true
-    ? TPhase["hasSubscribes"] extends false
+  readonly subscribes: TPhase["has_state"] extends true
+    ? TPhase["has_subscribes"] extends false
       ? <TSubPayloads>(
           subs: {
             readonly [K in keyof TSubPayloads]: K extends TopicKey
@@ -251,13 +248,13 @@ export interface CellBuilder<
           TMsgs,
           { readonly [K in keyof TSubPayloads & TopicKey]: { readonly schema: SchemaDef<TSubPayloads[K]> } },
           TViews,
-          Omit<TPhase, "hasSubscribes" | "partitionKeySatisfied"> &
+          Omit<TPhase, "has_subscribes" | "partition_key_satisfied"> &
             PatchPhase<
               CellBuildPhase,
               {
-                readonly hasSubscribes: true;
-                readonly partitionKeySatisfied: TMode extends "partitioned"
-                  ? TPhase["partitionKeySatisfied"] extends true
+                readonly has_subscribes: true;
+                readonly partition_key_satisfied: TMode extends "partitioned"
+                  ? TPhase["partition_key_satisfied"] extends true
                     ? true
                     : PartitionKeyInSubscribes<TSubPayloads, TPartitionBy>
                   : true;
@@ -267,8 +264,8 @@ export interface CellBuilder<
         >
       : never
     : never;
-  readonly fixtures: TPhase["hasState"] extends true
-    ? TPhase["hasFixtures"] extends false
+  readonly fixtures: TPhase["has_state"] extends true
+    ? TPhase["has_fixtures"] extends false
       ? (
           fn: (f: FixtureFactory<TMode, TState, TMsgs, TSubs>) => readonly CellFixtureTurn[],
         ) => CellBuilder<
@@ -278,21 +275,21 @@ export interface CellBuilder<
           TMsgs,
           TSubs,
           TViews,
-          Omit<TPhase, "hasFixtures"> & PatchPhase<CellBuildPhase, { readonly hasFixtures: true }>,
+          Omit<TPhase, "has_fixtures"> & PatchPhase<CellBuildPhase, { readonly has_fixtures: true }>,
           TPartitionBy
         >
       : never
     : never;
-  readonly build: TPhase["partitionKeySatisfied"] extends true
-    ? TPhase["hasDoc"] extends true
-      ? TPhase["modeSet"] extends true
-        ? TPhase["hasState"] extends true
-          ? TPhase["hasFixtures"] extends true
-            ? TPhase["hasMessages"] extends true
-              ? TPhase["hasHandlers"] extends true
+  readonly build: TPhase["partition_key_satisfied"] extends true
+    ? TPhase["has_doc"] extends true
+      ? TPhase["mode_set"] extends true
+        ? TPhase["has_state"] extends true
+          ? TPhase["has_fixtures"] extends true
+            ? TPhase["has_messages"] extends true
+              ? TPhase["has_handlers"] extends true
                 ? () => BuiltCellModule
                 : never
-              : TPhase["hasSubscribes"] extends true
+              : TPhase["has_subscribes"] extends true
                 ? () => BuiltCellModule
                 : never
             : never

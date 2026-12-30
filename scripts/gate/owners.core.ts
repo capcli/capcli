@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { type SourceEntry, isExported } from "./ast-shared.core.js";
+import type { SourceEntry } from "./ast-shared.core.js";
 import { type GateIssue, addNodeIssue, isProductSrc } from "./types.core.js";
 
 interface OwnerRule {
@@ -8,13 +8,7 @@ interface OwnerRule {
   readonly reason: string;
 }
 
-interface RequiredEdge {
-  readonly from: string;
-  readonly mustImport: readonly string[];
-  readonly reason: string;
-}
-
-const OWNER_RULES: readonly OwnerRule[] = [
+export const OWNER_RULES: readonly OwnerRule[] = [
   {
     pattern: /^(?:sign|verify|generate)Ed25519/,
     owners: ["packages/runtime/src/crypto.adapter.ts"],
@@ -42,11 +36,6 @@ const OWNER_RULES: readonly OwnerRule[] = [
     reason: "journal archival owned by journal table-owner wire",
   },
   {
-    pattern: /^(?:verifyBundleSig|assertClosedSigKeys|parseManifestFile|bundleTrustAnchor)$/,
-    owners: ["packages/governance/src/bundle-trust.wire.ts"],
-    reason: "single bundle signature verifier",
-  },
-  {
     pattern: /^(?:resolvePartitionKey|partitionKey)/,
     owners: ["packages/protocol/src/partition.core.ts"],
     reason: "partition-key logic owned by protocol",
@@ -56,7 +45,7 @@ const OWNER_RULES: readonly OwnerRule[] = [
     owners: ["packages/client/src/cli-parse.core.ts"],
     reason: "single argv/shell parser",
   },
-  { pattern: /^buildCliHelpText$/, owners: ["packages/client/src/cli-help.core.ts"], reason: "single CLI help builder" },
+  { pattern: /^buildCliHelpText$/, owners: ["packages/protocol/src/cli-help.core.ts"], reason: "single CLI help builder" },
   { pattern: /^wrapFsErr$/, owners: ["packages/runtime/src/fs.adapter.ts"], reason: "single FS error wrapper" },
   { pattern: /^isLoopback(?:Host|Address)/, owners: ["packages/protocol/src/url.core.ts"], reason: "single loopback predicate" },
   {
@@ -65,9 +54,24 @@ const OWNER_RULES: readonly OwnerRule[] = [
     reason: "single control-char check",
   },
   { pattern: /^reqSql(?:Str|Num|Blob)/, owners: ["packages/protocol/src/decode.core.ts"], reason: "single SQL row decoder" },
+  { pattern: /^decodeStruct$/, owners: ["packages/protocol/src/decode.core.ts"], reason: "single struct decoder" },
+  { pattern: /^toErrorPayload$/, owners: ["packages/protocol/src/errors.core.ts"], reason: "single error payload builder" },
+  { pattern: /^resolvePartition$/, owners: ["packages/protocol/src/partition.core.ts"], reason: "single partition resolver" },
+  { pattern: /^parseKeysetCursor$/, owners: ["packages/protocol/src/view-def.core.ts"], reason: "single keyset cursor parser" },
+  {
+    pattern: /^classifySchemaField$/,
+    owners: ["packages/protocol/src/schema-traverse.core.ts"],
+    reason: "single schema field classifier",
+  },
+  {
+    pattern: /^decodeSchemaMetaMapCore$/,
+    owners: ["packages/protocol/src/schema-decode.core.ts"],
+    reason: "single schema meta-map decoder",
+  },
+  { pattern: /^findVaultLeak$/, owners: ["packages/io-server/src/secret-leak.core.ts"], reason: "single vault leak scanner" },
+  { pattern: /^createSemaphore$/, owners: ["packages/runtime/src/semaphore.wire.ts"], reason: "single semaphore" },
+  { pattern: /^makePhasedBuilder$/, owners: ["packages/sdk/src/builder.core.ts"], reason: "single phased builder" },
 ];
-
-const REQUIRED_EDGES: readonly RequiredEdge[] = [];
 
 function checkOwnedExport(sf: ts.SourceFile, rel: string, node: ts.Node, name: string, issues: GateIssue[]): void {
   for (const rule of OWNER_RULES) {
@@ -120,31 +124,43 @@ function checkNestedOwners(entry: SourceEntry, issues: GateIssue[]): void {
 
 function checkFileOwners(entry: SourceEntry, issues: GateIssue[]): void {
   if (!isProductSrc(entry.rel)) return;
+  const before = issues.length;
   if (!entry.rel.endsWith("/src/index.ts")) {
-    for (const stmt of entry.sf.statements) {
-      if (isExported(stmt)) checkOwnedStatement(entry, stmt, issues);
-    }
+    for (const stmt of entry.sf.statements) checkOwnedStatement(entry, stmt, issues);
   }
   checkNestedOwners(entry, issues);
+  const seen = new Set<string>();
+  const deduped = issues.splice(before).filter((issue) => {
+    const key = `${issue.file}:${issue.line}:${issue.col}:${issue.rule}:${issue.message}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  issues.push(...deduped);
 }
 
-export function checkOwnersAndRequiredEdges(
-  activeSfs: readonly SourceEntry[],
-  edges: ReadonlyMap<string, ReadonlySet<string>>,
-  issues: GateIssue[],
-): void {
-  const present = new Set<string>();
+export function checkOwners(activeSfs: readonly SourceEntry[], issues: GateIssue[]): void {
+  for (const entry of activeSfs) checkFileOwners(entry, issues);
+}
+
+export function declaredSymbolNames(activeSfs: readonly SourceEntry[]): Set<string> {
+  const names = new Set<string>();
   for (const entry of activeSfs) {
-    present.add(entry.rel);
-    checkFileOwners(entry, issues);
+    if (!isProductSrc(entry.rel)) continue;
+    const visit = (node: ts.Node): void => {
+      if (
+        (ts.isFunctionDeclaration(node) ||
+          ts.isClassDeclaration(node) ||
+          ts.isInterfaceDeclaration(node) ||
+          ts.isTypeAliasDeclaration(node)) &&
+        node.name !== undefined
+      )
+        names.add(node.name.text);
+      else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) names.add(node.name.text);
+      else if ((ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node)) && ts.isIdentifier(node.name)) names.add(node.name.text);
+      ts.forEachChild(node, visit);
+    };
+    visit(entry.sf);
   }
-  for (const req of REQUIRED_EDGES) {
-    if (!present.has(req.from)) continue;
-    const targets = edges.get(req.from);
-    for (const target of req.mustImport) {
-      if (!(targets?.has(target) ?? false)) {
-        issues.push({ file: req.from, line: 1, col: 1, rule: "required-edge", message: `must import '${target}' (${req.reason})` });
-      }
-    }
-  }
+  return names;
 }

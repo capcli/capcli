@@ -348,7 +348,7 @@ export function planTurnFaultCore(input: TurnFaultInput): TurnFaultPlan {
     budgetDebited,
     leakConfidence,
   });
-  const { cellType, partitionKey: pk } = safeTargetCellParts(signal.target, signal.target_cell);
+  const { cell_type: cellType, partition_key: pk } = safeTargetCellParts(signal.target, signal.target_cell);
   return {
     signalId: signal.id,
     nextSignalStatus: faultSignalStatusOf(errorCode, terminal),

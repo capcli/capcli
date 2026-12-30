@@ -6,6 +6,8 @@ import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs,
 import { hmacSha256Hex } from "@capcli/runtime";
 import { writeAtomicBytes as writeFileAtomicAdapter } from "@capcli/runtime";
 import { createBackupSnapshot } from "../src/backup-snapshot.wire.js";
+import { insertDeniedJournal } from "../src/dispatch-admit.wire.js";
+import { claimNextSignals, reclaimExpiredLeases } from "../src/dispatch-claim.wire.js";
 import { planTurnFaultCore } from "../src/dispatch-commit.core.js";
 import { planTurnCommitCore } from "../src/dispatch-commit.core.js";
 import { buildClaimedTurnContextCore } from "../src/dispatch-exec.core.js";
@@ -13,8 +15,6 @@ import { buildTurnInputCore } from "../src/dispatch-exec.core.js";
 import { readJournalByCorrScoped } from "../src/journal.wire.js";
 import { readCellCountByType, readCellCounts } from "../src/metrics-table.wire.js";
 import { readIoOutboxItem } from "../src/outbox.wire.js";
-import { insertDeniedJournal } from "../src/signal-admit.wire.js";
-import { claimNextSignals, reclaimExpiredLeases } from "../src/signal-claim.wire.js";
 import { insertSignalInTxn } from "../src/signal-store.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
@@ -27,7 +27,7 @@ const tmpRoots: string[] = [];
 const makeStore = (label: string): EngineStore => {
   const dir = mkdtempSync(join(tmpdir(), `capcli-engine-${label}-`));
   tmpRoots.push(dir);
-  const store = openEngineStore({ dbPath: join(dir, "capcli.db"), policy: { kind: "bootstrap" } });
+  const store = openEngineStore(join(dir, "capcli.db"), { kind: "bootstrap" });
   for (const ddl of [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()]) withEngineDb(store, "rw", (db) => void db.exec(ddl));
   withEngineDb(store, "rw", (db) => db.run("INSERT INTO runtime_meta (id, instance_id, instance_config_json) VALUES (1, 'itest', '{}')"));
   return store;

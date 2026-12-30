@@ -1,9 +1,14 @@
-import type { EngineStore } from "@capcli/engine";
-import { readActiveRegistry } from "@capcli/engine";
-import { putBlob } from "@capcli/engine";
-import { DEFAULT_SYSTEM_BLOBS, type SystemBlobConfig, assertBlobMimeMatches } from "@capcli/protocol";
+import { type EngineStore, putBlob, readActiveRegistry } from "@capcli/engine";
+import {
+  BUNDLE_FILE_RE,
+  DEFAULT_SYSTEM_BLOBS,
+  type SystemBlobConfig,
+  assertBlobMimeMatches,
+  assertSafeRelativePath,
+  cmpLex,
+  contractFail,
+} from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
-import { validateBundleExportFilesCore } from "./archive.core.js";
 import { writeBundleFiles } from "./materialize.wire.js";
 
 export function readWorkspaceBlobPolicy(store: EngineStore): SystemBlobConfig {
@@ -31,4 +36,19 @@ export function uploadWorkspaceBlob(store: EngineStore, scopeKey: string, bytes:
 export function writeBundleExportFiles(outDir: string, bundleFiles: Readonly<Record<string, Uint8Array>>): void {
   validateBundleExportFilesCore(bundleFiles);
   writeBundleFiles(outDir, bundleFiles);
+}
+
+export const BUNDLE_ENTRY_RE: RegExp = /^[A-Za-z0-9_-]+\.(?:js|sql)$/;
+
+export function validateBundleExportFilesCore(bundleFiles: Readonly<Record<string, Uint8Array>>): readonly string[] {
+  const keys = Object.keys(bundleFiles).sort(cmpLex);
+  for (const key of keys) {
+    if (assertSafeRelativePath(key) !== key || !BUNDLE_FILE_RE.test(key)) contractFail(`disallowed bundle file ${key}`);
+    const bytes = bundleFiles[key];
+    if (!(bytes instanceof Uint8Array)) contractFail(`invalid bundle bytes for ${key}`);
+  }
+  if (!Object.hasOwn(bundleFiles, "registry.json") || !Object.hasOwn(bundleFiles, "contracts.d.ts")) {
+    contractFail("bundle missing registry.json or contracts.d.ts");
+  }
+  return keys;
 }

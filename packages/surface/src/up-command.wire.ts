@@ -1,15 +1,14 @@
 import { assertEnvMatch } from "@capcli/engine";
-import type { UpCommandOptions, VerbResult } from "@capcli/protocol";
-import { type OutputFormat, pickJsonField, utf8Bytes } from "@capcli/protocol";
+import { type OutputFormat, type UpCommandOptions, type VerbResult, pickJsonField, utf8Bytes } from "@capcli/protocol";
 import { registerShutdownHook, writeConfinedClientFile } from "@capcli/runtime";
 import { runUpDaemon } from "./daemon-boot.wire.js";
 import { handleDaemonControlVerb } from "./daemon-control.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 import { resolveDaemonBindSocket, trustedUidFromPeer } from "./rpc-server.wire.js";
-import { openExistingSurfaceStore } from "./store.wire.js";
+import { openExistingStore } from "./store-open.wire.js";
 import type { SurfaceContext, UpBindPlan, UpCommandEmit } from "./surface.types.js";
 import { openSyncCacheDb } from "./sync-cache.wire.js";
-import { buildSyncDbConfig } from "./sync-options.core.js";
+import { buildSyncDbConfig } from "./sync.core.js";
 import type { SyncDbHandle } from "./transport.types.js";
 import { buildTransportDeps, invokeCapcliTransportWithFiles } from "./transport.wire.js";
 
@@ -20,9 +19,9 @@ export async function runUpCommand(
   bind: UpBindPlan,
   emit: UpCommandEmit,
 ): Promise<VerbResult> {
-  const { webhookAddr, rpcAddr, tls, allowPlaintextNonLoopback } = bind;
+  const { webhookAddr, rpcAddr, tls, allow_plaintext_non_loopback } = bind;
   const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
-  const store = openExistingSurfaceStore({ ...ctx, mustExist: true, requestedEnv: opts.env });
+  const store = openExistingStore(ctx, opts.env);
   let syncDbHandle: SyncDbHandle | undefined;
   let detach: (() => void) | undefined;
   const stopRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
@@ -43,7 +42,7 @@ export async function runUpCommand(
         rpcAddr,
         recovery: opts.recovery,
         tls,
-        allowPlaintextNonLoopback,
+        allow_plaintext_non_loopback,
         ...(ctx.selfExe !== undefined ? { selfExe: ctx.selfExe } : {}),
       },
       (input, archive, activeStore, supervisor, mirror, peerUid) =>
@@ -109,5 +108,5 @@ function renderReadyText(input: {
   const { opts, format, ready, readyData, emit, isTty } = input;
   if (opts.out !== undefined) return format === "json" ? JSON.stringify({ out: opts.out }) : `out=${JSON.stringify(opts.out)}`;
   if (format === "json") return JSON.stringify(readyData);
-  return emit.render({ ...ready, data: readyData }, isTty && opts.noColor !== true);
+  return emit.render({ ...ready, data: readyData }, isTty && opts.no_color !== true);
 }

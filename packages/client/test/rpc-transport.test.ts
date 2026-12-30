@@ -20,7 +20,7 @@ const bunBin = (): string => {
 };
 
 const frame = { kind: "snapshot", token: null, text: "ok", json: "{}" };
-const error = { code: DiagCode.E_IO_UPSTREAM, retryable: false, trace_id: "t", hint: "boom" };
+const error = { code: DiagCode.E_IO_UPSTREAM, retryable: false, trace_id: "t", message: "boom" };
 
 const rawHttpStatus = (port: number, request: string): Promise<number> =>
   new Promise((resolve, reject) => {
@@ -115,7 +115,7 @@ describe("mcp http bind and auth policy", () => {
     await expect(serveMcpHttp(app, { hostname: "0.0.0.0", port: 0, permitToken: "permit-a" })).rejects.toThrow(
       "refusing plaintext non-loopback mcp bind",
     );
-    await expect(serveMcpHttp(app, { hostname: "0.0.0.0", port: 0, allowPlaintextNonLoopback: true })).rejects.toThrow(
+    await expect(serveMcpHttp(app, { hostname: "0.0.0.0", port: 0, allow_plaintext_non_loopback: true })).rejects.toThrow(
       "requires a permit token",
     );
   });
@@ -161,7 +161,7 @@ describe("mcp http bind and auth policy", () => {
       hostname: "0.0.0.0",
       port: 0,
       permitToken: "permit-a",
-      allowPlaintextNonLoopback: true,
+      allow_plaintext_non_loopback: true,
     });
     try {
       const url = `http://127.0.0.1:${handle.port}/mcp`;
@@ -190,7 +190,7 @@ describe("capcli-remote down failure shape", () => {
           {
             outcome: "ERROR",
             exitCode: 1,
-            error: { code: DiagCode.E_PERMIT_INVALID, retryable: false, trace_id: "t", hint: "missing permit token" },
+            error: { code: DiagCode.E_PERMIT_INVALID, retryable: false, trace_id: "t", message: "missing permit token" },
           },
           { status: 401 },
         ),

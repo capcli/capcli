@@ -1,7 +1,13 @@
-import type { InstanceConfig } from "@capcli/protocol";
-import { assertSqliteFileShape, assertSqliteQuickCheck, openSqliteDatabase, openSqlitePair, sha256Hex, stderrLog } from "@capcli/runtime";
+import { type InstanceConfig, type RegistryJson, errorMessageOfCore } from "@capcli/protocol";
+import {
+  assertSqliteFileShape,
+  assertSqliteQuickCheck,
+  openSqliteDatabase,
+  openSqlitePair,
+  sha256Hex,
+  writeStderrJsonLog,
+} from "@capcli/runtime";
 import { assertRuntimeEnvConfig } from "./env-policy.wire.js";
-import { errMessageCore } from "./fault.core.js";
 import { assertEnvMatch, assertInstanceConfigNoDrift, assertWorkspaceSystemManifest } from "./instance-sync.wire.js";
 import { acquireDbFileLock, acquireLiveDbPathLock, dbFileExists } from "./sqlite-file.wire.js";
 import { applyBootPragmas, applyFreshSchema, assertRuntimeMetaSeeded, readBootPragmas, readSchemaState } from "./store-meta.wire.js";
@@ -15,7 +21,7 @@ import {
   schemaBootKindCore,
 } from "./store-schema.core.js";
 import { createEngineTxn } from "./store-txn.wire.js";
-import type { EngineCaches, EngineStore, OpenEngineStoreInput } from "./store.types.js";
+import type { EngineCaches, EngineStore, OpenEngineStoreOptions } from "./store.types.js";
 import { readInstanceConfig } from "./store.wire.js";
 
 function createEngineCaches(session: ReturnType<typeof openSqlitePair>, readonly: boolean): EngineCaches {
@@ -28,12 +34,17 @@ function createEngineCaches(session: ReturnType<typeof openSqlitePair>, readonly
       try {
         listener();
       } catch (err) {
-        stderrLog("store_commit_listener_fault", { error: errMessageCore(err) });
+        writeStderrJsonLog("store_commit_listener_fault", { error: errorMessageOfCore(err) });
       }
     }
   };
+  const registryCache = new Map<string, RegistryJson>();
   return {
-    registry: new Map(),
+    registry: registryCache,
+    cacheRegistry: (key, parsed) => {
+      if (registryCache.size >= 4) registryCache.clear();
+      registryCache.set(key, parsed);
+    },
     readConfig: () => config,
     writeConfig: (next) => {
       config = next;
@@ -59,7 +70,7 @@ function createEngineCaches(session: ReturnType<typeof openSqlitePair>, readonly
         const row = session.ro.get<{ mirror_fenced: number }>("SELECT mirror_fenced FROM runtime_meta WHERE id = 1");
         if (row !== null && row.mirror_fenced !== 0) mirrorFenced = true;
       } catch (err) {
-        const message = errMessageCore(err);
+        const message = errorMessageOfCore(err);
         if (!/no such (?:table|column)/i.test(message)) mirrorFenced = true;
       }
       return mirrorFenced;
@@ -95,10 +106,10 @@ const openReadonlySession = (dbPath: string): ReturnType<typeof openSqlitePair> 
   }
 };
 
-export function openEngineStore(input: OpenEngineStoreInput): EngineStore {
-  const safePath = assertSafeDbPathCore(input.dbPath);
-  const readonly = input.policy.kind === "readonly";
-  const mustExist = readonly || input.mustExist === true;
+export function openEngineStore(dbPath: string, options: OpenEngineStoreOptions): EngineStore {
+  const safePath = assertSafeDbPathCore(dbPath);
+  const readonly = options.kind === "readonly";
+  const mustExist = options.kind !== "bootstrap" || options.mustExist === true;
   assertRuntimeEnvConfig();
   if (mustExist && !dbFileExists(safePath))
     assertSqliteFileShape(safePath, {
@@ -143,7 +154,7 @@ export function openEngineStore(input: OpenEngineStoreInput): EngineStore {
     },
   };
   try {
-    verifyBoot(store, input, safePath, session, existed, readonly);
+    verifyBoot(store, options, safePath, session, existed, readonly);
     return store;
   } catch (err) {
     store.close();
@@ -153,7 +164,7 @@ export function openEngineStore(input: OpenEngineStoreInput): EngineStore {
 
 function verifyBoot(
   store: EngineStore,
-  input: OpenEngineStoreInput,
+  options: OpenEngineStoreOptions,
   safePath: string,
   session: ReturnType<typeof openSqlitePair>,
   existed: boolean,
@@ -168,11 +179,10 @@ function verifyBoot(
   const pragmas = readBootPragmas(store);
   assertBootPragmaCore(pragmas.journalMode, pragmas.synchronous, pragmas.userVersion, ENGINE_SCHEMA_VERSION);
   assertSchemaFingerprintCore(readSchemaState(store).schemaSql, sha256Hex);
-  enforceBootPolicy(store, input);
+  enforceBootPolicy(store, options);
 }
 
-function enforceBootPolicy(store: EngineStore, input: OpenEngineStoreInput): void {
-  const policy = input.policy;
+function enforceBootPolicy(store: EngineStore, policy: OpenEngineStoreOptions): void {
   if (policy.kind === "bootstrap") {
     try {
       assertTopologySupportedCore(readInstanceConfig(store).topology_mode);

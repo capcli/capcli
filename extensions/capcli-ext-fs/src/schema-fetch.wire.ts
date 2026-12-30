@@ -1,5 +1,5 @@
-import type { JcsObject } from "@capcli/protocol";
-import { type BundleSchema, decodeBundleSchema } from "./schema.core.js";
+import type { BundleSchema, JcsObject } from "@capcli/protocol";
+import { decodeBundleSchema } from "./schema.core.js";
 import { asTransportError } from "./transport.core.js";
 import type { RpcInvoker } from "./transport.types.js";
 

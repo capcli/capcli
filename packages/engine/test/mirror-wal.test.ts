@@ -108,7 +108,7 @@ const errorCodeOfAsync = async (fn: () => Promise<MirrorLease>): Promise<string>
 
 const makeSourceDb = (label: string): { dbPath: string; store: ReturnType<typeof openEngineStore> } => {
   const dbPath = join(makeDir(label), "capcli.db");
-  const store = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
+  const store = openEngineStore(dbPath, { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_mirror", CONFIG_JSON);
   disableWalAutocheckpoint(store);
   return { dbPath, store };
@@ -207,7 +207,7 @@ describe("mirror ship and claim over fake s3", () => {
     expect(readHeartbeat(claimPath)).toBe(222);
     expect(claimed.head.epoch).toBe(head.epoch + 1);
     expect(claimed.head.wal_bytes).toBe(0);
-    openEngineStore({ dbPath: claimPath, policy: { kind: "bootstrap" } }).close();
+    openEngineStore(claimPath, { kind: "bootstrap" }).close();
   });
 
   test("head without wal metadata still claims", async () => {

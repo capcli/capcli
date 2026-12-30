@@ -64,7 +64,7 @@ describe("scenario admission vault scan semantics", () => {
     const bundleDir = join(stateDir, "bundle");
     mkdirSync(join(bundleDir, "cells"), { recursive: true });
     writeFileSync(join(bundleDir, "cells", "order.js"), WORKER_JS);
-    const store = openEngineStore({ dbPath: join(stateDir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+    const store = openEngineStore(join(stateDir, "private", "capcli.db"), { kind: "bootstrap" });
     try {
       initRuntimeMeta(
         store,
@@ -111,7 +111,7 @@ describe("scenario admission vault scan semantics", () => {
       const harness = createScenarioHarness(store, bundleDir, artifacts, "tenant", 1_700_000_000_000);
       let denialCode = "NO_ERROR";
       try {
-        harness.emitUntrusted("order.capture", { token: secret });
+        await harness.emitUntrusted("order.capture", { token: secret });
       } catch (err) {
         denialCode = err instanceof CapcliDomainError ? err.diagnostic.code : "RAW";
       }
@@ -121,7 +121,7 @@ describe("scenario admission vault scan semantics", () => {
       );
       expect(denial?.input_json).toContain("[REDACTED]");
       expect(denial?.input_json).not.toContain(secret);
-      harness.emit("order.capture", { token: secret });
+      await harness.emit("order.capture", { token: secret });
       const queued = withEngineDb(store, "ro", (db) =>
         db.get<{ readonly status: string }>("SELECT status FROM signals WHERE target = 'order.capture'"),
       );

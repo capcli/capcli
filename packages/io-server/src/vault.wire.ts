@@ -6,25 +6,26 @@ import {
   assertSafeRelativePath,
   createCapcliError,
   decodeUtf8,
+  isEnoent,
   isPortableRelativePathCore,
+  normalizeVaultBackendCore,
   utf8Bytes,
 } from "@capcli/protocol";
 import {
   acquireExclusiveFileLock,
   aes256GcmDecrypt,
   aes256GcmEncrypt,
-  join,
+  joinPath,
   lstat,
   randomBytes,
   readConfinedBytes,
   readEnvVar,
   readEnvVarStrict,
   sha256Bytes,
-  stderrLog,
   writeAtomicBytes,
+  writeStderrJsonLog,
 } from "@capcli/runtime";
 import type { ResolvedVaultSecrets, VaultCache, VaultFileFingerprint, VaultOptions, VaultSecretSource } from "./driver.types.js";
-import { primaryVaultEnvKeyCore } from "./vault-env.core.js";
 import { decodeVaultKey, listVaultFileRefs, readVaultKeyFile } from "./vault-files.wire.js";
 import {
   HEADER_BYTES,
@@ -35,7 +36,7 @@ import {
   type VaultKeyMaterial,
   type VaultKeys,
   isEncryptedVaultBytesCore,
-  normalizeVaultBackendCore,
+  primaryVaultEnvKeyCore,
   readVaultCacheCore,
 } from "./vault-policy.core.js";
 
@@ -58,7 +59,7 @@ function logEnvSecretSourceOnce(cache: VaultCache, ref: string, backend: string)
   const key = `${ref}\0${backend}`;
   if (cache.envSourceLogged.has(key)) return;
   cache.envSourceLogged.add(key);
-  stderrLog("vault_secret_source", { vault_ref: ref, source: "env", backend });
+  writeStderrJsonLog("vault_secret_source", { vault_ref: ref, source: "env", backend });
 }
 
 const vaultKeyMaterial = (key: Uint8Array): VaultKeyMaterial => ({
@@ -241,9 +242,6 @@ const rewriteEncryptedVaultSecret = (input: RewriteVaultSecretInput): string => 
   return value;
 };
 
-const isMissingVaultFileError = (err: Error | null): boolean =>
-  err !== null && "code" in err && (err.code === "ENOENT" || err.code === "ENOTDIR");
-
 interface ResolveVaultFileSecretInput {
   readonly stateDir: string;
   readonly ref: VaultRef;
@@ -261,7 +259,7 @@ const resolveVaultFileSecret = (input: ResolveVaultFileSecretInput): string => {
   try {
     bytes = readConfinedBytes(vaultRootOf(stateDir), rel, MAX_VAULT_FILE_BYTES);
   } catch (err) {
-    if (isMissingVaultFileError(err instanceof Error ? err : null)) {
+    if (isEnoent(err)) {
       throw createCapcliError({
         code: DiagCode.E_MISSING_SECRET,
         remedy: `missing vault secret ${ref}; provision it with: capcli permit secret-set ${ref} < secret_file, or set ${primaryVaultEnvKeyCore(rel)}`,
@@ -310,7 +308,7 @@ const readVaultFileBytesOrNull = (stateDir: string, rel: string): Uint8Array | n
   try {
     return readConfinedBytes(vaultRootOf(stateDir), rel, MAX_VAULT_FILE_BYTES);
   } catch (err) {
-    if (isMissingVaultFileError(err instanceof Error ? err : null)) return null;
+    if (isEnoent(err)) return null;
     throw err;
   }
 };
@@ -371,7 +369,7 @@ function assertVaultKeyMatchesExisting(stateDir: string, keys: NonNullable<Retur
 }
 
 export function writeVaultSecret(stateDir: string, vaultRef: VaultRef, secretValue: string, opts: VaultOptions, cache: VaultCache): void {
-  const lock = acquireExclusiveFileLock(join(stateDir, "private", "vault-write.lock"));
+  const lock = acquireExclusiveFileLock(joinPath(stateDir, "private", "vault-write.lock"));
   try {
     writeVaultSecretLocked(stateDir, vaultRef, secretValue, opts, cache);
   } finally {
@@ -408,7 +406,7 @@ export function assertVaultBackendReady(stateDir: string, backend?: VaultBackend
   return vaultContextOf(stateDir, { backend }).backend;
 }
 
-export interface ReloadVaultResult {
+interface ReloadVaultResult {
   readonly reloadedCount: number;
   readonly envSourcedRefs: readonly string[];
   readonly backend: VaultBackend;

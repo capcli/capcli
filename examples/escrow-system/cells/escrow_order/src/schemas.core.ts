@@ -42,13 +42,13 @@ export const checkoutSubmittedSchema = s.object({
 
 export const checkoutSubmittedV1Schema = s.object({ order_id: str, buyer_id: str, gross_cents: intS });
 export const ledgerReservedSchema = s.object({ hold_id: str, ok: s.boolean() });
-export const stripeIntentReadySchema = s.ioReply("stripe", "create_intent");
+export const stripeIntentReadySchema = s.io_reply("stripe", "create_intent");
 export const stewardApprovedSchema = s.object({
   gate_id: str,
   decision: s.enum(["approve", "reject"]),
   note: str.optional(),
 });
-export const stripeCapturedSchema = s.ioReply("stripe", "capture");
+export const stripeCapturedSchema = s.io_reply("stripe", "capture");
 export const stripeWebhookCapturedSchema = s.object({
   order_id: str,
   psp_intent_id: str,
@@ -56,6 +56,6 @@ export const stripeWebhookCapturedSchema = s.object({
   webhook_ts: intS,
 });
 export const reconcileWebhookSchema = s.object({ psp_intent_id: str, decision: s.enum(["commit", "release"]) });
-export const stripeTerminalReplySchema = s.ioReply("stripe", "refund");
+export const stripeTerminalReplySchema = s.io_reply("stripe", "refund");
 export const sagaTimeoutSchema = s.object({ phase: s.enum(["reserve", "intent", "approval", "capture"]) });
 export const fraudFlaggedSchema = s.object({ order_id: str, reason: str });

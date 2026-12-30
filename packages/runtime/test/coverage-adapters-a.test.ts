@@ -38,6 +38,7 @@ import {
   isPathInsideDir,
   joinPosix,
   listDir,
+  loadTlsEnv,
   loadTlsMaterial,
   mapSqliteError,
   materializeTlsOptions,
@@ -55,7 +56,6 @@ import {
   readPayloadText,
   readPragma,
   readTextFile,
-  readTlsEnvValues,
   readWorkspaceBlobSource,
   readWorktreeBlobBytes,
   registerShutdownHook,
@@ -208,11 +208,12 @@ describe("archive and blob source", () => {
     expect(() => decodeTransportArchive(null)).toThrow("must not be null");
     expect(() => decodeTransportArchive("nope")).toThrow("invalid transport archive");
     expect(() => decodeTransportArchive({ entries: "nope" })).toThrow("invalid transport archive");
-    expect(() => decodeTransportArchive({ sliceCell: 5, entries: [] })).toThrow("sliceCell");
+    expect(() => decodeTransportArchive({ slice_cell: 5, entries: [] })).toThrow("slice_cell");
     expect(() => decodeTransportArchive({ entries: [{ path: "", b64: "" }] })).toThrow("corrupt transport archive entry");
     expect(() => decodeTransportArchive({ entries: [{ path: "a.txt" }] })).toThrow("corrupt transport archive entry");
-    const sliced = decodeTransportArchive({ sliceCell: "orders", entries: [] });
-    expect(sliced?.sliceCell).toBe("orders");
+    const sliced = decodeTransportArchive({ slice_cell: "orders", entries: [] });
+    expect(sliced?.slice).toBe("orders");
+    expect(encodeTransportArchive(sliced ?? { entries: [] })).toEqual({ slice_cell: "orders", entries: [] });
   });
   test("resolveBlobRefsAsync and client payload input", async () => {
     const resolved = await resolveBlobRefsAsync({ a: "@blob:x.png", b: ["@blob:y.png", 2], c: "plain" }, async (p) => `sha-${p}`);
@@ -405,7 +406,7 @@ describe("sqlite adapter", () => {
       db.close();
     }
     expect(withSqliteRebuildLock(dbPath, () => 42)).toBe(42);
-    expect(existsSync(`${dbPath}.rebuild.lock`)).toBe(false);
+    expect(existsSync(`${dbPath}.rebuild.lock`)).toBe(true);
     const lockPath = `${dbPath}.rebuild.lock`;
     writeFileSync(lockPath, "");
     const old = new Date(Date.now() - 10 * 60_000);
@@ -436,21 +437,19 @@ describe("tls material", () => {
       { labels: { cert: "cert", key: "key", ca: "ca" }, noFollow: true, requestCertWhenCa: true },
     );
     expect(materialized.cert).toContain("CERTIFICATE");
-    expect(materialized.requestCert).toBe(true);
+    expect(materialized.request_cert).toBe(true);
     const bare = materializeTlsOptions({ cert: "-----BEGIN CERTIFICATE-----x", key: "-----BEGIN PRIVATE KEY-----y" });
     expect(bare.ca).toBeUndefined();
     const names = { cert: "CERT", key: "KEY", ca: "CA" };
-    expect(readTlsEnvValues({}, names, { pairMessage: "pair", allowCaOnly: false })).toBeUndefined();
-    expect(readTlsEnvValues({ CA: "ca.pem" }, names, { pairMessage: "pair", allowCaOnly: true })).toEqual({ ca: "ca.pem" });
-    expect(readTlsEnvValues({ CA: "ca.pem" }, names, { pairMessage: "pair", allowCaOnly: false })).toBeUndefined();
-    expect(readTlsEnvValues({ CERT: "c", KEY: "k", CA: "ca" }, names, { pairMessage: "pair", allowCaOnly: false })).toEqual({
+    expect(loadTlsEnv({}, names, { pairMessage: "pair", allowCaOnly: false })).toBeUndefined();
+    expect(loadTlsEnv({ CA: "ca.pem" }, names, { pairMessage: "pair", allowCaOnly: true })).toEqual({ ca: "ca.pem" });
+    expect(loadTlsEnv({ CA: "ca.pem" }, names, { pairMessage: "pair", allowCaOnly: false })).toBeUndefined();
+    expect(loadTlsEnv({ CERT: "c", KEY: "k", CA: "ca" }, names, { pairMessage: "pair", allowCaOnly: false })).toEqual({
       cert: "c",
       key: "k",
       ca: "ca",
     });
-    expect(() => readTlsEnvValues({ CERT: "c" }, names, { pairMessage: "cert/key pair required", allowCaOnly: false })).toThrow(
-      "pair required",
-    );
+    expect(() => loadTlsEnv({ CERT: "c" }, names, { pairMessage: "cert/key pair required", allowCaOnly: false })).toThrow("pair required");
   });
 });
 

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerSupervisor } from "@capcli/engine";
-import { readLatestBundleSha } from "../src/bundle-dir.wire.js";
+import { readLatestBundleSha } from "../src/bundle.wire.js";
 import { restartBundlePeers } from "../src/daemon-loop.wire.js";
 
 describe("surface bundle byte integrity", () => {

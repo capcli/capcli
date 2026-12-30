@@ -4,10 +4,10 @@ import {
   FROZEN_LIMITS,
   type FixtureDryRunResult,
   type SimulateTurnResult,
+  type VerbResult,
   type VerifyPresentation,
   objectEntries,
 } from "@capcli/protocol";
-import type { VerbResult } from "@capcli/protocol";
 import {
   formatInspectCell,
   formatInspectCorr,

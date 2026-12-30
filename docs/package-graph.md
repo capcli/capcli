@@ -9,57 +9,57 @@ Packages: **12**. DAG: `protocol -> runtime -> sdk -> wire -> engine -> {io-serv
 
 | Package | Declared dependencies | Src files | Src lines | Test files | Roles (types/core/adapter/wire/index/other) |
 |---|---|---:|---:|---:|---|
-| `@capcli/protocol` (`packages/protocol`) | — | 68 | 10512 | 13 | 16/51/0/0/1/0 |
-| `@capcli/runtime` (`packages/runtime`) | `@capcli/protocol` | 25 | 4732 | 10 | 1/0/16/7/1/0 |
-| `@capcli/sdk` (`packages/sdk`) | `@capcli/protocol` | 19 | 2499 | 8 | 6/11/0/1/1/0 |
-| `@capcli/wire` (`packages/wire`) | `@capcli/protocol` | 5 | 658 | 5 | 1/1/0/2/1/0 |
-| `@capcli/ext-sdk` (`packages/ext-sdk`) | `@capcli/protocol`, `@capcli/sdk`, `@capcli/wire` | 7 | 2512 | 3 | 1/1/0/3/1/1 |
-| `@capcli/engine` (`packages/engine`) | `@capcli/protocol`, `@capcli/runtime` | 76 | 11756 | 27 | 3/28/0/44/1/0 |
-| `@capcli/io-server` (`packages/io-server`) | `@capcli/protocol`, `@capcli/runtime`, `@capcli/wire` | 19 | 2709 | 12 | 1/6/0/11/1/0 |
-| `@capcli/sql-view-server` (`packages/sql-view-server`) | `@capcli/protocol`, `@capcli/runtime`, `@capcli/wire` | 5 | 635 | 5 | 0/1/0/3/1/0 |
-| `@capcli/governance` (`packages/governance`) | `@capcli/engine`, `@capcli/io-server`, `@capcli/protocol`, `@capcli/runtime`, `@capcli/sql-view-server`, `typescript` | 62 | 7922 | 24 | 2/34/0/25/1/0 |
-| `@capcli/surface` (`packages/surface`) | `@capcli/engine`, `@capcli/governance`, `@capcli/io-server`, `@capcli/protocol`, `@capcli/runtime`, `@capcli/sdk`, `@capcli/sql-view-server`, `@capcli/wire`, `@dyffr/codec`, `@dyffr/contracts`, `@dyffr/merkle`, `@dyffr/viewsig` | 89 | 11000 | 31 | 3/26/0/59/1/0 |
-| `@capcli/client` (`packages/client`) | `@capcli/protocol`, `@capcli/runtime`, `@dyffr/contracts` | 33 | 3242 | 14 | 3/9/0/20/1/0 |
-| `@capcli/cli` (`packages/cli`) | `@capcli/client`, `@capcli/io-server`, `@capcli/protocol`, `@capcli/runtime`, `@capcli/sql-view-server`, `@capcli/surface`, `@capcli/wire` | 5 | 458 | 7 | 0/0/0/4/1/0 |
+| `@capcli/protocol` (`packages/protocol`) | — | 62 | 11623 | 14 | 16/45/0/0/1/0 |
+| `@capcli/runtime` (`packages/runtime`) | `@capcli/protocol` | 27 | 4678 | 11 | 1/0/16/9/1/0 |
+| `@capcli/sdk` (`packages/sdk`) | `@capcli/protocol` | 20 | 2464 | 8 | 6/12/0/1/1/0 |
+| `@capcli/wire` (`packages/wire`) | `@capcli/protocol` | 5 | 610 | 5 | 1/1/0/2/1/0 |
+| `@capcli/client` (`packages/client`) | `@capcli/protocol`, `@capcli/runtime`, `@dyffr/contracts` | 30 | 2812 | 14 | 3/7/0/19/1/0 |
+| `@capcli/engine` (`packages/engine`) | `@capcli/protocol`, `@capcli/runtime` | 66 | 11835 | 27 | 2/22/0/41/1/0 |
+| `@capcli/ext-sdk` (`packages/ext-sdk`) | `@capcli/protocol`, `@capcli/sdk`, `@capcli/wire` | 7 | 2440 | 3 | 1/1/0/3/1/1 |
+| `@capcli/io-server` (`packages/io-server`) | `@capcli/protocol`, `@capcli/runtime`, `@capcli/wire` | 18 | 2729 | 12 | 1/5/0/11/1/0 |
+| `@capcli/sql-view-server` (`packages/sql-view-server`) | `@capcli/protocol`, `@capcli/runtime`, `@capcli/wire` | 5 | 609 | 5 | 0/1/0/3/1/0 |
+| `@capcli/governance` (`packages/governance`) | `@capcli/engine`, `@capcli/io-server`, `@capcli/protocol`, `@capcli/runtime`, `@capcli/sql-view-server`, `typescript` | 59 | 8139 | 23 | 2/33/0/23/1/0 |
+| `@capcli/surface` (`packages/surface`) | `@capcli/engine`, `@capcli/governance`, `@capcli/io-server`, `@capcli/protocol`, `@capcli/runtime`, `@capcli/sdk`, `@capcli/sql-view-server`, `@capcli/wire`, `@dyffr/codec`, `@dyffr/contracts`, `@dyffr/merkle`, `@dyffr/viewsig` | 60 | 10366 | 31 | 3/13/0/43/1/0 |
+| `@capcli/cli` (`packages/cli`) | `@capcli/client`, `@capcli/io-server`, `@capcli/protocol`, `@capcli/runtime`, `@capcli/sql-view-server`, `@capcli/surface`, `@capcli/wire` | 5 | 347 | 7 | 0/0/0/4/1/0 |
 
 ## Actual AST import edges (`src/` import/export/dynamic-import/require/import-type specifiers, external packages included)
 
 | From | To | Specifiers |
 |---|---|---:|
-| `@capcli/runtime` | `@capcli/protocol` | 21 |
-| `@capcli/sdk` | `@capcli/protocol` | 16 |
+| `@capcli/runtime` | `@capcli/protocol` | 23 |
+| `@capcli/sdk` | `@capcli/protocol` | 17 |
 | `@capcli/wire` | `@capcli/protocol` | 5 |
+| `@capcli/client` | `@capcli/protocol` | 27 |
+| `@capcli/client` | `@capcli/runtime` | 17 |
+| `@capcli/client` | `@dyffr/contracts` | 11 |
+| `@capcli/engine` | `@capcli/protocol` | 81 |
+| `@capcli/engine` | `@capcli/runtime` | 41 |
 | `@capcli/ext-sdk` | `@capcli/protocol` | 6 |
 | `@capcli/ext-sdk` | `@capcli/sdk` | 2 |
 | `@capcli/ext-sdk` | `@capcli/wire` | 3 |
-| `@capcli/engine` | `@capcli/protocol` | 94 |
-| `@capcli/engine` | `@capcli/runtime` | 41 |
-| `@capcli/io-server` | `@capcli/protocol` | 18 |
+| `@capcli/io-server` | `@capcli/protocol` | 17 |
 | `@capcli/io-server` | `@capcli/runtime` | 8 |
 | `@capcli/io-server` | `@capcli/wire` | 1 |
 | `@capcli/sql-view-server` | `@capcli/protocol` | 5 |
 | `@capcli/sql-view-server` | `@capcli/runtime` | 3 |
 | `@capcli/sql-view-server` | `@capcli/wire` | 1 |
-| `@capcli/governance` | `@capcli/engine` | 19 |
+| `@capcli/governance` | `@capcli/engine` | 18 |
 | `@capcli/governance` | `@capcli/io-server` | 5 |
-| `@capcli/governance` | `@capcli/protocol` | 64 |
+| `@capcli/governance` | `@capcli/protocol` | 60 |
 | `@capcli/governance` | `@capcli/runtime` | 21 |
 | `@capcli/governance` | `@capcli/sql-view-server` | 2 |
 | `@capcli/governance` | `typescript` | 7 |
-| `@capcli/surface` | `@capcli/engine` | 90 |
-| `@capcli/surface` | `@capcli/governance` | 12 |
+| `@capcli/surface` | `@capcli/engine` | 34 |
+| `@capcli/surface` | `@capcli/governance` | 11 |
 | `@capcli/surface` | `@capcli/io-server` | 3 |
-| `@capcli/surface` | `@capcli/protocol` | 126 |
-| `@capcli/surface` | `@capcli/runtime` | 51 |
+| `@capcli/surface` | `@capcli/protocol` | 60 |
+| `@capcli/surface` | `@capcli/runtime` | 36 |
 | `@capcli/surface` | `@capcli/sql-view-server` | 3 |
-| `@capcli/surface` | `@capcli/wire` | 2 |
-| `@capcli/surface` | `@dyffr/codec` | 5 |
-| `@capcli/surface` | `@dyffr/contracts` | 23 |
+| `@capcli/surface` | `@capcli/wire` | 1 |
+| `@capcli/surface` | `@dyffr/codec` | 4 |
+| `@capcli/surface` | `@dyffr/contracts` | 16 |
 | `@capcli/surface` | `@dyffr/merkle` | 1 |
-| `@capcli/surface` | `@dyffr/viewsig` | 4 |
-| `@capcli/client` | `@capcli/protocol` | 35 |
-| `@capcli/client` | `@capcli/runtime` | 20 |
-| `@capcli/client` | `@dyffr/contracts` | 13 |
+| `@capcli/surface` | `@dyffr/viewsig` | 3 |
 | `@capcli/cli` | `@capcli/client` | 3 |
 | `@capcli/cli` | `@capcli/io-server` | 1 |
 | `@capcli/cli` | `@capcli/protocol` | 3 |

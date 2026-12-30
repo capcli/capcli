@@ -1,5 +1,5 @@
 import { createCapcliError } from "./diagnostics.core.js";
-import { normalizeHostname, parseUrl } from "./url.core.js";
+import { isLoopbackHost, normalizeHostname, parseUrl } from "./url.core.js";
 import type { UrlLike } from "./url.types.js";
 
 const STRICT_V4_RE = /^(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})$/;
@@ -176,11 +176,9 @@ const parseEgressUrl = (urlStr: string): UrlLike => {
   }
 };
 
-function assertEgressProtocolAndCredentials(url: UrlLike, httpsOnly: boolean): void {
+function assertEgressProtocol(url: UrlLike, httpsOnly: boolean): void {
   if (url.protocol !== "https:" && (httpsOnly || url.protocol !== "http:"))
     throw createCapcliError({ code: "E_IO_SSRF", remedy: `blocked egress protocol ${url.protocol}`, culprit: "caller" });
-  if (url.username.length > 0 || url.password.length > 0)
-    throw createCapcliError({ code: "E_IO_SSRF", remedy: "egress url must not embed credentials", culprit: "caller" });
 }
 
 const egressHostname = (url: UrlLike): string => {
@@ -193,12 +191,28 @@ const egressHostname = (url: UrlLike): string => {
   return host;
 };
 
-export function assertSafeEgressUrl(
-  urlStr: string,
-  opts: { readonly httpsOnly: boolean; readonly egressHosts?: readonly string[] },
-): UrlLike {
+export interface EgressUrlOpts {
+  readonly https_only?: boolean | undefined;
+  readonly egress_hosts?: readonly string[] | undefined;
+  readonly allow_loopback?: boolean | undefined;
+  readonly s3?: boolean | undefined;
+}
+
+export function assertSafeEgressUrl(urlStr: string, opts: EgressUrlOpts = {}): UrlLike {
   const url = parseEgressUrl(urlStr);
-  assertEgressProtocolAndCredentials(url, opts.httpsOnly);
-  assertEgressHostAllowed(egressHostname(url), opts.egressHosts);
+  if (url.username.length > 0 || url.password.length > 0)
+    throw createCapcliError({ code: "E_IO_SSRF", remedy: "egress url must not embed credentials", culprit: "caller" });
+  const loopback = isLoopbackHost(url.hostname.toLowerCase());
+  if (opts.s3 === true) {
+    if (url.protocol === "https:") {
+      assertEgressHostAllowed(normalizeHostname(url.hostname), opts.egress_hosts);
+      return url;
+    }
+    if (url.protocol === "http:" && loopback) return url;
+    throw createCapcliError({ code: "E_IO_SSRF", remedy: "s3 endpoint must be https or loopback http", culprit: "caller" });
+  }
+  assertEgressProtocol(url, opts.https_only === true);
+  if (opts.allow_loopback === true && loopback) return url;
+  assertEgressHostAllowed(egressHostname(url), opts.egress_hosts);
   return url;
 }

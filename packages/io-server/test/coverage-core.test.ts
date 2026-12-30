@@ -26,6 +26,7 @@ import {
   buildIoRequestHeadersCore,
   classifyIoResponse,
   classifyIoTransportFaultCore,
+  classifyMockOutboxSettlement,
   parseIoReqParamsCore,
   resolveIoTargetUrlCore,
   resolveOutboxEndpointCore,
@@ -101,18 +102,18 @@ describe("io core target url", () => {
       "https://api.example.com/v1/echo/a%20b",
     );
     expect(resolveIoTargetUrlCore("https://sub.example.com", "/x", {}, ["*.example.com"])).toContain("sub.example.com");
-    expect(() => resolveIoTargetUrlCore("https://example.com", "/x", {}, ["*.example.com"])).toThrow("not in egressHosts");
-    expect(() => resolveIoTargetUrlCore("https://api.example.com", "/x", {}, ["other.example.com"])).toThrow("not in egressHosts");
-    expect(resolveIoTargetUrlCore("http://127.0.0.1:8080/base", "/x", {}, ["127.0.0.1"], { allowLoopback: true })).toBe(
+    expect(() => resolveIoTargetUrlCore("https://example.com", "/x", {}, ["*.example.com"])).toThrow("not in egress_hosts");
+    expect(() => resolveIoTargetUrlCore("https://api.example.com", "/x", {}, ["other.example.com"])).toThrow("not in egress_hosts");
+    expect(resolveIoTargetUrlCore("http://127.0.0.1:8080/base", "/x", {}, ["127.0.0.1"], { allow_loopback: true })).toBe(
       "http://127.0.0.1:8080/base/x",
     );
     expect(() =>
-      resolveIoTargetUrlCore("http://127.0.0.1:8080", "/x", {}, ["127.0.0.1"], { allowLoopback: true, httpsOnly: true }),
+      resolveIoTargetUrlCore("http://127.0.0.1:8080", "/x", {}, ["127.0.0.1"], { allow_loopback: true, https_only: true }),
     ).toThrow("blocked egress protocol");
-    expect(() => resolveIoTargetUrlCore("http://user:pass@127.0.0.1:8080", "/x", {}, ["127.0.0.1"], { allowLoopback: true })).toThrow(
+    expect(() => resolveIoTargetUrlCore("http://user:pass@127.0.0.1:8080", "/x", {}, ["127.0.0.1"], { allow_loopback: true })).toThrow(
       "embed credentials",
     );
-    expect(() => resolveIoTargetUrlCore("not a url", "/x", {}, ["x"], { allowLoopback: true })).toThrow();
+    expect(() => resolveIoTargetUrlCore("not a url", "/x", {}, ["x"], { allow_loopback: true })).toThrow();
     expect(() => resolveIoTargetUrlCore("https://api.example.com", "//evil.example.com/x", {}, ["api.example.com"])).toThrow("unsafe path");
     expect(() => resolveIoTargetUrlCore("https://api.example.com", "https://evil.example.com/x", {}, ["api.example.com"])).toThrow(
       "unsafe path",
@@ -149,24 +150,36 @@ describe("io core target url", () => {
     expect(() => parseIoReqParamsCore('["x"]')).toThrow("must be object");
     const secrets = { "vault://probe/key": "s3cret" };
     expect(
-      buildIoRequestHeadersCore({ type: "bearer", vault_ref: "vault://probe/key" }, secrets, "Idempotency-Key", "idem1", hmacSha256Hex),
+      buildIoRequestHeadersCore(
+        { type: "bearer", vault_ref: "vault://probe/key" },
+        secrets,
+        "Idempotency-Key",
+        "idem1",
+        hmacSha256Hex,
+        encodeBase64,
+      ),
     ).toEqual({
       "content-type": "application/json",
       authorization: "Bearer s3cret",
       "idempotency-key": "idem1",
     });
     expect(
-      buildIoRequestHeadersCore({ type: "basic", vault_ref: "vault://probe/key" }, secrets, undefined, "idem1", hmacSha256Hex)[
-        "authorization"
-      ],
+      buildIoRequestHeadersCore(
+        { type: "basic", vault_ref: "vault://probe/key" },
+        secrets,
+        undefined,
+        "idem1",
+        hmacSha256Hex,
+        encodeBase64,
+      )["authorization"],
     ).toBe(`Basic ${encodeBase64(utf8Bytes("s3cret"))}`);
     expect(
-      buildIoRequestHeadersCore({ type: "hmac", vault_ref: "vault://probe/key" }, secrets, undefined, "idem1", hmacSha256Hex)[
+      buildIoRequestHeadersCore({ type: "hmac", vault_ref: "vault://probe/key" }, secrets, undefined, "idem1", hmacSha256Hex, encodeBase64)[
         "x-signature"
       ],
     ).toBe(hmacSha256Hex("s3cret", "idem1"));
     expect(() =>
-      buildIoRequestHeadersCore({ type: "bearer", vault_ref: "vault://missing" }, secrets, undefined, "i", hmacSha256Hex),
+      buildIoRequestHeadersCore({ type: "bearer", vault_ref: "vault://missing" }, secrets, undefined, "i", hmacSha256Hex, encodeBase64),
     ).toThrow("missing vault secret");
     expect(() =>
       buildIoRequestHeadersCore(
@@ -175,15 +188,63 @@ describe("io core target url", () => {
         undefined,
         "i",
         hmacSha256Hex,
+        encodeBase64,
       ),
     ).toThrow("CRLF");
     expect(() =>
-      buildIoRequestHeadersCore({ type: "bearer", vault_ref: "vault://probe/key" }, secrets, undefined, "bad\nkey", hmacSha256Hex),
+      buildIoRequestHeadersCore(
+        { type: "bearer", vault_ref: "vault://probe/key" },
+        secrets,
+        undefined,
+        "bad\nkey",
+        hmacSha256Hex,
+        encodeBase64,
+      ),
     ).toThrow("CRLF");
   });
   test("classify response, quota, endpoint, transport fault", () => {
     const now = 1_000_000;
     expect(classifyIoResponse(200, "idempotent", now, null)).toEqual({ status: "done", http_status: 200 });
+    expect(classifyMockOutboxSettlement({ status: 200, delivery: "idempotent", nowMs: now, body: { id: "x" }, outboxId: "o1" })).toEqual({
+      status: "done",
+      http_status: 200,
+      reply_payload: { ok: true, data: { id: "x" }, http_status: 200, io_id: "o1" },
+    });
+    expect(
+      classifyMockOutboxSettlement({ status: 503, delivery: "idempotent", nowMs: now, attempts: 1, maxAttempts: 3, outboxId: "o1" }),
+    ).toEqual({
+      status: "retry",
+      http_status: 503,
+      error_code: DiagCode.E_IO_UPSTREAM,
+      next_deliver_at: now + 5000,
+    });
+    expect(classifyMockOutboxSettlement({ status: 503, delivery: "at_most_once", nowMs: now, outboxId: "o1" })).toEqual({
+      status: "ambiguous",
+      http_status: 503,
+      error_code: DiagCode.E_IO_AMBIGUOUS,
+    });
+    expect(classifyMockOutboxSettlement({ status: 400, delivery: "idempotent", nowMs: now, outboxId: "o1" })).toEqual({
+      status: "failed",
+      http_status: 400,
+      error_code: DiagCode.E_IO_UPSTREAM,
+      reply_payload: { ok: false, error_code: DiagCode.E_IO_UPSTREAM, http_status: 400, io_id: "o1" },
+    });
+    expect(
+      classifyMockOutboxSettlement({
+        status: 429,
+        delivery: "idempotent",
+        nowMs: now,
+        retryAfterHeader: "2",
+        attempts: 3,
+        maxAttempts: 3,
+        outboxId: "o1",
+      }),
+    ).toEqual({
+      status: "failed",
+      http_status: 429,
+      error_code: DiagCode.E_IO_RATE_LIMIT,
+      reply_payload: { ok: false, error_code: DiagCode.E_IO_RATE_LIMIT, http_status: 429, io_id: "o1" },
+    });
     expect(classifyIoResponse(429, "idempotent", now, "2").next_deliver_at).toBe(now + 2000);
     expect(classifyIoResponse(429, "idempotent", now, null).next_deliver_at).toBe(now + 5000);
     expect(classifyIoResponse(429, "idempotent", now, "garbage").next_deliver_at).toBe(now + 5000);

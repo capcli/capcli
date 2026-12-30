@@ -44,7 +44,7 @@ describe("wire client strict closed decoders", () => {
     const query = createWireClient(transportOf({ items: [], pagination: { has_more: false, next_cursor: null }, read_epoch: 1 }));
     await expect(query.queryRoute({ provider: "p", view: "v", scope_key: "s", params: {} })).rejects.toThrow("taint");
     const vault = createWireClient(transportOf({ checked_count: 0 }));
-    await expect(vault.vaultCheck({ vault_refs: [] })).rejects.toThrow("ok must be true");
+    await expect(vault.vaultCheck({ vault_refs: [] })).rejects.toThrow("ok is required");
     const mismatched = createWireClient(transportOf({ ok: true, checked_count: 2 }));
     await expect(mismatched.vaultCheck({ vault_refs: ["vault://a/b"] })).rejects.toThrow("checked_count");
   });

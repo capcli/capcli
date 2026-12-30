@@ -26,12 +26,9 @@ export type {
   PartitionKeyIn,
   PartitionKeyInMessages,
   PartitionKeyInSubscribes,
-  ConstPrefetchBinding,
-  PayloadPrefetchBinding,
   PrefetchBind,
   PrefetchParams,
   PrefetchScalar,
-  StatePrefetchBinding,
   PrefetchMap,
   PrefetchSlotAny,
   PrefetchSlotEntry,
@@ -43,17 +40,14 @@ export type {
 } from "./builder.phase.types.js";
 export type {
   CellBuilder,
-  CellLimitsInput,
   InferObjectShape,
   SchemaCompositeArg,
   SchemaDsl,
 } from "./builder.types.js";
 export type {
-  HttpTransportInput,
   InferOpReq,
   InferOpRes,
   InitialResourcePhase,
-  OpenApiLockInput,
   ResourceBuildPhase,
   ResourceBuilder,
   ResourceOpInput,
@@ -64,15 +58,17 @@ export type {
   ScenarioScopedBuilder,
   TypedScenarioHarness,
   TypedScenarioScopeView,
-  WebhookInput,
 } from "./resource-scenario.types.js";
 export type { CellMessages, CellStates, ExternalViews, IoOperations, TopicMessages, Views } from "./contracts.types.js";
+export { makePhasedBuilder } from "./builder.core.js";
+export type { PhasedNext } from "./builder.core.js";
 export { cell } from "./cell-builder.core.js";
+export { isFn, strictStringArray } from "./fail.core.js";
 export { externalView } from "./external-view.core.js";
 export type { ExternalViewBuilder, ExternalViewBuildPhase, InitialExternalViewPhase } from "./external-view.types.js";
 export { resource } from "./resource.core.js";
 export { scenario } from "./scenario.core.js";
-export { int, once, s } from "./schema.core.js";
+export { int, isSchemaNode, once, s } from "./schema.core.js";
 export { bind } from "./prefetch-bind.core.js";
 export type { WorkerIo, WorkerMode } from "./worker.types.js";
 export { runSerializedTurn, runWorkerEntrypoint, runWorkerProcess } from "./worker.wire.js";

@@ -76,11 +76,13 @@ export function checkLayerArchitecture(
 
 const CANONICAL_CODE_PATHS: readonly RegExp[] = [
   /^packages\/[^/]+\/src\/index\.ts$/,
-  /^packages\/[^/]+\/src\/[^/]+\.(?:types|core|adapter|wire)\.ts$/,
-  /^packages\/[^/]+\/test\/[^/]+\.test\.ts$/,
+  /^packages\/[^/]+\/src\/(?:[^/]+\/)*[^/]+\.(?:types|core|adapter|wire)\.ts$/,
+  /^packages\/[^/]+\/test\/(?:[^/]+\/)*[^/]+\.test\.ts$/,
+  /^packages\/[^/]+\/test\/fixtures\/(?:[^/]+\/)*[^/]+\.ts$/,
   /^extensions\/[^/]+\/src\/index\.ts$/,
-  /^extensions\/[^/]+\/src\/[^/]+\.(?:types|core|adapter|wire)\.ts$/,
-  /^extensions\/[^/]+\/test\/[^/]+\.test\.ts$/,
+  /^extensions\/[^/]+\/src\/(?:[^/]+\/)*[^/]+\.(?:types|core|adapter|wire)\.ts$/,
+  /^extensions\/[^/]+\/test\/(?:[^/]+\/)*[^/]+\.test\.ts$/,
+  /^extensions\/[^/]+\/test\/fixtures\/(?:[^/]+\/)*[^/]+\.ts$/,
   /^extensions\/[^/]+\/scripts\/[^/]+\.wire\.ts$/,
   /^packages\/surface\/assets-src\/sdk\/examples\/[^/]+\.cell\.ts$/,
   /^packages\/ext-sdk\/src\/test\.ts$/,
@@ -116,6 +118,7 @@ const ALLOWED_FILE_EXTS: ReadonlySet<string> = new Set([
   ".sh",
   ".toml",
   ".lock",
+  ".txt",
 ]);
 const ALLOWED_BASENAMES: ReadonlySet<string> = new Set([".gitignore", ".gitattributes", "CODEOWNERS", ".capcli-root"]);
 
@@ -124,6 +127,7 @@ function checkSuffixFile(rootDir: string, filePath: string, issues: GateIssue[])
   const ext = extname(rel);
   const base = rel.split("/").pop() ?? "";
   if (rel.startsWith(".githooks/") || rel.endsWith(".tsbuildinfo") || base.includes(".tmp.")) return;
+  if (/^(?:packages|extensions)\/[^/]+\/test\//.test(rel) && [".txt", ".json", ".md", ".sql"].includes(ext)) return;
   if (!ALLOWED_FILE_EXTS.has(ext) && !ALLOWED_BASENAMES.has(base)) {
     pushLayerIssue(rel, "foreign-suffix", `file type '${ext === "" ? base : ext}' is outside the closed suffix whitelist`, issues);
     return;

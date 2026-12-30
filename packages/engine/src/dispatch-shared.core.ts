@@ -57,10 +57,8 @@ export const computeWorkerBatchSizeCore = (maxWorkers: number): number => Math.m
 export const requireResolvedSqlCore = (sql: string | null, remedy: string): string =>
   sql === null || sql.length === 0 ? contractFail(remedy) : sql;
 
-export const registryMessageSpecCore = (
-  registry: RegistryJson | null | undefined,
-  parsed: ParsedSignalTarget,
-): CellMessageManifest | undefined => (parsed.kind === "cell" ? registry?.cells[parsed.cellId]?.messages[parsed.msgName] : undefined);
+const registryMessageSpecCore = (registry: RegistryJson | null | undefined, parsed: ParsedSignalTarget): CellMessageManifest | undefined =>
+  parsed.kind === "cell" ? registry?.cells[parsed.cellId]?.messages[parsed.msgName] : undefined;
 
 export const requireRegistryMessageSpecCore = (
   registry: RegistryJson | null | undefined,

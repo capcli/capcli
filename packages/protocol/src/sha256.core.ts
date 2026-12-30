@@ -77,6 +77,10 @@ function sha256Bytes(data: Uint8Array): Uint8Array {
   return out;
 }
 
+export function sha256BytesHexPure(data: Uint8Array): string {
+  return hexOfBytesCore(sha256Bytes(data));
+}
+
 export function sha256HexPure(data: string): string {
   return hexOfBytesCore(sha256Bytes(utf8Bytes(data)));
 }

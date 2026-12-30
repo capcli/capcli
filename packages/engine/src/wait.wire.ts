@@ -1,4 +1,4 @@
-import { CapcliDomainError, type ClockFn, DiagCode, type WaitOutcome } from "@capcli/protocol";
+import { type ClockFn, type WaitOutcome, isTxnTimeoutError } from "@capcli/protocol";
 import { afterMs, nowMs } from "@capcli/runtime";
 import { readInFlightTurnCount, subscribeStoreCommit, withEngineDb } from "./store-txn.wire.js";
 import type { EngineStore } from "./store.types.js";
@@ -29,7 +29,7 @@ export async function waitCorrSettled(
           .map((r) => r.status),
       }));
     } catch (err) {
-      if (!(err instanceof CapcliDomainError) || err.diagnostic.code !== DiagCode.E_TXN_TIMEOUT) throw err;
+      if (!isTxnTimeoutError(err)) throw err;
       if (clockFn() >= deadline) return { status: "timeout", failures: [], reason: "database_locked", retry_after_ms: 1_000 };
     }
     if (snapshot !== null) {

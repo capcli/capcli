@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
+  decodeRpcErrorPayload,
   decodeSchemaNodeCore,
-  decodeTransportErrorPayloadCore,
+  errorOfRpcPayload,
   mapTransportFailure,
   pageHelpTextCore,
   parseJsonValue,
@@ -9,7 +10,6 @@ import {
   queryRouteRequestOfParamsCore,
   reqInt,
   resolvedViewSpecOfJcsCore,
-  rpcErrorOfTransportPayloadCore,
 } from "../src/index.js";
 
 describe("strict decoder residue", () => {
@@ -98,14 +98,14 @@ describe("strict decoder residue", () => {
       code: "E_IO_RATE_LIMIT",
       retryable: true,
       trace_id: "trace_1",
-      hint: "slow down",
+      message: "slow down",
       retry_after_ms: 250,
       expected: "a",
       actual: "b",
       op_id: "op_1",
     };
-    expect(decodeTransportErrorPayloadCore(payload)).toEqual(payload);
-    const err = rpcErrorOfTransportPayloadCore(payload);
+    expect(decodeRpcErrorPayload(payload)).toEqual(payload);
+    const err = errorOfRpcPayload(payload);
     expect(err.diagnostic.code).toBe("E_IO_RATE_LIMIT");
     expect(err.diagnostic.retryable).toBe(true);
     expect(err.diagnostic.retry_after_ms).toBe(250);
@@ -115,14 +115,14 @@ describe("strict decoder residue", () => {
     expect(err.diagnostic.op_id).toBe("op_1");
     const mapped = mapTransportFailure({ kind: "capcli", diagnostic: err.diagnostic, exitCode: err.exitCode }, "other_trace");
     expect(mapped.error).toEqual(payload);
-    expect(() => decodeTransportErrorPayloadCore({ ...payload, bogus: 1 })).toThrow("unknown rpc error key");
-    expect(() => rpcErrorOfTransportPayloadCore({ ...payload, code: "E_BOGUS" })).toThrow("not a diagnostic code");
+    expect(() => decodeRpcErrorPayload({ ...payload, bogus: 1 })).toThrow("unknown rpc error key");
+    expect(() => errorOfRpcPayload({ ...payload, code: "E_BOGUS" })).toThrow("not a diagnostic code");
   });
 
   test("parsed command builder is strict", () => {
     const cmd = parsedCommandOfWireCore("emit", ["orders.place"], { dedup_key: "k1", wait: true });
     expect(cmd.verb).toBe("emit");
-    if (cmd.verb === "emit") expect(cmd.options.dedupKey).toBe("k1");
+    if (cmd.verb === "emit") expect(cmd.options.dedup_key).toBe("k1");
     expect(() => parsedCommandOfWireCore("emit", [], { wait: "yes" })).toThrow("wait");
     expect(() => parsedCommandOfWireCore("permit", ["grant"], { taint: "bogus" })).toThrow("taint");
   });

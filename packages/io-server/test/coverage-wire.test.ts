@@ -423,8 +423,8 @@ describe("webhook ingress and server", () => {
       resource: webhookResource,
       input: { headers, raw_body: body, now_ms: 1_000_000 },
       secrets: [secret],
-      targetSchema: idSchema,
-      requireClean: false,
+      target_schema: idSchema,
+      require_clean: false,
     });
     expect(ok).toEqual({ http_status: 202, signal_id: "sig1", deduplicated: false });
     expect(
@@ -434,8 +434,8 @@ describe("webhook ingress and server", () => {
           resource: makeResource(),
           input: { headers, raw_body: body, now_ms: 1_000_000 },
           secrets: [secret],
-          targetSchema: idSchema,
-          requireClean: false,
+          target_schema: idSchema,
+          require_clean: false,
         })
       ).http_status,
     ).toBe(400);
@@ -446,8 +446,8 @@ describe("webhook ingress and server", () => {
           resource: webhookResource,
           input: { headers, raw_body: body, now_ms: 0 },
           secrets: [secret],
-          targetSchema: idSchema,
-          requireClean: false,
+          target_schema: idSchema,
+          require_clean: false,
           maxWebhookBytes: 4,
         })
       ).http_status,
@@ -459,8 +459,8 @@ describe("webhook ingress and server", () => {
           resource: webhookResource,
           input: { headers: { "content-type": "text/plain" }, raw_body: body, now_ms: 0 },
           secrets: [secret],
-          targetSchema: idSchema,
-          requireClean: false,
+          target_schema: idSchema,
+          require_clean: false,
         })
       ).http_status,
     ).toBe(415);
@@ -471,8 +471,8 @@ describe("webhook ingress and server", () => {
           resource: webhookResource,
           input: { headers: { "content-type": "application/json", "x-signature": "00" }, raw_body: body, now_ms: 0 },
           secrets: [secret],
-          targetSchema: idSchema,
-          requireClean: false,
+          target_schema: idSchema,
+          require_clean: false,
         })
       ).http_status,
     ).toBe(401);
@@ -484,8 +484,8 @@ describe("webhook ingress and server", () => {
           resource: webhookResource,
           input: { headers, raw_body: body, now_ms: 1_000_000 },
           secrets: [secret],
-          targetSchema: idSchema,
-          requireClean: false,
+          target_schema: idSchema,
+          require_clean: false,
         })
       ).http_status,
     ).toBe(429);
@@ -496,8 +496,8 @@ describe("webhook ingress and server", () => {
           resource: webhookResource,
           input: { headers, raw_body: body, now_ms: 1_000_000 },
           secrets: [secret],
-          targetSchema: idSchema,
-          requireClean: false,
+          target_schema: idSchema,
+          require_clean: false,
         })
       ).http_status,
     ).toBe(400);
@@ -507,7 +507,7 @@ describe("webhook ingress and server", () => {
     const server = await startWebhookServer(
       makeWebhookHost(),
       "127.0.0.1:0",
-      [{ resource: webhookResource, targetSchema: idSchema, requireClean: false }],
+      [{ resource: webhookResource, target_schema: idSchema, require_clean: false }],
       {
         renderMetrics: () => "capcli_up 1\n",
       },

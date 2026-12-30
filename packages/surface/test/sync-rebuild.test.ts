@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
 import { openSyncCacheDb } from "../src/sync-cache.wire.js";
-import { buildSyncDbConfig } from "../src/sync-options.core.js";
+import { buildSyncDbConfig } from "../src/sync.core.js";
 
 const tmpRoots: string[] = [];
 const makeDir = (label: string): string => {

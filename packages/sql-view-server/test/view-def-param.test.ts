@@ -29,10 +29,10 @@ describe("validateViewDefParam", () => {
     expect(() => validateViewDefParam({ ...DEF, root_only: "yes" })).toThrow();
     expect(() => validateViewDefParam({ ...DEF, keyCol: "partition_key" })).toThrow('unknown query.route def key "keyCol"');
     expect(() => validateViewDefParam({ ...DEF, columns: [{ name: "x", type: "string", field_class: "key", evil: true }] })).toThrow(
-      'unknown query.route def columns entry key "evil"',
+      'unknown query.route def columns[0] key "evil"',
     );
     expect(() => validateViewDefParam({ ...DEF, params: [{ name: "x", type: "string", optional: true, evil: true }] })).toThrow(
-      'unknown query.route def params entry key "evil"',
+      'unknown query.route def params[0] key "evil"',
     );
     const { volatile_cols: _volatile, ...missingVolatile } = DEF;
     expect(() => validateViewDefParam(missingVolatile)).toThrow();

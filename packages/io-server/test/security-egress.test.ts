@@ -64,8 +64,8 @@ describe("pinned egress transport", () => {
       return Promise.resolve(lookups === 1 ? [{ address: "127.0.0.1", family: 4 }] : [{ address: "169.254.169.254", family: 4 }]);
     };
     const res = await fetchWithHardenedRedirects(
-      { url: `http://rebind.test:${port}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-      { allowLoopback: true, lookupFn },
+      { url: `http://rebind.test:${port}/`, method: "GET", headers: {}, https_only: false, maxBytes: 4096, timeoutMs: 5_000 },
+      { allow_loopback: true, lookupFn },
     );
     expect(res.status).toBe(200);
     expect(res.body).toBe(`host=rebind.test:${port}`);
@@ -82,9 +82,9 @@ describe("pinned egress transport", () => {
     const port = new URL(base).port;
     const code = await errorCode(
       fetchWithHardenedRedirects(
-        { url: `http://mixed.test:${port}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
+        { url: `http://mixed.test:${port}/`, method: "GET", headers: {}, https_only: false, maxBytes: 4096, timeoutMs: 5_000 },
         {
-          allowLoopback: true,
+          allow_loopback: true,
           lookupFn: () =>
             Promise.resolve([
               { address: "127.0.0.1", family: 4 },
@@ -101,9 +101,9 @@ describe("pinned egress transport", () => {
     const base = serve(() => new Response("second-address"));
     const port = new URL(base).port;
     const res = await fetchWithHardenedRedirects(
-      { url: `http://multi.test:${port}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
+      { url: `http://multi.test:${port}/`, method: "GET", headers: {}, https_only: false, maxBytes: 4096, timeoutMs: 5_000 },
       {
-        allowLoopback: true,
+        allow_loopback: true,
         lookupFn: () =>
           Promise.resolve([
             { address: "127.0.0.2", family: 4 },
@@ -125,21 +125,21 @@ describe("pinned egress transport", () => {
       },
       async () => {
         const res = await fetchWithHardenedRedirects(
-          { url: `${base}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-          { allowLoopback: true },
+          { url: `${base}/`, method: "GET", headers: {}, https_only: false, maxBytes: 4096, timeoutMs: 5_000 },
+          { allow_loopback: true },
         );
         expect(res.body).toBe("direct");
       },
     );
   });
 
-  test("httpsOnly refuses http even on loopback", async () => {
+  test("https_only refuses http even on loopback", async () => {
     const base = serve(() => new Response("ok"));
     const code = await errorCode(
       fetchWithHardenedRedirects(
-        { url: `${base}/`, method: "GET", headers: {}, httpsOnly: true, maxBytes: 4096, timeoutMs: 5_000 },
+        { url: `${base}/`, method: "GET", headers: {}, https_only: true, maxBytes: 4096, timeoutMs: 5_000 },
         {
-          allowLoopback: true,
+          allow_loopback: true,
         },
       ),
     );
@@ -152,8 +152,8 @@ describe("redirect hardening", () => {
     const base = serve(() => new Response(null, { status: 302, headers: { location: "http://169.254.169.254/latest/meta-data/" } }));
     const code = await errorCode(
       fetchWithHardenedRedirects(
-        { url: `${base}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-        { allowLoopback: true },
+        { url: `${base}/`, method: "GET", headers: {}, https_only: false, maxBytes: 4096, timeoutMs: 5_000 },
+        { allow_loopback: true },
       ),
     );
     expect(code).toBe(DiagCode.E_IO_SSRF);
@@ -168,11 +168,11 @@ describe("redirect hardening", () => {
           url: `${base}/`,
           method: "GET",
           headers: { authorization: "Bearer secret-token-value" },
-          httpsOnly: false,
+          https_only: false,
           maxBytes: 4096,
           timeoutMs: 5_000,
         },
-        { allowLoopback: true },
+        { allow_loopback: true },
       ),
     );
     expect(code).toBe(DiagCode.E_IO_SSRF);
@@ -205,16 +205,16 @@ describe("redirect hardening", () => {
         url: `${base}/same`,
         method: "GET",
         headers: { authorization: "Bearer keep-me" },
-        httpsOnly: false,
+        https_only: false,
         maxBytes: 4096,
         timeoutMs: 5_000,
       },
-      { allowLoopback: true },
+      { allow_loopback: true },
     );
     expect(same.body).toBe("auth=Bearer keep-me");
     const cross = await fetchWithHardenedRedirects(
-      { url: `${base}/cross`, method: "GET", headers: { "x-api-key": "" }, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-      { allowLoopback: true },
+      { url: `${base}/cross`, method: "GET", headers: { "x-api-key": "" }, https_only: false, maxBytes: 4096, timeoutMs: 5_000 },
+      { allow_loopback: true },
     );
     expect(cross.body).toBe("auth=absent");
   });

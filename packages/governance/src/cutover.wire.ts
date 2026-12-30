@@ -1,4 +1,4 @@
-import { type EngineStore, type MirrorBinding, commitCutoverFullAtomic, compressBundleCells } from "@capcli/engine";
+import { type EngineStore, type MirrorBinding, commitCutoverAtomic, compressBundleCells } from "@capcli/engine";
 import {
   type BundleSwapRequest,
   type BundleSwapResponse,
@@ -20,7 +20,7 @@ export interface BundleSwapSeamInput {
 
 export type BundleSwapCallback = (input: BundleSwapSeamInput) => Promise<BundleSwapResponse>;
 
-export interface CommitStagedBundleCutoverInput {
+interface CommitStagedBundleCutoverInput {
   readonly store: EngineStore;
   readonly staged: StagedBundleArtifact;
   readonly expectedBaseSha: string | null;
@@ -34,7 +34,7 @@ export interface CommitStagedBundleCutoverInput {
   readonly mirror?: MirrorBinding | undefined;
 }
 
-export const bundleSchemaHashCore = (registry: RegistryJson): string =>
+const bundleSchemaHashCore = (registry: RegistryJson): string =>
   sha256Hex(
     canonicalizeJcs({
       cells: fromEntries(
@@ -49,7 +49,7 @@ export const bundleSchemaHashCore = (registry: RegistryJson): string =>
 
 const commitStagedBundleCutoverLocal = async (input: CommitStagedBundleCutoverInput): Promise<void> => {
   const { store, staged, expectedBaseSha, cellUpgrades, signalUpgrades, approvePendingId, artifacts, nowMs, direction, mirror } = input;
-  await commitCutoverFullAtomic(
+  await commitCutoverAtomic(
     store,
     {
       bundle: {
@@ -67,7 +67,6 @@ const commitStagedBundleCutoverLocal = async (input: CommitStagedBundleCutoverIn
       ...(approvePendingId !== undefined ? { approve_pending_id: approvePendingId } : {}),
       now_ms: nowMs,
     },
-    sha256Hex,
     { direction: direction ?? "forward", schemaHash: bundleSchemaHashCore(staged.registry) },
     mirror,
   );

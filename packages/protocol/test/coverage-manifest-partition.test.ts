@@ -7,12 +7,8 @@ import {
   parseBindAddr,
   parseRootConfig,
   parseSystemManifest,
-  resolveAdmissionPartition,
   resolveCellPartitionKey,
-  resolveDryRunPartition,
-  resolveFencePartition,
-  resolveFixturePartition,
-  resolveTurnPartition,
+  resolvePartition,
   safeTargetCellParts,
 } from "../src/index.js";
 import type { CellConcurrency, ParsedSignalTarget } from "../src/index.js";
@@ -93,90 +89,93 @@ describe("partition resolution policies", () => {
   test("messageOfTarget and safeTargetCellParts fallbacks", () => {
     expect(messageOfTarget("io.res1.getThing")).toBe("getThing");
     expect(messageOfTarget("orders.place")).toBe("place");
-    expect(safeTargetCellParts("!!!bad target!!!")).toEqual({ cellType: "", partitionKey: "" });
-    expect(safeTargetCellParts("!!!bad target!!!", "fallback")).toEqual({ cellType: "fallback", partitionKey: "" });
+    expect(safeTargetCellParts("!!!bad target!!!")).toEqual({ cell_type: "", partition_key: "" });
+    expect(safeTargetCellParts("!!!bad target!!!", "fallback")).toEqual({ cell_type: "fallback", partition_key: "" });
     expect(admittedTarget(cell(), "orders.place", "tenant1")).toBe("orders:tenant1.place");
     expect(admittedTarget(cell("k1"), "orders:k1.place", "tenant1")).toBe("orders:k1.place");
   });
   test("admission policy branches", () => {
-    expect(resolveAdmissionPartition({ parsed: cell(), concurrency: stateless })).toEqual({
-      cellId: "orders",
-      partitionKey: "",
+    expect(resolvePartition({ parsed: cell(), concurrency: stateless }, "admission")).toEqual({
+      cell_id: "orders",
+      partition_key: "",
     });
-    expect(resolveAdmissionPartition({ parsed: cell(), concurrency: partitioned, payload: { tenant: "t1" } })).toEqual({
-      cellId: "orders",
-      partitionKey: "t1",
+    expect(resolvePartition({ parsed: cell(), concurrency: partitioned, payload: { tenant: "t1" } }, "admission")).toEqual({
+      cell_id: "orders",
+      partition_key: "t1",
     });
-    expect(resolveAdmissionPartition({ parsed: cell("explicit") })).toEqual({
-      cellId: "orders",
-      partitionKey: "explicit",
+    expect(resolvePartition({ parsed: cell("explicit") }, "admission")).toEqual({
+      cell_id: "orders",
+      partition_key: "explicit",
     });
   });
   test("turn policy partitioned from payload", () => {
-    expect(resolveTurnPartition({ parsed: cell(), concurrency: partitioned, payload: { tenant: "t2" } })).toEqual({
-      cellId: "orders",
-      partitionKey: "t2",
+    expect(resolvePartition({ parsed: cell(), concurrency: partitioned, payload: { tenant: "t2" } }, "turn")).toEqual({
+      cell_id: "orders",
+      partition_key: "t2",
     });
-    expect(resolveTurnPartition({ parsed: cell(), concurrency: partitioned, payload: {} })).toEqual({
-      cellId: "orders",
-      partitionKey: "",
+    expect(resolvePartition({ parsed: cell(), concurrency: partitioned, payload: {} }, "turn")).toEqual({
+      cell_id: "orders",
+      partition_key: "",
     });
   });
   test("dry-run policy branches", () => {
-    expect(resolveDryRunPartition({ parsed: { kind: "topic", topic: "news" } })).toEqual({
-      cellId: "",
-      partitionKey: "",
+    expect(resolvePartition({ parsed: { kind: "topic", topic: "news" } }, "dry_run")).toEqual({
+      cell_id: "",
+      partition_key: "",
     });
-    expect(resolveDryRunPartition({ parsed: cell("k9") })).toEqual({ cellId: "orders", partitionKey: "k9" });
-    expect(resolveDryRunPartition({ parsed: cell(), concurrency: partitioned, payload: { tenant: "t3" } })).toEqual({
-      cellId: "orders",
-      partitionKey: "t3",
+    expect(resolvePartition({ parsed: cell("k9") }, "dry_run")).toEqual({ cell_id: "orders", partition_key: "k9" });
+    expect(resolvePartition({ parsed: cell(), concurrency: partitioned, payload: { tenant: "t3" } }, "dry_run")).toEqual({
+      cell_id: "orders",
+      partition_key: "t3",
     });
-    expect(resolveDryRunPartition({ parsed: cell(), concurrency: singleton })).toEqual({
-      cellId: "orders",
-      partitionKey: "_singleton",
+    expect(resolvePartition({ parsed: cell(), concurrency: singleton }, "dry_run")).toEqual({
+      cell_id: "orders",
+      partition_key: "_singleton",
     });
   });
   test("fixture policy branches", () => {
     expect(
-      resolveFixturePartition({
-        parsed: cell(),
-        concurrency: partitioned,
-        payload: { tenant: "tp" },
-        state: { tenant: "ts" },
-      }),
-    ).toEqual({ cellId: "orders", partitionKey: "tp" });
-    expect(resolveFixturePartition({ parsed: cell(), concurrency: partitioned, payload: {}, state: { tenant: "ts" } })).toEqual({
-      cellId: "orders",
-      partitionKey: "ts",
+      resolvePartition(
+        {
+          parsed: cell(),
+          concurrency: partitioned,
+          payload: { tenant: "tp" },
+          state: { tenant: "ts" },
+        },
+        "fixture",
+      ),
+    ).toEqual({ cell_id: "orders", partition_key: "tp" });
+    expect(resolvePartition({ parsed: cell(), concurrency: partitioned, payload: {}, state: { tenant: "ts" } }, "fixture")).toEqual({
+      cell_id: "orders",
+      partition_key: "ts",
     });
-    expect(resolveFixturePartition({ parsed: cell(), fallbackName: "fb" })).toEqual({
-      cellId: "orders",
-      partitionKey: "fb",
+    expect(resolvePartition({ parsed: cell(), fallback_name: "fb" }, "fixture")).toEqual({
+      cell_id: "orders",
+      partition_key: "fb",
     });
-    expect(resolveFixturePartition({ parsed: cell() })).toEqual({ cellId: "orders", partitionKey: null });
-    expect(resolveFixturePartition({ parsed: cell(), concurrency: partitioned, payload: {}, fallbackName: "fb2" })).toEqual({
-      cellId: "orders",
-      partitionKey: "fb2",
+    expect(resolvePartition({ parsed: cell() }, "fixture")).toEqual({ cell_id: "orders", partition_key: null });
+    expect(resolvePartition({ parsed: cell(), concurrency: partitioned, payload: {}, fallback_name: "fb2" }, "fixture")).toEqual({
+      cell_id: "orders",
+      partition_key: "fb2",
     });
-    expect(resolveFixturePartition({ parsed: cell(), concurrency: singleton })).toEqual({
-      cellId: "orders",
-      partitionKey: "_singleton",
+    expect(resolvePartition({ parsed: cell(), concurrency: singleton }, "fixture")).toEqual({
+      cell_id: "orders",
+      partition_key: "_singleton",
     });
-    expect(resolveFixturePartition({ parsed: cell(), concurrency: stateless })).toEqual({
-      cellId: "orders",
-      partitionKey: "_stateless",
+    expect(resolvePartition({ parsed: cell(), concurrency: stateless }, "fixture")).toEqual({
+      cell_id: "orders",
+      partition_key: "_stateless",
     });
   });
   test("fence policy branches", () => {
-    expect(resolveFencePartition({ parsed: cell("explicit") })).toEqual({ cellId: "orders", partitionKey: "explicit" });
-    expect(resolveFencePartition({ parsed: cell(), concurrency: partitioned, payload: { tenant: "tf" } })).toEqual({
-      cellId: "orders",
-      partitionKey: "tf",
+    expect(resolvePartition({ parsed: cell("explicit") }, "fence")).toEqual({ cell_id: "orders", partition_key: "explicit" });
+    expect(resolvePartition({ parsed: cell(), concurrency: partitioned, payload: { tenant: "tf" } }, "fence")).toEqual({
+      cell_id: "orders",
+      partition_key: "tf",
     });
-    expect(resolveFencePartition({ parsed: cell(), concurrency: partitioned, payload: {} })).toEqual({
-      cellId: "orders",
-      partitionKey: null,
+    expect(resolvePartition({ parsed: cell(), concurrency: partitioned, payload: {} }, "fence")).toEqual({
+      cell_id: "orders",
+      partition_key: null,
     });
   });
   test("resolveCellPartitionKey direct", () => {
@@ -200,18 +199,18 @@ describe("ssrf and bind addr", () => {
     expect(isBlockedIp("1:2:3")).toBe(true);
   });
   test("egress allowlist, credentials, blocked hosts, bad urls", () => {
-    expect(assertSafeEgressUrl("https://api.example.com/x", { httpsOnly: true, egressHosts: ["example.com"] }).hostname).toBe(
+    expect(assertSafeEgressUrl("https://api.example.com/x", { https_only: true, egress_hosts: ["example.com"] }).hostname).toBe(
       "api.example.com",
     );
-    expect(assertSafeEgressUrl("https://example.com/x", { httpsOnly: true, egressHosts: ["example.com"] }).hostname).toBe("example.com");
-    expect(() => assertSafeEgressUrl("https://evil.com/x", { httpsOnly: true, egressHosts: ["example.com"] })).toThrow("not allowlisted");
-    expect(() => assertSafeEgressUrl("https://user:pass@example.com/x", { httpsOnly: true })).toThrow("must not embed credentials");
-    expect(() => assertSafeEgressUrl("https://localhost/x", { httpsOnly: true })).toThrow("blocked egress host");
-    expect(() => assertSafeEgressUrl("https://foo.local/x", { httpsOnly: true })).toThrow("blocked egress host");
-    expect(() => assertSafeEgressUrl("", { httpsOnly: true })).toThrow("invalid egress url characters");
-    expect(() => assertSafeEgressUrl("https://exa mple.com", { httpsOnly: true })).toThrow("invalid egress url");
-    expect(() => assertSafeEgressUrl("not a url", { httpsOnly: true })).toThrow("invalid egress url");
-    expect(() => assertSafeEgressUrl("://missing", { httpsOnly: false })).toThrow("invalid egress url");
+    expect(assertSafeEgressUrl("https://example.com/x", { https_only: true, egress_hosts: ["example.com"] }).hostname).toBe("example.com");
+    expect(() => assertSafeEgressUrl("https://evil.com/x", { https_only: true, egress_hosts: ["example.com"] })).toThrow("not allowlisted");
+    expect(() => assertSafeEgressUrl("https://user:pass@example.com/x", { https_only: true })).toThrow("must not embed credentials");
+    expect(() => assertSafeEgressUrl("https://localhost/x", { https_only: true })).toThrow("blocked egress host");
+    expect(() => assertSafeEgressUrl("https://foo.local/x", { https_only: true })).toThrow("blocked egress host");
+    expect(() => assertSafeEgressUrl("", { https_only: true })).toThrow("invalid egress url characters");
+    expect(() => assertSafeEgressUrl("https://exa mple.com", { https_only: true })).toThrow("invalid egress url");
+    expect(() => assertSafeEgressUrl("not a url", { https_only: true })).toThrow("invalid egress url");
+    expect(() => assertSafeEgressUrl("://missing", { https_only: false })).toThrow("invalid egress url");
   });
   test("bind addr query/fragment rejected", () => {
     expect(() => parseBindAddr("http://127.0.0.1:8080/?x=1")).toThrow("query or fragment");

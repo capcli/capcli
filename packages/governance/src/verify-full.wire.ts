@@ -1,6 +1,6 @@
 import { type EngineStore, createBackupSnapshot, loadExecutionContext, openEngineStore } from "@capcli/engine";
 import type { StagedBundleArtifact, VerifyReport, VerifyStageResult } from "@capcli/protocol";
-import { join, nowMs } from "@capcli/runtime";
+import { joinPath, nowMs } from "@capcli/runtime";
 import { materializeBundleDir } from "./bundle-fs.wire.js";
 import { runDeterminismStage } from "./determinism.wire.js";
 import type { ProvenViewEntry } from "./sql-ast.types.js";
@@ -24,11 +24,11 @@ interface FullVerifyInput {
 export async function executeFullVerify(input: FullVerifyInput): Promise<VerifyReport> {
   const { store, stagingDir, staged, artifacts, compileStage, provenViews, viewProofStage, inferredRights, sliceCell } = input;
   materializeBundleDir(stagingDir, staged);
-  const bundleDir = join(stagingDir, staged.bundle_sha256);
+  const bundleDir = joinPath(stagingDir, staged.bundle_sha256);
   const detStage = await runDeterminismStage(bundleDir, artifacts, nowMs(), loadExecutionContext(store).workerOpts());
   const resStage = runResourcesStage(store, artifacts, nowMs());
   const snap = createBackupSnapshot(store, stagingDir, nowMs());
-  const snapStore = openEngineStore({ dbPath: snap.file_path, policy: { kind: "bootstrap" } });
+  const snapStore = openEngineStore(snap.file_path, { kind: "bootstrap" });
   try {
     const viewStage = runViewsIsolationStage(snapStore, provenViews, viewProofStage, artifacts, nowMs());
     const tailStages = await runSnapshotAndTailStages(

@@ -1,7 +1,5 @@
-import type { EngineStore } from "@capcli/engine";
-import { authenticatePermit, inspectPermitRow, narrowScopeKey } from "@capcli/engine";
-import type { SharedCommandOptions } from "@capcli/protocol";
-import { type AuthenticatedPermit, DiagCode, type PermitSummary, createCapcliError } from "@capcli/protocol";
+import { type EngineStore, authenticatePermit, inspectPermitRow, narrowScopeKey } from "@capcli/engine";
+import { type AuthenticatedPermit, DiagCode, type PermitSummary, type SharedCommandOptions, createCapcliError } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
 
 import type { SurfaceContext } from "./surface.types.js";
@@ -17,7 +15,7 @@ export function resolveScopedPermit(
   opts: SharedCommandOptions,
 ): { readonly auth: AuthenticatedPermit; readonly scopeKey: string } {
   const auth = resolveRequestPermit(store, ctx, opts);
-  return { auth, scopeKey: narrowScopeKey(auth.scope_key, opts.scopeKey) };
+  return { auth, scopeKey: narrowScopeKey(auth.scope_key, opts.scope_key) };
 }
 
 export function authorizePermitInspect(store: EngineStore, auth: AuthenticatedPermit, permitId: string): PermitSummary {

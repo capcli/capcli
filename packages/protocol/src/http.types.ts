@@ -20,11 +20,21 @@ export type RawHttpParseResult =
   | { readonly kind: "error"; readonly status: number; readonly message: string }
   | { readonly kind: "request"; readonly request: RawHttpRequest };
 
-export interface TlsOptions {
+export interface TlsConfig {
+  readonly ca?: string | undefined;
+  readonly cert?: string | undefined;
+  readonly key?: string | undefined;
+  readonly reject_unauthorized?: boolean | undefined;
+}
+
+export interface TlsOptions extends Omit<TlsConfig, "cert" | "key"> {
   readonly cert: string;
   readonly key: string;
-  readonly ca?: string | undefined;
-  readonly requestCert?: boolean | undefined;
+  readonly request_cert?: boolean | undefined;
+}
+
+export interface MetricsAuthOptions {
+  readonly metrics_token?: string | undefined;
 }
 
 export interface TlsLabels {

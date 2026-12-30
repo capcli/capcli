@@ -16,9 +16,11 @@ import {
   viewColCore,
 } from "@capcli/protocol";
 import type {
+  BundleCellSchema,
+  BundleMessageSchema,
+  BundleSchema,
+  BundleViewSchema,
   CellConcurrency,
-  CellManifest,
-  CellMessageManifest,
   JcsObject,
   JcsValue,
   RegistryColumnType,
@@ -27,24 +29,8 @@ import type {
   SchemaMetaMap,
   SchemaNode,
   TransitionPair,
-  ViewSpec,
 } from "@capcli/protocol";
 import { prefixedDecodeOpts } from "./transport.core.js";
-
-export type BundleMessageSchema = Omit<CellMessageManifest, "prefetch">;
-
-export type BundleCellSchema = Pick<CellManifest, "schema_ver" | "concurrency" | "state_schema" | "meta" | "retired"> & {
-  readonly field_classes: Readonly<Record<string, RegistryFieldClass>>;
-  readonly messages: Readonly<Record<string, BundleMessageSchema>>;
-};
-
-export type BundleViewSchema = Pick<ViewSpec, "key_col" | "key_cell" | "optional_params" | "columns">;
-
-export interface BundleSchema {
-  readonly bundle_sha256: string | null;
-  readonly cells: Readonly<Record<string, BundleCellSchema>>;
-  readonly views: Readonly<Record<string, BundleViewSchema>>;
-}
 
 const FIELD_CLASSES: readonly RegistryFieldClass[] = ["key", "identity", "semantic", "volatile", "secret", "noise"];
 const COLUMN_TYPES: readonly RegistryColumnType[] = ["string", "int", "number", "boolean", "json"];
@@ -136,10 +122,10 @@ const messageSchema = (value: unknown, path: string): BundleMessageSchema => {
   const record = reqObjValue(value, path, { fail });
   assertClosedKeys(record, ["require_clean", "require_right", "transitions", "schema"], path, { fail });
   const transitions = transitionsOf(record, `${path}.transitions`);
-  const requireRight = record["require_right"];
+  const rawRequireRight = record["require_right"];
   return {
     require_clean: reqBool(record, "require_clean", opts(`${path}.require_clean`)),
-    ...(requireRight !== undefined ? { require_right: reqNonEmptyStr(record, "require_right", opts(`${path}.require_right`)) } : {}),
+    ...(rawRequireRight !== undefined ? { require_right: reqNonEmptyStr(record, "require_right", opts(`${path}.require_right`)) } : {}),
     ...(transitions !== undefined ? { transitions } : {}),
     schema: schemaNode(record["schema"], `${path}.schema`),
   };

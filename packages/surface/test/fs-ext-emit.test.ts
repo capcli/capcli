@@ -3,8 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { dispatchVerb } from "../src/dispatch.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
-import { dispatchVerb } from "../src/lifecycle.wire.js";
 import type { LocalSurfaceContext, SurfaceContext } from "../src/surface.types.js";
 import { runUpCommand } from "../src/up-command.wire.js";
 
@@ -70,8 +70,8 @@ import { cell, s } from "@capcli/sdk";
 export default cell("doc").doc("Partitioned document cell.").summary("Docs").partitioned("id")
 .state(s.object({ id: s.string(), body: s.string() }))
 .messages({
- put: { schema: s.object({ id: s.string(), body: s.string() }), requireClean: true },
- remove: { schema: s.object({ id: s.string() }), requireClean: true },
+ put: { schema: s.object({ id: s.string(), body: s.string() }), require_clean: true },
+ remove: { schema: s.object({ id: s.string() }), require_clean: true },
 })
 .handlers({
  put: ({ctx,payload}) => [ctx.mutate({ id: payload.id, body: payload.body })],

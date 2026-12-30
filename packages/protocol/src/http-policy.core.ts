@@ -230,7 +230,7 @@ export interface HttpBindPolicyOptions {
   readonly hostname: string;
   readonly https?: boolean | undefined;
   readonly tlsPresent: boolean;
-  readonly allowPlaintextNonLoopback?: boolean | undefined;
+  readonly allow_plaintext_non_loopback?: boolean | undefined;
   readonly httpsMessage: string;
   readonly plaintextMessage: string;
 }
@@ -238,7 +238,7 @@ export interface HttpBindPolicyOptions {
 export function assertHttpBindPolicy(opts: HttpBindPolicyOptions): void {
   if (opts.https === true && !opts.tlsPresent)
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: opts.httpsMessage, culprit: "caller" });
-  if (!isLoopbackHost(opts.hostname) && !opts.tlsPresent && opts.allowPlaintextNonLoopback !== true)
+  if (!isLoopbackHost(opts.hostname) && !opts.tlsPresent && opts.allow_plaintext_non_loopback !== true)
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: opts.plaintextMessage, culprit: "caller" });
 }
 

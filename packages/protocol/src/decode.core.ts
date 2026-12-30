@@ -1,5 +1,5 @@
 import { DiagCode, createCapcliError } from "./diagnostics.core.js";
-import { isArrayOf, isJcsObject, objectEntries, pickOneOf } from "./object.core.js";
+import { fromEntries, isArrayOf, isJcsObject, mapRecordValuesCore, objectEntries, pickOneOf } from "./object.core.js";
 import { suggestionSuffix } from "./suggest.core.js";
 import type { Culprit, DiagnosticCode, JcsObject, JcsValue, SqlScalar } from "./wire.types.js";
 
@@ -41,10 +41,20 @@ export function optField<K extends string, V>(key: K, value: V | undefined): { [
   return out;
 }
 
-export function reqStr(rec: JcsObject, key: string, opts: DecodeOpts = {}): string {
+const reqTyped = <T extends JcsValue>(
+  rec: JcsObject,
+  key: string,
+  opts: DecodeOpts,
+  typeName: string,
+  guard: (value: JcsValue) => value is T,
+): T => {
   const value = rec[key];
-  if (typeof value !== "string") return failWith(opts, `${labelOf(key, opts)} must be a string`);
+  if (value === undefined || !guard(value)) return failWith(opts, `${labelOf(key, opts)} must be a ${typeName}`);
   return value;
+};
+
+export function reqStr(rec: JcsObject, key: string, opts: DecodeOpts = {}): string {
+  return reqTyped(rec, key, opts, "string", (value): value is string => typeof value === "string");
 }
 
 export function optStr(rec: JcsObject, key: string, opts: OptStrOpts = {}): string | undefined {
@@ -97,9 +107,7 @@ export function reqNonNegInt(rec: JcsObject, key: string, opts: DecodeOpts = {})
 }
 
 export function reqBool(rec: JcsObject, key: string, opts: DecodeOpts = {}): boolean {
-  const value = rec[key];
-  if (typeof value !== "boolean") return failWith(opts, `${labelOf(key, opts)} must be a boolean`);
-  return value;
+  return reqTyped(rec, key, opts, "boolean", (value): value is boolean => typeof value === "boolean");
 }
 
 export function optBool(rec: JcsObject, key: string, opts: DecodeOpts = {}): boolean | undefined {
@@ -168,24 +176,16 @@ export function optObjValue(raw: unknown, label: string, opts: DecodeOpts = {}):
   return reqObjValue(raw, label, opts);
 }
 
-export type ClosedKeysStyle = "key" | "field" | "key-suggest" | "sig";
-
 export interface AssertClosedKeysOptions {
-  readonly style?: ClosedKeysStyle | undefined;
   readonly code?: DiagnosticCode | undefined;
   readonly fail?: DecodeFail | undefined;
 }
 
 export function assertClosedKeys(obj: JcsObject, allowed: readonly string[], label: string, opts: AssertClosedKeysOptions = {}): void {
-  const style = opts.style ?? "key";
-  const decodeOpts: DecodeOpts = { code: opts.code, fail: opts.fail };
   for (const key of Object.keys(obj)) {
     if (allowed.includes(key)) continue;
-    if (style === "sig")
-      failWith(decodeOpts, `${label} has unknown field ${JSON.stringify(key)}; closed schema allows only: ${allowed.join(", ")}`);
-    if (style === "field") failWith(decodeOpts, `unknown ${label} field ${JSON.stringify(key)}`);
-    if (style === "key-suggest") failWith(decodeOpts, `unknown ${label} key ${JSON.stringify(key)}${suggestionSuffix(key, allowed)}`);
-    failWith(decodeOpts, `unknown ${label} key ${JSON.stringify(key)}`);
+    const allows = allowed.length === 0 ? "closed schema allows no keys" : `closed schema allows only: ${allowed.join(", ")}`;
+    failWith(opts, `unknown ${label} key ${JSON.stringify(key)}${suggestionSuffix(key, allowed)}; ${allows}`);
   }
 }
 
@@ -328,4 +328,171 @@ export function assertNoDuplicateJsonKeys(raw: string): void {
       pos = step.pos;
     }
   }
+}
+
+export interface StructFieldBase {
+  readonly optional?: boolean | undefined;
+  readonly nullable?: boolean | undefined;
+  readonly label?: string | undefined;
+}
+
+export type StructFieldSpec =
+  | (StructFieldBase & { readonly kind: "string"; readonly non_empty?: boolean | undefined })
+  | (StructFieldBase & { readonly kind: "int"; readonly min?: number | undefined; readonly max?: number | undefined })
+  | (StructFieldBase & { readonly kind: "number"; readonly min?: number | undefined; readonly max?: number | undefined })
+  | (StructFieldBase & { readonly kind: "boolean" })
+  | (StructFieldBase & { readonly kind: "enum"; readonly values: readonly string[] })
+  | (StructFieldBase & { readonly kind: "array"; readonly items: StructFieldSpec })
+  | (StructFieldBase & { readonly kind: "struct"; readonly fields: StructSpec })
+  | (StructFieldBase & { readonly kind: "record"; readonly values: StructFieldSpec })
+  | (StructFieldBase & { readonly kind: "object" })
+  | (StructFieldBase & { readonly kind: "jcs" })
+  | (StructFieldBase & {
+      readonly kind: "custom";
+      readonly decode: (value: JcsValue, label: string, fail: DecodeFail) => unknown;
+    });
+
+export type StructSpec = Readonly<Record<string, StructFieldSpec>>;
+
+type StructFieldValue<F> = F extends { readonly kind: "string" }
+  ? string
+  : F extends { readonly kind: "int" | "number" }
+    ? number
+    : F extends { readonly kind: "boolean" }
+      ? boolean
+      : F extends { readonly kind: "enum"; readonly values: readonly (infer V)[] }
+        ? V
+        : F extends { readonly kind: "array"; readonly items: infer I }
+          ? readonly StructFieldValue<I>[]
+          : F extends { readonly kind: "struct"; readonly fields: infer S }
+            ? S extends StructSpec
+              ? StructOf<S>
+              : never
+            : F extends { readonly kind: "record"; readonly values: infer I }
+              ? Readonly<Record<string, StructFieldValue<I>>>
+              : F extends { readonly kind: "object" }
+                ? JcsObject
+                : F extends { readonly kind: "jcs" }
+                  ? JcsValue
+                  : F extends { readonly kind: "custom"; readonly decode: (...args: never[]) => infer R }
+                    ? R
+                    : never;
+
+type StructNullable<F, V> = F extends { readonly nullable: true } ? V | null : V;
+
+type StructRequiredKeys<S extends StructSpec> = {
+  [K in keyof S]: S[K] extends { readonly optional: true } ? never : K;
+}[keyof S];
+
+type StructOptionalKeys<S extends StructSpec> = {
+  [K in keyof S]: S[K] extends { readonly optional: true } ? K : never;
+}[keyof S];
+
+export type StructOf<S extends StructSpec> = {
+  readonly [K in StructRequiredKeys<S>]: StructNullable<S[K], StructFieldValue<S[K]>>;
+} & {
+  readonly [K in StructOptionalKeys<S>]?: StructNullable<S[K], StructFieldValue<S[K]>>;
+};
+
+export interface DecodeStructOpts extends DecodeOpts {
+  readonly label?: string | undefined;
+}
+
+const structFailOf =
+  (opts: DecodeStructOpts): DecodeFail =>
+  (message) =>
+    failWith(opts, message);
+
+interface StructValueCtx {
+  readonly rec: JcsObject;
+  readonly key: string;
+  readonly label: string;
+  readonly opts: DecodeStructOpts;
+  readonly fieldOpts: DecodeOpts;
+}
+
+function decodeScalarValue(field: StructFieldSpec, ctx: StructValueCtx): unknown {
+  const { rec, key, label, fieldOpts } = ctx;
+  if (field.kind === "string") {
+    if (field.optional === true) return optStr(rec, key, { ...fieldOpts, nonEmpty: field.non_empty });
+    return field.non_empty === true ? reqNonEmptyStr(rec, key, fieldOpts) : reqStr(rec, key, fieldOpts);
+  }
+  if (field.kind === "int")
+    return field.optional === true
+      ? optInt(rec, key, { ...fieldOpts, min: field.min, max: field.max })
+      : reqInt(rec, key, { ...fieldOpts, min: field.min, max: field.max });
+  if (field.kind === "number") {
+    const value = field.optional === true ? optNum(rec, key, fieldOpts) : reqNum(rec, key, fieldOpts);
+    if (value !== undefined && field.min !== undefined && value < field.min)
+      return failWith(fieldOpts, `${label} must be a number >= ${field.min}`);
+    if (value !== undefined && field.max !== undefined && value > field.max)
+      return failWith(fieldOpts, `${label} must be a number <= ${field.max}`);
+    return value;
+  }
+  if (field.kind === "boolean") return field.optional === true ? optBool(rec, key, fieldOpts) : reqBool(rec, key, fieldOpts);
+  if (field.kind === "enum")
+    return field.optional === true ? optEnum(rec, key, field.values, fieldOpts) : reqEnum(rec, key, field.values, fieldOpts);
+  if (field.kind === "object") return field.optional === true ? optObj(rec, key, fieldOpts) : reqObj(rec, key, fieldOpts);
+  return failWith(fieldOpts, `${label} has unknown field kind`);
+}
+
+function decodeCompositeValue(field: StructFieldSpec, raw: JcsValue, ctx: StructValueCtx): unknown {
+  const { label, opts, fieldOpts } = ctx;
+  if (field.kind === "jcs") return raw;
+  if (field.kind === "custom") return field.decode(raw, label, structFailOf(fieldOpts));
+  if (field.kind === "struct") return decodeStruct(raw, field.fields, { ...opts, label });
+  if (field.kind === "array") {
+    if (!isArrayOf(raw)) return failWith(fieldOpts, `${label} must be an array`);
+    return raw.map((item, index) => decodeStructValue({ item }, "item", { ...field.items, optional: false }, `${label}[${index}]`, opts));
+  }
+  if (field.kind !== "record") return failWith(fieldOpts, `${label} has unknown field kind`);
+  if (!isJcsObject(raw)) return failWith(fieldOpts, `${label} must be an object`);
+  return fromEntries(
+    objectEntries(raw).map(([entryKey, entry]) => [
+      entryKey,
+      decodeStructValue({ item: entry }, "item", { ...field.values, optional: false }, `${label}.${entryKey}`, opts),
+    ]),
+  );
+}
+
+const SCALAR_KINDS: readonly StructFieldSpec["kind"][] = Object.freeze(["string", "int", "number", "boolean", "enum", "object"]);
+
+function decodeStructValue(rec: JcsObject, key: string, field: StructFieldSpec, label: string, opts: DecodeStructOpts): unknown {
+  const ctx: StructValueCtx = { rec, key, label, opts, fieldOpts: { label, code: opts.code, culprit: opts.culprit, fail: opts.fail } };
+  const raw = rec[key];
+  if (raw === null && field.nullable === true) return null;
+  if (SCALAR_KINDS.includes(field.kind)) return decodeScalarValue(field, ctx);
+  if (raw === undefined) return field.optional === true ? undefined : failWith(ctx.fieldOpts, `${label} is required`);
+  return decodeCompositeValue(field, raw, ctx);
+}
+
+export function decodeStruct<const S extends StructSpec>(raw: unknown, spec: S, failOrOpts?: DecodeFail | DecodeStructOpts): StructOf<S>;
+export function decodeStruct(
+  raw: unknown,
+  spec: StructSpec,
+  failOrOpts?: DecodeFail | DecodeStructOpts,
+): Readonly<Record<string, unknown>> {
+  const opts: DecodeStructOpts = typeof failOrOpts === "function" ? { fail: failOrOpts } : (failOrOpts ?? {});
+  const label = opts.label ?? "struct";
+  if (!isJcsObject(raw)) return failWith(opts, `${label} must be a plain object`);
+  assertClosedKeys(raw, Object.keys(spec), label, opts);
+  const out: Record<string, unknown> = {};
+  for (const [key, field] of objectEntries(spec)) {
+    const fieldLabel = field.label ?? `${label} ${key}`;
+    if (raw[key] === null && field.nullable === true) {
+      out[key] = null;
+      continue;
+    }
+    const value = decodeStructValue(raw, key, field, fieldLabel, opts);
+    if (value !== undefined) out[key] = value;
+  }
+  return Object.freeze(out);
+}
+
+export function optionalRecordSpecCore<T>(mapValue: (key: string, value: JcsValue) => T): {
+  readonly kind: "custom";
+  readonly optional: true;
+  readonly decode: (value: JcsValue) => Readonly<Record<string, T>> | undefined;
+} {
+  return { kind: "custom", optional: true, decode: (value) => mapRecordValuesCore(value, mapValue) };
 }

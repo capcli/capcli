@@ -102,7 +102,7 @@ describe("bundle byte integrity", () => {
 
   test("pending apply base refreshes on re-stage and rejects non-pending rows", () => {
     const stateDir = mkdtempSync(join(tmpdir(), "capcli-pending-base-"));
-    const store = openEngineStore({ dbPath: join(stateDir, "private", "state.db"), policy: { kind: "bootstrap" } });
+    const store = openEngineStore(join(stateDir, "private", "state.db"), { kind: "bootstrap" });
     try {
       initRuntimeMeta(
         store,

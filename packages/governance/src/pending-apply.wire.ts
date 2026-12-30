@@ -5,39 +5,29 @@ import {
   type QueuedApplyRow,
   type QueuedApplyStatus,
   RUNTIME_ENVS,
-  type SqlScalar,
   createCapcliError,
-  pickOneOf,
-  reqSqlNum,
-  reqSqlStr,
+  decodeStruct,
 } from "@capcli/protocol";
 import type { SqliteSession } from "@capcli/runtime";
 
-export type PendingApplyTransition = Extract<QueuedApplyStatus, "approved" | "rejected" | "expired">;
-
 const TRANSITIONS: readonly QueuedApplyStatus[] = ["approved", "rejected", "expired"];
 
-type RawRow = Readonly<Record<string, SqlScalar>>;
-
-const decodeRow = (row: RawRow): QueuedApplyRow => {
-  const env = pickOneOf(RUNTIME_ENVS, reqSqlStr(row["env"], "env"));
-  const changeClass = pickOneOf(CHANGE_CLASSES, reqSqlStr(row["change_class"], "change_class"));
-  const status = pickOneOf(PENDING_APPLY_STATUSES, reqSqlStr(row["status"], "pending_applies status"));
-  if (env === undefined || changeClass === undefined || status === undefined)
-    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "pending_applies row has unknown enum value", culprit: "engine" });
-  const baseBundleSha = row["base_bundle_sha"];
-  return {
-    id: reqSqlStr(row["id"], "id"),
-    root_id: reqSqlStr(row["root_id"], "root_id"),
-    bundle_sha256: reqSqlStr(row["bundle_sha256"], "bundle_sha256"),
-    base_bundle_sha: typeof baseBundleSha === "string" ? baseBundleSha : null,
-    env,
-    change_class: changeClass,
-    proposed_by: reqSqlStr(row["proposed_by"], "proposed_by"),
-    created_at: reqSqlNum(row["created_at"], "created_at"),
-    status,
-  };
-};
+const decodeRow = (row: unknown): QueuedApplyRow =>
+  decodeStruct(
+    row,
+    {
+      id: { kind: "string" },
+      root_id: { kind: "string" },
+      bundle_sha256: { kind: "string" },
+      base_bundle_sha: { kind: "string", nullable: true },
+      env: { kind: "enum", values: RUNTIME_ENVS },
+      change_class: { kind: "enum", values: CHANGE_CLASSES },
+      proposed_by: { kind: "string" },
+      created_at: { kind: "int" },
+      status: { kind: "enum", values: PENDING_APPLY_STATUSES },
+    },
+    { label: "pending_applies row", code: DiagCode.E_SCHEMA_DRIFT, culprit: "engine" },
+  );
 
 const assertNowMs = (now_ms: number): void => {
   if (!Number.isSafeInteger(now_ms) || now_ms < 0)
@@ -69,7 +59,7 @@ export function insertPendingApply(db: SqliteSession, row: QueuedApplyRow, now_m
 }
 
 export function getPendingApply(db: SqliteSession, pendingId: string): QueuedApplyRow | null {
-  const row = db.get<RawRow>(
+  const row = db.get<unknown>(
     "SELECT id, root_id, bundle_sha256, base_bundle_sha, env, change_class, proposed_by, created_at, status FROM pending_applies WHERE id = ?",
     [pendingId],
   );
@@ -79,10 +69,10 @@ export function getPendingApply(db: SqliteSession, pendingId: string): QueuedApp
 export function listPendingApplies(db: SqliteSession, status?: QueuedApplyStatus): readonly QueuedApplyRow[] {
   const rows =
     status === undefined
-      ? db.all<RawRow>(
+      ? db.all<unknown>(
           "SELECT id, root_id, bundle_sha256, base_bundle_sha, env, change_class, proposed_by, created_at, status FROM pending_applies ORDER BY created_at DESC, id ASC",
         )
-      : db.all<RawRow>(
+      : db.all<unknown>(
           "SELECT id, root_id, bundle_sha256, base_bundle_sha, env, change_class, proposed_by, created_at, status FROM pending_applies WHERE status = ? ORDER BY created_at DESC, id ASC",
           [status],
         );
@@ -90,10 +80,11 @@ export function listPendingApplies(db: SqliteSession, status?: QueuedApplyStatus
 }
 
 export function countPendingAppliesForRoot(db: SqliteSession, rootId: string): number {
-  const row = db.get<RawRow>("SELECT COUNT(*) AS cnt FROM pending_applies WHERE root_id = ? AND status = 'pending'", [rootId]);
+  const row = db.get<unknown>("SELECT COUNT(*) AS cnt FROM pending_applies WHERE root_id = ? AND status = 'pending'", [rootId]);
   if (row === null)
     throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "pending_applies count query returned no row", culprit: "engine" });
-  return reqSqlNum(row["cnt"], "cnt");
+  return decodeStruct(row, { cnt: { kind: "int" } }, { label: "pending_applies count", code: DiagCode.E_SCHEMA_DRIFT, culprit: "engine" })
+    .cnt;
 }
 
 export function transitionPendingApply(db: SqliteSession, pendingId: string, to: QueuedApplyStatus, now_ms: number): QueuedApplyRow {

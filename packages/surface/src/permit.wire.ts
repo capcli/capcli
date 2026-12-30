@@ -1,6 +1,6 @@
-import { assertMirrorFreshForWrite, readInstanceConfig } from "@capcli/engine";
-import type { EngineStore } from "@capcli/engine";
 import {
+  type EngineStore,
+  assertMirrorFreshForWrite,
   findApprovalGateCandidates,
   grantPermit,
   grantPermitFromGrantor,
@@ -8,37 +8,38 @@ import {
   matchPermitRightCore,
   narrowScopeKey,
   readActiveRegistry,
+  readInstanceConfig,
   readRuntimeMeta,
   revokePermit,
 } from "@capcli/engine";
 import { loadStagedBundle } from "@capcli/governance";
-import type { PermitCommandOptions, VerbResult } from "@capcli/protocol";
 import {
   type AuthenticatedPermit,
   DiagCode,
   MAX_TURN_BUDGET,
+  type PermitCommandOptions,
   type PermitGrantInput,
   type PermitSubcommand,
   type RegistryJson,
-  assertSubcommandFlagRules,
+  type VerbResult,
   createCapcliError,
-  createNoActiveBundleError,
+  objectEntries,
   rankApprovalGateMessage,
 } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
-import { admitOptionsOf, runAdmitVerb } from "./admit-signal.wire.js";
+import { assertRightGrammarCore } from "./args.core.js";
 import { authorizePermitInspect, resolveRequestPermit } from "./auth.wire.js";
-import { projectInspectPermit } from "./inspect-projection.core.js";
+import { admitOptionsOf, runAdmitVerb } from "./emit.wire.js";
+import { projectInspectPermit } from "./inspect.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "./permit-secret.wire.js";
-import { assertGrantableRightsCore, grantableWithoutRegistryCore } from "./rights.core.js";
 import { listPendingAppliesForSurface } from "./store.wire.js";
 
 import type { SurfaceContext } from "./surface.types.js";
 
 function runPermitListVerb(store: EngineStore, auth: AuthenticatedPermit, opts: PermitCommandOptions): VerbResult {
   let scoped: string | undefined = auth.scope_key;
-  if (opts.scopeKey !== undefined) scoped = narrowScopeKey(auth.scope_key, opts.scopeKey);
+  if (opts.scope_key !== undefined) scoped = narrowScopeKey(auth.scope_key, opts.scope_key);
   else if (auth.scope_key === "*") scoped = undefined;
   const permits = listPermitsRows(store, scoped);
   return {
@@ -69,7 +70,7 @@ async function runPermitRevokeVerb(
   opts: PermitCommandOptions,
 ): Promise<VerbResult> {
   if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "permit revoke requires root scope" });
-  if (opts.dryRun)
+  if (opts.dry_run)
     return {
       ok: true,
       verb: "permit",
@@ -93,7 +94,12 @@ async function runPermitApproveVerb(input: {
 }): Promise<VerbResult> {
   const { store, ctx, auth, scopeKey, gateId, opts } = input;
   const reg = readActiveRegistry(store);
-  if (reg === null) throw createNoActiveBundleError("permit approve");
+  if (reg === null)
+    throw createCapcliError({
+      code: DiagCode.E_NEEDS_INPUT,
+      remedy: "no active bundle for permit approve; run capcli verify && capcli apply",
+      culprit: "caller",
+    });
   const ranked = findApprovalGateCandidates(store, scopeKey, gateId, reg, opts.note)
     .map((candidate) => ({ candidate, rank: rankApprovalGateMessage(candidate.messageName, candidate.messageSpec, candidate.transitions) }))
     .filter(({ rank }) => rank >= 0)
@@ -117,7 +123,7 @@ async function runPermitApproveVerb(input: {
       requireClean: msgSpec.require_clean,
       scopeKey: match.scopeKey,
       expectedEpoch: match.expectedEpoch,
-      dedupKey: opts.dedupKey,
+      dedupKey: opts.dedup_key,
       note: opts.note,
       offlineMsg: "daemon offline; start capcli up before permit approve --wait",
       timeoutMs: reg.limits.timeout_ms,
@@ -127,7 +133,7 @@ async function runPermitApproveVerb(input: {
 }
 
 function resolveGrantTurnBudget(auth: AuthenticatedPermit, opts: PermitCommandOptions): number {
-  const turnBudget = opts.turnBudget ?? 100;
+  const turnBudget = opts.turn_budget ?? 100;
   if (!Number.isInteger(turnBudget) || turnBudget < 1 || turnBudget > MAX_TURN_BUDGET)
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
@@ -161,7 +167,7 @@ async function runPermitGrantVerb(
   auth: AuthenticatedPermit,
   opts: PermitCommandOptions,
 ): Promise<VerbResult> {
-  const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
+  const scopeKey = narrowScopeKey(auth.scope_key, opts.scope_key);
   const rights = opts.rights ?? [];
   assertGrantableRightsCore(
     grantableWithoutRegistryCore(rights) ? null : resolveGrantRegistry(store, ctx),
@@ -182,7 +188,7 @@ async function runPermitGrantVerb(
     turn_budget: turnBudget,
     webhook_resource: opts.webhook,
   };
-  if (opts.dryRun) {
+  if (opts.dry_run) {
     return {
       ok: true,
       verb: "permit",
@@ -226,7 +232,6 @@ export async function runPermitVerb(
   target: string,
   opts: PermitCommandOptions,
 ): Promise<VerbResult> {
-  assertPermitArgShape(sub, target, opts);
   const auth = resolveRequestPermit(store, ctx, opts);
   if (sub === "inspect" && (auth.principal === "human" || target === auth.id)) return runPermitInspectVerb(store, auth, target);
   if (auth.principal !== "human")
@@ -237,35 +242,87 @@ export async function runPermitVerb(
     grant: () => runPermitGrantVerb(store, ctx, auth, opts),
     revoke: () => runPermitRevokeVerb(store, ctx, auth, target, opts),
     "secret-reload": () => runPermitSecretReloadVerb(store, auth, ctx, target),
-    "secret-set": () => runPermitSecretSetVerb(store, auth, ctx, target, opts.secretValue),
+    "secret-set": () => runPermitSecretSetVerb(store, auth, ctx, target, opts.secret_value),
     approve: () =>
-      runPermitApproveVerb({ store, ctx, auth, scopeKey: narrowScopeKey(auth.scope_key, opts.scopeKey), gateId: target, opts }),
+      runPermitApproveVerb({ store, ctx, auth, scopeKey: narrowScopeKey(auth.scope_key, opts.scope_key), gateId: target, opts }),
   };
   return handlers[sub]();
 }
 
-const grantFlagPresent = (opts: PermitCommandOptions): boolean =>
-  [opts.principal, opts.taint, opts.rights, opts.turnBudget, opts.webhook].some((value) => value !== undefined);
+const DEFAULT_VIEW_RIGHTS: readonly string[] = [
+  "view:inbox",
+  "view:dlq",
+  "view:quarantined",
+  "view:ambiguous",
+  "view:pending_applies",
+  "view:cell_state",
+  "view:turns",
+  "view:subsequences",
+  "view:drift",
+];
 
-function assertPermitArgShape(sub: PermitSubcommand, target: string, opts: PermitCommandOptions): void {
-  const required: readonly PermitSubcommand[] = ["inspect", "revoke", "secret-set", "approve"];
-  if (required.includes(sub) && target.length === 0)
+function knownRights(registry: RegistryJson | null): ReadonlySet<string> {
+  const known = new Set<string>([
+    "verify",
+    "apply",
+    "blob:put",
+    "bundle:swap",
+    "view:journal",
+    "emit:*",
+    "io:*",
+    "view:*",
+    "approve:*",
+    ...DEFAULT_VIEW_RIGHTS,
+  ]);
+  if (registry === null) return known;
+  for (const [cellId, cell] of objectEntries(registry.cells)) {
+    known.add(`view:${cellId}`);
+    known.add(`emit:${cellId}.*`);
+    for (const right of cell.required_rights) known.add(right);
+    for (const [msg, spec] of objectEntries(cell.messages)) {
+      known.add(`emit:${cellId}.${msg}`);
+      if (spec.require_right !== undefined) known.add(spec.require_right);
+    }
+  }
+  for (const viewId of Object.keys(registry.views)) known.add(`view:${viewId}`);
+  for (const externalId of Object.keys(registry.external_views ?? {})) known.add(`view:${externalId}`);
+  for (const [resourceId, resource] of objectEntries(registry.resources)) {
+    known.add(`view:resource:${resourceId}`);
+    known.add(`outbox:claim:${resourceId}`);
+    for (const op of Object.keys(resource.operations)) known.add(`io:${resourceId}.${op}`);
+  }
+  return known;
+}
+
+function grantableWithoutRegistryCore(rights: readonly string[]): boolean {
+  const known = knownRights(null);
+  return rights.every((right) => known.has(right));
+}
+
+export function assertGrantableRightsCore(
+  registry: RegistryJson | null,
+  authRights: readonly string[],
+  rights: readonly string[],
+  authorize: (granted: readonly string[], required: string) => boolean,
+): void {
+  if (rights.length === 0)
     throw createCapcliError({
       code: DiagCode.E_NEEDS_INPUT,
-      remedy: `missing <arg> for permit ${sub}; usage: capcli permit ${sub} <arg>`,
+      remedy:
+        "missing --rights for permit grant (defaults: --principal agent, --taint grantor taint, --scope-key grantor scope, --turn-budget 100); usage: capcli permit grant --rights <a,b>",
       culprit: "caller",
-      nextCommand: `capcli permit ${sub} <arg>`,
+      nextCommand: "capcli permit grant --rights <a,b>",
     });
-  if (["list", "grant"].includes(sub) && target.length > 0)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `unexpected positional argument ${JSON.stringify(target)} for permit ${sub}`,
-      culprit: "caller",
-    });
-  assertSubcommandFlagRules(sub, [
-    [["grant"], grantFlagPresent(opts), `grant flags are invalid for permit ${sub}`],
-    [["approve"], opts.note !== undefined || opts.wait === true, `--note/--wait are invalid for permit ${sub}; valid on permit approve`],
-    [["grant", "revoke"], opts.dryRun === true, `--dry-run is invalid for permit ${sub}`],
-    [["revoke"], opts.confirm === true, `--confirm is invalid for permit ${sub}; valid on permit revoke`],
-  ]);
+  const known = knownRights(registry);
+  for (const right of rights) {
+    assertRightGrammarCore(right);
+    if (!known.has(right))
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `unknown right ${JSON.stringify(right)}; not present in active registry, a pending staged apply, or the latest verified staged bundle; pre-apply, run capcli verify before granting cell/view/resource/approve rights`,
+        culprit: "caller",
+      });
+    if (!authorize(authRights, right))
+      throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `cannot delegate unheld right ${right}`, culprit: "caller" });
+  }
 }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { CapcliDomainError, type CapcliVerb, DiagCode, type DiagnosticCode } from "@capcli/protocol";
 import type { JsonObject } from "@dyffr/contracts";
-import { parseTransportInvocationCore } from "../src/transport-options.core.js";
+import { parseTransportInvocationCore } from "../src/dispatch.wire.js";
 
 type TransportCase = readonly [CapcliVerb, JsonObject] | readonly [CapcliVerb, JsonObject, Readonly<Record<string, string>>];
 type CorpusCase = readonly [string, readonly string[] | null, TransportCase | null, DiagnosticCode | null, string | null];

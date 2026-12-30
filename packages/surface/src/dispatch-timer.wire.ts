@@ -1,6 +1,6 @@
 import type { CaughtFailure } from "@capcli/protocol";
 import { afterMs, nowMs, readFdText, stdinIsTty, writeStderrText } from "@capcli/runtime";
-import { classifySyncError } from "./sync-error.core.js";
+import { classifySyncError } from "./sync.core.js";
 
 export function startDispatchInterval<T>(
   tick: (nowMs: number) => Promise<T>,

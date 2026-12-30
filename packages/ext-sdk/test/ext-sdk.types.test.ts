@@ -39,9 +39,9 @@ const proofOnceOnly = (): void => {
   const afterSource = viewExtension("once_view").doc("x").mode("state").source({});
   // @ts-expect-error source is once-only
   afterSource.source({});
-  const afterLimits = viewExtension("once_view").doc("x").mode("state").source({}).limits({ maxQueryMs: 10 });
+  const afterLimits = viewExtension("once_view").doc("x").mode("state").source({}).limits({ max_query_ms: 10 });
   // @ts-expect-error limits is once-only
-  afterLimits.limits({ maxQueryMs: 20 });
+  afterLimits.limits({ max_query_ms: 20 });
   const afterLifecycle = viewBase();
   // @ts-expect-error lifecycle is once-only
   afterLifecycle.lifecycle({ open: createStore, onBatch: () => undefined });
@@ -54,9 +54,9 @@ const proofOnceOnly = (): void => {
   const sinkAfterSource = sinkExtension("once_sink").doc("x").source({});
   // @ts-expect-error sink source is once-only
   sinkAfterSource.source({});
-  const sinkAfterLimits = sinkExtension("once_sink").doc("x").source({}).limits({ checkpointEveryOps: 1 });
+  const sinkAfterLimits = sinkExtension("once_sink").doc("x").source({}).limits({ checkpoint_every_ops: 1 });
   // @ts-expect-error sink limits is once-only
-  sinkAfterLimits.limits({ checkpointEveryOps: 2 });
+  sinkAfterLimits.limits({ checkpoint_every_ops: 2 });
 };
 
 const proofStrictOrder = (): void => {
@@ -91,7 +91,7 @@ const proofStrictOrder = (): void => {
         params: s.object({ prefix: s.string() }),
         row: s.object({ id: s.string() }),
         query: ({ handle, params, ctx }) => ({
-          items: [{ id: `${params.prefix}:${handle.rows.size}:${ctx.fetchLimit}` }],
+          items: [{ id: `${params.prefix}:${handle.rows.size}:${ctx.fetch_limit}` }],
         }),
       },
     })
@@ -103,47 +103,47 @@ const proofCheckpointLock = (): void => {
     .doc("x")
     .mode("state")
     .source({})
-    .limits({ checkpointEveryOps: 10 })
+    .limits({ checkpoint_every_ops: 10 })
     // @ts-expect-error checkpointEveryOps makes onCheckpoint required
     .lifecycle({ open: createStore, onBatch: () => undefined });
   viewExtension("checkpoint_view")
     .doc("x")
     .mode("state")
     .source({})
-    .limits({ checkpointEveryMs: 10 })
+    .limits({ checkpoint_every_ms: 10 })
     // @ts-expect-error checkpointEveryMs makes onCheckpoint required
     .lifecycle({ open: createStore, onBatch: () => undefined });
   sinkExtension("checkpoint_sink")
     .doc("x")
     .source({})
-    .limits({ checkpointEveryOps: 10 })
+    .limits({ checkpoint_every_ops: 10 })
     // @ts-expect-error sink checkpointEveryOps makes onCheckpoint required
     .lifecycle({ open: createStore, onBatch: () => undefined });
   viewExtension("checkpoint_view")
     .doc("x")
     .mode("state")
     .source({})
-    .limits({ maxQueryMs: 10 })
+    .limits({ max_query_ms: 10 })
     .lifecycle({ open: createStore, onBatch: () => undefined })
     .views({ search: searchView })
     .build();
   const afterLifecycle = viewBase();
   // @ts-expect-error limits after lifecycle would bypass the checkpoint lock
-  afterLifecycle.limits({ checkpointEveryOps: 1 });
+  afterLifecycle.limits({ checkpoint_every_ops: 1 });
 };
 
 const proofPoisonLock = (): void => {
   // @ts-expect-error poison retry requires maxRetries
   viewExtension("poison_view").doc("x").mode("state").source({ poison: "retry" });
   // @ts-expect-error poison quarantine forbids maxRetries
-  viewExtension("poison_view").doc("x").mode("state").source({ poison: "quarantine", maxRetries: 3 });
+  viewExtension("poison_view").doc("x").mode("state").source({ poison: "quarantine", max_retries: 3 });
   // @ts-expect-error poison halt forbids maxRetries
-  sinkExtension("poison_sink").doc("x").source({ poison: "halt", maxRetries: 3 });
+  sinkExtension("poison_sink").doc("x").source({ poison: "halt", max_retries: 3 });
   // @ts-expect-error maxRetries without poison retry is forbidden
-  sinkExtension("poison_sink").doc("x").source({ maxRetries: 3 });
+  sinkExtension("poison_sink").doc("x").source({ max_retries: 3 });
   sinkExtension("poison_sink")
     .doc("x")
-    .source({ poison: "retry", maxRetries: 3 })
+    .source({ poison: "retry", max_retries: 3 })
     .lifecycle({ open: createStore, onBatch: () => undefined })
     .build();
 };
@@ -153,23 +153,23 @@ const proofSinkIsolation = (): void => {
   // @ts-expect-error sinkExtension has no mode phase
   sink.mode("state");
   // @ts-expect-error view source forbids startFrom; views snapshot on bootstrap
-  viewExtension("otel_view").doc("x").mode("state").source({ startFrom: "latest" });
+  viewExtension("otel_view").doc("x").mode("state").source({ start_from: "latest" });
   const sinkReady = sinkExtension("otel")
     .doc("x")
-    .source({ startFrom: "latest", poison: "retry", maxRetries: 5 })
-    .limits({ checkpointEveryOps: 1_000 });
+    .source({ start_from: "latest", poison: "retry", max_retries: 5 })
+    .limits({ checkpoint_every_ops: 1_000 });
   // @ts-expect-error sinkExtension has no views phase
   sinkReady.views({});
   sinkExtension("otel")
     .doc("x")
     .source({})
     // @ts-expect-error sink limits forbid maxQueryMs
-    .limits({ maxQueryMs: 10 });
+    .limits({ max_query_ms: 10 });
   sinkExtension("otel")
     .doc("x")
     .source({})
     // @ts-expect-error sink limits forbid maxViewRows
-    .limits({ maxViewRows: 10 });
+    .limits({ max_view_rows: 10 });
   sinkExtension("otel")
     .doc("x")
     .source({})
@@ -263,7 +263,7 @@ const proofFromContract = (): void => {
     .doc("search")
     .params(s.object({ prefix: s.string() }))
     .row(s.object({ id: s.string(), title: s.string() }))
-    .simMock([{ id: "a", title: "Alpha" }])
+    .sim_mock([{ id: "a", title: "Alpha" }])
     .build();
   viewBase()
     .views({

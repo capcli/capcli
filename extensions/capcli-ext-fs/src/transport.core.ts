@@ -66,12 +66,17 @@ function diagnosticError(record: unknown, diagnostic: unknown): FsTransportError
 function codedError(record: unknown, error: unknown): FsTransportError | null {
   const code = strField(record, "code");
   if (code === undefined) return null;
-  return new FsTransportError(code, error instanceof Error ? error.message : code, strField(record, "hint") ?? strField(record, "remedy"), {
-    exitCode: numField(record, "exitCode"),
-    expected: strField(record, "expected"),
-    actual: strField(record, "actual"),
-    nextCommand: strField(record, "next_command"),
-  });
+  return new FsTransportError(
+    code,
+    error instanceof Error ? error.message : code,
+    strField(record, "message") ?? strField(record, "remedy"),
+    {
+      exitCode: numField(record, "exitCode"),
+      expected: strField(record, "expected"),
+      actual: strField(record, "actual"),
+      nextCommand: strField(record, "next_command"),
+    },
+  );
 }
 
 export function asTransportError(error: unknown): FsTransportError {

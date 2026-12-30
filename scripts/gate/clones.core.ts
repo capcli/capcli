@@ -6,9 +6,11 @@ import { type GateIssue, isProductSrc } from "./types.core.js";
 interface CodeUnit {
   readonly rel: string;
   readonly line: number;
+  readonly endLine: number;
   readonly label: string;
   readonly hash: string;
   readonly shingles: ReadonlySet<string>;
+  readonly small: boolean;
 }
 
 const SHINGLE_SIZE = 5;
@@ -35,25 +37,35 @@ function isLoopNode(node: ts.Node): boolean {
   );
 }
 
-function normalizeToken(node: ts.Node, out: string[]): void {
+function normalizeToken(node: ts.Node, out: string[], named = false): void {
+  if (named && ts.isPropertyAccessExpression(node)) {
+    normalizeToken(node.expression, out, named);
+    out.push(`PROP_${node.name.text}`);
+    return;
+  }
+  if (named && ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+    out.push(`CALL_${node.expression.text}`);
+    for (const arg of node.arguments) normalizeToken(arg, out, named);
+    return;
+  }
   if (ts.isIdentifier(node)) out.push("ID");
-  else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) out.push("STR");
-  else if (ts.isNumericLiteral(node)) out.push("NUM");
+  else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) out.push(named ? `STR_${node.text}` : "STR");
+  else if (ts.isNumericLiteral(node)) out.push(named ? `NUM_${node.text}` : "NUM");
   else if (isLoopNode(node)) out.push("LOOP");
   else if (ts.isBinaryExpression(node)) {
     const op = COMPOUND_ASSIGN_OPS.get(node.operatorToken.kind) ?? node.operatorToken.kind;
     out.push(`BIN_${ts.SyntaxKind[op]}`);
   } else out.push(ts.SyntaxKind[node.kind]);
-  ts.forEachChild(node, (child) => normalizeToken(child, out));
+  ts.forEachChild(node, (child) => normalizeToken(child, out, named));
 }
 
-function buildUnit(rel: string, line: number, label: string, tokens: readonly string[]): CodeUnit {
+function buildUnit(rel: string, line: number, endLine: number, label: string, tokens: readonly string[], small = false): CodeUnit {
   const shingles = new Set<string>();
   for (let i = 0; i + SHINGLE_SIZE <= tokens.length; i++) {
     shingles.add(tokens.slice(i, i + SHINGLE_SIZE).join(" "));
   }
   const hash = createHash("sha256").update(tokens.join("\0")).digest("hex");
-  return { rel, line, label, hash, shingles };
+  return { rel, line, endLine, label, hash, shingles, small };
 }
 
 function unitLabel(node: ts.FunctionLikeDeclaration): string {
@@ -68,18 +80,23 @@ function isCandidateFn(node: ts.Node): node is ts.FunctionLikeDeclaration {
 
 function collectUnits(entry: SourceEntry, fnUnits: CodeUnit[], fileUnits: CodeUnit[]): void {
   if (!isProductSrc(entry.rel) || entry.rel.endsWith("/src/index.ts")) return;
-  if (!entry.rel.endsWith(".types.ts")) {
-    const fileTokens: string[] = [];
-    normalizeToken(entry.sf, fileTokens);
-    if (fileTokens.length >= 80) fileUnits.push(buildUnit(entry.rel, 1, entry.rel, fileTokens));
-  }
+  const fileTokens: string[] = [];
+  normalizeToken(entry.sf, fileTokens);
+  if (fileTokens.length >= 80) fileUnits.push(buildUnit(entry.rel, 1, entry.sf.text.split("\n").length, entry.rel, fileTokens));
   const visit = (node: ts.Node): void => {
-    if (isCandidateFn(node) && node.body !== undefined && countStatements(node.body) >= 3) {
-      const tokens: string[] = [];
-      normalizeToken(node.body, tokens);
-      if (tokens.length >= 25) {
-        const line = entry.sf.getLineAndCharacterOfPosition(node.getStart(entry.sf)).line + 1;
-        fnUnits.push(buildUnit(entry.rel, line, unitLabel(node), tokens));
+    if (isCandidateFn(node) && node.body !== undefined) {
+      const stmts = ts.isBlock(node.body) ? countStatements(node.body) : 1;
+      const line = entry.sf.getLineAndCharacterOfPosition(node.getStart(entry.sf)).line + 1;
+      const endLine = entry.sf.getLineAndCharacterOfPosition(node.end).line + 1;
+      if (stmts >= 3) {
+        const tokens: string[] = [];
+        normalizeToken(node.body, tokens);
+        if (tokens.length >= 18) fnUnits.push(buildUnit(entry.rel, line, endLine, unitLabel(node), tokens));
+      } else if (stmts >= 1) {
+        const tokens: string[] = [];
+        normalizeToken(node.body, tokens, true);
+        const distinctive = tokens.filter((t) => /^(?:CALL|PROP)_[A-Za-z_$][A-Za-z0-9_$]{3,}$/.test(t)).length;
+        if (tokens.length >= 4 && distinctive >= 2) fnUnits.push(buildUnit(entry.rel, line, endLine, unitLabel(node), tokens, true));
       }
     }
     ts.forEachChild(node, visit);
@@ -114,7 +131,11 @@ function compareUnits(units: readonly CodeUnit[], issues: GateIssue[]): void {
     for (let j = i + 1; j < sorted.length; j++) {
       const b = sorted[j];
       if (b === undefined || b.shingles.size > maxSize) break;
-      if (a.rel === b.rel) continue;
+      if (a.rel === b.rel && a.line <= b.endLine && b.line <= a.endLine) continue;
+      if (a.small || b.small) {
+        if (a.hash === b.hash && a.label !== b.label) reportClonePair(a, b, 1, issues);
+        continue;
+      }
       const sim = a.hash === b.hash ? 1 : jaccard(a.shingles, b.shingles);
       if (sim >= 0.85) reportClonePair(a, b, sim, issues);
     }

@@ -30,7 +30,7 @@ const CONFIG = JSON.stringify({
 const openState = (): { readonly stateDir: string; readonly store: EngineStore } => {
   const stateDir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-caps-degraded-"));
   roots.push(stateDir);
-  const store = openEngineStore({ dbPath: join(stateDir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  const store = openEngineStore(join(stateDir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_caps_degraded", CONFIG);
   return { stateDir, store };
 };

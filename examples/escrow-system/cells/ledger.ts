@@ -4,7 +4,7 @@ const ZERO_CENTS = int(0);
 
 const orderOnlyMessage = (transitions: readonly (readonly [string, string])[]) => ({
   schema: s.object({ order_id: s.string() }),
-  requireClean: true,
+  require_clean: true,
   transitions,
 });
 
@@ -23,7 +23,7 @@ export const { manifest, handle, fixtures } = cell("ledger")
   .messages({
     reserve: {
       schema: s.object({ order_id: s.string(), amount_cents: s.int() }),
-      requireClean: true,
+      require_clean: true,
       transitions: [
         ["null", "reserved"],
         ["open", "reserved"],
@@ -32,7 +32,7 @@ export const { manifest, handle, fixtures } = cell("ledger")
     },
     commit: {
       schema: s.object({ order_id: s.string(), settled_cents: s.int() }),
-      requireClean: true,
+      require_clean: true,
       transitions: [["reserved", "committed"]],
     },
     release: orderOnlyMessage([["reserved", "released"]]),

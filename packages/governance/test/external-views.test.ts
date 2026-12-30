@@ -15,6 +15,7 @@ import {
   parseSystemManifest,
 } from "@capcli/protocol";
 import { checkCellAstPurityCore } from "../src/ast-purity.core.js";
+import { parseTsSource } from "../src/ast-util.core.js";
 import { buildManifestSeedJsonCore, emitRegistryJsonCore, isRuntimeArchiveEntry } from "../src/bundle-seed.core.js";
 import { CELL_BOOTSTRAP } from "../src/bundler-bootstrap.core.js";
 import { parseLoadResult } from "../src/bundler.core.js";
@@ -271,12 +272,16 @@ describe("sql proof opaque ban", () => {
 describe("ast purity externalView import placement", () => {
   const source = 'import { externalView, s } from "@capcli/sdk";\nexport default externalView("graph", "neighbors");\n';
   test("allowed under contracts/views/, rejected in cells/ and elsewhere", () => {
-    expect(checkCellAstPurityCore("contracts/views/graph.ts", source)).toEqual([]);
-    const inCell = checkCellAstPurityCore("cells/order.ts", source);
+    expect(checkCellAstPurityCore(parseTsSource("contracts/views/graph.ts", source))).toEqual([]);
+    const inCell = checkCellAstPurityCore(parseTsSource("cells/order.ts", source));
     expect(inCell.map((d) => d.remedy).join("\n")).toContain("externalView import only allowed under contracts/views/");
-    const aliased = checkCellAstPurityCore("cells/order.ts", 'import { externalView as ev } from "@capcli/sdk";\nexport const x = ev;\n');
+    const aliased = checkCellAstPurityCore(
+      parseTsSource("cells/order.ts", 'import { externalView as ev } from "@capcli/sdk";\nexport const x = ev;\n'),
+    );
     expect(aliased.length).toBeGreaterThan(0);
-    const ns = checkCellAstPurityCore("resources/r.ts", 'import * as sdk from "@capcli/sdk";\nexport const x = sdk.externalView;\n');
+    const ns = checkCellAstPurityCore(
+      parseTsSource("resources/r.ts", 'import * as sdk from "@capcli/sdk";\nexport const x = sdk.externalView;\n'),
+    );
     expect(ns.map((d) => d.remedy).join("\n")).toContain("externalView import only allowed");
   });
 });
@@ -377,7 +382,7 @@ describe("diff delta external views + providers", () => {
 describe("scenario sim_mock external query", () => {
   test('t.query("provider.view") serves sim_mock offline with pagination + param validation', () => {
     const dir = mkdtempSync(join(tmpdir(), "capcli-ext-scenario-"));
-    const store = openEngineStore({ dbPath: join(dir, "capcli.db"), policy: { kind: "bootstrap" } });
+    const store = openEngineStore(join(dir, "capcli.db"), { kind: "bootstrap" });
     try {
       initRuntimeMeta(store, "inst_ext", INSTANCE_CONFIG);
       const artifacts: ScenarioHarnessArtifacts = {
@@ -414,7 +419,7 @@ describe("scenario sim_mock external query", () => {
 describe("bundle.swap cutover seam", () => {
   test("forward + rollback commit inside quiesce scope; response validated; commitLocal at-most-once", async () => {
     const dir = mkdtempSync(join(tmpdir(), "capcli-ext-swap-"));
-    const store = openEngineStore({ dbPath: join(dir, "capcli.db"), policy: { kind: "bootstrap" } });
+    const store = openEngineStore(join(dir, "capcli.db"), { kind: "bootstrap" });
     try {
       initRuntimeMeta(store, "inst_swap", INSTANCE_CONFIG);
       const stagedFor = (sha: string) => ({

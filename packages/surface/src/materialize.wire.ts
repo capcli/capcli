@@ -1,7 +1,7 @@
 import { DiagCode, STARTER_CONTRACTS_DTS, cmpLex, createCapcliError, objectEntries, utf8Bytes } from "@capcli/protocol";
 import {
   fileExists,
-  join,
+  joinPath,
   privateAwareFileMode,
   readDirEntries,
   readFileBytes,
@@ -31,8 +31,8 @@ function copyTreeSafe(srcDir: string, dstDir: string): void {
         remedy: `symlink in embedded sdk: ${entry.name}`,
         culprit: "engine",
       });
-    const src = join(srcDir, entry.name);
-    const dst = join(dstDir, entry.name);
+    const src = joinPath(srcDir, entry.name);
+    const dst = joinPath(dstDir, entry.name);
     if (entry.isDirectory) {
       copyTreeSafe(src, dst);
       continue;
@@ -64,9 +64,9 @@ const flattenedPkgJson = (name: string, hasJs: boolean): string =>
 
 const materializeOneEmbedded = (worktreeDir: string, name: "sdk" | "protocol" | "wire" | "ext-sdk"): void => {
   const srcDir = embeddedAssetsDir(name);
-  const dstDir = join(worktreeDir, name);
+  const dstDir = joinPath(worktreeDir, name);
   copyTreeSafe(srcDir, dstDir);
-  writeAtomicBytes(join(dstDir, "package.json"), utf8Bytes(flattenedPkgJson(name, fileExists(join(srcDir, "index.js")))), {
+  writeAtomicBytes(joinPath(dstDir, "package.json"), utf8Bytes(flattenedPkgJson(name, fileExists(joinPath(srcDir, "index.js")))), {
     mode: 0o644,
   });
 };
@@ -79,7 +79,7 @@ export function materializeEmbeddedSdk(worktreeDir: string): void {
     assertSurfaceAssetsIntegrity();
     const sdkAssets = embeddedAssetsDir("sdk");
     for (const rel of [SDK_GUIDE_REL_PATH, SDK_MINIMAL_CELL_REL_PATH]) {
-      if (!fileExists(join(sdkAssets, rel.slice("sdk/".length))))
+      if (!fileExists(joinPath(sdkAssets, rel.slice("sdk/".length))))
         throw createCapcliError({
           code: DiagCode.E_IO_UPSTREAM,
           remedy: `surface assets missing ${rel}; run \`bun run build\` in the capcli checkout`,
@@ -90,7 +90,7 @@ export function materializeEmbeddedSdk(worktreeDir: string): void {
     materializeOneEmbedded(worktreeDir, "protocol");
     materializeOneEmbedded(worktreeDir, "wire");
     materializeOneEmbedded(worktreeDir, "ext-sdk");
-    writeAtomicBytes(join(worktreeDir, "contracts.d.ts"), utf8Bytes(STARTER_CONTRACTS_DTS), { mode: 0o644 });
+    writeAtomicBytes(joinPath(worktreeDir, "contracts.d.ts"), utf8Bytes(STARTER_CONTRACTS_DTS), { mode: 0o644 });
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, worktreeDir);
   }
@@ -98,5 +98,5 @@ export function materializeEmbeddedSdk(worktreeDir: string): void {
 
 export function materializeWorktreeSdk(worktreeDir: string, contractsDts: string): void {
   materializeEmbeddedSdk(worktreeDir);
-  if (contractsDts.length > 0) writeTextFile(join(worktreeDir, "contracts.d.ts"), contractsDts);
+  if (contractsDts.length > 0) writeTextFile(joinPath(worktreeDir, "contracts.d.ts"), contractsDts);
 }

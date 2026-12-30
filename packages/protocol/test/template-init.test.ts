@@ -237,15 +237,15 @@ describe("init --profile/--template command contract", () => {
 
   test("--profile and --template are init-only string flags, never universal", () => {
     for (const flag of ["--profile", "--template"]) {
-      const spec = CLI_FLAG_SPECS.find((candidate) => candidate.cliFlag === flag);
+      const spec = CLI_FLAG_SPECS.find((candidate) => candidate.cli_flag === flag);
       expect(spec?.kind).toBe("string");
       expect(spec?.verbs).toEqual(["init"]);
-      expect(findCliFlagSpec("init", flag)?.cliFlag).toBe(flag);
+      expect(findCliFlagSpec("init", flag)?.cli_flag).toBe(flag);
       expect(findCliFlagSpec("status", flag)).toBeUndefined();
       expect(findCliFlagSpec("up", flag)).toBeUndefined();
     }
-    expect(CLI_FLAG_SPECS.find((candidate) => candidate.cliFlag === "--profile")?.wireKey).toBe("profile");
-    expect(CLI_FLAG_SPECS.find((candidate) => candidate.cliFlag === "--template")?.wireKey).toBe("template");
+    expect(CLI_FLAG_SPECS.find((candidate) => candidate.cli_flag === "--profile")?.wire_key).toBe("profile");
+    expect(CLI_FLAG_SPECS.find((candidate) => candidate.cli_flag === "--template")?.wire_key).toBe("template");
   });
 
   test("accepts each built-in profile and a template dir on bare init", () => {

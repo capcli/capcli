@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "@capcli/protocol";
-import type { TransportApp } from "@dyffr/contracts";
-import { buildCliHelpText } from "../src/cli-help.core.js";
 import { parseShellInvocation } from "../src/cli-parse.core.js";
+import type { TransportApp } from "../src/client.types.js";
 import { emitHelp } from "../src/control-emit.wire.js";
 import { handleMcpLine } from "../src/mcp-jsonrpc.wire.js";
 
@@ -66,16 +65,16 @@ describe("client strict surfaces", () => {
     expect(shell.command.verb).toBe("emit");
     if (shell.command.verb === "emit") {
       expect(shell.command.positional).toEqual(["orders.place"]);
-      expect(shell.command.options.dedupKey).toBe("k1");
+      expect(shell.command.options.dedup_key).toBe("k1");
       expect(shell.command.options.wait).toBe(true);
     }
   });
 
   test("help budget pages output and rejects invalid budget", () => {
     const out = captureStdout(() => {
-      emitHelp(buildCliHelpText, undefined, "json", { help: true, budget: 50, after: "0" });
+      emitHelp(undefined, "json", { help: true, budget: 50, after: "0" });
     });
     expect(out).toContain("help_next_offset");
-    expect(() => emitHelp(buildCliHelpText, undefined, "json", { help: true, budget: 0 })).toThrow("budget");
+    expect(() => emitHelp(undefined, "json", { help: true, budget: 0 })).toThrow("budget");
   });
 });

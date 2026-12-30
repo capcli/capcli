@@ -21,11 +21,11 @@ import {
   materializeBundleDir,
   promotePublicSdkContracts,
   readBundleDirFiles,
+  readBundleSigText,
   readStagedBundleDir,
   stateDirFromBundlesDir,
   writeContractsDts,
 } from "../src/bundle-fs.wire.js";
-import { readBundleSigText } from "../src/bundle-sig-fs.wire.js";
 import {
   buildBundleMetadata,
   bundleArtifactsWithSig,
@@ -170,7 +170,7 @@ const makeStaged = (stateDir: string, sha: string, schemaVer = 1): SignedStagedB
 };
 
 const makeStore = (stateDir: string) => {
-  const store = openEngineStore({ dbPath: join(stateDir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  const store = openEngineStore(join(stateDir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_gov", CONFIG);
   return store;
 };
@@ -264,7 +264,7 @@ describe("apply cutover and queued apply", () => {
         snapshotDir,
       };
       await assertBundleVaultSecretsResolvable(staged1);
-      const stagedResult = await applyBundleCutover(store, staged1, null, { ...options, stageOnly: true });
+      const stagedResult = await applyBundleCutover(store, staged1, null, { ...options, stage: true });
       expect(stagedResult.outcome).toBe("staged");
       expect(stagedResult.pending_id).toMatch(/_root_dev$/);
       await expect(
@@ -295,7 +295,7 @@ describe("apply cutover and queued apply", () => {
       expect(applied.outcome).toBe("applied");
       const sha2 = "d".repeat(64);
       const staged2 = makeStaged(stateDir, sha2, 2);
-      const pending2 = await applyBundleCutover(store, staged2, registry(sha1), { ...options, stageOnly: true, baseBundleSha: sha1 });
+      const pending2 = await applyBundleCutover(store, staged2, registry(sha1), { ...options, stage: true, baseBundleSha: sha1 });
       expect(pending2.outcome).toBe("staged");
       const approved = await resolveQueuedApply({
         store,
@@ -351,38 +351,38 @@ describe("scenario harness and upcast", () => {
       };
       const harness = createScenarioHarness(store, staged.bundle_dir, artifacts, "tenant", 100_000);
       expect(harness.nowMs()).toBe(100_000);
-      harness.emit("order.create", { total: 1 });
+      await harness.emit("order.create", { total: 1 });
       await harness.drain();
       harness.assertCell("order", "_singleton", (state) => state?.["total"] === 1);
       harness.mockIo("probe", "echo", { total: 9 });
-      harness.emit("order.io", {});
+      await harness.emit("order.io", {});
       await harness.drain();
       harness.mockIoSequence("probe", "echo", [
         { status: 503, headers: { "retry-after": "1" } },
         { status: 200, body: { total: 2 } },
       ]);
-      harness.emit("order.io", {});
+      await harness.emit("order.io", {});
       await harness.drain();
       harness.advanceClockMs(5000);
       await harness.drain();
       harness.mockIoFault("probe", "echo", { kind: "timeout_post_egress" });
-      harness.emit("order.io", {});
+      await harness.emit("order.io", {});
       await harness.drain();
       harness.reconcileIo("probe", "echo", "ok", { total: 3 });
       await harness.drain();
       harness.assert(true, "ok");
       expect(() => harness.assert(false, "bad")).toThrow("bad");
-      harness.assertDenied(() => {
+      await harness.assertDenied(() => {
         throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "denied", culprit: "caller" });
       }, DiagCode.E_PERMISSION_DENIED);
       expect(() => harness.query("missing.view", {})).toThrow();
       harness.asScope("other", (scope) => {
         expect(() => scope.query("missing.view", {})).toThrow();
       });
-      harness.emitUntrusted("order.create", { total: 1 });
-      harness.injectWebhook("probe", { total: 1 });
+      await harness.emitUntrusted("order.create", { total: 1 });
+      await harness.injectWebhook("probe", { total: 1 });
       await harness.drain();
-      expect(() => harness.emit("order.missing", {})).toThrow("unknown scenario target");
+      await expect(harness.emit("order.missing", {})).rejects.toThrow("unknown scenario target");
     } finally {
       store.close();
     }
@@ -438,9 +438,9 @@ describe("bundler wire and loaded cells", () => {
   const cellSource = `export default {
   manifest: {
     id: "order", doc: "order cell", schema_ver: 1,
-    concurrency: { mode: "singleton" }, required_rights: [], indexes: [], limits: {},
-    state_schema: { kind: "object", properties: { total: { kind: "primitive", primitive: "number", meta: {} } }, required: [], additional_properties: true, meta: {} },
-    messages: { create: { schema: { kind: "object", properties: {}, required: [], additional_properties: true, meta: {} }, require_clean: false } },
+    concurrency: { mode: "singleton" }, retired: false, required_rights: [], indexes: [], limits: {},
+    state_schema: { kind: "object", properties: { total: { kind: "primitive", primitive: "number", meta: {} } }, required: [], additional_properties: false, meta: {} },
+    messages: { create: { schema: { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} }, require_clean: false } },
     subscribes: {},
   },
   handle: () => ({ effects: [], logs: [] }),

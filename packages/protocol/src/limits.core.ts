@@ -1,3 +1,4 @@
+import { DiagCode, createCapcliError } from "./diagnostics.core.js";
 import { frozen } from "./object.core.js";
 import type { SystemBlobConfig, SystemLimits } from "./system.types.js";
 
@@ -8,7 +9,6 @@ export const SKILL_MD_FILE = "SKILL.md" as const;
 export const WEBHOOK_ALLOW_PLAINTEXT_ENV = "CAPCLI_WEBHOOK_ALLOW_PLAINTEXT_NONLOOPBACK" as const;
 
 export const FROZEN_LIMITS: Readonly<{
-  DB_SCHEMA_VERSION: 3;
   MAX_UPCAST_EGRESS_BYTES: number;
   MAX_RPC_BYTES: number;
   RPC_TIMEOUT_MS: number;
@@ -44,7 +44,6 @@ export const FROZEN_LIMITS: Readonly<{
   DEFAULT_INSPECT_TURNS_LIMIT: number;
   MAX_RELATIVE_PATH_CHARS: number;
 }> = frozen({
-  DB_SCHEMA_VERSION: 3,
   MAX_UPCAST_EGRESS_BYTES: 1_048_576,
   MAX_RPC_BYTES: 16_777_216,
   RPC_TIMEOUT_MS: 30_000,
@@ -141,3 +140,48 @@ export const ARCHIVE_LIMITS: Readonly<{
 export const MAX_BUDGET_TOKENS: number = TOKEN_CAGE.L3_LEAF_TOKENS;
 export const MAX_LIMIT_ROWS: number = FROZEN_LIMITS.MAX_VIEW_ROWS;
 export const MAX_TURN_BUDGET = 1_000_000 as const;
+
+function enforceCage(tokens: number, tokenCeil: number, bytes: number, byteCeil: number, kind: string): void {
+  if (tokens > tokenCeil)
+    throw createCapcliError({
+      code: DiagCode.E_NEEDS_INPUT,
+      remedy: `${kind} payload ${tokens} tokens exceeds ${tokenCeil}; re-read with --fields or --out`,
+      culprit: "caller",
+      measured: tokens,
+      ceiling: tokenCeil,
+    });
+  if (bytes > byteCeil)
+    throw createCapcliError({
+      code: DiagCode.E_NEEDS_INPUT,
+      remedy: `${kind} payload ${bytes} bytes exceeds ${byteCeil}; re-read with --fields or --out`,
+      culprit: "caller",
+      measured: bytes,
+      ceiling: byteCeil,
+    });
+}
+
+const CAGE_BOUNDS: Readonly<Record<"status" | "caps" | "leaf" | "skill", readonly [number, number]>> = {
+  status: [TOKEN_CAGE.L1_STATUS_TOKENS, TOKEN_CAGE.L1_STATUS_BYTES],
+  caps: [TOKEN_CAGE.L2_CAPS_TOKENS, TOKEN_CAGE.L2_CAPS_BYTES],
+  leaf: [TOKEN_CAGE.L3_LEAF_TOKENS, TOKEN_CAGE.L3_LEAF_BYTES],
+  skill: [TOKEN_CAGE.SKILL_MD_TOKENS, TOKEN_CAGE.L3_LEAF_BYTES],
+};
+
+export const estimateTokenCountCore = (utf8Bytes: number): number => Math.ceil(utf8Bytes / 4);
+
+export function assertTokenCage(kind: "status" | "caps" | "leaf" | "skill" | "json", utf8Bytes: number): void {
+  if (kind === "json") {
+    if (utf8Bytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) {
+      throw createCapcliError({
+        code: DiagCode.E_NEEDS_INPUT,
+        remedy: `json envelope ${utf8Bytes} bytes exceeds ${TOKEN_CAGE.ENVELOPE_MAX_BYTES}; re-read with --fields or --out`,
+        culprit: "caller",
+        measured: utf8Bytes,
+        ceiling: TOKEN_CAGE.ENVELOPE_MAX_BYTES,
+      });
+    }
+    return;
+  }
+  const [tokCeil, byteCeil] = CAGE_BOUNDS[kind];
+  enforceCage(estimateTokenCountCore(utf8Bytes), tokCeil, utf8Bytes, byteCeil, kind);
+}

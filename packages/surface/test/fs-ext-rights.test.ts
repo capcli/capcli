@@ -2,13 +2,9 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EngineStore } from "@capcli/engine";
-import { authenticatePermit, grantPermit, initRuntimeMeta, matchPermitRightCore } from "@capcli/engine";
-import { openEngineStore } from "@capcli/engine";
-import type { VerbResult } from "@capcli/protocol";
-import { CapcliDomainError, DiagCode } from "@capcli/protocol";
-import { runPermitVerb } from "../src/permit.wire.js";
-import { assertGrantableRightsCore } from "../src/rights.core.js";
+import { type EngineStore, authenticatePermit, grantPermit, initRuntimeMeta, matchPermitRightCore, openEngineStore } from "@capcli/engine";
+import { CapcliDomainError, DiagCode, type VerbResult } from "@capcli/protocol";
+import { assertGrantableRightsCore, runPermitVerb } from "../src/permit.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];
@@ -39,7 +35,7 @@ const makeHarness = (): Harness => {
   roots.push(dir);
   const stateDir = join(dir, ".capcli");
   const storePath = join(stateDir, "private", "capcli.db");
-  const store = openEngineStore({ dbPath: storePath, policy: { kind: "bootstrap" } });
+  const store = openEngineStore(storePath, { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_fs_ext_rights", CONFIG);
   return {
     store,
@@ -61,9 +57,9 @@ const grantViewJournal = (h: Harness, grantorToken: string): Promise<VerbResult>
   runPermitVerb(h.store, h.ctx, "grant", "", {
     permit: grantorToken,
     rights: ["view:journal"],
-    scopeKey: "tenant_a",
+    scope_key: "tenant_a",
     principal: "agent",
-    turnBudget: 10,
+    turn_budget: 10,
   });
 
 const codeOf = async (fn: () => Promise<unknown>): Promise<string> => {

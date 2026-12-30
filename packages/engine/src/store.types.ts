@@ -10,17 +10,19 @@ import type {
   RuntimeMetaRow,
   ServerConfig,
   ServerHealth,
+  ServerStatus,
   SignalRecord,
   SignalStatus,
   Taint,
 } from "@capcli/protocol";
-import type { RegistryJson, SqlScalar } from "@capcli/protocol";
+import type { BlobRefInput, RegistryJson, SqlScalar } from "@capcli/protocol";
 import type { SqlitePair, SqliteSession } from "@capcli/runtime";
 
 export type StoreSessionMode = "ro" | "rw" | "immediate";
 
 export interface EngineCaches {
   readonly registry: Map<string, RegistryJson>;
+  readonly cacheRegistry: (key: string, parsed: RegistryJson) => void;
   readonly readConfig: () => InstanceConfig | null;
   readonly writeConfig: (config: InstanceConfig) => void;
   readonly subscribeCommit: (listener: () => void) => () => void;
@@ -37,6 +39,9 @@ export interface EngineTxn {
   readonly inImmediate: <T>(fn: (db: SqliteSession) => T) => T;
   readonly countRows: (db: SqliteSession, sql: string, params?: readonly SqlScalar[]) => number;
   readonly bumpSeq: (db: SqliteSession, kind: "meta" | "state") => number;
+  readonly activeRegistryJson: (db: SqliteSession) => string | null;
+  readonly bumpedMutation: <T>(fn: (db: SqliteSession) => { readonly changes: number; readonly value: T }) => T;
+  readonly bumpedCount: (fn: (db: SqliteSession) => number) => number;
 }
 
 export interface EngineStore {
@@ -47,8 +52,8 @@ export interface EngineStore {
   readonly close: () => void;
 }
 
-export type StoreBootPolicy =
-  | { readonly kind: "bootstrap" }
+export type OpenEngineStoreOptions =
+  | { readonly kind: "bootstrap"; readonly mustExist?: boolean | undefined }
   | {
       readonly kind: "existing" | "readonly";
       readonly requestedEnv?: RuntimeEnv | undefined;
@@ -56,12 +61,6 @@ export type StoreBootPolicy =
       readonly stateDir?: string | undefined;
       readonly allowDrift?: boolean | undefined;
     };
-
-export interface OpenEngineStoreInput {
-  readonly dbPath: string;
-  readonly mustExist?: boolean | undefined;
-  readonly policy: StoreBootPolicy;
-}
 
 export interface CorrSignalRecord {
   readonly signalId: string;
@@ -146,11 +145,8 @@ export interface IoOutboxInsert extends Omit<IoOutboxRow, "attempts" | "status" 
   readonly status: IoOutboxStatus;
 }
 
-export interface BlobRefRow {
+export interface BlobRefRow extends BlobRefInput {
   readonly sha256: string;
-  readonly scope_key: string;
-  readonly ref_kind: string;
-  readonly ref_id: string;
 }
 
 export type PermitRow = Omit<PermitSummary, "rights"> & {
@@ -198,7 +194,7 @@ export type JournalInsert = Omit<
 
 export interface ServerEntry {
   readonly config: ServerConfig;
-  readonly status: "up" | "down" | "degraded" | "rebuilding";
+  readonly status: ServerStatus;
   readonly health: ServerHealth | null;
   readonly registeredAtMs: number | null;
   readonly restartAttempts: number;

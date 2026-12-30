@@ -1,4 +1,5 @@
 import {
+  CapcliDomainError,
   DiagCode,
   type JcsObject,
   type JcsValue,
@@ -12,13 +13,16 @@ import {
   parseJcs,
   reqNonEmptyStr,
   suggestionSuffix,
+  toErrorPayload,
 } from "@capcli/protocol";
-import type { TransportApp } from "@dyffr/contracts";
-import { mcpErrorPayload, prepareMcpToolCall, transformMcpTools } from "./mcp-tools.core.js";
+import type { TransportApp } from "./client.types.js";
+import { prepareMcpToolCall, transformMcpTools } from "./mcp-tools.core.js";
 import type { ServeMcpOptions } from "./mcp.types.js";
 
 type McpId = string | number | null;
 type Reply = (resultJson: string) => string;
+
+const mcpPayload = (err: unknown) => toErrorPayload(err, err instanceof CapcliDomainError ? {} : { message: "mcp tool call failed" });
 
 const mcpErrorLine = (id: McpId, code: number, message: string): string =>
   canonicalizeJcs({ jsonrpc: "2.0", id, error: { code, message, data: { code: DiagCode.E_CONTRACT_VIOLATION, retryable: false } } });
@@ -28,7 +32,7 @@ function assertMetaObject(params: JcsObject): void {
 }
 
 function toolErrorReply(reply: Reply, err: unknown): string {
-  const payload = mcpErrorPayload(err);
+  const payload = mcpPayload(err);
   return reply(
     canonicalizeJcs({
       isError: true,
@@ -47,7 +51,7 @@ function toolErrorParts(result: TransportInvocationResult): {
   const traceId = result.error?.trace_id;
   const errorPayload: Record<string, JcsValue> = { code, retryable };
   const optional: readonly (readonly [string, JcsValue | undefined])[] = [
-    ["message", result.error?.hint],
+    ["message", result.error?.message],
     ["trace_id", traceId !== undefined && traceId.length > 0 ? traceId : undefined],
     ["retry_after_ms", result.error?.retry_after_ms],
     ["expected", result.error?.expected],
@@ -90,7 +94,6 @@ async function handleMcpToolCall(
   try {
     assertClosedKeys(params, ["name", "arguments", "_meta"], "tools/call params", {
       code: DiagCode.E_CONTRACT_VIOLATION,
-      style: "key-suggest",
     });
     assertMetaObject(params);
     const name = reqNonEmptyStr(params, "name", { label: "tools/call name" });
@@ -123,7 +126,6 @@ function assertClientInfo(raw: JcsValue | undefined): void {
   if (clientInfo === undefined) return;
   assertClosedKeys(clientInfo, ["name", "version", "title"], "initialize clientInfo", {
     code: DiagCode.E_CONTRACT_VIOLATION,
-    style: "key-suggest",
   });
   for (const key of ["name", "version", "title"]) optStr(clientInfo, key, { label: `initialize clientInfo.${key}`, nonEmpty: true });
 }
@@ -133,7 +135,6 @@ const MCP_PROTOCOL_VERSIONS: readonly string[] = ["2024-11-05", "2025-03-26", "2
 function assertInitializeParams(params: JcsObject): string {
   assertClosedKeys(params, ["protocolVersion", "capabilities", "clientInfo", "_meta"], "initialize params", {
     code: DiagCode.E_CONTRACT_VIOLATION,
-    style: "key-suggest",
   });
   assertMetaObject(params);
   const protocolVersion = reqNonEmptyStr(params, "protocolVersion", { label: "initialize protocolVersion" });
@@ -147,7 +148,7 @@ function assertInitializeParams(params: JcsObject): string {
 }
 
 function assertListParams(params: JcsObject): void {
-  assertClosedKeys(params, ["_meta", "cursor"], "tools/list params", { code: DiagCode.E_CONTRACT_VIOLATION, style: "key-suggest" });
+  assertClosedKeys(params, ["_meta", "cursor"], "tools/list params", { code: DiagCode.E_CONTRACT_VIOLATION });
   assertMetaObject(params);
   if (params["cursor"] !== undefined) throw contractError("tools/list cursor pagination is not supported; omit cursor");
 }
@@ -172,7 +173,7 @@ async function dispatchMcpMethod(input: {
       );
     }
     if (method === "ping") {
-      assertClosedKeys(params, ["_meta"], "ping params", { code: DiagCode.E_CONTRACT_VIOLATION, style: "key-suggest" });
+      assertClosedKeys(params, ["_meta"], "ping params", { code: DiagCode.E_CONTRACT_VIOLATION });
       assertMetaObject(params);
       return reply("{}");
     }
@@ -183,7 +184,7 @@ async function dispatchMcpMethod(input: {
     if (method === "tools/call") return await handleMcpToolCall(app, options, params, reply);
     return mcpErrorLine(id, -32601, `method not found ${method}`);
   } catch (err) {
-    return mcpErrorLine(id, -32602, mcpErrorPayload(err).message);
+    return mcpErrorLine(id, -32602, mcpPayload(err).message);
   }
 }
 
@@ -194,10 +195,9 @@ function mcpEnvelopeError(raw: JcsObject, id: McpId): string | undefined {
   try {
     assertClosedKeys(raw, ["jsonrpc", "id", "method", "params"], "JSON-RPC request", {
       code: DiagCode.E_CONTRACT_VIOLATION,
-      style: "key-suggest",
     });
   } catch (err) {
-    return mcpErrorLine(id, -32600, mcpErrorPayload(err).message);
+    return mcpErrorLine(id, -32600, mcpPayload(err).message);
   }
   if (raw["jsonrpc"] !== undefined && raw["jsonrpc"] !== "2.0") return mcpErrorLine(id, -32600, 'invalid request: jsonrpc must be "2.0"');
   if (typeof raw["method"] !== "string" || raw["method"].length === 0)

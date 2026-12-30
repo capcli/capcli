@@ -1,19 +1,18 @@
 import type { AdmissionEmitResult, IoReply, RegistryJson, SignalRecord, SqlScalar } from "@capcli/protocol";
 import {
   DiagCode,
+  SIGNAL_PRIORITIES,
   canonicalizeJcs,
   createCapcliError,
   parseJcs,
   parseSignalTarget,
-  resolveClaimPartition,
-  resolveInsertPartition,
+  pickOneOf,
+  resolvePartition,
 } from "@capcli/protocol";
 import type { SqliteSession } from "@capcli/runtime";
-import { reqSignalPriority } from "./row-decode.core.js";
+import { cachedRegistry } from "./registry.core.js";
 import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
-import { bumpMutationSeq, countRows, inImmediateTxn, withEngineDb } from "./store-txn.wire.js";
 import type { CorrIdSqlRow, CorrSignalRecord, EngineStore, SignalInsert } from "./store.types.js";
-import { cachedRegistry } from "./store.wire.js";
 
 function insertSignalRowInTxn(db: SqliteSession, s: SignalInsert, targetCell: string | null, partitionKey: string | null): void {
   db.run(
@@ -43,10 +42,6 @@ function insertSignalRowInTxn(db: SqliteSession, s: SignalInsert, targetCell: st
     ],
   );
 }
-
-export const detachSignalBlobs = (db: SqliteSession, scopeKey: string, signalId: string): void => {
-  db.run("DELETE FROM blob_refs WHERE scope_key = ? AND ref_kind = 'signal' AND ref_id = ?", [scopeKey, signalId]);
-};
 
 interface DedupSignalRow {
   readonly id: string;
@@ -85,10 +80,10 @@ export function replayDlqSignal(store: EngineStore, signalId: string, dryRun: bo
     return row;
   };
   if (dryRun) {
-    const row = withEngineDb(store, "ro", find);
+    const row = store.txn.withDb("ro", find);
     return { signal_id: row.id, corr_id: row.corr_id, state_modified: false, deduplicated: false };
   }
-  return inImmediateTxn(store, (db) => {
+  return store.txn.inImmediate((db) => {
     const row = find(db);
     const changes = db.run(
       "UPDATE signals SET status = 'queued', attempts = 0, leased_until = NULL, deliver_at = ? WHERE id = ? AND status = 'dlq'",
@@ -96,31 +91,31 @@ export function replayDlqSignal(store: EngineStore, signalId: string, dryRun: bo
     ).changes;
     if (changes !== 1)
       throw createCapcliError({ code: DiagCode.E_CAS_DRIFT, remedy: `dlq signal changed during replay ${row.id}`, culprit: "caller" });
-    bumpMutationSeq(db, "meta");
+    store.txn.bumpSeq(db, "meta");
     return { signal_id: row.id, corr_id: row.corr_id, state_modified: true, deduplicated: false };
   });
 }
 
 export const cancelSignal = (store: EngineStore, cancelKey: string, scopeKey: string): number => {
   assertMirrorSyncVerifiableSync(store);
-  return inImmediateTxn(store, (db) => {
-    const changes = db.run(
-      "UPDATE signals SET status = 'cancelled' WHERE cancel_key = ? AND (? = '*' OR scope_key = ?) AND status = 'queued'",
-      [cancelKey, scopeKey, scopeKey],
-    ).changes;
-    if (changes > 0) bumpMutationSeq(db, "meta");
-    return changes;
-  });
+  return store.txn.bumpedCount(
+    (db) =>
+      db.run("UPDATE signals SET status = 'cancelled' WHERE cancel_key = ? AND (? = '*' OR scope_key = ?) AND status = 'queued'", [
+        cancelKey,
+        scopeKey,
+        scopeKey,
+      ]).changes,
+  );
 };
 
 export const readLeasedTurnCount = (store: EngineStore): number =>
-  withEngineDb(store, "ro", (db) => countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status = 'leased'"));
+  store.txn.withDb("ro", (db) => store.txn.countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status = 'leased'"));
 
 export function readSignalsByCorrScoped(store: EngineStore, corrId: string, scopeKey: string): readonly CorrSignalRecord[] {
   const scoped = scopeKey !== "*";
   const sql = `SELECT id, target, status, attempts, deliver_at, leased_until FROM signals WHERE corr_id = ?${scoped ? " AND scope_key = ?" : ""} ORDER BY deliver_at ASC, id ASC`;
   const params: SqlScalar[] = scoped ? [corrId, scopeKey] : [corrId];
-  return withEngineDb(store, "ro", (db) =>
+  return store.txn.withDb("ro", (db) =>
     db
       .all<{ id: string; target: string; status: string; attempts: number; deliver_at: number; leased_until: number | null }>(sql, params)
       .map((r) => ({
@@ -159,17 +154,20 @@ const deriveInsertPartition = (
       (s.partition_key !== undefined && s.partition_key !== null) || targetCell === null
         ? undefined
         : registryConcurrency(store, db, targetCell);
-    const resolved = resolveInsertPartition({
-      parsed: parsed ?? undefined,
-      targetCell: s.target_cell,
-      stored: s.partition_key,
-      concurrency,
-      payload:
-        concurrency?.mode === "partitioned" && !(parsed?.kind === "cell" && parsed.partitionKey !== undefined)
-          ? parseJcs(s.payload_ref)
-          : undefined,
-    });
-    return { targetCell: resolved.cellId, partitionKey: resolved.partitionKey };
+    const resolved = resolvePartition(
+      {
+        parsed: parsed ?? undefined,
+        target_cell: s.target_cell,
+        stored: s.partition_key,
+        concurrency,
+        payload:
+          concurrency?.mode === "partitioned" && !(parsed?.kind === "cell" && parsed.partitionKey !== undefined)
+            ? parseJcs(s.payload_ref)
+            : undefined,
+      },
+      "insert",
+    );
+    return { targetCell: resolved.cell_id, partitionKey: resolved.partition_key };
   } catch {
     return { targetCell, partitionKey: null };
   }
@@ -196,6 +194,9 @@ interface EnqueueReplyInput {
 export function enqueueReplyInTxn(input: EnqueueReplyInput): void {
   const { store, db, outboxId, scopeKey, replyTo, signalId, reply, dedupPrefix, nowMs, priorityOverride } = input;
   const src = readReplySourceInTxn(db, signalId);
+  const srcPriority = src !== null ? pickOneOf(SIGNAL_PRIORITIES, src.priority) : undefined;
+  if (src !== null && priorityOverride === undefined && srcPriority === undefined)
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `corrupt signal priority ${src.priority}`, culprit: "engine" });
   insertSignalInTxn(store, db, {
     id: `${dedupPrefix}_${outboxId}`,
     partition_key: null,
@@ -210,7 +211,7 @@ export function enqueueReplyInTxn(input: EnqueueReplyInput): void {
     cancel_key: null,
     deliver_at: nowMs,
     idempotency_key: `${dedupPrefix}:${outboxId}`,
-    priority: priorityOverride ?? (src !== null ? reqSignalPriority(src.priority) : "WORK"),
+    priority: priorityOverride ?? srcPriority ?? "WORK",
     schema_ver: src?.schema_ver ?? 1,
     precondition_json: null,
     taint: src?.taint === "clean" ? "clean" : "untrusted",
@@ -241,12 +242,47 @@ export const resolveSignalCellPart = (
     !stored &&
     concurrency?.mode === "partitioned" &&
     !(parsed.kind === "cell" && parsed.partitionKey !== undefined);
-  const resolved = resolveClaimPartition({
-    parsed,
-    targetCell: tc,
-    stored,
-    concurrency,
-    payload: needsPayload ? parseJcs(payload) : undefined,
-  });
-  return resolved.cellId === null || resolved.partitionKey === null ? null : { cellId: resolved.cellId, pk: resolved.partitionKey };
+  const resolved = resolvePartition(
+    {
+      parsed,
+      target_cell: tc,
+      stored,
+      concurrency,
+      payload: needsPayload ? parseJcs(payload) : undefined,
+    },
+    "claim",
+  );
+  return resolved.cell_id === null || resolved.partition_key === null ? null : { cellId: resolved.cell_id, pk: resolved.partition_key };
 };
+
+export const cancelAwaitTimeoutsInTxn = (db: SqliteSession, signalId: string): void => {
+  db.run("UPDATE signals SET status = 'cancelled' WHERE causation_id = ? AND cancel_key IS NOT NULL AND status = 'queued'", [signalId]);
+};
+
+export const cancelQueuedSignalsForPermitInTxn = (db: SqliteSession, permitId: string): void => {
+  db.run("UPDATE signals SET status = 'cancelled_revoked' WHERE (permit_id = ? OR root_id = ?) AND status = 'queued'", [
+    permitId,
+    permitId,
+  ]);
+};
+
+export const reclaimLeasedSignalInTxn = (db: SqliteSession, signalId: string): boolean =>
+  db.run("UPDATE signals SET status = 'queued', leased_until = NULL WHERE id = ? AND status = 'leased'", [signalId]).changes === 1;
+
+export const dlqPoisonSignalInTxn = (db: SqliteSession, signalId: string, auditMetaJson: string): number =>
+  db.run("UPDATE signals SET status = 'dlq', attempts = attempts + 1, audit_meta_json = ? WHERE id = ? AND status = 'queued'", [
+    auditMetaJson,
+    signalId,
+  ]).changes;
+
+export const leaseSignalInTxn = (
+  db: SqliteSession,
+  signalId: string,
+  leaseUntil: number,
+  partitionKey: string | null,
+  nowMs: number,
+): boolean =>
+  db.run(
+    "UPDATE signals SET status = 'leased', leased_until = ?, attempts = attempts + 1, partition_key = ? WHERE id = ? AND status = 'queued' AND deliver_at <= ?",
+    [leaseUntil, partitionKey, signalId, nowMs],
+  ).changes === 1;

@@ -160,7 +160,7 @@ describe("rpc addr grammar", () => {
     for (const verb of ["init", "up", "status"] as const) {
       const spec = findCliFlagSpec(verb, "--rpc-addr");
       if (spec === undefined) throw new Error(`missing --rpc-addr spec for ${verb}`);
-      expect(spec.valueRule).toBe("rpc_addr");
+      expect(spec.value_rule).toBe("rpc_addr");
       expect(validateCliFlagValueCore(spec, winSock, verb)).toBe(winSock);
       expect(() => validateCliFlagValueCore(spec, "C:\\Users\\daemon", verb)).toThrow("<drive>:\\<dir>\\<name>.sock");
     }

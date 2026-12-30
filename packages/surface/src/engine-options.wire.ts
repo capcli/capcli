@@ -1,5 +1,4 @@
-import type { EngineStore } from "@capcli/engine";
-import { type EngineHandleOptions, type MirrorBinding, type ServerSupervisor, readInstanceConfig } from "@capcli/engine";
+import { type EngineHandleOptions, type EngineStore, type MirrorBinding, type ServerSupervisor, readInstanceConfig } from "@capcli/engine";
 import { executeSqlViewQueryInput } from "@capcli/sql-view-server";
 import { createSurfaceBusClient, sqlViewQueryViaBus } from "./bus-client.wire.js";
 

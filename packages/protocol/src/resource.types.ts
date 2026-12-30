@@ -84,3 +84,9 @@ export type IoReply<TData = JcsValue> =
       readonly http_status?: number | undefined;
       readonly io_id?: string | undefined;
     };
+
+export interface WebhookEntry {
+  readonly resource: ResourceSpec;
+  readonly target_schema: SchemaNode;
+  readonly require_clean: boolean;
+}

@@ -27,7 +27,7 @@ export { FsTransportError } from "./transport.core.js";
 export type { RpcInvoker, RpcVerb } from "./transport.types.js";
 export { decodeBundleSchema, isPickFieldClass, isSnakeName, isStripFieldClass, projectDoc, projectViewRow } from "./schema.core.js";
 export { fetchBundleSchema } from "./schema-fetch.wire.js";
-export type { BundleCellSchema, BundleMessageSchema, BundleSchema, BundleViewSchema } from "./schema.core.js";
+export type { BundleCellSchema, BundleMessageSchema, BundleSchema, BundleViewSchema } from "@capcli/protocol";
 export { FsStateIndex } from "./index-state.wire.js";
 export type { FsStateIndexOptions, FsTimer, IndexRow, SyncResult } from "./index-state.wire.js";
 export { createRpcInvoker } from "./rpc-client.wire.js";

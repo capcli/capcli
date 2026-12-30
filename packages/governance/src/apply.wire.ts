@@ -25,7 +25,7 @@ import {
   type VaultRef,
   createCapcliError,
 } from "@capcli/protocol";
-import { join, nowMs, sleepMs } from "@capcli/runtime";
+import { joinPath, nowMs, sleepMs } from "@capcli/runtime";
 import { assertBaseBundleCasCore, assertQueuedApplyQuota, buildApplyDecisionCore, evaluateApplyGateMatrixCore } from "./apply-gate.core.js";
 import { promotePublicSdkContracts, writeContractsDts } from "./bundle-fs.wire.js";
 import { bundleArtifactsWithSig, loadStagedBundle, materializeStagedBundle, verifyReproveAndSignBundle } from "./bundle.wire.js";
@@ -78,7 +78,7 @@ async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyRe
   const existing = withEngineDb(store, "ro", (db) => listPendingApplies(db, "pending")).find(
     (item) => item.bundle_sha256 === bundle.bundle_sha256 && item.root_id === options.rootId && item.env === env,
   );
-  const outcome = options.stageOnly ? "staged" : "pending_approval";
+  const outcome = options.stage ? "staged" : "pending_approval";
   if (existing !== undefined) {
     const refreshed =
       existing.base_bundle_sha === (options.baseBundleSha ?? null)
@@ -92,8 +92,8 @@ async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyRe
   );
   const stageSnap = createBackupSnapshot(store, options.snapshotDir, createdAt);
   const materialized = materializeStagedBundle(options.bundlesDir, bundle, env);
-  if (options.stageOnly) {
-    const snapStore = openEngineStore({ dbPath: stageSnap.file_path, policy: { kind: "bootstrap" } });
+  if (options.stage) {
+    const snapStore = openEngineStore(stageSnap.file_path, { kind: "bootstrap" });
     try {
       await collectPendingUpcasts(snapStore, materialized.bundle_dir, materialized.registry, timeoutMs);
     } finally {
@@ -127,7 +127,7 @@ async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyRe
   });
 }
 
-export type VaultCheckCallback = (refs: readonly VaultRef[]) => Promise<void>;
+type VaultCheckCallback = (refs: readonly VaultRef[]) => Promise<void>;
 
 export async function assertBundleVaultSecretsResolvable(
   bundle: SignedStagedBundle,
@@ -147,11 +147,11 @@ export async function assertBundleVaultSecretsResolvable(
 function materializeAppliedBundle(options: ApplyOptions, bundle: SignedStagedBundle, env: RuntimeEnv): SignedStagedBundle {
   const materialized = materializeStagedBundle(options.bundlesDir, bundle, env);
   promotePublicSdkContracts(options.bundlesDir, materialized.contracts_dts);
-  if (options.worktreeDir !== undefined) writeContractsDts(join(options.worktreeDir, "contracts.d.ts"), materialized.contracts_dts);
+  if (options.worktreeDir !== undefined) writeContractsDts(joinPath(options.worktreeDir, "contracts.d.ts"), materialized.contracts_dts);
   return materialized;
 }
 
-export interface ApplyBundleSwapSeam {
+interface ApplyBundleSwapSeam {
   readonly bundleSwap?: BundleSwapCallback | undefined;
   readonly direction?: "forward" | "rollback" | undefined;
   readonly vaultCheck?: VaultCheckCallback | undefined;
@@ -177,7 +177,7 @@ async function applyBundleCutoverAt(
   const riskCard = buildSemanticRiskCardCore(prevRegistry, verifiedBundle.registry, affectedCells);
   const hasAuthOrEgressDelta = riskCard.authority_delta.length > 0 || riskCard.egress_delta.length > 0;
   const gate = evaluateApplyGateMatrixCore(changeClass, env, options.principal, hasAuthOrEgressDelta);
-  if (options.stageOnly || (gate === "confirm" && options.approvePendingId === undefined)) {
+  if (options.stage || (gate === "confirm" && options.approvePendingId === undefined)) {
     return stagePendingApply({
       store,
       bundle: verifiedBundle,
@@ -241,9 +241,9 @@ export async function applyBundleCutover(
   return applyBundleCutoverAt(store, bundle, prevRegistry, options, limits, nowMs(), seam);
 }
 
-export type QueuedApplyAction = "approve" | "reject";
+type QueuedApplyAction = "approve" | "reject";
 
-export interface ResolveQueuedApplyInput extends ApplyBundleSwapSeam {
+interface ResolveQueuedApplyInput extends ApplyBundleSwapSeam {
   readonly store: EngineStore;
   readonly pendingId: string;
   readonly action: QueuedApplyAction;

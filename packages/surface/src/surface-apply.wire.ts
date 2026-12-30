@@ -1,21 +1,25 @@
-import type { MirrorBinding } from "@capcli/engine";
-import { readActiveRegistry, readInstanceConfig, readRuntimeMeta } from "@capcli/engine";
-import type { EngineStore } from "@capcli/engine";
-import { matchPermitRightCore } from "@capcli/engine";
-import { applyBundleCutover, loadStagedBundle, resolveQueuedApply } from "@capcli/governance";
-import type { ApplyCommandOptions, VerbResult } from "@capcli/protocol";
 import {
+  type EngineStore,
+  type MirrorBinding,
+  matchPermitRightCore,
+  readActiveRegistry,
+  readInstanceConfig,
+  readRuntimeMeta,
+} from "@capcli/engine";
+import { applyBundleCutover, loadStagedBundle, resolveQueuedApply } from "@capcli/governance";
+import {
+  type ApplyCommandOptions,
   DiagCode,
   type Principal,
   type RuntimeEnv,
   SHA256_HEX_RE,
   type StagedBundleArtifact,
   type VaultRef,
-  assertCombos,
+  type VerbResult,
   createCapcliError,
 } from "@capcli/protocol";
 import { fileExists } from "@capcli/runtime";
-import { BUNDLE_ENTRY_RE } from "./archive.core.js";
+import { BUNDLE_ENTRY_RE } from "./archive.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { readExportedBundleDir, readLatestBundleSha } from "./bundle.wire.js";
 import { createBusVaultCheck } from "./bus-client.wire.js";
@@ -35,10 +39,10 @@ async function resolvePendingApplyVerb(input: {
   readonly mirror?: MirrorBinding | undefined;
 }): Promise<VerbResult | undefined> {
   const { store, opts, principal, stateDir, bundlesDir, snapshotDir, workspaceDir, vaultCheck, mirror } = input;
-  if (opts.approveId !== undefined) {
+  if (opts.approve !== undefined) {
     const resolved = await resolveQueuedApply({
       store,
-      pendingId: opts.approveId,
+      pendingId: opts.approve,
       action: "approve",
       principal,
       stateDir,
@@ -52,7 +56,7 @@ async function resolvePendingApplyVerb(input: {
     }
     return { ok: true, verb: "apply", stateModified: true, data: { outcome: resolved.outcome }, nextCommand: "capcli status" };
   }
-  if (opts.rejectId !== undefined) {
+  if (opts.reject !== undefined) {
     return {
       ok: true,
       verb: "apply",
@@ -61,7 +65,7 @@ async function resolvePendingApplyVerb(input: {
         outcome: (
           await resolveQueuedApply({
             store,
-            pendingId: opts.rejectId,
+            pendingId: opts.reject,
             action: "reject",
             principal,
             stateDir,
@@ -105,7 +109,8 @@ export async function runApplyVerb(store: EngineStore, ctx: SurfaceContext, opts
   if (!matchPermitRightCore(auth.rights, "apply")) {
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right apply" });
   }
-  assertPendingApplyFlags(opts, auth.scope_key);
+  if ((opts.approve !== undefined || opts.reject !== undefined) && auth.scope_key !== "*")
+    throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "pending apply approval/rejection requires root scope" });
   const bundlesDir = `${ctx.stateDir}/public/bundles`;
   const snapshotDir = `${ctx.stateDir}/private/snapshots`;
   const vaultCheck = ctx.supervisor?.vaultCheck ?? createBusVaultCheck(ctx.stateDir);
@@ -142,7 +147,7 @@ export async function runApplyVerb(store: EngineStore, ctx: SurfaceContext, opts
       proposedBy: auth.id,
       intent: opts.intent,
       baseBundleSha: prevRegistry?.bundle_sha256 ?? null,
-      stageOnly: opts.stageOnly === true || opts.dryRun === true,
+      stage: opts.stage === true || opts.dry_run === true,
       stateDir: ctx.stateDir,
       bundlesDir,
       snapshotDir,
@@ -151,35 +156,20 @@ export async function runApplyVerb(store: EngineStore, ctx: SurfaceContext, opts
     undefined,
     { vaultCheck, mirror: ctx.mirror },
   );
-  if (res.outcome === "pending_approval") throw buildApprovalRequiredError(res.pending_id);
+  if (res.outcome === "pending_approval")
+    throw createCapcliError({
+      code: DiagCode.E_APPROVAL_REQUIRED,
+      remedy: `Human steward must run: capcli apply --approve ${res.pending_id ?? ""}`,
+      culprit: "caller",
+      measured: 1,
+      ceiling: 0,
+      nextCommand: `capcli apply --approve ${res.pending_id ?? ""}`,
+      opId: res.pending_id,
+    });
   if (res.outcome === "applied") {
     syncSkillMd(ctx.workspaceDir, stagedBundle.registry);
   }
   return buildApplyVerbResult(res);
-}
-
-function assertPendingApplyFlags(opts: ApplyCommandOptions, scopeKey: string): void {
-  assertCombos([
-    [
-      (opts.approveId !== undefined || opts.rejectId !== undefined) && (opts.stageOnly === true || opts.dryRun === true),
-      "--approve/--reject cannot combine with --stage/--dry-run",
-    ],
-    [opts.approveId !== undefined && opts.rejectId !== undefined, "cannot supply both --approve and --reject"],
-  ]);
-  if ((opts.approveId !== undefined || opts.rejectId !== undefined) && scopeKey !== "*")
-    throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "pending apply approval/rejection requires root scope" });
-}
-
-function buildApprovalRequiredError(pendingId: string | undefined): Error {
-  return createCapcliError({
-    code: DiagCode.E_APPROVAL_REQUIRED,
-    remedy: `Human steward must run: capcli apply --approve ${pendingId ?? ""}`,
-    culprit: "caller",
-    measured: 1,
-    ceiling: 0,
-    nextCommand: `capcli apply --approve ${pendingId ?? ""}`,
-    opId: pendingId,
-  });
 }
 
 function buildApplyVerbResult(res: Awaited<ReturnType<typeof applyBundleCutover>>): VerbResult {

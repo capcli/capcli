@@ -1,5 +1,5 @@
 import { CLI_COMMAND_SPECS, CLI_FLAG_SPECS, specAppliesToVerb } from "./cli-flags.core.js";
-import type { CliFlagSpec, JsonSchemaObject, JsonSchemaProperty, TransportCapabilities, TransportCommandSpec } from "./protocol.types.js";
+import type { CliFlagSpec, CliJsonSchema, TransportCapabilities, TransportCommandSpec } from "./protocol.types.js";
 
 export const TRANSPORT_CAPABILITIES: TransportCapabilities = { baseline: true, merkle: true, wal: false, gate: false };
 const KIND_TYPE_MAP: Readonly<Record<CliFlagSpec["kind"], string>> = {
@@ -17,35 +17,35 @@ const PROP_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "query params as a JSON object string; params.limit is an integer 1..200; reserved cursor/cursor_priority/offset/after/scope_key/cut_key rejected",
   payload: "emit payload as a JSON object string",
 };
-const toPropSchema = (spec: CliFlagSpec): JsonSchemaProperty => ({
+const toPropSchema = (spec: CliFlagSpec): CliJsonSchema => ({
   type: spec.integer === true ? "integer" : KIND_TYPE_MAP[spec.kind],
-  description: PROP_DESCRIPTIONS[spec.wireKey] ?? spec.description,
+  description: PROP_DESCRIPTIONS[spec.wire_key] ?? spec.description,
   ...(spec.kind === "string_list" ? { items: { type: "string" } } : {}),
-  ...(spec.enumValues !== undefined ? { enum: spec.enumValues } : {}),
+  ...(spec.enum_values !== undefined ? { enum: spec.enum_values } : {}),
 });
 export function buildTransportCommands(): readonly TransportCommandSpec[] {
   return CLI_COMMAND_SPECS.filter((c) => c.kind === "query" || c.kind === "mutate").map((cmd) => {
-    const props: Record<string, JsonSchemaProperty> = {};
-    for (const k of cmd.positionalKeys) {
+    const props: Record<string, CliJsonSchema> = {};
+    for (const k of cmd.positional_keys) {
       if (k !== "arg" || cmd.verb === "permit" || cmd.verb === "data")
         props[k] = { type: "string", description: PROP_DESCRIPTIONS[k] ?? `${cmd.verb} ${k}` };
     }
     for (const f of CLI_FLAG_SPECS) {
-      if (f.cliOnly !== true && f.wireOnly !== true && specAppliesToVerb(f, cmd.verb)) props[f.wireKey] = toPropSchema(f);
+      if (f.cli_only !== true && f.wire_only !== true && specAppliesToVerb(f, cmd.verb)) props[f.wire_key] = toPropSchema(f);
     }
-    const inputSchema: JsonSchemaObject = {
+    const input_schema: TransportCommandSpec["input_schema"] = {
       type: "object",
       properties: props,
-      required: cmd.requiredWireKeys,
+      required: cmd.required_wire_keys,
       additionalProperties: false,
     };
     return {
       name: cmd.verb,
       kind: cmd.kind === "mutate" ? "mutate" : "query",
       description: cmd.description,
-      inputSchema,
-      requireOpId: false,
-      argKeys: Object.keys(props),
+      input_schema,
+      require_op_id: false,
+      arg_keys: Object.keys(props),
     };
   });
 }

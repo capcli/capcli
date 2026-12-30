@@ -1,7 +1,6 @@
 import type {
   BuiltCellModule,
   CellManifest,
-  Diagnostic,
   RegistryCellEntry,
   RegistryJson,
   StagedBundleArtifact,
@@ -11,11 +10,6 @@ import type {
 export interface CellModuleDescriptor {
   readonly manifest: BuiltCellModule["manifest"];
   readonly fixtures: BuiltCellModule["fixtures"];
-}
-
-export interface CellAstCheckResult {
-  readonly diagnostics: readonly Diagnostic[];
-  readonly inferredRights: readonly string[];
 }
 
 export interface StagedSourceTexts {

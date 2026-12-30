@@ -1,19 +1,176 @@
-import type { ViewSpec } from "@capcli/protocol";
-import { type ViewOptions, projectSync } from "@dyffr/codec";
-import type { JsonObject, ParsedToken, ScopeMetadata } from "@dyffr/contracts";
+import {
+  type CapcliTransportVerb,
+  type JcsObject,
+  TOKEN_CAGE,
+  type VerbResult,
+  type ViewSpec,
+  hasRequestedOutFileCore,
+} from "@capcli/protocol";
+import { type FrameResult, type ViewOptions, bindEntityPolicy, computeScope, createCodec, projectSync } from "@dyffr/codec";
+import type { JsonObject, ParsedToken, ScopeMetadata, TransportInvocationInput } from "@dyffr/contracts";
 import { computeAttestation, parseHaveAttestation, verifyHaveAttestation } from "@dyffr/merkle";
-import { createFieldsRegistry, parseToken } from "@dyffr/viewsig";
-import { mergeFenceFieldsCore } from "./sync-entity-policy.core.js";
-import { buildAuthzIdentityKeyCore, buildQueryFiltersCore } from "./sync-scope-meta.core.js";
-import { assertSyncScopeCompatible, buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "./sync-scope.wire.js";
-import type {
-  CachedBaselineRecord,
-  SyncReadCycleInput,
-  SyncReadCycleResult,
-  SyncScopeMeta,
-  SyncSession,
-  SyncSnapshotPayload,
-} from "./transport.types.js";
+import { assertScopeCompatible, createFieldsRegistry, parseToken } from "@dyffr/viewsig";
+import { mergeBoundaryPaginationCore, withCursorFooterCore, withFrameMetaCore } from "./jcs-payload.core.js";
+import { buildSyncCryptoProvider } from "./sync-cache.wire.js";
+import {
+  buildAuthzIdentityCore,
+  buildAuthzIdentityKeyCore,
+  buildQueryFiltersCore,
+  compileEntityPolicyConfigCore,
+  mergeFenceFieldsCore,
+  mergeKnownFieldsCore,
+} from "./sync.core.js";
+import { buildSyncViewOptionsCore, enforceHeadlessBudget } from "./sync.core.js";
+import type { CachedBaselineRecord, SyncReadCycleInput, SyncReadCycleResult, SyncScopeMeta, SyncSession } from "./transport.types.js";
+import type { CapcliTransportDeps, SyncSnapshotPayload } from "./transport.types.js";
+
+export function buildSyncScopeMeta(input: {
+  readonly session: SyncSession;
+  readonly entry: ViewSpec;
+  readonly viewId: string;
+  readonly params: JsonObject;
+}): SyncScopeMeta {
+  const { session, entry, viewId, params } = input;
+  const { protocolVer, principal, scopeKey, crypto } = session;
+  const policyConfig = compileEntityPolicyConfigCore(entry);
+  const policy = bindEntityPolicy(viewId, policyConfig, policyConfig.knownPaths);
+  const codec = createCodec(policy, { crypto, protocolVer });
+  const authz = buildAuthzIdentityCore(principal, scopeKey);
+  const filters = buildQueryFiltersCore(viewId, scopeKey, params);
+  const scope = computeScope(protocolVer, viewId, filters, authz, codec.schemaHash);
+  return { viewId, registryView: entry, policy, codec, scope };
+}
+
+export const isStaleBaseline = (record: CachedBaselineRecord, activeBundleSha: string): boolean => record.bundle_sha !== activeBundleSha;
+
+interface SaveSyncStateInput {
+  readonly session: SyncSession;
+  readonly scopeMeta: ScopeMetadata;
+  readonly fieldsEntry: FrameResult["fieldsEntry"];
+  readonly state_digest: string;
+  readonly cas: string;
+  readonly entities: readonly JsonObject[];
+  readonly read_epoch: number;
+}
+
+export function saveSyncState(input: SaveSyncStateInput): void {
+  const { session, scopeMeta, fieldsEntry, state_digest, cas, entities, read_epoch } = input;
+  const knownFields = mergeKnownFieldsCore(scopeMeta.known_fields, fieldsEntry);
+  session.syncDb.putState(
+    { ...scopeMeta, ...(knownFields !== undefined ? { known_fields: knownFields } : {}) },
+    { scope: scopeMeta.scope, state_digest, cas, entities, read_epoch, bundle_sha: session.active_bundle_sha },
+  );
+}
+
+export async function assertSyncScopeCompatible(input: {
+  readonly session: SyncSession;
+  readonly tokenScope: string | null;
+  readonly defaultReadScope: string;
+  readonly viewId: string;
+  readonly params: JsonObject;
+  readonly schemaHash: string;
+}): Promise<void> {
+  const { session, tokenScope, defaultReadScope, viewId, params, schemaHash } = input;
+  await assertScopeCompatible({
+    tokenScope,
+    defaultReadScope,
+    expectedWriteScopeFilters: buildQueryFiltersCore(viewId, session.scopeKey, params),
+    expectedAuthzIdentity: buildAuthzIdentityKeyCore(session.principal, session.scopeKey),
+    expectedSchemaHash: schemaHash,
+    resolveScopeMeta: (scope: string) => session.syncDb.getScopeMeta(scope),
+  });
+}
+
+interface EntitySyncCfg {
+  readonly verb: Extract<CapcliTransportVerb, "query" | "inspect" | "status">;
+  readonly viewId: string;
+  readonly viewEntry: ViewSpec;
+  readonly params: JsonObject;
+  readonly principal: string;
+  readonly scopeKey: string;
+  readonly writeSeq: number;
+  readonly effectiveTty: boolean;
+  readonly activeBundleSha: string;
+  readonly maxBudgetDefault: number;
+  readonly nextCommand: string;
+  readonly loadSnapshot: () => Promise<SyncSnapshotPayload>;
+  readonly buildData?: ((view_sha256: string, pagination: SyncSnapshotPayload["pagination"]) => JcsObject) | undefined;
+}
+
+export async function runEntitySyncCycle(
+  deps: CapcliTransportDeps,
+  input: TransportInvocationInput,
+  cfg: EntitySyncCfg,
+): Promise<VerbResult> {
+  const hasOut = hasRequestedOutFileCore({ args: input.args, headers: input.headers });
+  const viewOpts = {
+    ...buildSyncViewOptionsCore(input.sync),
+    budget: enforceHeadlessBudget(input.sync.budget, cfg.effectiveTty, hasOut, cfg.maxBudgetDefault),
+  };
+  const cycle = await runSyncReadCycle(
+    {
+      session: {
+        protocolVer: deps.syncDb.protocolVer,
+        principal: cfg.principal,
+        scopeKey: cfg.scopeKey,
+        crypto: buildSyncCryptoProvider(deps.syncDbHandle),
+        syncDb: deps.syncDbHandle,
+        active_bundle_sha: cfg.activeBundleSha,
+      },
+      viewId: cfg.viewId,
+      params: cfg.params,
+      currWriteSeq: cfg.writeSeq,
+      view: viewOpts,
+      sinceToken: input.sync.since,
+      haveToken: input.sync.have,
+      loadSnapshot: cfg.loadSnapshot,
+    },
+    cfg.viewEntry,
+  );
+  const pagination = mergeBoundaryPaginationCore(cycle.frame.json, cycle.pagination, cfg.viewEntry.priority_col, cfg.viewEntry.key_col);
+  const sideData: JcsObject = {
+    ...(cycle.taint !== undefined ? { taint: cycle.taint } : {}),
+    ...(cycle.degraded !== undefined ? { degraded: cycle.degraded } : {}),
+    ...(cycle.quarantined_count !== undefined ? { quarantined_count: cycle.quarantined_count } : {}),
+    ...(cycle.stale_snapshot !== undefined ? { stale_snapshot: cycle.stale_snapshot } : {}),
+  };
+  const data = { ...(cfg.buildData ? cfg.buildData(cycle.view_sha256, pagination) : { view: cfg.viewId }), ...sideData };
+  return {
+    ok: true,
+    verb: cfg.verb,
+    stateModified: false,
+    data,
+    entities: cycle.frame.renderEntities,
+    syncFrame:
+      cycle.frame.kind === "plan"
+        ? undefined
+        : {
+            kind: cycle.frame.kind,
+            token: cycle.frame.token,
+            text: withCursorFooterCore(cycle.frame.text, pagination),
+            json: withFrameMetaCore(cycle.frame.json, cfg.viewId, pagination, data),
+          },
+    nextCommand: cfg.nextCommand,
+  };
+}
+
+export function runQueryEntitySyncCycle(
+  deps: CapcliTransportDeps,
+  input: TransportInvocationInput,
+  cfg: Omit<EntitySyncCfg, "verb" | "writeSeq" | "activeBundleSha" | "maxBudgetDefault" | "nextCommand"> & {
+    readonly verb: Extract<CapcliTransportVerb, "query" | "inspect">;
+    readonly meta: { readonly write_seq: number; readonly active_bundle_sha: string | null };
+  },
+): Promise<VerbResult> {
+  const { meta, ...rest } = cfg;
+  return runEntitySyncCycle(deps, input, {
+    ...rest,
+    writeSeq: meta.write_seq,
+    activeBundleSha: meta.active_bundle_sha ?? "",
+    maxBudgetDefault: TOKEN_CAGE.L3_LEAF_TOKENS,
+    nextCommand: `capcli query ${cfg.viewId}`,
+  });
+}
 
 const UNCACHEABLE_FAST_VIEWS: readonly string[] = ["caps", "turns"];
 
@@ -136,7 +293,7 @@ const sideDataOf = (snapshot: SyncSnapshotPayload): Omit<SyncReadCycleResult, "f
   ...(snapshot.stale_snapshot !== undefined ? { stale_snapshot: snapshot.stale_snapshot } : {}),
 });
 
-export async function runSyncReadCycle(input: SyncReadCycleInput, entry: ViewSpec): Promise<SyncReadCycleResult> {
+async function runSyncReadCycle(input: SyncReadCycleInput, entry: ViewSpec): Promise<SyncReadCycleResult> {
   const session = input.session;
   const meta = buildSyncScopeMeta({ session, entry, viewId: input.viewId, params: input.params });
   const existingScopeMeta = session.syncDb.getScopeMeta(meta.scope);

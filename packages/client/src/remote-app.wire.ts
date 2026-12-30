@@ -6,7 +6,8 @@ import {
   stripBearerPrefix,
 } from "@capcli/protocol";
 import { newTraceId } from "@capcli/runtime";
-import type { TransportApp, TransportInvocationInput } from "@dyffr/contracts";
+import type { TransportInvocationInput } from "@dyffr/contracts";
+import type { TransportApp } from "./client.types.js";
 import { deliverBlobPutResult, deliverRemoteResult } from "./output-delivery.wire.js";
 import { buildTransportRpcLine } from "./rpc-arg-resolve.wire.js";
 import { handleRemoteBlobPut } from "./rpc-blob.wire.js";

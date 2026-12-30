@@ -1,5 +1,5 @@
 import { assertJsonText } from "./decode.core.js";
-import { createCapcliError } from "./diagnostics.core.js";
+import { contractError, createCapcliError } from "./diagnostics.core.js";
 import { objectEntries } from "./object.core.js";
 import { decodeUtf8 } from "./utf8.core.js";
 
@@ -70,13 +70,6 @@ function decodeTextCore(bytes: Uint8Array): string | null {
   }
 }
 
-const mismatch = (declared: string, detected: string): Error =>
-  createCapcliError({
-    code: "E_CONTRACT_VIOLATION",
-    remedy: `blob mime mismatch: declared ${declared} but content sniffs as ${detected}; pass the correct --mime or fix the file`,
-    culprit: "caller",
-  });
-
 const DETECTED_REQUIRED: Readonly<Record<string, string>> = {
   "image/webp": "image/webp",
   "audio/wav": "audio/wav",
@@ -86,9 +79,15 @@ const DETECTED_REQUIRED: Readonly<Record<string, string>> = {
 
 function assertSignatureMimeCore(bytes: Uint8Array, declared: string, detected: string | null): void {
   const required = DETECTED_REQUIRED[declared];
-  if (required !== undefined && detected !== required) throw mismatch(declared, detected ?? "unknown binary");
+  if (required !== undefined && detected !== required)
+    throw contractError(
+      `blob mime mismatch: declared ${declared} but content sniffs as ${detected ?? "unknown binary"}; pass the correct --mime or fix the file`,
+    );
   const signatures = SIGNATURES[declared] ?? (ZIP_FAMILY.includes(declared) ? SIGNATURES["application/zip"] : undefined);
-  if (signatures !== undefined && !signatures.some((sig) => hasPrefix(bytes, sig))) throw mismatch(declared, detected ?? "unknown binary");
+  if (signatures !== undefined && !signatures.some((sig) => hasPrefix(bytes, sig)))
+    throw contractError(
+      `blob mime mismatch: declared ${declared} but content sniffs as ${detected ?? "unknown binary"}; pass the correct --mime or fix the file`,
+    );
 }
 
 const isJsonMime = (declared: string): boolean => declared === "application/json" || declared.endsWith("+json");
@@ -98,16 +97,35 @@ const isTextMime = (declared: string): boolean => declared.startsWith("text/") |
 
 function assertTextMimeCore(bytes: Uint8Array, declared: string, detected: string | null): void {
   const text = decodeTextCore(bytes);
-  if (text === null || bytes.includes(0)) throw mismatch(declared, detected ?? "binary data");
-  if (detected !== null) throw mismatch(declared, detected);
+  if (text === null || bytes.includes(0))
+    throw createCapcliError({
+      code: "E_CONTRACT_VIOLATION",
+      remedy: `blob mime mismatch: declared ${declared} but content sniffs as ${detected ?? "binary data"}; pass the correct --mime or fix the file`,
+      culprit: "caller",
+    });
+  if (detected !== null)
+    throw createCapcliError({
+      code: "E_CONTRACT_VIOLATION",
+      remedy: `blob mime mismatch: declared ${declared} but content sniffs as ${detected}; pass the correct --mime or fix the file`,
+      culprit: "caller",
+    });
   if (isJsonMime(declared)) {
     try {
       assertJsonText(text);
     } catch {
-      throw mismatch(declared, "invalid JSON text");
+      throw createCapcliError({
+        code: "E_CONTRACT_VIOLATION",
+        remedy: `blob mime mismatch: declared ${declared} but content sniffs as invalid JSON text; pass the correct --mime or fix the file`,
+        culprit: "caller",
+      });
     }
   }
-  if (isXmlMime(declared) && !text.trimStart().startsWith("<")) throw mismatch(declared, "non-XML text");
+  if (isXmlMime(declared) && !text.trimStart().startsWith("<"))
+    throw createCapcliError({
+      code: "E_CONTRACT_VIOLATION",
+      remedy: `blob mime mismatch: declared ${declared} but content sniffs as non-XML text; pass the correct --mime or fix the file`,
+      culprit: "caller",
+    });
 }
 
 export function assertBlobMimeMatches(bytes: Uint8Array, mime: string): void {

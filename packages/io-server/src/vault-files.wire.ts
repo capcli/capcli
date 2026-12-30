@@ -2,10 +2,10 @@ import { DiagCode, createCapcliError, decodeUtf8, extractErrCode } from "@capcli
 import {
   assertPrivateKeyFileMode,
   decodeBase64,
-  dirname,
   encodeBase64,
   ensureDir,
-  existsSync,
+  parentDir,
+  pathExists,
   randomBytes,
   readDirEntries,
   readFileBytes,
@@ -32,11 +32,11 @@ export const decodeVaultKey = (raw: string, label: string): Uint8Array => {
   return out;
 };
 
-export const vaultKeyFilePath = (stateDir: string): string => `${stateDir}/private/keys/vault.key`;
+const vaultKeyFilePath = (stateDir: string): string => `${stateDir}/private/keys/vault.key`;
 
 export const readVaultKeyFile = (stateDir: string): Uint8Array | null => {
   const keyPath = vaultKeyFilePath(stateDir);
-  if (!existsSync(keyPath)) return null;
+  if (!pathExists(keyPath)) return null;
   assertPrivateKeyFileMode(keyPath, "vault key file");
   let text = "";
   try {
@@ -49,12 +49,12 @@ export const readVaultKeyFile = (stateDir: string): Uint8Array | null => {
 
 export function ensureVaultKeyFile(stateDir: string): string {
   const keyPath = vaultKeyFilePath(stateDir);
-  if (existsSync(keyPath)) {
+  if (pathExists(keyPath)) {
     assertPrivateKeyFileMode(keyPath, "vault key file");
     readVaultKeyFile(stateDir);
     return keyPath;
   }
-  ensureDir(dirname(keyPath), { mode: 0o700 });
+  ensureDir(parentDir(keyPath), { mode: 0o700 });
   const encoded = encodeBase64(randomBytes(32));
   try {
     writeNewFile(keyPath, `${encoded}\n`, { mode: 0o600 });

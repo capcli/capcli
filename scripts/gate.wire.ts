@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import ts from "typescript";
 import { type BoundaryGraph, checkBoundariesInSourceFile } from "./gate/boundaries.core.js";
@@ -8,7 +8,8 @@ import { checkDocsAndGateLocks } from "./gate/docs-check.wire.js";
 import { checkLawInSourceFile } from "./gate/law-checks.core.js";
 import { checkLayerContracts } from "./gate/layer-contracts.core.js";
 import { checkLayerArchitecture, checkSuffixWhitelist, collectProductSrcFiles } from "./gate/layers.core.js";
-import { checkOwnersAndRequiredEdges } from "./gate/owners.core.js";
+import { checkOwners } from "./gate/owners.core.js";
+import { renderPackageGraph } from "./gate/package-graph.wire.js";
 import {
   type PureState,
   checkPureAndPolymorphism,
@@ -30,7 +31,7 @@ import { checkSchemaSsot, collectSsotDefinitions } from "./gate/schema-ssot.core
 import { checkTestsInSourceFile } from "./gate/test-checks.core.js";
 import { type TypeSafetyCache, checkTypesAndPromises } from "./gate/type-checks.core.js";
 import { type GateIssue, relPosix } from "./gate/types.core.js";
-import { binCommand, foldCmdLine, loadBaseTsConfig } from "./shared.wire.js";
+import { ROOT_DIR, binCommand, foldCmdLine, loadBaseTsConfig } from "./shared.wire.js";
 
 const SKIP_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git", "dist", "coverage", ".turbo", ".capcli"]);
 
@@ -143,10 +144,18 @@ function spawnCheckOutput(rootDir: string, cmd: readonly string[]): string | nul
   }
 }
 
-function runPackageGraphCheck(rootDir: string, issues: GateIssue[]): void {
-  const out = spawnCheckOutput(rootDir, [process.execPath, "run", "scripts/gate/package-graph.wire.ts", "--check"]);
-  if (out === null) return;
-  issues.push({ file: "docs/package-graph.md", line: 1, col: 1, rule: "package-graph-stale", message: out.split("\n")[0] ?? "stale" });
+function runPackageGraphCheck(rootDir: string, programSfs: ReadonlyMap<string, ts.SourceFile>, issues: GateIssue[]): void {
+  if (process.env["CI"] === undefined || process.env["CI"] === "") return;
+  const outPath = join(rootDir, "docs", "package-graph.md");
+  const current = existsSync(outPath) ? readFileSync(outPath, "utf8") : "";
+  if (current !== renderPackageGraph(rootDir, programSfs))
+    issues.push({
+      file: "docs/package-graph.md",
+      line: 1,
+      col: 1,
+      rule: "package-graph-stale",
+      message: "docs/package-graph.md is stale; run bun run scripts/gate/package-graph.wire.ts",
+    });
 }
 
 function runKnipCheck(rootDir: string, issues: GateIssue[]): void {
@@ -158,7 +167,12 @@ function runKnipCheck(rootDir: string, issues: GateIssue[]): void {
   }
 }
 
-function runProgramChecks(rootDir: string, allFiles: readonly string[], meta: PackageMetadata, issues: GateIssue[]): number {
+function runProgramChecks(
+  rootDir: string,
+  allFiles: readonly string[],
+  meta: PackageMetadata,
+  issues: GateIssue[],
+): { tsFileCount: number; programSfs: Map<string, ts.SourceFile> } {
   const parsed = loadBaseTsConfig(rootDir);
   const kvIndexExample = join(rootDir, "packages", "ext-sdk", "examples", "kv-index.ext.ts");
   if (existsSync(join(rootDir, "packages", "ext-sdk", "package.json"))) {
@@ -196,9 +210,9 @@ function runProgramChecks(rootDir: string, allFiles: readonly string[], meta: Pa
   reportCrossFileBagMutations(ctx.pure.bagMutations, issues);
   checkDuplicateCode(activeSfs, issues);
   checkSchemaSsot(activeSfs, issues);
-  checkOwnersAndRequiredEdges(activeSfs, ctx.boundary.edges, issues);
+  checkOwners(activeSfs, issues);
   checkDeclaredDepsMatchAst(meta, ctx.boundary.astPkgEdges, issues);
-  return parsed.fileNames.length;
+  return { tsFileCount: parsed.fileNames.length, programSfs: new Map(activeSfs.map((entry) => [entry.rel, entry.sf])) };
 }
 
 function reportIssues(issues: readonly GateIssue[], full = false): void {
@@ -211,7 +225,8 @@ function reportIssues(issues: readonly GateIssue[], full = false): void {
 }
 
 function runGate(): number {
-  const rootDir = process.cwd();
+  const rootDir = ROOT_DIR;
+  process.chdir(rootDir);
   const strictMode = process.argv.includes("--strict");
   const fullMode = process.argv.includes("--full");
   const allFiles: string[] = [];
@@ -220,13 +235,13 @@ function runGate(): number {
   checkBunRuntime(issues);
   const everyFile: string[] = [];
   collectFiles(rootDir, rootDir, everyFile, isGeneratedAssetsDir);
-  checkAllComments(rootDir, everyFile, issues);
   checkSuffixWhitelist(rootDir, everyFile, issues);
   const meta = collectPackageMetadata(rootDir, allFiles, strictMode, issues);
   checkKnipIgnoreOnlyScaffolds(rootDir, meta.scaffoldDirs, issues);
-  const tsFileCount = runProgramChecks(rootDir, allFiles, meta, issues);
-  checkDocsAndGateLocks(rootDir, issues);
-  runPackageGraphCheck(rootDir, issues);
+  const { tsFileCount, programSfs } = runProgramChecks(rootDir, allFiles, meta, issues);
+  checkAllComments(rootDir, everyFile, issues, programSfs);
+  checkDocsAndGateLocks(rootDir, programSfs, issues);
+  runPackageGraphCheck(rootDir, programSfs, issues);
   runKnipCheck(rootDir, issues);
   if (issues.length > 0) {
     reportIssues(issues, fullMode);

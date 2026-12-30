@@ -1,29 +1,20 @@
 import {
-  AUTH_TYPES,
-  type CellConcurrency,
-  type CellMessageManifest,
-  type CellSubscribeManifest,
+  CELL_HANDLERS_SPEC,
+  CELL_IDENTITY_SPEC,
   DELIVERY_MODES,
   DiagCode,
-  EFFECT_KINDS,
-  type ExpectedEffectSpec,
   type ExternalViewSpec,
   HTTP_METHODS,
-  type JcsObject,
   type JcsValue,
-  type PrefetchBindingSpec,
-  type PrefetchParamBinding,
+  RESOURCE_AUTH_SPEC,
   type RegistryCellEntry,
   type RegistryFixtureEntry,
   type RegistryJson,
-  type RegistryRefEdge,
-  type RegistryViewColumn,
   type RegistryViewParam,
   type ResourceOpSpec,
   type ResourceSpec,
   SYSTEM_MANIFEST_VERSION,
-  TAINT_VALUES,
-  type TransitionPair,
+  VIEW_DEF_SPEC_BASE,
   type VaultRef,
   type ViewSpec,
   WEBHOOK_SCHEMES,
@@ -31,69 +22,73 @@ import {
   assertBundleSha64,
   canonicalizeJcs,
   createCapcliError,
+  decodeCellFixtureCore,
+  decodeCellSchemaCore,
   decodeExternalViewSpecCore,
+  decodeFail,
+  decodeIndexesCore,
+  decodePrefetchCore,
+  decodeSchemaMetaMapCore,
+  decodeStruct,
+  decodeTransitionsCore,
   fromEntries,
   isArrayOf,
+  isEndpointRef,
   isJcsObject,
+  isVaultRef,
   objectEntries,
-  optBool,
-  optEnum,
-  optNum,
-  optStr,
-  optStrArr,
+  optField,
+  optionalRecordSpecCore,
   parseJcs,
   parseSystemManifest,
   registeredViewKeyCore,
-  reqBool,
-  reqEnum,
-  reqInt,
-  reqNonNegInt,
-  reqObj,
-  reqObjArr,
-  reqRecordOf,
-  reqStr,
-  reqStrArr,
+  sha256HexPure,
   validateResourceSpec,
-  viewKeyFieldsCore,
 } from "@capcli/protocol";
-import { decodeSchemaMetaMapCore, optSchema, reqEndpointRef, reqSchema, toVaultRef } from "./registry-schema.core.js";
+import type { EngineStore } from "./store.types.js";
 
-const VIEW_COLUMN_TYPES: readonly RegistryViewColumn["type"][] = ["string", "int", "number", "boolean", "json"];
-const VIEW_FIELD_CLASSES: readonly RegistryViewColumn["field_class"][] = ["key", "identity", "semantic", "volatile", "secret", "noise"];
+const toVaultRef = (raw: string, label: string): VaultRef => {
+  if (!isVaultRef(raw)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${label} must be vault:// ref` });
+  return raw;
+};
 
 export function parseRegistryJsonCore(rawJson: string): RegistryJson {
   const parsed = parseJcs(rawJson);
   if (!isJcsObject(parsed))
     throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "registry_json must be object", culprit: "engine" });
-  const bundleSha = assertBundleSha64(reqStr(parsed, "bundle_sha256"), "engine");
-  const sys = parseSystemManifest(
-    canonicalizeJcs({
-      capcli_version: SYSTEM_MANIFEST_VERSION,
-      limits: reqObj(parsed, "limits"),
-      blobs: reqObj(parsed, "blobs"),
-    }),
+  const top = decodeStruct(
+    parsed,
+    {
+      bundle_sha256: { kind: "custom", decode: (value) => assertBundleSha64(typeof value === "string" ? value : "", "engine") },
+      limits: { kind: "object" },
+      blobs: { kind: "object" },
+      cells: { kind: "record", values: { kind: "custom", decode: (value) => decodeRegistryCell(value) } },
+      views: { kind: "record", values: { kind: "custom", decode: (value) => decodeRegistryView(value) } },
+      resources: { kind: "record", values: { kind: "custom", decode: (value) => decodeRegistryResource(value) } },
+      external_views: { kind: "object", optional: true },
+    },
+    { label: "registry" },
   );
+  const sys = parseSystemManifest(canonicalizeJcs({ capcli_version: SYSTEM_MANIFEST_VERSION, limits: top.limits, blobs: top.blobs }));
   return {
-    bundle_sha256: bundleSha,
+    bundle_sha256: top.bundle_sha256,
     limits: sys.limits,
     blobs: sys.blobs,
-    cells: fromEntries(reqRecordOf(parsed, "cells").map(([id, cell]) => [id, decodeRegistryCell(cell)])),
-    views: fromEntries(reqRecordOf(parsed, "views").map(([id, view]) => [id, decodeRegistryView(view)])),
-    resources: fromEntries(reqRecordOf(parsed, "resources").map(([id, res]) => [id, decodeRegistryResource(res)])),
-    ...(parsed["external_views"] !== undefined
+    cells: top.cells,
+    views: top.views,
+    resources: top.resources,
+    ...(top.external_views !== undefined
       ? {
-          external_views: fromEntries(
-            reqRecordOf(parsed, "external_views").map(([id, spec]) => [id, decodeRegistryExternalView(id, spec)]),
-          ),
+          external_views: fromEntries(objectEntries(top.external_views).map(([id, spec]) => [id, decodeRegistryExternalView(id, spec)])),
         }
       : {}),
   };
 }
 
-const decodeRegistryExternalView = (id: string, raw: JcsObject): ExternalViewSpec => {
-  const spec = decodeExternalViewSpecCore(raw, (remedy) => {
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy, culprit: "engine" });
-  });
+const decodeRegistryExternalView = (id: string, raw: JcsValue): ExternalViewSpec => {
+  if (!isJcsObject(raw))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `external_views.${id} must be object`, culprit: "engine" });
+  const spec = decodeExternalViewSpecCore(raw, decodeFail(DiagCode.E_CONTRACT_VIOLATION, "engine"));
   if (id !== registeredViewKeyCore(spec.provider, spec.view))
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
@@ -103,259 +98,234 @@ const decodeRegistryExternalView = (id: string, raw: JcsObject): ExternalViewSpe
   return spec;
 };
 
-const decodeConcurrency = (rec: JcsObject): CellConcurrency => {
-  const raw = reqObj(rec, "concurrency");
-  const mode = reqStr(raw, "mode");
-  if (mode === "stateless" || mode === "singleton") return { mode };
-  if (mode === "partitioned") return { mode, partition_by: reqStr(raw, "partition_by") };
-  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "concurrency.mode must be stateless|singleton|partitioned" });
-};
-
-const decodeTransitions = (value: JcsValue | undefined, label: string): readonly TransitionPair[] => {
-  if (value === undefined) return [];
-  if (!isArrayOf(value)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${label} must be transition array` });
-  return value.map((pair): TransitionPair => {
-    if (!isArrayOf(pair) || pair.length !== 2 || typeof pair[0] !== "string" || typeof pair[1] !== "string")
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${label} entries must be [string, string]` });
-    return [pair[0], pair[1]];
-  });
-};
-
-const isScalarValue = (v: JcsValue | undefined): v is string | number | boolean | null =>
-  v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean";
-
-const decodePrefetchParam = (slot: string, key: string, raw: JcsValue): PrefetchParamBinding => {
+const decodeFixture = (raw: JcsValue): RegistryFixtureEntry => {
   if (!isJcsObject(raw))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetch.${slot}.params.${key} must be object` });
-  const source = reqStr(raw, "source");
-  if (source === "const") {
-    const value = raw["value"];
-    if (!isScalarValue(value))
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetch.${slot}.params.${key}.value must be scalar` });
-    return { source, value };
-  }
-  if (source === "payload" || source === "state") {
-    const fallback = raw["fallback"];
-    return {
-      source,
-      path: reqStr(raw, "path"),
-      ...(isScalarValue(fallback) ? { fallback } : {}),
-    };
-  }
-  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetch.${slot}.params.${key}.source invalid` });
-};
-
-const decodePrefetch = (raw: JcsObject): Readonly<Record<string, PrefetchBindingSpec>> =>
-  fromEntries(
-    objectEntries(raw).map(([k, v]) => {
-      if (!isJcsObject(v)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetch.${k} must be object` });
-      const paramsRaw = v["params"];
-      const params = isJcsObject(paramsRaw)
-        ? fromEntries(objectEntries(paramsRaw).map(([pk, pv]) => [pk, decodePrefetchParam(k, pk, pv)]))
-        : undefined;
-      return [k, { view_id: reqStr(v, "view_id"), ...(params !== undefined ? { params } : {}) }];
-    }),
-  );
-
-const decodeIndexes = (rec: JcsObject): readonly (string | readonly string[])[] => {
-  const v = rec["indexes"];
-  if (v === undefined || v === null) return [];
-  if (!isArrayOf(v)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "indexes must be array" });
-  return v.map((entry): string | readonly string[] => {
-    if (typeof entry === "string") return entry;
-    if (isArrayOf(entry) && entry.every((s): s is string => typeof s === "string")) return entry;
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "indexes entries must be string | string[]" });
-  });
-};
-
-const decodeRecordMapCore = <T>(
-  raw: JcsValue | undefined,
-  decode: (key: string, value: JcsValue) => T,
-): Readonly<Record<string, T>> | undefined =>
-  isJcsObject(raw) ? fromEntries(objectEntries(raw).map(([k, v]) => [k, decode(k, v)])) : undefined;
-
-const decodeFixturePrefetch = (raw: JcsValue | undefined): RegistryFixtureEntry["prefetched"] =>
-  decodeRecordMapCore(raw, (k, v) => {
-    if (!isJcsObject(v) || !isArrayOf(v["items"]) || !v["items"].every(isJcsObject))
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetched.${k}.items must be object[]` });
-    return { items: v["items"] };
-  });
-
-const decodeFixture = (raw: JcsObject): RegistryFixtureEntry => {
-  const schemaVer = optNum(raw, "schema_ver");
-  const taint = optEnum(raw, "taint", TAINT_VALUES);
-  const ts = optNum(raw, "ts");
-  const payload = raw["payload"];
-  if (payload === undefined) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "fixture payload is required" });
-  const prefetched = decodeFixturePrefetch(raw["prefetched"]);
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "fixture must be object", culprit: "engine" });
+  const keyRenames: Readonly<Record<string, string>> = { schema_ver: "schemaVer", expect_effects: "expectEffects" };
+  const renamed = fromEntries(objectEntries(raw).map(([key, value]) => [keyRenames[key] ?? key, value]));
+  const fixture = decodeCellFixtureCore(renamed);
   return {
-    name: reqStr(raw, "name"),
-    golden: reqBool(raw, "golden"),
-    state: raw["state"] ?? null,
-    payload,
-    message: reqStr(raw, "message"),
-    ...(schemaVer !== undefined ? { schema_ver: schemaVer } : {}),
-    ...(prefetched !== undefined ? { prefetched } : {}),
-    ...(taint !== undefined ? { taint } : {}),
-    ...(ts !== undefined ? { ts } : {}),
-    expect_effects: reqObjArr(raw, "expect_effects").map((e): ExpectedEffectSpec => {
-      const target = optStr(e, "target");
-      return { kind: reqEnum(e, "kind", EFFECT_KINDS), ...(target !== undefined ? { target } : {}) };
-    }),
+    name: fixture.name,
+    golden: fixture.golden,
+    state: fixture.state,
+    payload: fixture.payload,
+    message: fixture.message,
+    ...(fixture.schemaVer !== undefined ? { schema_ver: fixture.schemaVer } : {}),
+    ...(fixture.prefetched !== undefined ? { prefetched: fixture.prefetched } : {}),
+    ...(fixture.taint !== undefined ? { taint: fixture.taint } : {}),
+    ...(fixture.ts !== undefined ? { ts: fixture.ts } : {}),
+    expect_effects: fixture.expectEffects,
   };
 };
 
-const decodeMessage = (raw: JcsObject): CellMessageManifest => {
-  const require_right = optStr(raw, "require_right");
-  const prefetchRaw = raw["prefetch"];
-  const transitions = raw["transitions"] !== undefined ? decodeTransitions(raw["transitions"], "transitions") : undefined;
-  return {
-    schema: reqSchema(raw, "schema"),
-    require_clean: reqBool(raw, "require_clean"),
-    ...(isJcsObject(prefetchRaw) ? { prefetch: decodePrefetch(prefetchRaw) } : {}),
-    ...(require_right !== undefined ? { require_right } : {}),
-    ...(transitions !== undefined ? { transitions } : {}),
-  };
-};
-
-const decodeSubscribe = (raw: JcsObject): CellSubscribeManifest => ({
-  schema: reqSchema(raw, "schema"),
-  require_clean: reqBool(raw, "require_clean"),
-  ...(raw["transitions"] !== undefined ? { transitions: decodeTransitions(raw["transitions"], "transitions") } : {}),
-});
-
-const decodeRegistryCell = (raw: JcsObject): RegistryCellEntry => {
-  const summary = optStr(raw, "summary");
-  const supersedes = optStr(raw, "supersedes");
-  const turnBudgetCeiling = raw["turn_budget_ceiling"] !== undefined ? reqInt(raw, "turn_budget_ceiling", { min: 1 }) : undefined;
-  const prefetchRaw = raw["prefetch"];
-  return {
-    doc: optStr(raw, "doc") ?? "",
-    schema_ver: reqNonNegInt(raw, "schema_ver"),
-    concurrency: decodeConcurrency(raw),
-    ...(summary !== undefined ? { summary } : {}),
-    ...(supersedes !== undefined ? { supersedes } : {}),
-    ...(raw["retired"] === true ? { retired: true } : {}),
-    ...(turnBudgetCeiling !== undefined ? { turn_budget_ceiling: turnBudgetCeiling } : {}),
-    ...(decodeSchemaMetaMapCore(raw["meta"]) !== undefined ? { meta: decodeSchemaMetaMapCore(raw["meta"]) } : {}),
-    required_rights: reqStrArr(raw, "required_rights"),
-    ...(isJcsObject(prefetchRaw) ? { prefetch: decodePrefetch(prefetchRaw) } : {}),
-    indexes: decodeIndexes(raw),
-    refs:
-      raw["refs"] === undefined
-        ? []
-        : reqObjArr(raw, "refs").map((r): RegistryRefEdge => ({ path: reqStr(r, "path"), target_cell: reqStr(r, "target_cell") })),
-    outbound_edges: raw["outbound_edges"] === undefined ? [] : reqStrArr(raw, "outbound_edges"),
-    transitions: fromEntries(
-      objectEntries(reqObj(raw, "transitions")).map(([msg, pairs]) => [msg, decodeTransitions(pairs, `transitions.${msg}`)]),
-    ),
-    state_schema: optSchema(raw, "state_schema"),
-    messages: fromEntries(reqRecordOf(raw, "messages").map(([msg, spec]) => [msg, decodeMessage(spec)])),
-    subscribes: fromEntries(reqRecordOf(raw, "subscribes").map(([sub, spec]) => [sub, decodeSubscribe(spec)])),
-    fixtures: raw["fixtures"] === undefined ? [] : reqObjArr(raw, "fixtures").map(decodeFixture),
-  };
-};
-
-export const decodeRegistryView = (raw: JcsObject): ViewSpec => {
-  const columns = reqObjArr(raw, "columns").map(
-    (c): RegistryViewColumn => ({
-      name: reqStr(c, "name"),
-      type: reqEnum(c, "type", VIEW_COLUMN_TYPES),
-      field_class: reqEnum(c, "field_class", VIEW_FIELD_CLASSES),
-      ...(typeof c["nullable"] === "boolean" ? { nullable: c["nullable"] } : {}),
-      ...(isArrayOf(c["values"]) && c["values"].every((v) => typeof v === "string" || typeof v === "number" || typeof v === "boolean")
-        ? { values: c["values"] }
-        : {}),
-    }),
+const decodeRegistryCell = (raw: JcsValue): RegistryCellEntry => {
+  const obj = decodeStruct(
+    raw,
+    {
+      doc: { kind: "string", optional: true },
+      ...CELL_IDENTITY_SPEC,
+      retired: { kind: "boolean", optional: true },
+      turn_budget_ceiling: { kind: "int", min: 1, optional: true },
+      meta: { kind: "custom", optional: true, decode: (value) => decodeSchemaMetaMapCore(value, "meta") },
+      required_rights: { kind: "array", items: { kind: "string" } },
+      prefetch: { kind: "custom", optional: true, decode: (value) => decodePrefetchCore(value) },
+      indexes: { kind: "custom", optional: true, decode: (value) => decodeIndexesCore(value) },
+      refs: {
+        kind: "array",
+        optional: true,
+        items: { kind: "struct", fields: { path: { kind: "string" }, target_cell: { kind: "string" } } },
+      },
+      outbound_edges: { kind: "array", optional: true, items: { kind: "string" } },
+      transitions: {
+        kind: "record",
+        values: { kind: "custom", decode: (value, label) => decodeTransitionsCore(value, label) },
+      },
+      state_schema: {
+        kind: "custom",
+        optional: true,
+        nullable: true,
+        decode: (value) => decodeCellSchemaCore(value),
+      },
+      ...CELL_HANDLERS_SPEC,
+      fixtures: { kind: "array", optional: true, items: { kind: "custom", decode: (value) => decodeFixture(value) } },
+    },
+    { label: "cell" },
   );
   return {
-    ...viewKeyFieldsCore(raw, false),
-    ...(raw["params"] !== undefined
-      ? {
-          params: reqObjArr(raw, "params").map(
-            (param): RegistryViewParam => ({
-              name: reqStr(param, "name"),
-              type: reqEnum(param, "type", VIEW_COLUMN_TYPES),
-              optional: reqBool(param, "optional"),
-            }),
-          ),
-        }
-      : {}),
-    fence_cols: reqStrArr(raw, "fence_cols"),
-    volatile_cols: optStrArr(raw, "volatile_cols") ?? columns.filter((col) => col.field_class === "volatile").map((col) => col.name),
-    secret_cols: optStrArr(raw, "secret_cols") ?? columns.filter((col) => col.field_class === "secret").map((col) => col.name),
-    root_only: optBool(raw, "root_only") ?? false,
-    columns,
+    doc: obj.doc ?? "",
+    schema_ver: obj.schema_ver,
+    concurrency: obj.concurrency,
+    ...optField("summary", obj.summary),
+    ...optField("supersedes", obj.supersedes),
+    ...(obj.retired === true ? { retired: true } : {}),
+    ...(obj.turn_budget_ceiling !== undefined ? { turn_budget_ceiling: obj.turn_budget_ceiling } : {}),
+    ...(obj.meta !== undefined ? { meta: obj.meta } : {}),
+    required_rights: obj.required_rights,
+    ...(obj.prefetch !== undefined ? { prefetch: obj.prefetch } : {}),
+    indexes: obj.indexes ?? [],
+    refs: obj.refs ?? [],
+    outbound_edges: obj.outbound_edges ?? [],
+    transitions: obj.transitions,
+    state_schema: obj.state_schema ?? null,
+    messages: obj.messages,
+    subscribes: obj.subscribes,
+    fixtures: obj.fixtures ?? [],
   };
 };
 
-const decodeWebhookVaultRef = (raw: JcsValue | undefined): VaultRef | readonly VaultRef[] => {
+export const decodeRegistryView = (raw: JcsValue): ViewSpec => {
+  const obj = decodeStruct(
+    raw,
+    {
+      key_col: { kind: "string" },
+      key_cell: { kind: "string", optional: true },
+      priority_col: { kind: "string", optional: true },
+      ...VIEW_DEF_SPEC_BASE,
+      volatile_cols: { kind: "array", optional: true, items: { kind: "string" } },
+      secret_cols: { kind: "array", optional: true, items: { kind: "string" } },
+      root_only: { kind: "boolean", optional: true },
+      sql: { kind: "string", optional: true },
+    },
+    { label: "view" },
+  );
+  const params: readonly RegistryViewParam[] | undefined = obj.params;
+  return {
+    key_col: obj.key_col,
+    ...optField("key_cell", obj.key_cell),
+    ...optField("priority_col", obj.priority_col),
+    optional_params: obj.optional_params,
+    ...optField("params", params),
+    fence_cols: obj.fence_cols,
+    volatile_cols: obj.volatile_cols ?? obj.columns.filter((col) => col.field_class === "volatile").map((col) => col.name),
+    secret_cols: obj.secret_cols ?? obj.columns.filter((col) => col.field_class === "secret").map((col) => col.name),
+    root_only: obj.root_only ?? false,
+    columns: obj.columns,
+  };
+};
+
+const decodeWebhookVaultRef = (raw: JcsValue): VaultRef | readonly VaultRef[] => {
   if (typeof raw === "string") return toVaultRef(raw, "vault_ref");
   if (isArrayOf(raw) && raw.every((v): v is string => typeof v === "string")) return raw.map((v) => toVaultRef(v, "vault_ref"));
   throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "webhook.vault_ref must be vault:// string or string[]" });
 };
 
-const decodePayloadMap = (raw: JcsValue | undefined): Readonly<Record<string, string>> | undefined =>
-  decodeRecordMapCore(raw, (k, v) => {
-    if (typeof v !== "string") throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `payload_map.${k} must be string` });
-    return v;
-  });
-
-const decodeWebhook = (raw: JcsObject): WebhookSpec => {
-  const scope_key = optStr(raw, "scope_key");
-  const scope_key_from = optStr(raw, "scope_key_from");
-  if ((scope_key === undefined) === (scope_key_from === undefined))
+const decodeWebhook = (raw: JcsValue): WebhookSpec => {
+  const obj = decodeStruct(
+    raw,
+    {
+      signature_header: { kind: "string" },
+      scheme: { kind: "enum", values: WEBHOOK_SCHEMES },
+      vault_ref: { kind: "custom", decode: (value) => decodeWebhookVaultRef(value) },
+      tolerance_seconds: { kind: "int", min: 0 },
+      target: { kind: "string" },
+      scope_key: { kind: "string", optional: true },
+      scope_key_from: { kind: "string", optional: true },
+      partition_key_from: { kind: "string", optional: true },
+      payload_map: optionalRecordSpecCore((k, v) => {
+        if (typeof v !== "string")
+          throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `payload_map.${k} must be string` });
+        return v;
+      }),
+    },
+    { label: "webhook" },
+  );
+  if ((obj.scope_key === undefined) === (obj.scope_key_from === undefined))
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "webhook requires exactly one of scope_key | scope_key_from" });
-  const partition_key_from = optStr(raw, "partition_key_from");
-  const payload_map = decodePayloadMap(raw["payload_map"]);
   const base = {
-    signature_header: reqStr(raw, "signature_header"),
-    scheme: reqEnum(raw, "scheme", WEBHOOK_SCHEMES),
-    vault_ref: decodeWebhookVaultRef(raw["vault_ref"]),
-    tolerance_seconds: reqNonNegInt(raw, "tolerance_seconds"),
-    target: reqStr(raw, "target"),
-    ...(partition_key_from !== undefined ? { partition_key_from } : {}),
-    ...(payload_map !== undefined ? { payload_map } : {}),
+    signature_header: obj.signature_header,
+    scheme: obj.scheme,
+    vault_ref: obj.vault_ref,
+    tolerance_seconds: obj.tolerance_seconds,
+    target: obj.target,
+    ...(obj.partition_key_from !== undefined ? { partition_key_from: obj.partition_key_from } : {}),
+    ...(obj.payload_map !== undefined ? { payload_map: obj.payload_map } : {}),
   };
-  return scope_key !== undefined ? { ...base, scope_key } : { ...base, scope_key_from: reqStr(raw, "scope_key_from") };
+  return obj.scope_key !== undefined ? { ...base, scope_key: obj.scope_key } : { ...base, scope_key_from: obj.scope_key_from ?? "" };
 };
 
-const decodeRegistryResource = (raw: JcsObject): ResourceSpec => {
-  const http = reqObj(raw, "http");
-  const auth = reqObj(http, "auth");
-  const rate_limit = reqObj(http, "rate_limit");
-  const lockRaw = raw["openapi_lock"];
-  const webhookRaw = raw["webhook"];
-  return {
-    id: reqStr(raw, "id"),
-    http: {
-      base_url_ref: reqEndpointRef(http, "base_url_ref"),
-      auth: { type: reqEnum(auth, "type", AUTH_TYPES), vault_ref: toVaultRef(reqStr(auth, "vault_ref"), "auth.vault_ref") },
-      rate_limit: {
-        calls_per_min: reqNonNegInt(rate_limit, "calls_per_min"),
-        calls_per_month: reqNonNegInt(rate_limit, "calls_per_month"),
+const decodeRegistryResource = (raw: JcsValue): ResourceSpec => {
+  const obj = decodeStruct(
+    raw,
+    {
+      id: { kind: "string" },
+      http: {
+        kind: "struct",
+        fields: {
+          base_url_ref: {
+            kind: "custom",
+            decode: (value) => {
+              if (typeof value !== "string" || !isEndpointRef(value))
+                throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "base_url_ref must be endpoint:// ref" });
+              return value;
+            },
+          },
+          auth: RESOURCE_AUTH_SPEC,
+          rate_limit: {
+            kind: "struct",
+            fields: {
+              calls_per_min: { kind: "int", min: 0 },
+              calls_per_month: { kind: "int", min: 0 },
+            },
+          },
+        },
+      },
+      openapi_lock: {
+        kind: "custom",
+        optional: true,
+        decode: (value) =>
+          isJcsObject(value)
+            ? decodeStruct(
+                value,
+                { spec_sha256: { kind: "string" }, ops: { kind: "array", items: { kind: "string" } } },
+                { label: "openapi_lock" },
+              )
+            : undefined,
+      },
+      operations: {
+        kind: "record",
+        values: {
+          kind: "custom",
+          decode: (value): ResourceOpSpec => {
+            const op = decodeStruct(
+              value,
+              {
+                method: { kind: "enum", values: HTTP_METHODS },
+                path: { kind: "string" },
+                delivery: { kind: "enum", values: DELIVERY_MODES },
+                idempotency_header: { kind: "string", optional: true },
+                req: { kind: "custom", decode: (v) => decodeCellSchemaCore(v) },
+                res: { kind: "custom", decode: (v) => decodeCellSchemaCore(v) },
+                sim_mock: { kind: "jcs", optional: true },
+              },
+              { label: "operation" },
+            );
+            return {
+              method: op.method,
+              path: op.path,
+              delivery: op.delivery,
+              ...(op.idempotency_header !== undefined ? { idempotency_header: op.idempotency_header } : {}),
+              req: op.req,
+              res: op.res,
+              ...(op.sim_mock !== undefined ? { sim_mock: op.sim_mock } : {}),
+            };
+          },
+        },
+      },
+      webhook: { kind: "custom", optional: true, decode: (value) => (isJcsObject(value) ? decodeWebhook(value) : undefined) },
+      vault_refs: {
+        kind: "array",
+        items: { kind: "custom", decode: (value) => toVaultRef(typeof value === "string" ? value : "", "vault_refs") },
       },
     },
-    ...(isJcsObject(lockRaw) ? { openapi_lock: { spec_sha256: reqStr(lockRaw, "spec_sha256"), ops: reqStrArr(lockRaw, "ops") } } : {}),
-    operations: fromEntries(
-      reqRecordOf(raw, "operations").map(([op, spec]): readonly [string, ResourceOpSpec] => {
-        const idempotency_header = optStr(spec, "idempotency_header");
-        return [
-          op,
-          {
-            method: reqEnum(spec, "method", HTTP_METHODS),
-            path: reqStr(spec, "path"),
-            delivery: reqEnum(spec, "delivery", DELIVERY_MODES),
-            ...(idempotency_header !== undefined ? { idempotency_header } : {}),
-            req: reqSchema(spec, "req"),
-            res: reqSchema(spec, "res"),
-            ...(spec["sim_mock"] !== undefined ? { sim_mock: spec["sim_mock"] } : {}),
-          },
-        ];
-      }),
-    ),
-    ...(isJcsObject(webhookRaw) ? { webhook: decodeWebhook(webhookRaw) } : {}),
-    vault_refs: reqStrArr(raw, "vault_refs").map((v) => toVaultRef(v, "vault_refs")),
+    { label: "resource" },
+  );
+  return {
+    id: obj.id,
+    http: obj.http,
+    ...(obj.openapi_lock !== undefined ? { openapi_lock: obj.openapi_lock } : {}),
+    operations: obj.operations,
+    ...(obj.webhook !== undefined ? { webhook: obj.webhook } : {}),
+    vault_refs: obj.vault_refs,
   };
 };
 
@@ -369,3 +339,18 @@ export function decodeResourceSpecCore(raw: unknown): ResourceSpec {
 
 export const resolveRegistry = (registry: RegistryJson | null, rawJson: string | null): RegistryJson | null =>
   registry ?? (rawJson !== null ? parseRegistryJsonCore(rawJson) : null);
+
+export function cachedRegistry(store: EngineStore, registryJson: string | null, expectedBundleSha?: string | null): RegistryJson | null {
+  if (registryJson === null) return null;
+  const cacheKey = sha256HexPure(registryJson);
+  const hit = store.caches.registry.get(cacheKey);
+  const parsed = hit ?? parseRegistryJsonCore(registryJson);
+  if (expectedBundleSha !== undefined && expectedBundleSha !== null && parsed.bundle_sha256 !== expectedBundleSha)
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `registry bundle sha mismatch: registry declares ${parsed.bundle_sha256}, active bundle is ${expectedBundleSha}`,
+      culprit: "engine",
+    });
+  if (hit === undefined) store.caches.cacheRegistry(cacheKey, parsed);
+  return parsed;
+}

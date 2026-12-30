@@ -135,8 +135,8 @@ describe("webhook server metrics and bind policy", () => {
       getMaxWebhookBytes: () => 1024,
       deps,
       opts: {
-        allowPlaintextNonLoopback: true,
-        metricsBearerToken: "metrics-secret",
+        allow_plaintext_non_loopback: true,
+        metrics_token: "metrics-secret",
       },
     });
     try {
@@ -171,12 +171,12 @@ describe("webhook server metrics and bind policy", () => {
   });
 });
 
-describe("io httpsOnly and registry root_only", () => {
-  test("resolveIoTargetUrlCore enforces httpsOnly when derived from binding", () => {
-    expect(resolveIoTargetUrlCore("https://api.example.com/v1", "/charge", {}, ["api.example.com"], { httpsOnly: true })).toContain(
+describe("io https_only and registry root_only", () => {
+  test("resolveIoTargetUrlCore enforces https_only when derived from binding", () => {
+    expect(resolveIoTargetUrlCore("https://api.example.com/v1", "/charge", {}, ["api.example.com"], { https_only: true })).toContain(
       "https://api.example.com/v1/charge",
     );
-    expect(() => resolveIoTargetUrlCore("http://api.example.com/v1", "/charge", {}, ["api.example.com"], { httpsOnly: true })).toThrow();
+    expect(() => resolveIoTargetUrlCore("http://api.example.com/v1", "/charge", {}, ["api.example.com"], { https_only: true })).toThrow();
     expect(resolveIoTargetUrlCore("http://api.example.com/v1", "/charge", {}, ["api.example.com"])).toContain("http://");
   });
 });
@@ -207,7 +207,7 @@ describe("webhook and metrics host, origin, and bearer grammar", () => {
       onMetrics: () => "metric 1\n",
       getMaxWebhookBytes: () => 1024,
       deps,
-      opts: { metricsBearerToken: "metrics-secret" },
+      opts: { metrics_token: "metrics-secret" },
     });
     try {
       const port = Number(server.addr.split(":").pop());

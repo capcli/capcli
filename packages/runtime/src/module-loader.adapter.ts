@@ -12,7 +12,7 @@ const decodeFileUrlPath = (url: string, platform: string): string => {
   return pathname.replaceAll("/", "\\");
 };
 
-export function fileUrlToPathWithPlatform(url: string, platform: string): string {
+export function fileUrlToPath(url: string, platform: string = process.platform): string {
   if (!url.startsWith("file:")) return url;
   if (platform === process.platform) {
     try {
@@ -22,10 +22,6 @@ export function fileUrlToPathWithPlatform(url: string, platform: string): string
     }
   }
   return decodeFileUrlPath(url, platform);
-}
-
-export function fileUrlToPath(url: string): string {
-  return fileUrlToPathWithPlatform(url, process.platform);
 }
 
 export function resolveEntryPath(pkgName: string): string | null {

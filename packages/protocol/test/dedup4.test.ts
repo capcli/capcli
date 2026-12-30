@@ -41,8 +41,7 @@ import {
   reqObjArr,
   reqRecordOf,
   reqStr,
-  resolveClaimPartition,
-  resolveInsertPartition,
+  resolvePartition,
   resolvedViewSpecOfJcsCore,
   retryOnWindowsBusyCore,
   secretPathsCore,
@@ -264,7 +263,7 @@ describe("command wire and help", () => {
     expect(hasRequestedOutFileCore({ args: { out: "" }, headers: {} })).toBe(false);
     expect(wireStr({ a: "x", b: "", c: 1 }, "a")).toBe("x");
     expect(wireStr({ b: "" }, "b")).toBeUndefined();
-    const parsed: ParsedCommand = { verb: "emit", positional: ["orders.place"], options: { dedupKey: "k1" } };
+    const parsed: ParsedCommand = { verb: "emit", positional: ["orders.place"], options: { dedup_key: "k1" } };
     expect(parsed.verb).toBe("emit");
     expect(renderHelpTextCore()).toContain("capcli — deterministic signal ledger");
     expect(renderHelpTextCore({ verb: "query" })).toContain("capcli query");
@@ -276,13 +275,13 @@ describe("command wire and help", () => {
 describe("partition named functions", () => {
   test("claim stored wins, insert stored wins", () => {
     const parsed = { kind: "cell", cellId: "orders", msgName: "place" } as const;
-    expect(resolveClaimPartition({ parsed, stored: "tenant1" })).toEqual({ cellId: "orders", partitionKey: "tenant1" });
-    expect(resolveClaimPartition({ parsed: { kind: "io", resourceId: "r1", op: "get" } })).toEqual({
-      cellId: null,
-      partitionKey: null,
+    expect(resolvePartition({ parsed, stored: "tenant1" }, "claim")).toEqual({ cell_id: "orders", partition_key: "tenant1" });
+    expect(resolvePartition({ parsed: { kind: "io", resourceId: "r1", op: "get" } }, "claim")).toEqual({
+      cell_id: null,
+      partition_key: null,
     });
-    expect(resolveInsertPartition({ parsed, stored: "tenant2" })).toEqual({ cellId: "orders", partitionKey: "tenant2" });
-    expect(resolveInsertPartition({ targetCell: "orders", stored: null })).toEqual({ cellId: "orders", partitionKey: null });
+    expect(resolvePartition({ parsed, stored: "tenant2" }, "insert")).toEqual({ cell_id: "orders", partition_key: "tenant2" });
+    expect(resolvePartition({ target_cell: "orders", stored: null }, "insert")).toEqual({ cell_id: "orders", partition_key: null });
   });
 });
 

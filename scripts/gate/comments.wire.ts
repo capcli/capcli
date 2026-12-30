@@ -31,8 +31,8 @@ function collectCommentRanges(sf: ts.SourceFile, text: string): Map<string, ts.C
   return ranges;
 }
 
-function checkTsComments(text: string, rel: string, issues: GateIssue[]): void {
-  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.ESNext, true);
+function checkTsComments(text: string, rel: string, issues: GateIssue[], programSf?: ts.SourceFile): void {
+  const sf = programSf ?? ts.createSourceFile(rel, text, ts.ScriptTarget.ESNext, true);
   for (const range of collectCommentRanges(sf, text).values()) {
     if (!TS_DIRECTIVE_RE.test(text.slice(range.pos, range.end))) pushCommentIssue(rel, text, range.pos, issues);
   }
@@ -130,7 +130,7 @@ function checkJsonComments(text: string, rel: string, issues: GateIssue[]): void
   }
 }
 
-type CommentChecker = (text: string, rel: string, issues: GateIssue[]) => void;
+type CommentChecker = (text: string, rel: string, issues: GateIssue[], programSf?: ts.SourceFile) => void;
 
 function checkerFor(ext: string, base: string, rel: string): CommentChecker | null {
   if (rel.startsWith(".githooks/")) return (text, relPath, issues) => checkHashComments(text, relPath, issues, true);
@@ -147,12 +147,18 @@ function checkerFor(ext: string, base: string, rel: string): CommentChecker | nu
   return null;
 }
 
-export function checkAllComments(rootDir: string, files: readonly string[], issues: GateIssue[]): void {
+export function checkAllComments(
+  rootDir: string,
+  files: readonly string[],
+  issues: GateIssue[],
+  programSfs?: ReadonlyMap<string, ts.SourceFile>,
+): void {
   for (const filePath of files) {
     if (!existsSync(filePath)) continue;
     const rel = relPosix(rootDir, filePath);
     const checker = checkerFor(extname(rel), rel.split("/").pop() ?? "", rel);
-    if (checker !== null) checker(readFileSync(filePath, "utf8"), rel, issues);
+    const programSf = programSfs?.get(rel);
+    if (checker !== null) checker(programSf?.text ?? readFileSync(filePath, "utf8"), rel, issues, programSf);
   }
 }
 

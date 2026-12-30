@@ -17,7 +17,7 @@ import {
   registeredViewKeyCore,
   toJcsValue,
 } from "@capcli/protocol";
-import { type CursorState, type WireClient, createWireClient, createWireServer } from "@capcli/wire";
+import { type CursorState, type WireClient, WireRpcError, createWireClient, createWireServer } from "@capcli/wire";
 import type {
   BatchArg,
   ExtCursor,
@@ -30,18 +30,25 @@ import type {
 } from "./ext.types.js";
 import { executeQuery } from "./query.wire.js";
 
-const isCursorExpired = (err: unknown): boolean =>
-  (err instanceof CapcliDomainError ? err.diagnostic.code : extractErrCode(err)) === DiagCode.E_CURSOR_EXPIRED;
+const errCodeOf = (err: unknown): string | undefined => {
+  if (err instanceof WireRpcError) return err.payload.code;
+  if (err instanceof CapcliDomainError) return err.diagnostic.code;
+  return extractErrCode(err);
+};
+
+const isCursorExpired = (err: unknown): boolean => errCodeOf(err) === DiagCode.E_CURSOR_EXPIRED;
 
 const SNAPSHOT_PAGE_LIMIT = 1_000;
 const SNAPSHOT_MAX_PAGES = 10_000;
 const SNAPSHOT_MAX_ENTRIES = 1_000_000;
 
-const snapshotCursorError = (remedy: string): Error => createCapcliError({ code: DiagCode.E_CURSOR_EXPIRED, remedy, culprit: "engine" });
-
 const progressingSnapshotCursor = (next: string | null | undefined, seenCursors: Set<string>): string => {
   if (next === undefined || next === null || next.length === 0 || seenCursors.has(next))
-    throw snapshotCursorError("log.snapshot has_more without a progressing next_cursor");
+    throw createCapcliError({
+      code: DiagCode.E_CURSOR_EXPIRED,
+      remedy: "log.snapshot has_more without a progressing next_cursor",
+      culprit: "engine",
+    });
   seenCursors.add(next);
   return next;
 };
@@ -52,7 +59,12 @@ async function collectSnapshotPages(client: WireClient, req: LogSnapshotRequest)
   let afterKey: string | undefined;
   let first: LogSnapshotResponse | undefined;
   for (let pageIndex = 0; ; pageIndex += 1) {
-    if (pageIndex >= SNAPSHOT_MAX_PAGES) throw snapshotCursorError(`log.snapshot exceeded ${SNAPSHOT_MAX_PAGES} pages`);
+    if (pageIndex >= SNAPSHOT_MAX_PAGES)
+      throw createCapcliError({
+        code: DiagCode.E_CURSOR_EXPIRED,
+        remedy: `log.snapshot exceeded ${SNAPSHOT_MAX_PAGES} pages`,
+        culprit: "engine",
+      });
     const page = await client.logSnapshot({
       ...req,
       limit: SNAPSHOT_PAGE_LIMIT,
@@ -60,9 +72,18 @@ async function collectSnapshotPages(client: WireClient, req: LogSnapshotRequest)
     });
     if (first === undefined) first = page;
     else if (page.snapshot_commit_seq !== first.snapshot_commit_seq || page.bundle_sha !== first.bundle_sha)
-      throw snapshotCursorError("log.snapshot bundle or commit_seq changed between pages; re-bootstrap");
+      throw createCapcliError({
+        code: DiagCode.E_CURSOR_EXPIRED,
+        remedy: "log.snapshot bundle or commit_seq changed between pages; re-bootstrap",
+        culprit: "engine",
+      });
     entries.push(...page.entries);
-    if (entries.length > SNAPSHOT_MAX_ENTRIES) throw snapshotCursorError(`log.snapshot exceeded ${SNAPSHOT_MAX_ENTRIES} entries`);
+    if (entries.length > SNAPSHOT_MAX_ENTRIES)
+      throw createCapcliError({
+        code: DiagCode.E_CURSOR_EXPIRED,
+        remedy: `log.snapshot exceeded ${SNAPSHOT_MAX_ENTRIES} entries`,
+        culprit: "engine",
+      });
     if (page.has_more !== true) return { entries, snapshot_commit_seq: page.snapshot_commit_seq, bundle_sha: page.bundle_sha };
     afterKey = progressingSnapshotCursor(page.next_cursor, seenCursors);
   }
@@ -96,8 +117,8 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   const transport = options.transport;
   const client: WireClient = options.client ?? createWireClient(transport);
   const now = options.now;
-  const heartbeatEveryPolls = options.heartbeatEveryPolls ?? 20;
-  const cleanOnly = spec.kind === "view" && Object.values(spec.views).some((def) => def.taintPolicy === "clean_only");
+  const heartbeatEveryPolls = options.heartbeat_every_polls ?? 20;
+  const cleanOnly = spec.kind === "view" && Object.values(spec.views).some((def) => def.taint_policy === "clean_only");
   const state: RunnerState = {
     handle: undefined,
     cursor: { after_seq: 0, bundle_sha: null },
@@ -206,11 +227,11 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   const maybeCheckpoint = async (force: boolean): Promise<void> => {
     const onCheckpoint = spec.lifecycle.onCheckpoint;
     if (onCheckpoint === undefined) return;
-    const opsDue = spec.limits.checkpointEveryOps !== undefined && state.opsSinceCheckpoint >= spec.limits.checkpointEveryOps;
+    const opsDue = spec.limits.checkpoint_every_ops !== undefined && state.opsSinceCheckpoint >= spec.limits.checkpoint_every_ops;
     const msDue =
-      spec.limits.checkpointEveryMs !== undefined &&
+      spec.limits.checkpoint_every_ms !== undefined &&
       state.opsSinceCheckpoint > 0 &&
-      now() - state.lastCheckpointAtMs >= spec.limits.checkpointEveryMs;
+      now() - state.lastCheckpointAtMs >= spec.limits.checkpoint_every_ms;
     if (!force && !opsDue && !msDue) return;
     if (force && state.opsSinceCheckpoint === 0) return;
     const ops = state.opsSinceCheckpoint;
@@ -218,7 +239,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
       handle: state.handle,
       cursor: extCursorOf(state.cursor),
       ops,
-      highWaterCommitSeq: state.cursor.after_seq,
+      high_water_commit_seq: state.cursor.after_seq,
     });
     state.opsSinceCheckpoint = 0;
     state.lastCheckpointAtMs = now();
@@ -253,7 +274,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
 
   const retryBatch = async (batch: BatchContext): Promise<boolean> => {
     const { entries, transformed, fromSeq, toSeq, snapshot } = batch;
-    const maxRetries = spec.source.maxRetries ?? 0;
+    const maxRetries = spec.source.max_retries ?? 0;
     for (let attempt = 1; attempt <= maxRetries; attempt += 1) {
       await transport.sleep(Math.min(5_000, 100 * 2 ** (attempt - 1)));
       try {
@@ -403,7 +424,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
 
   const tailRequest = (): Parameters<WireClient["logTail"]>[0] => ({
     after_seq: state.cursor.after_seq,
-    limit: spec.source.batchSize,
+    limit: spec.source.batch_size,
     outcomes: spec.source.outcomes,
     ...sourceFilter(),
   });
@@ -423,14 +444,14 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
 
   const stepResult = (entries: number, rebuilt: boolean): StepResult => ({
     entries,
-    afterSeq: state.cursor.after_seq,
-    highWaterCommitSeq: state.knownHighWater,
+    after_seq: state.cursor.after_seq,
+    high_water_commit_seq: state.knownHighWater,
     rebuilt,
     halted: state.halted,
   });
 
   const stepCursorExpired = async (): Promise<StepResult> => {
-    if (spec.kind === "sink" && spec.source.startFrom === "latest") {
+    if (spec.kind === "sink" && spec.source.start_from === "latest") {
       const reg = await client.serverRegister({ id: spec.id, kind: "sink", health: health() });
       state.cursor = { after_seq: reg.commit_seq, bundle_sha: null };
       state.knownHighWater = Math.max(state.knownHighWater, reg.commit_seq);
@@ -489,7 +510,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   };
 
   const finishTailEntries = async (tail: Awaited<ReturnType<WireClient["logTail"]>>): Promise<void> => {
-    if (!state.halted && tail.entries.length < spec.source.batchSize) await advanceCursorTo(tail.high_water_commit_seq);
+    if (!state.halted && tail.entries.length < spec.source.batch_size) await advanceCursorTo(tail.high_water_commit_seq);
     if (!state.halted) await maybeCheckpoint(false);
     wakeWaiters();
   };
@@ -528,8 +549,8 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   const catchUpInner = async (): Promise<StepResult> => {
     let last: StepResult = {
       entries: 0,
-      afterSeq: state.cursor.after_seq,
-      highWaterCommitSeq: state.knownHighWater,
+      after_seq: state.cursor.after_seq,
+      high_water_commit_seq: state.knownHighWater,
       rebuilt: false,
       halted: state.halted,
     };
@@ -537,7 +558,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
       last = await stepInner();
       if (last.halted || state.stopped) break;
       if (last.entries === 0 && !last.rebuilt) break;
-      if (state.cursor.after_seq >= state.knownHighWater && last.entries < spec.source.batchSize) {
+      if (state.cursor.after_seq >= state.knownHighWater && last.entries < spec.source.batch_size) {
         const probe = await stepInner();
         last = probe;
         break;
@@ -563,7 +584,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
         wake = (): void => resolvePromise();
         state.waiters.add(wake);
       });
-      await Promise.race([parked, transport.sleep(viewSpec.limits.maxQueryMs), stopPromise]);
+      await Promise.race([parked, transport.sleep(viewSpec.limits.max_query_ms), stopPromise]);
       state.waiters.delete(wake);
       staleSnapshot = state.cursor.after_seq < minSeq;
     }
@@ -571,10 +592,10 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
       viewSpec,
       {
         rebuilding: state.rebuilding,
-        highWaterCommitSeq: state.cursor.after_seq,
+        high_water_commit_seq: state.cursor.after_seq,
         degraded: state.degraded,
-        quarantinedCount: state.quarantinedCount,
-        staleSnapshot,
+        quarantined_count: state.quarantinedCount,
+        stale_snapshot: staleSnapshot,
       },
       state.handle,
       req,
@@ -661,7 +682,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
       state.rebuilding = false;
       return;
     }
-    if (spec.kind === "sink" && spec.source.startFrom === "latest") {
+    if (spec.kind === "sink" && spec.source.start_from === "latest") {
       state.cursor = { after_seq: registeredCommitSeq, bundle_sha: null };
       state.rebuilding = false;
       await flushCursor();
@@ -673,7 +694,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
 
   const bootstrap = async (): Promise<void> => {
     state.handle = await spec.lifecycle.open();
-    const views = spec.kind === "view" ? spec.viewNames.map((name) => registeredViewKeyCore(spec.id, name)) : undefined;
+    const views = spec.kind === "view" ? spec.view_names.map((name) => registeredViewKeyCore(spec.id, name)) : undefined;
     const reg = await client.serverRegister({
       id: spec.id,
       kind: spec.kind,
@@ -697,17 +718,17 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     try {
       const result = await step();
       state.ok = !result.halted;
-      if (result.entries === 0 && !result.rebuilt) await Promise.race([transport.sleep(spec.source.pollMs), stopPromise]);
+      if (result.entries === 0 && !result.rebuilt) await Promise.race([transport.sleep(spec.source.poll_ms), stopPromise]);
     } catch {
       state.degraded = true;
       state.ok = false;
-      await Promise.race([transport.sleep(spec.source.pollMs), stopPromise]);
+      await Promise.race([transport.sleep(spec.source.poll_ms), stopPromise]);
       if (!state.stopped && !state.halted) state.ok = true;
     }
   };
 
   const startPolling = (): void => {
-    if (options.autoPoll === false) return;
+    if (options.auto_poll === false) return;
     [pollLoop] = [
       (async (): Promise<void> => {
         while (!state.stopped && !state.halted) await pollOnce();

@@ -46,7 +46,7 @@ const markOutboxRetry = async (host: IoHost, record: IoOutboxQuotaRecord, err: E
   );
 };
 
-export interface IoOutboxTickInput {
+interface IoOutboxTickInput {
   readonly host: IoHost;
   readonly claim: (limit: number, nowMs: number) => Promise<readonly IoOutboxQuotaRecord[]>;
   readonly resources: Readonly<Record<string, ResourceSpec>>;

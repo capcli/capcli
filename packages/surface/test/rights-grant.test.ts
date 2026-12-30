@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type RegistryJson } from "@capcli/protocol";
-import { assertGrantableRightsCore } from "../src/rights.core.js";
+import { assertGrantableRightsCore } from "../src/permit.wire.js";
 
 const registry: RegistryJson = {
   bundle_sha256: "a".repeat(64),

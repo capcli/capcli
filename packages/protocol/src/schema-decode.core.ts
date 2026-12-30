@@ -1,4 +1,5 @@
 import { assertClosedKeys, reqNonEmptyStr } from "./decode.core.js";
+import { contractFail } from "./diagnostics.core.js";
 import { assertEntityId } from "./ids.core.js";
 import { isArrayOf, isJcsObject, objectEntries, pickOneOf } from "./object.core.js";
 import type { SchemaLiteral, SchemaMeta, SchemaMetaMap, SchemaNode, SchemaPrimitiveKind } from "./schema.types.js";
@@ -24,31 +25,27 @@ const SCHEMA_KINDS: readonly SchemaNode["kind"][] = [
 const isSchemaLit = (item: JcsValue): item is SchemaLiteral =>
   typeof item === "string" || typeof item === "number" || typeof item === "boolean";
 
-const decodeTags = (raw: JcsValue | undefined, label: string, fail: SchemaDecodeFail): SchemaMetaMap | undefined => {
+export function decodeSchemaMetaMapCore(
+  raw: JcsValue | undefined,
+  label = "meta_tags",
+  fail: SchemaDecodeFail = contractFail,
+): SchemaMetaMap | undefined {
   if (raw === undefined) return undefined;
-  if (!isJcsObject(raw)) return fail(`${label} meta.tags must be an object`);
-  const tags: Record<string, string | number | boolean> = {};
+  if (!isJcsObject(raw)) return fail(`${label} must be an object of string, number, or boolean values`);
+  const out: Record<string, string | number | boolean> = {};
   for (const [key, value] of objectEntries(raw)) {
-    if (!isSchemaLit(value)) return fail(`${label} meta.tags.${key} must be string, number, or boolean`);
-    tags[key] = value;
+    if (key === "__proto__") return fail(`${label}.__proto__ is forbidden`);
+    if (!isSchemaLit(value)) return fail(`${label}.${key} must be string, number, or boolean`);
+    out[key] = value;
   }
-  return tags;
-};
+  return out;
+}
 
 const decodeMeta = (raw: JcsValue | undefined, label: string, fail: SchemaDecodeFail): SchemaMeta => {
   if (raw === undefined) return {};
   if (!isJcsObject(raw)) return fail(`${label} meta must be an object`);
   assertClosedKeys(raw, ["pii", "secret", "volatile", "noise", "indexed", "ref_cell", "doc", "tags"], `${label} meta`);
-  const meta: {
-    pii?: boolean;
-    secret?: boolean;
-    volatile?: boolean;
-    noise?: boolean;
-    indexed?: boolean;
-    ref_cell?: string;
-    doc?: string;
-    tags?: SchemaMetaMap;
-  } = {};
+  const meta: { -readonly [K in keyof SchemaMeta]: SchemaMeta[K] } = {};
   for (const key of META_BOOL_KEYS) {
     const value = raw[key];
     if (value !== undefined) {
@@ -63,7 +60,7 @@ const decodeMeta = (raw: JcsValue | undefined, label: string, fail: SchemaDecode
       meta[key] = value;
     }
   }
-  const tags = decodeTags(raw["tags"], label, fail);
+  const tags = decodeSchemaMetaMapCore(raw["tags"], `${label} meta.tags`, fail);
   if (tags !== undefined) meta.tags = tags;
   return meta;
 };

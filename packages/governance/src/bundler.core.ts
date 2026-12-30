@@ -1,4 +1,4 @@
-import { DiagCode, type JcsValue, createCapcliError, fromEntries, isArrayOf, isJcsObject, objectEntries, parseJcs } from "@capcli/protocol";
+import { DiagCode, type JcsValue, decodeStruct, fromEntries, isJcsObject, objectEntries, parseJcs } from "@capcli/protocol";
 import type { ScenarioRunOutcome } from "./verify.types.js";
 
 export interface StagedLoadResult {
@@ -12,34 +12,31 @@ const parseRawErrors = (raw: JcsValue | undefined): Readonly<Record<string, stri
   isJcsObject(raw) ? fromEntries(objectEntries(raw).flatMap(([path, v]) => (typeof v === "string" ? ([[path, v]] as const) : []))) : {};
 
 export function parseLoadResult(text: string): StagedLoadResult {
-  const doc = parseJcs(text);
-  if (!isJcsObject(doc))
-    throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: "descriptor loader output not an object", culprit: "cell" });
-  if (!isArrayOf(doc["cells"]))
-    throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: "descriptor loader cells must be an array", culprit: "cell" });
-  if (!isArrayOf(doc["resources"]))
-    throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: "descriptor loader resources must be an array", culprit: "cell" });
-  if (!isArrayOf(doc["externalViews"]))
-    throw createCapcliError({
-      code: DiagCode.E_VERIFY_COMPILE,
-      remedy: "descriptor loader externalViews must be an array",
-      culprit: "cell",
-    });
-  const rawCells: readonly JcsValue[] = doc["cells"];
-  const rawResources: readonly JcsValue[] = doc["resources"];
-  const rawExternalViews: readonly JcsValue[] = doc["externalViews"];
-  return { rawCells, rawResources, rawExternalViews, errors: parseRawErrors(doc["errors"]) };
+  const doc = decodeStruct(
+    parseJcs(text),
+    {
+      cells: { kind: "array", items: { kind: "jcs" }, label: "descriptor loader cells" },
+      resources: { kind: "array", items: { kind: "jcs" }, label: "descriptor loader resources" },
+      externalViews: { kind: "array", items: { kind: "jcs" }, label: "descriptor loader externalViews" },
+      errors: { kind: "object", optional: true },
+    },
+    { label: "descriptor loader output", code: DiagCode.E_VERIFY_COMPILE, culprit: "cell" },
+  );
+  return { rawCells: doc.cells, rawResources: doc.resources, rawExternalViews: doc.externalViews, errors: parseRawErrors(doc.errors) };
 }
 
 export function parseScenarioOutcomes(text: string): readonly ScenarioRunOutcome[] | null {
-  let doc: JcsValue;
+  let outcomes: readonly JcsValue[];
   try {
-    doc = parseJcs(text);
+    outcomes = decodeStruct(
+      parseJcs(text),
+      { outcomes: { kind: "array", items: { kind: "jcs" } } },
+      { label: "scenario outcomes" },
+    ).outcomes;
   } catch {
     return null;
   }
-  if (!isJcsObject(doc) || !isArrayOf(doc["outcomes"])) return null;
-  return doc["outcomes"].filter(isJcsObject).map((v) => ({
+  return outcomes.filter(isJcsObject).map((v) => ({
     id: typeof v["id"] === "string" ? v["id"] : "scenario",
     ok: v["ok"] === true,
     code: typeof v["code"] === "string" && v["code"].length > 0 ? v["code"] : DiagCode.E_VERIFY_SCENARIO,

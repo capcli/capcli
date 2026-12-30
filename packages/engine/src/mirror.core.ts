@@ -1,32 +1,46 @@
 import {
   DiagCode,
-  type JcsObject,
   type MirrorHead,
   assertSafeRelativePath,
   canonicalizeJcs,
   createCapcliError,
+  decodeFail,
+  decodeStruct,
   decodeUtf8,
+  errorMessageOfCore,
   isArrayOf,
-  isJcsObject,
+  mirrorChunkMissingError,
   parseJcs,
-  reqNonEmptyStr,
-  reqNonNegInt,
   utf8Bytes,
 } from "@capcli/protocol";
-import { errMessageCore } from "./fault.core.js";
+
+export interface MirrorWalChunkCore {
+  readonly offset: number;
+  readonly bytes: number;
+  readonly sha256: string;
+}
+
+export interface MirrorHeadExtCore extends MirrorHead {
+  readonly wal_salt: string | null;
+  readonly wal_cksum: readonly [number, number] | null;
+  readonly wal_page_size: number;
+  readonly wal_big_endian: boolean;
+  readonly wal_chunks: readonly MirrorWalChunkCore[];
+}
 
 const trimSlash = (prefix: string): string => prefix.replace(/\/+$/, "");
+const padGen = (gen: number): string => String(gen).padStart(10, "0");
+const genKeyCore = (prefix: string, dir: string, gen: number, suffix: string): string =>
+  `${trimSlash(prefix)}/${dir}/${padGen(gen)}${suffix}`;
 
 export const buildMirrorHeadKeyCore = (prefix: string): string => `${trimSlash(prefix)}/head.json`;
 
-export const buildMirrorBaseKeyCore = (prefix: string, gen: number): string =>
-  `${trimSlash(prefix)}/base/${String(gen).padStart(10, "0")}.sqlite.zst`;
+export const buildMirrorBaseKeyCore = (prefix: string, gen: number): string => genKeyCore(prefix, "base", gen, ".sqlite.zst");
 
 export const buildMirrorWalChunkKeyCore = (prefix: string, gen: number, seq: number): string =>
-  `${trimSlash(prefix)}/wal/${String(gen).padStart(10, "0")}/${String(seq).padStart(16, "0")}.wal.zst`;
+  `${trimSlash(prefix)}/wal/${padGen(gen)}/${String(seq).padStart(16, "0")}.wal.zst`;
 
-export const buildMirrorWalPrefixCore = (prefix: string, gen: number): string =>
-  `${trimSlash(prefix)}/wal/${String(gen).padStart(10, "0")}/`;
+export const buildMirrorWalPrefixCore = (prefix: string, gen: number): string => genKeyCore(prefix, "wal", gen, "/");
 
 export const buildMirrorArchiveKeyCore = (prefix: string, filename: string): string =>
   `${trimSlash(prefix)}/archive/${assertSafeRelativePath(filename)}`;
@@ -50,130 +64,112 @@ export function assertMirrorIdentityCore(dbInstanceId: string, expectedInstanceI
 
 export const encodeMirrorHeadCore = (head: MirrorHead): Uint8Array => utf8Bytes(canonicalizeJcs(head));
 
-function decodeMirrorHeadCore(bytes: Uint8Array): MirrorHead {
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const WAL_SALT_RE = /^[0-9a-f]{8}-[0-9a-f]{8}$/;
+
+export function assertMirrorHeadBaseKeyCore(head: MirrorHead, prefix: string): void {
+  const expected = buildMirrorBaseKeyCore(prefix, head.gen);
+  if (head.base_key !== expected)
+    throw createCapcliError({
+      code: DiagCode.E_MIRROR_IO,
+      remedy: `mirror head base_key ${head.base_key} does not match expected ${expected} for gen ${head.gen}`,
+      culprit: "engine",
+    });
+  if (head.epoch === 0)
+    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "mirror head epoch must be >= 1", culprit: "engine" });
+}
+
+export function decodeMirrorHeadExtCore(bytes: Uint8Array): MirrorHeadExtCore {
   let parsed: ReturnType<typeof parseJcs>;
   try {
     parsed = parseJcs(decodeUtf8(bytes));
   } catch (err) {
     throw createCapcliError({
       code: DiagCode.E_MIRROR_IO,
-      remedy: `corrupt mirror head: ${errMessageCore(err)}`,
+      remedy: `corrupt mirror head: ${errorMessageOfCore(err)}`,
       culprit: "engine",
     });
   }
-  if (!isJcsObject(parsed))
-    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "mirror head must be object", culprit: "engine" });
-  try {
-    return decodeMirrorHeadFields(parsed);
-  } catch {
-    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "corrupt mirror head field", culprit: "engine" });
-  }
-}
-
-const decodeMirrorHeadFields = (parsed: JcsObject): MirrorHead => ({
-  epoch: reqNonNegInt(parsed, "epoch"),
-  holder_id: reqNonEmptyStr(parsed, "holder_id"),
-  gen: reqNonNegInt(parsed, "gen"),
-  wal_bytes: reqNonNegInt(parsed, "wal_bytes"),
-  base_key: reqNonEmptyStr(parsed, "base_key"),
-  heartbeat_ts: reqNonNegInt(parsed, "heartbeat_ts"),
-});
-
-export interface MirrorWalChunkCore {
-  readonly offset: number;
-  readonly bytes: number;
-  readonly sha256: string;
-}
-
-export interface MirrorHeadExtCore extends MirrorHead {
-  readonly wal_salt: string | null;
-  readonly wal_cksum: readonly [number, number] | null;
-  readonly wal_page_size: number;
-  readonly wal_big_endian: boolean;
-  readonly wal_chunks: readonly MirrorWalChunkCore[];
-}
-
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-const WAL_SALT_RE = /^[0-9a-f]{8}-[0-9a-f]{8}$/;
-
-const mirrorIo = (msg: string): never => {
-  throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: msg, culprit: "engine" });
-};
-
-const optWalSalt = (o: JcsObject): string | null => {
-  const v = o["wal_salt"];
-  if (v === undefined || v === null) return null;
-  if (typeof v !== "string" || !WAL_SALT_RE.test(v)) return mirrorIo("corrupt mirror head wal_salt");
-  return v;
-};
-
-const isU32 = (v: number | undefined): v is number => v !== undefined && Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
-const optWalCksum = (o: JcsObject): readonly [number, number] | null => {
-  const v = o["wal_cksum"];
-  if (v === undefined || v === null) return null;
-  if (!isArrayOf(v) || v.length !== 2) return mirrorIo("corrupt mirror head wal_cksum");
-  const a = v[0];
-  const b = v[1];
-  if (typeof a !== "number" || typeof b !== "number" || !isU32(a) || !isU32(b)) return mirrorIo("corrupt mirror head wal_cksum");
-  return [a, b];
-};
-
-const optWalChunks = (o: JcsObject): readonly MirrorWalChunkCore[] => {
-  const v = o["wal_chunks"];
-  if (v === undefined) return [];
-  if (!isArrayOf(v)) return mirrorIo("corrupt mirror head wal_chunks");
-  return v.map((entry) => {
-    if (!isJcsObject(entry)) return mirrorIo("corrupt mirror head wal_chunks entry");
-    for (const key of Object.keys(entry)) {
-      if (!["offset", "bytes", "sha256"].includes(key)) return mirrorIo(`corrupt mirror head wal_chunks unknown key ${key}`);
-    }
-    let chunk: MirrorWalChunkCore;
-    try {
-      chunk = { offset: reqNonNegInt(entry, "offset"), bytes: reqNonNegInt(entry, "bytes"), sha256: reqNonEmptyStr(entry, "sha256") };
-    } catch {
-      return mirrorIo("corrupt mirror head wal_chunks entry");
-    }
-    if (chunk.bytes === 0 || !SHA256_HEX_RE.test(chunk.sha256)) return mirrorIo("corrupt mirror head wal_chunks entry");
-    return chunk;
-  });
-};
-
-const MIRROR_HEAD_KEYS: readonly string[] = [
-  "epoch",
-  "holder_id",
-  "gen",
-  "wal_bytes",
-  "base_key",
-  "heartbeat_ts",
-  "wal_salt",
-  "wal_cksum",
-  "wal_page_size",
-  "wal_big_endian",
-  "wal_chunks",
-];
-
-export function assertMirrorHeadBaseKeyCore(head: MirrorHead, prefix: string): void {
-  const expected = buildMirrorBaseKeyCore(prefix, head.gen);
-  if (head.base_key !== expected) mirrorIo(`mirror head base_key ${head.base_key} does not match expected ${expected} for gen ${head.gen}`);
-  if (head.epoch === 0) mirrorIo("mirror head epoch must be >= 1");
-}
-
-export function decodeMirrorHeadExtCore(bytes: Uint8Array): MirrorHeadExtCore {
-  const base = decodeMirrorHeadCore(bytes);
-  const parsed = parseJcs(decodeUtf8(bytes));
-  if (!isJcsObject(parsed)) return mirrorIo("mirror head must be object");
-  for (const key of Object.keys(parsed)) {
-    if (!MIRROR_HEAD_KEYS.includes(key)) return mirrorIo(`corrupt mirror head unknown key ${key}`);
-  }
-  const obj = parsed;
-  const pageSize = obj["wal_page_size"];
+  const head = decodeStruct(
+    parsed,
+    {
+      epoch: { kind: "int", min: 0 },
+      holder_id: { kind: "string", non_empty: true },
+      gen: { kind: "int", min: 0 },
+      wal_bytes: { kind: "int", min: 0 },
+      base_key: { kind: "string", non_empty: true },
+      heartbeat_ts: { kind: "int", min: 0 },
+      wal_salt: {
+        kind: "custom",
+        optional: true,
+        nullable: true,
+        decode: (value) => {
+          if (typeof value !== "string" || !WAL_SALT_RE.test(value))
+            throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "corrupt mirror head wal_salt", culprit: "engine" });
+          return value;
+        },
+      },
+      wal_cksum: {
+        kind: "custom",
+        optional: true,
+        nullable: true,
+        decode: (value): readonly [number, number] => {
+          const a = isArrayOf(value) && value.length === 2 ? value[0] : undefined;
+          const b = isArrayOf(value) && value.length === 2 ? value[1] : undefined;
+          const isU32 = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
+          if (!isU32(a) || !isU32(b))
+            throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "corrupt mirror head wal_cksum", culprit: "engine" });
+          return [a, b];
+        },
+      },
+      wal_page_size: {
+        kind: "custom",
+        optional: true,
+        decode: (value) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0),
+      },
+      wal_big_endian: { kind: "custom", optional: true, decode: (value) => value === true },
+      wal_chunks: {
+        kind: "array",
+        optional: true,
+        items: {
+          kind: "custom",
+          decode: (value): MirrorWalChunkCore => {
+            const chunk = decodeStruct(
+              value,
+              {
+                offset: { kind: "int", min: 0 },
+                bytes: { kind: "int", min: 0 },
+                sha256: { kind: "string", non_empty: true },
+              },
+              {
+                label: "mirror head wal_chunks entry",
+                fail: decodeFail(DiagCode.E_MIRROR_IO, "engine", "corrupt "),
+              },
+            );
+            if (chunk.bytes === 0 || !SHA256_HEX_RE.test(chunk.sha256))
+              throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "corrupt mirror head wal_chunks entry", culprit: "engine" });
+            return chunk;
+          },
+        },
+      },
+    },
+    {
+      label: "mirror head",
+      fail: decodeFail(DiagCode.E_MIRROR_IO, "engine", "corrupt "),
+    },
+  );
   return {
-    ...base,
-    wal_salt: optWalSalt(obj),
-    wal_cksum: optWalCksum(obj),
-    wal_page_size: typeof pageSize === "number" && Number.isInteger(pageSize) && pageSize >= 0 ? pageSize : 0,
-    wal_big_endian: obj["wal_big_endian"] === true,
-    wal_chunks: optWalChunks(obj),
+    epoch: head.epoch,
+    holder_id: head.holder_id,
+    gen: head.gen,
+    wal_bytes: head.wal_bytes,
+    base_key: head.base_key,
+    heartbeat_ts: head.heartbeat_ts,
+    wal_salt: head.wal_salt ?? null,
+    wal_cksum: head.wal_cksum ?? null,
+    wal_page_size: head.wal_page_size ?? 0,
+    wal_big_endian: head.wal_big_endian ?? false,
+    wal_chunks: head.wal_chunks ?? [],
   };
 }
 
@@ -204,18 +200,34 @@ export function planMirrorWalClaimCore(head: MirrorHeadExtCore, listedKeys: read
   if (head.wal_chunks.length > 0) {
     let cursor = 0;
     for (const chunk of head.wal_chunks) {
-      if (chunk.offset !== cursor) mirrorIo(`mirror wal chunk gap at offset ${cursor}, next chunk at ${chunk.offset}`);
-      if (!listed.has(chunk.offset)) mirrorIo(`mirror wal chunk missing at offset ${chunk.offset}`);
+      if (chunk.offset !== cursor)
+        throw createCapcliError({
+          code: DiagCode.E_MIRROR_IO,
+          remedy: `mirror wal chunk gap at offset ${cursor}, next chunk at ${chunk.offset}`,
+          culprit: "engine",
+        });
+      if (!listed.has(chunk.offset)) throw mirrorChunkMissingError(chunk.offset);
       cursor += chunk.bytes;
     }
-    if (cursor !== head.wal_bytes) mirrorIo(`mirror wal chunks total ${cursor} != wal_bytes ${head.wal_bytes}`);
+    if (cursor !== head.wal_bytes)
+      throw createCapcliError({
+        code: DiagCode.E_MIRROR_IO,
+        remedy: `mirror wal chunks total ${cursor} != wal_bytes ${head.wal_bytes}`,
+        culprit: "engine",
+      });
     return head.wal_chunks;
   }
   const offsets = [...listed.keys()].sort((a, b) => a - b);
-  if (offsets.length === 0 || offsets[0] !== 0) mirrorIo("mirror wal chunks missing at offset 0");
+  if (offsets.length === 0 || offsets[0] !== 0)
+    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "mirror wal chunks missing at offset 0", culprit: "engine" });
   return offsets.map((offset) => ({ offset, bytes: 0, sha256: "" }));
 }
 
 export function assertMirrorWalAssemblyCore(head: MirrorHeadExtCore, assembledBytes: number): void {
-  if (assembledBytes !== head.wal_bytes) mirrorIo(`mirror wal assembly ${assembledBytes} bytes != wal_bytes ${head.wal_bytes}`);
+  if (assembledBytes !== head.wal_bytes)
+    throw createCapcliError({
+      code: DiagCode.E_MIRROR_IO,
+      remedy: `mirror wal assembly ${assembledBytes} bytes != wal_bytes ${head.wal_bytes}`,
+      culprit: "engine",
+    });
 }

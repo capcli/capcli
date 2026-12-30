@@ -29,11 +29,11 @@ describe("egress redirects", () => {
         method: "POST",
         headers: { "content-type": "text/plain" },
         body: "secret-body",
-        httpsOnly: false,
+        https_only: false,
         maxBytes: 4096,
         timeoutMs: 5_000,
       },
-      { allowLoopback: true },
+      { allow_loopback: true },
     );
     expect(res.body).toBe("done");
     expect(seen).toEqual(["POST /start body=secret-body", "GET /end body="]);
@@ -48,8 +48,8 @@ describe("egress redirects", () => {
     let code = "NO_ERROR";
     try {
       await fetchWithHardenedRedirects(
-        { url: `http://127.0.0.1:${server.port}/loop`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-        { allowLoopback: true },
+        { url: `http://127.0.0.1:${server.port}/loop`, method: "GET", headers: {}, https_only: false, maxBytes: 4096, timeoutMs: 5_000 },
+        { allow_loopback: true },
       );
     } catch (err) {
       code = err instanceof CapcliDomainError ? err.diagnostic.code : "RAW";

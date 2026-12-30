@@ -1,20 +1,19 @@
 import type {
   DiagnosticCode,
-  EndpointRef,
-  HttpAuthType,
-  HttpMethod,
-  IoDeliveryMode,
+  HttpTransportSpec,
   JcsValue,
+  OpenApiLockSpec,
   PatchPhase,
+  ResourceOpSpec,
   ResourceSpec,
+  ScenarioDrainOptions,
   ScenarioHarness,
   ScenarioIoFault,
   ScenarioIoSequenceStep,
   ScenarioQueryResult,
   ScenarioSpec,
   SchemaDef,
-  VaultRef,
-  WebhookScheme,
+  WebhookSpec,
 } from "@capcli/protocol";
 import type {
   ContractCellStates,
@@ -29,74 +28,46 @@ export type InferOpReq<TOp> = TOp extends { readonly req: SchemaDef<infer TReq> 
 
 export type InferOpRes<TOp> = TOp extends { readonly res: SchemaDef<infer TRes> } ? TRes : JcsValue;
 
-export interface HttpTransportInput {
-  readonly baseUrlRef: EndpointRef;
-  readonly auth: { readonly type: HttpAuthType; readonly vaultRef: VaultRef };
-  readonly rateLimit: { readonly callsPerMin: number; readonly callsPerMonth: number };
-}
-
-export interface OpenApiLockInput {
-  readonly specSha256: string;
-  readonly ops: readonly string[];
-}
-
-export interface ResourceOpInput<TReq = JcsValue, TRes = JcsValue> {
-  readonly method: HttpMethod;
-  readonly path: string;
-  readonly delivery: IoDeliveryMode;
-  readonly idempotencyHeader?: string | undefined;
+export interface ResourceOpInput<TReq = JcsValue, TRes = JcsValue> extends Omit<ResourceOpSpec, "req" | "res" | "sim_mock"> {
   readonly req: SchemaDef<TReq>;
   readonly res: SchemaDef<TRes>;
-  readonly simMock?: NoInfer<TRes> | undefined;
+  readonly sim_mock?: NoInfer<TRes> | undefined;
 }
 
-export type WebhookInput = {
-  readonly signatureHeader: string;
-  readonly scheme: WebhookScheme;
-  readonly vaultRef: VaultRef | readonly VaultRef[];
-  readonly toleranceSeconds: number;
-  readonly target: string;
-  readonly partitionKeyFrom?: string | undefined;
-  readonly payloadMap?: Readonly<Record<string, string>> | undefined;
-} & (
-  | { readonly scopeKey: string; readonly scopeKeyFrom?: never | undefined }
-  | { readonly scopeKey?: never | undefined; readonly scopeKeyFrom: string }
-);
-
 export interface ResourceBuildPhase {
-  readonly hasHttp: boolean;
-  readonly hasLock: boolean;
-  readonly hasOps: boolean;
-  readonly hasWebhook: boolean;
+  readonly has_http: boolean;
+  readonly has_lock: boolean;
+  readonly has_ops: boolean;
+  readonly has_webhook: boolean;
 }
 
 export type InitialResourcePhase = {
-  readonly hasHttp: false;
-  readonly hasLock: false;
-  readonly hasOps: false;
-  readonly hasWebhook: false;
+  readonly has_http: false;
+  readonly has_lock: false;
+  readonly has_ops: false;
+  readonly has_webhook: false;
 };
 
 export interface ResourceBuilder<TPhase extends ResourceBuildPhase = InitialResourcePhase> {
-  readonly http: TPhase["hasHttp"] extends false
-    ? (spec: HttpTransportInput) => ResourceBuilder<Omit<TPhase, "hasHttp"> & PatchPhase<ResourceBuildPhase, { readonly hasHttp: true }>>
+  readonly http: TPhase["has_http"] extends false
+    ? (spec: HttpTransportSpec) => ResourceBuilder<Omit<TPhase, "has_http"> & PatchPhase<ResourceBuildPhase, { readonly has_http: true }>>
     : never;
-  readonly openapiLock: TPhase["hasLock"] extends false
-    ? (spec: OpenApiLockInput) => ResourceBuilder<Omit<TPhase, "hasLock"> & PatchPhase<ResourceBuildPhase, { readonly hasLock: true }>>
+  readonly openapi_lock: TPhase["has_lock"] extends false
+    ? (spec: OpenApiLockSpec) => ResourceBuilder<Omit<TPhase, "has_lock"> & PatchPhase<ResourceBuildPhase, { readonly has_lock: true }>>
     : never;
-  readonly operations: TPhase["hasOps"] extends false
+  readonly operations: TPhase["has_ops"] extends false
     ? <
         const TOps extends {
           readonly [K in keyof TOps]: ResourceOpInput<NoInfer<InferOpReq<TOps[K]>>, NoInfer<InferOpRes<TOps[K]>>>;
         },
       >(
         ops: TOps,
-      ) => ResourceBuilder<Omit<TPhase, "hasOps"> & PatchPhase<ResourceBuildPhase, { readonly hasOps: true }>>
+      ) => ResourceBuilder<Omit<TPhase, "has_ops"> & PatchPhase<ResourceBuildPhase, { readonly has_ops: true }>>
     : never;
-  readonly webhook: TPhase["hasWebhook"] extends false
-    ? (spec: WebhookInput) => ResourceBuilder<Omit<TPhase, "hasWebhook"> & PatchPhase<ResourceBuildPhase, { readonly hasWebhook: true }>>
+  readonly webhook: TPhase["has_webhook"] extends false
+    ? (spec: WebhookSpec) => ResourceBuilder<Omit<TPhase, "has_webhook"> & PatchPhase<ResourceBuildPhase, { readonly has_webhook: true }>>
     : never;
-  readonly build: TPhase["hasHttp"] extends true ? (TPhase["hasOps"] extends true ? () => ResourceSpec : never) : never;
+  readonly build: TPhase["has_http"] extends true ? (TPhase["has_ops"] extends true ? () => ResourceSpec : never) : never;
 }
 
 export type ScenarioEmitTarget = {
@@ -144,17 +115,17 @@ type ContractIoFn<TKind> = <R extends keyof ContractIoMap & string, O extends ke
   ...args: IoCallArgs<R, O, TKind>
 ) => void;
 
-type ScenarioEmitFn = <const TTarget extends ScenarioEmitTarget>(target: TTarget, payload: ScenarioEmitPayload<TTarget>) => void;
+type ScenarioEmitFn = <const TTarget extends ScenarioEmitTarget>(target: TTarget, payload: ScenarioEmitPayload<TTarget>) => Promise<void>;
 
 export type TypedScenarioHarness = Pick<ScenarioHarness, "nowMs" | "advanceClockMs" | "assertDenied" | "assert"> & {
   readonly emit: ScenarioEmitFn;
   readonly emitUntrusted: ScenarioEmitFn;
-  readonly drain: (opts?: { readonly holdIo?: readonly ScenarioIoPair[] | undefined }) => Promise<void>;
+  readonly drain: (opts?: ScenarioDrainOptions) => Promise<void>;
   readonly mockIo: ContractIoFn<"res">;
   readonly mockIoSequence: ContractIoFn<"steps">;
   readonly mockIoFault: ContractIoFn<"fault">;
   readonly reconcileIo: ContractIoFn<"ok"> & ContractIoFn<"fail">;
-  readonly injectWebhook: (resourceId: keyof ContractIoMap & string, body: JcsValue) => void;
+  readonly injectWebhook: (resourceId: keyof ContractIoMap & string, body: JcsValue) => Promise<void>;
   readonly assertCell: <C extends keyof ContractCellStates & string>(
     cellId: C,
     partitionKey: string,

@@ -5,7 +5,7 @@ export const { manifest, handle, fixtures } = cell("notify")
   .summary("Stateless Slack alert dispatcher")
   .stateless()
   .rights(["io:slack.post_message"])
-  .messages({ slack_ack: { schema: s.ioReply("slack", "post_message"), requireClean: false } })
+  .messages({ slack_ack: { schema: s.io_reply("slack", "post_message"), require_clean: false } })
   .handlers({
     slack_ack: ({ payload, ctx }) => {
       if (!payload.ok) return [ctx.fail(payload.error_code)];
@@ -15,7 +15,7 @@ export const { manifest, handle, fixtures } = cell("notify")
   .subscribes({
     "topic.escrow_event": {
       schema: s.object({ account_id: s.string(), kind: s.string(), gate_id: s.string().optional() }),
-      requireClean: true,
+      require_clean: true,
       handle: ({ payload, ctx }) => {
         const channel = payload.kind === "steward_approval_needed" ? "#ops-approvals" : "#escrow-events";
         const text = payload.gate_id

@@ -1,12 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import ts from "typescript";
 import { ALLOWED_WORKSPACE_DEPS, PACKAGE_TIER_RANK } from "./gate/types.core.js";
 import { packPackage } from "./pack-packages.wire.js";
 import {
   IS_WINDOWS,
   ROOT_DIR,
   binCommand,
+  collectManifestStrings,
   listPackageNames,
   makeTempDir,
   nodeCommand,
@@ -60,20 +62,6 @@ const BUILTINS: ReadonlySet<string> = new Set([
 
 type PkgJson = PackedManifest & { readonly name: string; readonly version: string; readonly bin?: Readonly<Record<string, string>> };
 
-function collectStrings(value: unknown, out: string[]): void {
-  if (typeof value === "string") {
-    out.push(value);
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) collectStrings(item, out);
-    return;
-  }
-  if (typeof value === "object" && value !== null) {
-    for (const item of Object.values(value)) collectStrings(item, out);
-  }
-}
-
 function tarballFiles(tgz: string): string[] {
   const tar = tarFileCommand(tgz, "-tzf");
   const { code, out } = run(tar.cmd, tar.cwd);
@@ -89,14 +77,31 @@ function isRelativeOrBuiltinSpec(spec: string): boolean {
   return spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("bun:") || spec.startsWith("node:");
 }
 
+function bareSpecifiersOf(text: string, file: string): string[] {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true);
+  const specs: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier !== undefined &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    )
+      specs.push(node.moduleSpecifier.text);
+    else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const arg = node.arguments[0];
+      if (arg !== undefined && ts.isStringLiteral(arg)) specs.push(arg.text);
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal))
+      specs.push(node.argument.literal.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return specs;
+}
+
 function checkBareImports(pkg: string, tgz: string, files: readonly string[], deps: ReadonlySet<string>): void {
   for (const file of files) {
     if (!file.endsWith(".js") || !file.includes("/dist/")) continue;
-    const text = tarballText(tgz, file);
-    for (const match of text.matchAll(
-      /(?:^|\n)\s*(?:import|export)[^\n]*?from\s*"([A-Za-z0-9@][A-Za-z0-9@._/-]*)"|(?:^|\n)\s*import\s*"([A-Za-z0-9@][A-Za-z0-9@._/-]*)"|import\s*\(\s*"([A-Za-z0-9@][A-Za-z0-9@._/-]*)"\s*\)/g,
-    )) {
-      const spec = match[1] ?? match[2] ?? match[3] ?? "";
+    for (const spec of bareSpecifiersOf(tarballText(tgz, file), file)) {
       if (isRelativeOrBuiltinSpec(spec)) continue;
       const root = specRoot(spec);
       if (!BUILTINS.has(spec) && !BUILTINS.has(root) && !deps.has(root)) fail(`${pkg} dist imports undeclared ${spec} in ${file}`);
@@ -166,8 +171,8 @@ function checkTarball(pkg: string, tgz: string): PkgJson {
   const fileSet = new Set(files);
   const pkgJson: PkgJson = JSON.parse(tarballText(tgz, "package/package.json"));
   const targets: string[] = [];
-  collectStrings(pkgJson.exports, targets);
-  collectStrings(pkgJson.bin, targets);
+  collectManifestStrings(pkgJson.exports, targets);
+  collectManifestStrings(pkgJson.bin, targets);
   for (const target of targets) {
     const path = tarballTargetPath(target);
     if (!fileSet.has(path)) fail(`${pkg} exports/bin target ${target} missing from tarball`);

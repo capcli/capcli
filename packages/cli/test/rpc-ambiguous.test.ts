@@ -61,9 +61,9 @@ describe("rpc unknown outcome law", () => {
     expect(result.outcome).toBe("AMBIGUOUS_COMMIT");
     expect(result.error?.code).toBe(DiagCode.E_IO_AMBIGUOUS);
     expect(result.error?.retryable).toBe(false);
-    expect(result.error?.hint).toContain("unknown outcome");
-    expect(result.error?.hint).toContain("capcli inspect corr_kill9");
-    expect(result.error?.hint).toContain("--dedup-key ck_1");
+    expect(result.error?.message).toContain("unknown outcome");
+    expect(result.error?.message).toContain("capcli inspect corr_kill9");
+    expect(result.error?.message).toContain("--dedup-key ck_1");
   });
 
   test("emit with corr header keeps the caller corr_id in the hint", async () => {
@@ -73,7 +73,7 @@ describe("rpc unknown outcome law", () => {
       invocation("emit", { target: "escrow_order:ord_3.checkout_submitted", payload: "{}" }, { "x-capcli-corr": "corr_header_1" }),
     );
     expect(result.error?.code).toBe(DiagCode.E_IO_AMBIGUOUS);
-    expect(result.error?.hint).toContain("capcli inspect corr_header_1");
+    expect(result.error?.message).toContain("capcli inspect corr_header_1");
   });
 
   test("emit without corr gets a client corr_id named in the hint", async () => {
@@ -81,7 +81,7 @@ describe("rpc unknown outcome law", () => {
     const app = createRemoteTransportApp(endpoint, "token_x", tmpdir());
     const result = await app.invoke(invocation("emit", { target: "escrow_order:ord_2.checkout_submitted", payload: "{}" }));
     expect(result.error?.code).toBe(DiagCode.E_IO_AMBIGUOUS);
-    expect(result.error?.hint).toMatch(/capcli inspect corr_[0-9a-f]{32}/);
+    expect(result.error?.message).toMatch(/capcli inspect corr_[0-9a-f]{32}/);
   });
 
   test("read-only command lost after send stays E_IO_UPSTREAM", async () => {
@@ -90,6 +90,6 @@ describe("rpc unknown outcome law", () => {
     const result = await app.invoke(invocation("status", {}));
     expect(result.exitCode).toBe(5);
     expect(result.error?.code).toBe(DiagCode.E_IO_UPSTREAM);
-    expect(result.error?.hint).toContain("safe to retry");
+    expect(result.error?.message).toContain("safe to retry");
   });
 });

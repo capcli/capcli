@@ -1,36 +1,63 @@
-import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 import ts from "typescript";
-import { PACKAGE_BUILD_ORDER, ROOT_DIR, loadBaseTsConfig, normalizeModes, removeTree, walkRelativeFiles } from "./shared.wire.js";
+import {
+  ROOT_DIR,
+  collectManifestStrings,
+  copyTree,
+  listProfileNames,
+  loadBaseTsConfig,
+  normalizeModes,
+  packageBuildOrder,
+  removeTree,
+  sha256Hex,
+  walkRelativeFiles,
+} from "./shared.wire.js";
 
-const EXTRA_ENTRYPOINTS: Readonly<Record<string, readonly string[]>> = {
-  sdk: ["worker.wire.ts"],
-  cli: ["bin.wire.ts", "remote-bin.wire.ts", "channel.wire.ts"],
+const SPAWNED_ENTRYPOINTS: Readonly<Record<string, readonly string[]>> = {
+  cli: ["channel.wire.ts"],
   client: ["remote-main.wire.ts"],
-  "ext-sdk": ["test.ts"],
 };
 
-function copyDir(srcDir: string, destDir: string): void {
-  mkdirSync(destDir, { recursive: true });
-  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
-    const srcPath = join(srcDir, entry.name);
-    const destPath = join(destDir, entry.name);
-    if (entry.isDirectory()) {
-      copyDir(srcPath, destPath);
-      continue;
-    }
-    if (entry.isFile()) copyFileSync(srcPath, destPath);
+const SURFACE_ASSET_PACKAGES: readonly string[] = ["protocol", "sdk", "wire", "ext-sdk"];
+
+let anchorsMode = false;
+
+function declaredEntrypoints(pkgDir: string, pkgName: string): string[] {
+  const manifest: { exports?: unknown; bin?: unknown } = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+  const targets: string[] = [];
+  collectManifestStrings(manifest.exports, targets);
+  collectManifestStrings(manifest.bin, targets);
+  const srcFiles = new Set<string>(["index.ts", ...(SPAWNED_ENTRYPOINTS[pkgName] ?? [])]);
+  for (const target of targets) {
+    const src = target
+      .replace(/^\.\//, "")
+      .replace(/^dist\//, "src/")
+      .replace(/\.d\.ts$/, ".ts")
+      .replace(/\.js$/, ".ts");
+    if (src.startsWith("src/") && src.endsWith(".ts")) srcFiles.add(src.slice("src/".length));
   }
+  return [...srcFiles].sort().map((name) => join(pkgDir, "src", name));
 }
 
-function sha256Hex(data: Buffer | string): string {
-  return createHash("sha256").update(data).digest("hex");
+function anchorValueOf(anchorPath: string): string | null {
+  if (!existsSync(anchorPath)) return null;
+  return /"([0-9a-f]{64})"/.exec(readFileSync(anchorPath, "utf8"))?.[1] ?? null;
 }
 
-function writeAnchor(anchorPath: string, exportName: string, manifestText: string): void {
-  writeFileSync(anchorPath, `export const ${exportName} = "${sha256Hex(manifestText)}" as const;\n`);
-  chmodSync(anchorPath, 0o644);
+function emitAnchor(anchorPath: string, exportName: string, manifestText: string): void {
+  const hash = sha256Hex(manifestText);
+  if (anchorsMode) {
+    writeFileSync(anchorPath, `export const ${exportName} = "${hash}" as const;\n`);
+    chmodSync(anchorPath, 0o644);
+    console.log(`build-packages: anchor ${exportName} = ${hash}`);
+    return;
+  }
+  const current = anchorValueOf(anchorPath);
+  if (current !== hash)
+    throw new Error(
+      `build-packages: ${exportName} anchor stale (tracked ${current ?? "missing"} != generated ${hash}); build never mutates tracked anchors, run: bun run scripts/build-packages.wire.ts --anchors`,
+    );
 }
 
 function profileEntrySource(): string {
@@ -82,10 +109,7 @@ async function bundleProfileEntry(rootDir: string, extPath: string, entryPath: s
 }
 
 async function bundleProfileEntries(rootDir: string, profilesSrc: string, assetsRoot: string): Promise<void> {
-  const profiles = readdirSync(profilesSrc, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .sort();
+  const profiles = listProfileNames(rootDir);
   for (const profile of profiles) {
     const extensionsSrc = join(profilesSrc, profile, "extensions");
     if (!existsSync(extensionsSrc)) continue;
@@ -106,28 +130,30 @@ async function emitSurfaceAssets(rootDir: string): Promise<void> {
   const packagesRoot = resolve(rootDir, "packages");
   const assetsRoot = join(packagesRoot, "surface", "assets");
   removeTree(assetsRoot);
-  for (const pkg of ["protocol", "sdk", "wire", "ext-sdk"]) {
+  for (const pkg of SURFACE_ASSET_PACKAGES) {
     const srcDir = join(packagesRoot, pkg, "src");
     if (!existsSync(srcDir)) throw new Error(`build-packages: missing ${srcDir} for surface assets`);
-    copyDir(srcDir, join(assetsRoot, pkg));
+    copyTree(srcDir, join(assetsRoot, pkg));
   }
   const sdkGuideSrc = join(packagesRoot, "surface", "assets-src", "sdk");
   if (!existsSync(join(sdkGuideSrc, "GUIDE.md")) || !existsSync(join(sdkGuideSrc, "examples", "minimal.cell.ts")))
     throw new Error("build-packages: missing surface assets-src/sdk GUIDE.md or examples/minimal.cell.ts");
-  copyDir(sdkGuideSrc, join(assetsRoot, "sdk"));
+  copyTree(sdkGuideSrc, join(assetsRoot, "sdk"));
   const profilesSrc = join(packagesRoot, "surface", "assets-src", "profiles");
-  for (const profile of ["minimal", "knowledge-graph", "observability"]) {
+  const profiles = listProfileNames(rootDir);
+  if (profiles.length === 0) throw new Error("build-packages: no profiles under surface assets-src/profiles");
+  for (const profile of profiles) {
     if (!existsSync(join(profilesSrc, profile, "capcli-template.json")))
       throw new Error(`build-packages: missing surface assets-src/profiles/${profile}/capcli-template.json`);
   }
-  copyDir(profilesSrc, join(assetsRoot, "profiles"));
+  copyTree(profilesSrc, join(assetsRoot, "profiles"));
   await bundleProfileEntries(rootDir, profilesSrc, assetsRoot);
   const relFiles = walkRelativeFiles(assetsRoot).sort();
   const files: Record<string, string> = {};
   for (const rel of relFiles) files[rel] = sha256Hex(readFileSync(join(assetsRoot, rel)));
   const manifestText = `${JSON.stringify({ version: 1, files }, null, 2)}\n`;
   writeFileSync(join(assetsRoot, "manifest.json"), manifestText);
-  writeAnchor(join(packagesRoot, "surface", "src", "assets-anchor.core.ts"), "SURFACE_ASSETS_MANIFEST_SHA256", manifestText);
+  emitAnchor(join(packagesRoot, "surface", "src", "assets-anchor.core.ts"), "SURFACE_ASSETS_MANIFEST_SHA256", manifestText);
 }
 
 function emitGovernanceAssets(rootDir: string): void {
@@ -147,7 +173,7 @@ function emitGovernanceAssets(rootDir: string): void {
   }
   const manifestText = `${JSON.stringify({ version: ts.version, files }, null, 2)}\n`;
   writeFileSync(join(tsLibAssets, "manifest.json"), manifestText);
-  writeAnchor(join(packagesRoot, "governance", "src", "ts-lib-anchor.core.ts"), "TS_LIB_MANIFEST_SHA256", manifestText);
+  emitAnchor(join(packagesRoot, "governance", "src", "ts-lib-anchor.core.ts"), "TS_LIB_MANIFEST_SHA256", manifestText);
 }
 
 function collectTsSources(dir: string, out: string[]): void {
@@ -184,17 +210,9 @@ function discoverPackageDirs(packagesRoot: string, only: readonly string[]): str
     }
   }
 
-  const ordered: string[] = [];
-  for (const name of PACKAGE_BUILD_ORDER) {
-    if (existing.has(name)) {
-      ordered.push(join(packagesRoot, name));
-      existing.delete(name);
-    }
-  }
-  for (const remaining of [...existing].sort()) {
-    ordered.push(join(packagesRoot, remaining));
-  }
-  return ordered;
+  return packageBuildOrder()
+    .filter((name) => existing.has(name))
+    .map((name) => join(packagesRoot, name));
 }
 
 async function buildPackage(rootDir: string, pkgDir: string, baseOptions: ts.CompilerOptions): Promise<boolean> {
@@ -203,7 +221,7 @@ async function buildPackage(rootDir: string, pkgDir: string, baseOptions: ts.Com
   const distDir = join(pkgDir, "dist");
   if (pkgName === "surface") await emitSurfaceAssets(rootDir);
   if (pkgName === "governance") emitGovernanceAssets(rootDir);
-  const entrypoints = [join(srcDir, "index.ts"), ...(EXTRA_ENTRYPOINTS[pkgName] ?? []).map((name) => join(srcDir, name))];
+  const entrypoints = declaredEntrypoints(pkgDir, pkgName);
 
   removeTree(distDir);
 
@@ -264,7 +282,9 @@ async function buildPackage(rootDir: string, pkgDir: string, baseOptions: ts.Com
 async function main(): Promise<number> {
   const rootDir = ROOT_DIR;
   const packagesRoot = resolve(rootDir, "packages");
-  const only = process.argv.slice(2);
+  const argv = process.argv.slice(2);
+  anchorsMode = argv.includes("--anchors");
+  const only = argv.filter((arg) => arg !== "--anchors");
   const pkgDirs = discoverPackageDirs(packagesRoot, only);
 
   if (pkgDirs.length === 0) {
@@ -286,4 +306,9 @@ async function main(): Promise<number> {
   return 0;
 }
 
-process.exit(await main());
+try {
+  process.exit(await main());
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}

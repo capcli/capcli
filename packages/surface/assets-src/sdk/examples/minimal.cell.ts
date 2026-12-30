@@ -18,12 +18,12 @@ export const { manifest, handle, fixtures } = cell("minimal")
     open: {
       schema: s.object({ id: s.string() }),
       prefetch: { peers: ["minimal_peers", { id: bind.payload("id") }] },
-      requireClean: true,
+      require_clean: true,
       transitions: [["null", "open"]],
     },
     close: {
       schema: s.object({ id: s.string(), note: s.string() }),
-      requireClean: true,
+      require_clean: true,
       transitions: [["open", "closed"]],
     },
   })

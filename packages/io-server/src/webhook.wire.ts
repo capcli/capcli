@@ -4,6 +4,7 @@ import {
   DiagCode,
   type ResourceSpec,
   type SchemaNode,
+  type WebhookEntry,
   type WebhookIngressInput,
   type WebhookIngressResult,
   type WebhookServerHandle,
@@ -60,8 +61,8 @@ export async function handleWebhookIngress(args: {
   readonly resource: ResourceSpec;
   readonly input: WebhookIngressInput;
   readonly secrets: readonly string[];
-  readonly targetSchema: SchemaNode;
-  readonly requireClean: boolean;
+  readonly target_schema: SchemaNode;
+  readonly require_clean: boolean;
   readonly maxWebhookBytes?: number | undefined;
 }): Promise<WebhookIngressResult> {
   const {
@@ -69,8 +70,8 @@ export async function handleWebhookIngress(args: {
     resource,
     input,
     secrets,
-    targetSchema,
-    requireClean,
+    target_schema: targetSchema,
+    require_clean: requireClean,
     maxWebhookBytes = DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
   } = args;
   if (resource.webhook === undefined) return { http_status: 400 };
@@ -113,12 +114,6 @@ export async function handleWebhookIngress(args: {
   }
 }
 
-export interface WebhookServerEntry {
-  readonly resource: ResourceSpec;
-  readonly targetSchema: SchemaNode;
-  readonly requireClean: boolean;
-}
-
 export interface StartWebhookServerOptions extends WebhookServerOptions {
   readonly maxWebhookBytes?: number | undefined;
   readonly renderMetrics: () => string;
@@ -127,7 +122,7 @@ export interface StartWebhookServerOptions extends WebhookServerOptions {
 export function startWebhookServer(
   host: WebhookHost,
   addr: string,
-  entries: readonly WebhookServerEntry[],
+  entries: readonly WebhookEntry[],
   opts: StartWebhookServerOptions,
 ): Promise<WebhookServerHandle> {
   const byId = new Map(entries.map((entry) => [entry.resource.id, entry]));
@@ -145,8 +140,8 @@ export function startWebhookServer(
           resource: found.resource,
           input,
           secrets,
-          targetSchema: found.targetSchema,
-          requireClean: found.requireClean,
+          target_schema: found.target_schema,
+          require_clean: found.require_clean,
           maxWebhookBytes: getMaxBytes(),
         });
       } catch (err) {

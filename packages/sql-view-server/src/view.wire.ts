@@ -24,7 +24,7 @@ import {
 
 const ROOT_ONLY_TABLE_RE = /\bpending_applies\b/i;
 
-export const viewSqlIsRootOnly = (sql: string): boolean => ROOT_ONLY_TABLE_RE.test(stripSqlLiteralsAndComments(sql));
+const viewSqlIsRootOnly = (sql: string): boolean => ROOT_ONLY_TABLE_RE.test(stripSqlLiteralsAndComments(sql));
 
 export function buildViewDefinition(viewId: string, sql: string, entry: ViewSpec): ResolvedViewSpec {
   const def = buildViewDefinitionCore(viewId, sql, entry);
@@ -36,7 +36,7 @@ const defRootOnly = (def: ResolvedViewSpec): boolean => def.root_only || viewSql
 const WRITE_SQL_RE =
   /\b(insert|update|delete|replace|create|drop|alter|pragma|attach|detach|vacuum|reindex|analyze|truncate|grant|revoke|load_extension)\b/i;
 
-export function assertReadonlyViewSql(sql: string): void {
+function assertReadonlyViewSql(sql: string): void {
   const stripped = stripSqlLiteralsAndComments(sql)
     .trim()
     .replace(/;+\s*$/, "");

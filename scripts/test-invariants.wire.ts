@@ -1,7 +1,8 @@
 import { expect } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { removeTree } from "./shared.wire.js";
 
 export function deepFreeze<T extends object>(value: T): T {
   for (const key in value) {
@@ -14,11 +15,11 @@ export function deepFreeze<T extends object>(value: T): T {
 }
 
 export async function withTempDir<T>(fn: (dir: string) => T | Promise<T>): Promise<T> {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-test-"));
+  const dir = mkdtempSync(join(process.env["CAPCLI_TEST_TMP_ROOT"] ?? tmpdir(), "capcli-test-"));
   try {
     return await fn(dir);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTree(dir);
   }
 }
 

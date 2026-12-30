@@ -2,12 +2,11 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { authenticatePermit, readInstanceConfig } from "@capcli/engine";
+import { authenticatePermit, openEngineStore, readInstanceConfig } from "@capcli/engine";
 import { createVaultCacheCore, writeVaultSecret } from "@capcli/io-server";
 import { CapcliDomainError, DiagCode, isJcsObject, parseJcs } from "@capcli/protocol";
 import { runInitVerb } from "../src/init.wire.js";
 import { runPermitSecretReloadVerb } from "../src/permit-secret.wire.js";
-import { openExistingSurfaceStore } from "../src/store.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];
@@ -51,12 +50,24 @@ describe("instance.json explicit reload via init --refresh-surface", () => {
     copied["endpoints"] = { stripe_api: { base_url: "https://api.stripe.com/v1", egress_hosts: ["api.stripe.com"] } };
     copied["max_workers"] = 4;
     writeFileSync(instancePath, JSON.stringify(copied, null, 2));
-    expect(await codeOf(Promise.resolve().then(() => openExistingSurfaceStore(ctx)))).toContain(DiagCode.E_ENV_MISMATCH);
-    expect(await codeOf(Promise.resolve().then(() => openExistingSurfaceStore(ctx)))).toContain("capcli init --refresh-surface");
-    const refreshed = await runInitVerb(ctx, { refreshSurface: true }, [], noRpc);
+    expect(
+      await codeOf(
+        Promise.resolve().then(() =>
+          openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir }),
+        ),
+      ),
+    ).toContain(DiagCode.E_ENV_MISMATCH);
+    expect(
+      await codeOf(
+        Promise.resolve().then(() =>
+          openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir }),
+        ),
+      ),
+    ).toContain("capcli init --refresh-surface");
+    const refreshed = await runInitVerb(ctx, { refresh_surface: true }, [], noRpc);
     expect(refreshed.ok).toBe(true);
     expect(refreshed.data["instance_config_reloaded"]).toBe(true);
-    const store = openExistingSurfaceStore(ctx);
+    const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir });
     try {
       const config = readInstanceConfig(store);
       expect(config.max_workers).toBe(4);
@@ -71,13 +82,25 @@ describe("instance.json explicit reload via init --refresh-surface", () => {
     const simEdit = readInstanceJson(instancePath);
     simEdit["sim"] = { mode: "dry-run" };
     writeFileSync(instancePath, JSON.stringify(simEdit, null, 2));
-    expect(await codeOf(Promise.resolve().then(() => openExistingSurfaceStore(ctx)))).toContain(DiagCode.E_ENV_MISMATCH);
-    expect((await runInitVerb(ctx, { refreshSurface: true }, [], noRpc)).ok).toBe(true);
+    expect(
+      await codeOf(
+        Promise.resolve().then(() =>
+          openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir }),
+        ),
+      ),
+    ).toContain(DiagCode.E_ENV_MISMATCH);
+    expect((await runInitVerb(ctx, { refresh_surface: true }, [], noRpc)).ok).toBe(true);
     const envEdit = readInstanceJson(instancePath);
     envEdit["env"] = "prod";
     writeFileSync(instancePath, JSON.stringify(envEdit, null, 2));
-    expect(await codeOf(Promise.resolve().then(() => openExistingSurfaceStore(ctx)))).toContain(DiagCode.E_ENV_MISMATCH);
-    expect(await codeOf(runInitVerb(ctx, { refreshSurface: true }, [], noRpc))).toContain(DiagCode.E_ENV_MISMATCH);
-    expect(await codeOf(runInitVerb(ctx, { refreshSurface: true }, [], noRpc))).toContain("env is pinned at init");
+    expect(
+      await codeOf(
+        Promise.resolve().then(() =>
+          openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir }),
+        ),
+      ),
+    ).toContain(DiagCode.E_ENV_MISMATCH);
+    expect(await codeOf(runInitVerb(ctx, { refresh_surface: true }, [], noRpc))).toContain(DiagCode.E_ENV_MISMATCH);
+    expect(await codeOf(runInitVerb(ctx, { refresh_surface: true }, [], noRpc))).toContain("env is pinned at init");
   });
 });

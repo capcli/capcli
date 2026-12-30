@@ -19,8 +19,8 @@ import { readPayloadText, readWorktreeBlobBytes } from "./blob-source.wire.js";
 import { decodeBase64, encodeBase64 } from "./crypto.adapter.js";
 import { walkWorktreeEntries } from "./worktree.wire.js";
 
-export function collectWorktreeArchive(worktreeDir: string, sliceCell?: string): SourceArchive {
-  return normalizeArchiveEntries(walkWorktreeEntries(worktreeDir), sliceCell);
+export function collectWorktreeArchive(worktreeDir: string, slice?: string): SourceArchive {
+  return normalizeArchiveEntries(walkWorktreeEntries(worktreeDir), slice);
 }
 
 export async function resolveBlobRefsAsync(value: JcsValue, readAndUpload: (blobPath: string) => Promise<string>): Promise<JcsValue> {
@@ -37,7 +37,7 @@ export async function resolveBlobRefsAsync(value: JcsValue, readAndUpload: (blob
 
 export function encodeTransportArchive(archive: SourceArchive): JcsObject {
   return {
-    sliceCell: archive.sliceCell ?? null,
+    slice_cell: archive.slice ?? null,
     entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBase64(e.bytes) })),
   };
 }
@@ -45,10 +45,10 @@ export function encodeTransportArchive(archive: SourceArchive): JcsObject {
 function assertArchiveShape(rawArchive: JcsValue): asserts rawArchive is JcsObject & { readonly entries: readonly JcsValue[] } {
   if (!isJcsObject(rawArchive) || !isArrayOf(rawArchive["entries"]))
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "invalid transport archive", culprit: "caller" });
-  assertClosedKeys(rawArchive, ["sliceCell", "entries"], "archive");
-  const rawSlice = rawArchive["sliceCell"];
+  assertClosedKeys(rawArchive, ["slice_cell", "entries"], "archive");
+  const rawSlice = rawArchive["slice_cell"];
   if (rawSlice !== undefined && rawSlice !== null && typeof rawSlice !== "string")
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "invalid transport archive sliceCell", culprit: "caller" });
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "invalid transport archive slice_cell", culprit: "caller" });
 }
 
 export function decodeTransportArchive(rawArchive: JcsValue | undefined): SourceArchive | undefined {
@@ -60,7 +60,7 @@ export function decodeTransportArchive(rawArchive: JcsValue | undefined): Source
       culprit: "caller",
     });
   assertArchiveShape(rawArchive);
-  const rawSlice = rawArchive["sliceCell"];
+  const rawSlice = rawArchive["slice_cell"];
   if (rawArchive["entries"].length > ARCHIVE_LIMITS.MAX_FILES) {
     throw createCapcliError({
       code: DiagCode.E_EGRESS_OVERFLOW,
@@ -87,7 +87,9 @@ export function decodeTransportArchive(rawArchive: JcsValue | undefined): Source
       });
     return { path: e["path"], bytes: decodeBase64(e["b64"]) };
   });
-  return normalizeArchiveEntries(entries, typeof rawSlice === "string" ? rawSlice : undefined);
+  const slice = typeof rawSlice === "string" && rawSlice.length > 0 ? rawSlice : undefined;
+  const normalized = normalizeArchiveEntries(entries, slice);
+  return { entries: normalized.entries, ...(slice !== undefined ? { slice } : {}) };
 }
 
 export function resolveClientPayloadInput(rawArg: string, worktreeDir: string, uploadBlob?: (bytes: Uint8Array) => string): JcsValue {

@@ -13,7 +13,7 @@ import {
   parseJcs,
   validateSchemaNode,
 } from "@capcli/protocol";
-import { hmacSha256Hex } from "@capcli/runtime";
+import { encodeBase64, hmacSha256Hex } from "@capcli/runtime";
 import type { IoHost, IoOutboxRecordInput } from "./driver.types.js";
 import { fetchWithHardenedRedirects } from "./http-egress.wire.js";
 import { authorizeOutboxEgress, outboxGenerationOf, settleOnceHost } from "./io-authorize.wire.js";
@@ -26,7 +26,7 @@ import {
   parseIoReqParamsCore,
   resolveIoTargetUrlCore,
 } from "./io.core.js";
-import { assertNoVaultLeak, findVaultLeakCore } from "./secret-leak.core.js";
+import { assertNoVaultLeak, findVaultLeak } from "./secret-leak.core.js";
 
 async function failOutbox(
   host: IoHost,
@@ -61,7 +61,9 @@ async function checkUpstreamEchoLeak(
   },
 ): Promise<IoExecutionResult | null> {
   const { host, outboxId, permitId, response, secretValues, nowMs, generation } = input;
-  const match = findVaultLeakCore(response.body, secretValues) ?? findVaultLeakCore(JSON.stringify(response.headers), secretValues);
+  const match =
+    findVaultLeak(response.body, secretValues, { encodeBase64 }) ??
+    findVaultLeak(JSON.stringify(response.headers), secretValues, { encodeBase64 });
   if (match === null) return null;
   if (match.confidence === "high" && permitId.length > 0) await host.revokePermit?.(permitId, nowMs);
   return failOutbox(host, outboxId, DiagCode.E_SECRET_LEAK, nowMs, generation);
@@ -185,11 +187,18 @@ const prepareIoRequest = (input: IoRealCallInput): PreparedIoRequest => {
   const secrets = host.vaultSecrets(spec.vault_refs);
   const secretValues = objectValues(secrets);
   const targetUrl = resolveIoTargetUrlCore(binding.base_url, opSpec.path, parseIoReqParamsCore(record.row.req_json), binding.egress_hosts, {
-    httpsOnly: binding.allow_http !== true,
-    allowLoopback: binding.allow_http === true,
+    https_only: binding.allow_http !== true,
+    allow_loopback: binding.allow_http === true,
   });
-  assertNoVaultLeak(record.row.req_json, secretValues);
-  const headers = buildIoRequestHeadersCore(spec.http.auth, secrets, opSpec.idempotency_header, record.row.idempotency_key, hmacSha256Hex);
+  assertNoVaultLeak(record.row.req_json, secretValues, encodeBase64);
+  const headers = buildIoRequestHeadersCore(
+    spec.http.auth,
+    secrets,
+    opSpec.idempotency_header,
+    record.row.idempotency_key,
+    hmacSha256Hex,
+    encodeBase64,
+  );
   return {
     targetUrl,
     headers,
@@ -218,13 +227,13 @@ async function fetchIoResponse(input: IoRealCallInput, prepared: PreparedIoReque
         method: opSpec.method,
         headers: prepared.headers,
         body: prepared.body,
-        httpsOnly: binding.allow_http !== true,
-        egressHosts: binding.egress_hosts,
+        https_only: binding.allow_http !== true,
+        egress_hosts: binding.egress_hosts,
         maxBytes: limits.max_call_egress_bytes,
         timeoutMs: limits.timeout_ms,
       },
       {
-        allowLoopback: binding.allow_http === true,
+        allow_loopback: binding.allow_http === true,
         authorize: async () => {
           try {
             await authorizeOutboxEgress(host, outboxId);

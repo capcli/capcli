@@ -37,7 +37,7 @@ describe("contracts augmentation", () => {
       .messages({
         ping: {
           schema: s.object({ order_id: s.string() }),
-          requireClean: true,
+          require_clean: true,
           prefetch: { risk: ["probe_view", { account_id: bind.payload("order_id") }] },
         },
       })

@@ -14,29 +14,25 @@ import {
   type SchemaMetaMap,
   type SchemaNode,
   TAINT_VALUES,
-  type Taint,
   type TransitionPair,
+  assertClosedKeys,
   assertStrictJcs,
   contractFail,
+  decodeStruct,
   fromEntries,
   isArrayOf,
   isPlainRecord,
   objectEntries,
   optBool,
-  optEnum,
-  optNum,
   optObj,
   optStr,
-  reqBool,
   reqEnum,
-  reqNonEmptyStr,
   reqNum,
   reqObjArr,
   reqObjValue,
-  reqStr,
 } from "@capcli/protocol";
 import { type TurnHandlerFn, buildHandle } from "./cell-runtime.core.js";
-import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, isUnknownFn } from "./fail.core.js";
+import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, isFn } from "./fail.core.js";
 import { normalizePrefetchParams } from "./prefetch-bind.core.js";
 import { isSchemaNodeCarrier } from "./schema.core.js";
 import { type UpcastStep, finalizeSteps, makeUpcastFrom, runUpcastChain } from "./upcast.core.js";
@@ -68,13 +64,8 @@ export interface CellState {
   readonly fixtures?: readonly CellFixtureTurn[];
 }
 
-export const normalizeLimits = (input: unknown): CellLimits => {
-  const spec = reqObjValue(input, "limits");
-  const turnBudget = optNum(spec, "turnBudget", { label: "turnBudget" });
-  return Object.freeze({
-    ...(turnBudget !== undefined ? { turn_budget_ceiling: assertPosIntCore(turnBudget, "turnBudget") } : {}),
-  });
-};
+export const normalizeLimits = (input: unknown): CellLimits =>
+  decodeStruct(input, { turn_budget_ceiling: { kind: "int", optional: true, min: 1 } }, { label: "limits" });
 
 const normalizeTransitions = (pairs: unknown, label: string): readonly TransitionPair[] | undefined => {
   if (pairs === undefined) return undefined;
@@ -122,7 +113,7 @@ export const normalizeRights = (rights: unknown): readonly string[] => {
 const normalizeRequireRight = (right: unknown, label: string): string =>
   typeof right === "string" && REQUIRE_RIGHT_RE.test(right)
     ? right
-    : contractFail(`invalid requireRight ${label}: ${String(right)}; expected approve:|emit:|io:|view:<target>`);
+    : contractFail(`invalid require_right ${label}: ${String(right)}; expected approve:|emit:|io:|view:<target>`);
 
 export const normalizeIndex = (fields: string | readonly string[]): string | readonly string[] => {
   if (typeof fields === "string") return assertNonEmptyCore(fields, "index field");
@@ -135,13 +126,13 @@ const narrowUpcastStep = (label: string, value: unknown): UpcastStep => {
     fail: () => contractFail(`message ${label} upcast must return u.from(...)`),
   });
   const upcastFn = step["upcast"];
-  if (!isUnknownFn(upcastFn)) return contractFail(`message ${label} upcast must return u.from(...)`);
-  const fromVer = reqNum(step, "fromVer", { fail: () => contractFail(`message ${label} upcast must return u.from(...)`) });
-  return { fromVer: assertPosIntCore(fromVer, `${label} upcast fromVer`), upcast: (v) => assertStrictJcs(upcastFn(v)) };
+  if (!isFn(upcastFn)) return contractFail(`message ${label} upcast must return u.from(...)`);
+  const fromVer = reqNum(step, "from_ver", { fail: () => contractFail(`message ${label} upcast must return u.from(...)`) });
+  return { from_ver: assertPosIntCore(fromVer, `${label} upcast from_ver`), upcast: (v) => assertStrictJcs(upcastFn(v)) };
 };
 
 const collectSignalUpcasts = (label: string, upcast: unknown): readonly UpcastStep[] => {
-  if (!isUnknownFn(upcast)) return contractFail(`message ${label} upcast must be a function`);
+  if (!isFn(upcast)) return contractFail(`message ${label} upcast must be a function`);
   const finalStep: unknown = upcast(Object.freeze({ from: makeUpcastFrom([]) }));
   if (!isPlainRecord(finalStep)) return contractFail(`message ${label} upcast must return u.from(...)`);
   const steps = finalStep["steps"];
@@ -153,7 +144,7 @@ const collectSignalUpcasts = (label: string, upcast: unknown): readonly UpcastSt
 };
 
 const requireCleanOf = (spec: JcsObject, label: string): boolean =>
-  optBool(spec, "requireClean", { label: `${label} requireClean` }) ?? false;
+  optBool(spec, "require_clean", { label: `${label} require_clean` }) ?? false;
 
 interface ManifestBase {
   readonly schema: SchemaNode;
@@ -186,14 +177,15 @@ export const normalizeMessages = (
     if (!isPlainRecord(spec) || !isSchemaNodeCarrier(spec["schema"])) return contractFail(`message ${id}.${name} missing schema`);
     const schema = spec["schema"];
     const specObj = reqObjValue(spec, `message ${id}.${name}`);
+    assertClosedKeys(specObj, ["schema", "prefetch", "require_clean", "require_right", "transitions", "upcast"], `message ${id}.${name}`);
     if (specObj["upcast"] !== undefined) signalUpcasts.set(name, collectSignalUpcasts(`${id}.${name}`, specObj["upcast"]));
     msgEntries.push([
       name,
       Object.freeze({
         ...manifestBaseOf(specObj, `${id}.${name}`, schema.node),
         ...(specObj["prefetch"] !== undefined ? { prefetch: normalizePrefetch(specObj["prefetch"], `${id}.${name}`) } : {}),
-        ...(specObj["requireRight"] !== undefined
-          ? { require_right: normalizeRequireRight(specObj["requireRight"], `${id}.${name}`) }
+        ...(specObj["require_right"] !== undefined
+          ? { require_right: normalizeRequireRight(specObj["require_right"], `${id}.${name}`) }
           : {}),
       }),
     ]);
@@ -213,11 +205,12 @@ export const normalizeSubscribes = (
   const subEntries: (readonly [string, CellSubscribeManifest])[] = [];
   for (const [topic, spec] of entries) {
     if (!topic.startsWith("topic.") || topic.length <= 6) return contractFail(`invalid topic ${topic}`);
-    if (!isPlainRecord(spec) || !isSchemaNodeCarrier(spec["schema"]) || !isUnknownFn(spec["handle"]))
+    if (!isPlainRecord(spec) || !isSchemaNodeCarrier(spec["schema"]) || !isFn(spec["handle"]))
       return contractFail(`invalid subscribe spec ${topic}`);
     const schema = spec["schema"];
     const handle = spec["handle"];
     const specObj = reqObjValue(spec, `subscribe ${topic}`);
+    assertClosedKeys(specObj, ["schema", "require_clean", "transitions", "handle"], `subscribe ${topic}`);
     subHandlers.set(topic, (args) => handle(args));
     subEntries.push([topic, Object.freeze(manifestBaseOf(specObj, topic, schema.node))]);
   }
@@ -229,6 +222,7 @@ const normalizeExpectEffects = (name: string, list: unknown): readonly ExpectedE
   return Object.freeze(
     list.map((e): ExpectedEffectSpec => {
       const effect = reqObjValue(e, `fixture ${name} effect`, { fail: () => contractFail(`fixture ${name} invalid effect kind`) });
+      assertClosedKeys(effect, ["kind", "target"], `fixture ${name} effect`);
       const kind = reqEnum(effect, "kind", EFFECT_KINDS, { fail: () => contractFail(`fixture ${name} invalid effect kind`) });
       const target = optStr(effect, "target", { label: `fixture ${name} target` });
       return Object.freeze({
@@ -252,6 +246,7 @@ const normalizeFixturePrefetch = (
         const slotObj = reqObjValue(v, `fixture ${name}.${slot}`, {
           fail: () => contractFail(`fixture ${name}.${slot} must be { items }`),
         });
+        assertClosedKeys(slotObj, ["items"], `fixture ${name}.${slot}`);
         return [
           assertNonEmptyCore(slot, `fixture ${name} slot`),
           Object.freeze({ items: Object.freeze(reqObjArr(slotObj, "items", { label: `fixture.${name}.${slot}.items` })) }),
@@ -261,40 +256,33 @@ const normalizeFixturePrefetch = (
   );
 };
 
-interface FixtureFields {
-  readonly name: string;
-  readonly golden: boolean;
-  readonly message: string;
-  readonly taint: Taint | undefined;
-  readonly ts: number | undefined;
-  readonly schemaVer: number | undefined;
-}
-
-const fixtureOptFields = (raw: JcsObject, name: string): Pick<FixtureFields, "taint" | "ts" | "schemaVer"> => ({
-  taint: optEnum(raw, "taint", TAINT_VALUES, { fail: () => contractFail(`fixture ${name} invalid taint`) }),
-  ts: optNum(raw, "ts", { label: `fixture ${name} ts` }),
-  schemaVer: optNum(raw, "schemaVer", { label: `fixture ${name} schemaVer` }),
-});
-
-const fixtureFields = (raw: JcsObject): FixtureFields => {
-  const name = assertNonEmptyCore(reqNonEmptyStr(raw, "name", { label: "fixture name" }), "fixture name");
-  const golden = reqBool(raw, "golden", { label: `fixture ${name} golden` });
-  const message = reqStr(raw, "message", { label: `fixture ${name} message` });
-  return { name, golden, message, ...fixtureOptFields(raw, name) };
-};
-
 export const normalizeFixture = (raw: unknown): CellFixtureTurn => {
-  const rawObj = reqObjValue(raw, "fixture turn");
-  const fields = fixtureFields(rawObj);
-  const prefetched = normalizeFixturePrefetch(fields.name, rawObj);
+  const fields = decodeStruct(
+    raw,
+    {
+      name: { kind: "string", non_empty: true },
+      golden: { kind: "boolean" },
+      message: { kind: "string" },
+      state: { kind: "jcs" },
+      payload: { kind: "jcs" },
+      expectEffects: { kind: "jcs" },
+      schemaVer: { kind: "number", optional: true },
+      prefetched: { kind: "object", optional: true },
+      taint: { kind: "enum", optional: true, values: TAINT_VALUES },
+      ts: { kind: "number", optional: true },
+    },
+    { label: "fixture turn" },
+  );
+  const name = assertNonEmptyCore(fields.name, "fixture name");
+  const prefetched = fields.prefetched === undefined ? undefined : normalizeFixturePrefetch(name, { prefetched: fields.prefetched });
   return Object.freeze({
-    name: fields.name,
+    name,
     golden: fields.golden,
-    message: assertNonEmptyCore(fields.message, `fixture ${fields.name} message`),
-    state: rawObj["state"] === null ? null : assertStrictJcs(rawObj["state"]),
-    payload: assertStrictJcs(rawObj["payload"]),
-    expectEffects: normalizeExpectEffects(fields.name, rawObj["expectEffects"]),
-    ...(fields.schemaVer !== undefined ? { schemaVer: assertPosIntCore(fields.schemaVer, `fixture ${fields.name} schemaVer`) } : {}),
+    message: assertNonEmptyCore(fields.message, `fixture ${name} message`),
+    state: fields.state === null ? null : assertStrictJcs(fields.state),
+    payload: assertStrictJcs(fields.payload),
+    expectEffects: normalizeExpectEffects(name, fields.expectEffects),
+    ...(fields.schemaVer !== undefined ? { schemaVer: assertPosIntCore(fields.schemaVer, `fixture ${name} schemaVer`) } : {}),
     ...(prefetched !== undefined ? { prefetched } : {}),
     ...(fields.taint !== undefined ? { taint: fields.taint } : {}),
     ...(fields.ts !== undefined ? { ts: fields.ts } : {}),
@@ -360,8 +348,8 @@ export const buildCellModule = (id: string, state: CellState): BuiltCellModule =
   if (badFix !== undefined) return contractFail(`fixture ${id}.${badFix.name} targets unknown message ${badFix.message}`);
   const stateUpcasts = finalizeSteps(state.stateUpcasts, "state");
   const allFromVers = [
-    ...stateUpcasts.map((s) => s.fromVer),
-    ...[...state.signalUpcasts.values()].flatMap((list) => list.map((s) => s.fromVer)),
+    ...stateUpcasts.map((s) => s.from_ver),
+    ...[...state.signalUpcasts.values()].flatMap((list) => list.map((s) => s.from_ver)),
   ];
   const schemaVer = allFromVers.length === 0 ? 1 : Math.max(...allFromVers) + 1;
   const staleFixture = fixtures.find((fixture) => fixture.schemaVer !== undefined && fixture.schemaVer > schemaVer);

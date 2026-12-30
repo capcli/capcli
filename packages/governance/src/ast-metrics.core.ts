@@ -1,6 +1,6 @@
 import { type CellFixtureTurn, type CellManifest, DiagCode, type Diagnostic, FROZEN_LIMITS, createDiagnostic } from "@capcli/protocol";
 import ts from "typescript";
-import { isFuncLike, parseTsSource } from "./ast-util.core.js";
+import { isFuncLike } from "./ast-util.core.js";
 
 const BRANCH_KINDS: readonly ts.SyntaxKind[] = Object.freeze([
   ts.SyntaxKind.IfStatement,
@@ -31,8 +31,7 @@ const collectComplexities = (sf: ts.SourceFile, node: ts.Node): readonly number[
   return [...self, ...node.getChildren(sf).flatMap((child) => collectComplexities(sf, child))];
 };
 
-export function computeModuleComplexitiesCore(sourceText: string): readonly number[] {
-  const sf = parseTsSource("module.ts", sourceText);
+export function computeModuleComplexitiesCore(sf: ts.SourceFile): readonly number[] {
   return collectComplexities(sf, sf);
 }
 

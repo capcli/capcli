@@ -3,18 +3,17 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { VerbResult } from "@capcli/protocol";
 import {
   type CapcliVerb,
   type CellMessageManifest,
   DiagCode,
   type JcsValue,
   type TransitionPair,
+  type VerbResult,
   rankApprovalGateMessage,
 } from "@capcli/protocol";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import { renderPrometheusMetrics } from "../src/metrics.core.js";
-import { createRpcGate, drainActive } from "../src/rpc-gate.wire.js";
 import { createDaemonRpcLineHandler, trustedUidFromPeer } from "../src/rpc-server.wire.js";
 import {
   type RpcSocketFileDeps,
@@ -25,8 +24,8 @@ import {
   startRpcSocketServer,
 } from "../src/rpc-socket.wire.js";
 
-import { classifySyncError, mapViewSigCode } from "../src/sync-error.core.js";
-import { buildParsedCommandFromTransport } from "../src/transport-options.core.js";
+import { buildParsedCommandFromTransport } from "../src/dispatch.wire.js";
+import { classifySyncError, mapViewSigCode } from "../src/sync.core.js";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -67,8 +66,7 @@ describe("kernel peerUid enforcement", () => {
         captured = peerUid;
         return JSON.stringify({ ok: true, peerUid });
       },
-      (msg, code) => JSON.stringify({ error: msg, code: code ?? null }),
-      { createGate: createRpcGate, drainActive },
+      (error) => JSON.stringify({ error: error.message, code: error.code }),
     );
     try {
       const reply = await new Promise<string>((resolve, reject) => {
@@ -103,9 +101,9 @@ describe("kernel peerUid enforcement", () => {
 });
 
 describe("rpc socket path and stale cleanup", () => {
-  const deps = { createGate: createRpcGate, drainActive };
   const handler = async (): Promise<string> => JSON.stringify({ ok: true });
-  const formatError = (msg: string, code?: string): string => JSON.stringify({ error: msg, code: code ?? null });
+  const formatError = (error: { readonly code: string; readonly message: string }): string =>
+    JSON.stringify({ error: error.message, code: error.code });
 
   test("native win32 and POSIX socket paths normalize from unix:// forms", () => {
     expect(normalizeRpcSocketPath("unix:///tmp/capcli.sock")).toBe("/tmp/capcli.sock");
@@ -130,19 +128,19 @@ describe("rpc socket path and stale cleanup", () => {
     const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-sock-live-"));
     roots.push(dir);
     const sockPath = join(dir, "rpc.sock");
-    const server = await startRpcSocketServer(sockPath, handler, formatError, deps);
+    const server = await startRpcSocketServer(sockPath, handler, formatError);
     try {
-      await expect(startRpcSocketServer(sockPath, handler, formatError, deps)).rejects.toThrow(/already bound by live daemon/);
+      await expect(startRpcSocketServer(sockPath, handler, formatError)).rejects.toThrow(/already bound by live daemon/);
       expect(existsSync(sockPath)).toBe(true);
     } finally {
       await server.stop();
     }
     writeFileSync(sockPath, "not a socket\n");
     if (process.platform === "win32") {
-      const rebound = await startRpcSocketServer(sockPath, handler, formatError, deps);
+      const rebound = await startRpcSocketServer(sockPath, handler, formatError);
       await rebound.stop();
     } else {
-      await expect(startRpcSocketServer(sockPath, handler, formatError, deps)).rejects.toThrow(/refusing non-socket rpc path/);
+      await expect(startRpcSocketServer(sockPath, handler, formatError)).rejects.toThrow(/refusing non-socket rpc path/);
       expect(readFileSync(sockPath, "utf8")).toBe("not a socket\n");
     }
   }, 15_000);
@@ -164,7 +162,7 @@ describe("rpc socket path and stale cleanup", () => {
       child.kill("SIGKILL");
       await new Promise<void>((resolve) => child.once("exit", () => resolve()));
     }
-    const server = await startRpcSocketServer(sockPath, handler, formatError, deps);
+    const server = await startRpcSocketServer(sockPath, handler, formatError);
     await server.stop();
   }, 15_000);
 
@@ -296,10 +294,10 @@ describe("ParsedCommand discrimination", () => {
     const parsed = buildParsedCommandFromTransport("emit", input("emit", { target: "cell.msg", dedup_key: "ck_1", wait: true }));
     expect(parsed.verb).toBe("emit");
     if (parsed.verb !== "emit") throw new Error("expected emit");
-    expect(parsed.options.dedupKey).toBe("ck_1");
+    expect(parsed.options.dedup_key).toBe("ck_1");
     expect(parsed.options.wait).toBe(true);
     expect(Object.hasOwn(parsed.options, "caps")).toBe(false);
-    expect(Object.hasOwn(parsed.options, "sliceCell")).toBe(false);
+    expect(Object.hasOwn(parsed.options, "slice")).toBe(false);
     expect(parsed.positional).toEqual(["cell.msg"]);
   });
 
@@ -307,8 +305,8 @@ describe("ParsedCommand discrimination", () => {
     const parsed = buildParsedCommandFromTransport("status", input("status", { caps: true, slice: "escrow_order" }));
     if (parsed.verb !== "status") throw new Error("expected status");
     expect(parsed.options.caps).toBe(true);
-    expect(parsed.options.sliceCell).toBe("escrow_order");
-    expect(Object.hasOwn(parsed.options, "dedupKey")).toBe(false);
+    expect(parsed.options.slice).toBe("escrow_order");
+    expect(Object.hasOwn(parsed.options, "dedup_key")).toBe(false);
     expect(Object.hasOwn(parsed.options, "target")).toBe(false);
   });
 
@@ -321,7 +319,7 @@ describe("ParsedCommand discrimination", () => {
     const permit = buildParsedCommandFromTransport("permit", input("permit", { sub: "grant", rights: ["verify"], turn_budget: 5 }));
     if (permit.verb !== "permit") throw new Error("expected permit");
     expect(permit.options.rights).toEqual(["verify"]);
-    expect(permit.options.turnBudget).toBe(5);
+    expect(permit.options.turn_budget).toBe(5);
     expect(Object.hasOwn(permit.options, "mirror")).toBe(false);
 
     const data = buildParsedCommandFromTransport("data", input("data", { sub: "blob-get", arg: "abc", out: "f.bin" }));

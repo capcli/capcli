@@ -11,10 +11,10 @@ import {
   decodeIpcFrames,
   encodeIpcFrame,
 } from "@capcli/protocol";
+import { type KernelBusOptions, createKernelBus } from "../src/bus-router.wire.js";
 import { assertSocketPathFitsCore, busSocketPath, chanSocketPath } from "../src/bus.core.js";
-import { type KernelBusOptions, createKernelBus } from "../src/bus.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
-import { serverBinCmdCore } from "../src/server-policy.core.js";
+import { serverBinCmdCore } from "../src/server-launch.core.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { withEngineDb } from "../src/store-txn.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
@@ -47,7 +47,7 @@ const objSchema = { kind: "object", properties: {}, required: [], additional_pro
 
 const makeBus = (servers: ServerConfig[], extra?: Partial<KernelBusOptions>) => {
   const dir = makeDir();
-  const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_bus", CONFIG);
   const registry = canonicalizeJcs({
     bundle_sha256: sha64,

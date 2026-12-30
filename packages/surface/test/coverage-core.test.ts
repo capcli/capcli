@@ -2,9 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { JournalRow } from "@capcli/engine";
-import { openEngineStore } from "@capcli/engine";
-import type { VerbResult } from "@capcli/protocol";
+import { type JournalRow, openEngineStore } from "@capcli/engine";
 import {
   type CaughtFailure,
   DEFAULT_SYSTEM_BLOBS,
@@ -15,20 +13,28 @@ import {
   type RegistryCellEntry,
   type RegistryJson,
   type SchemaNode,
+  type VerbResult,
   type ViewSpec,
   parseExternalViewTargetCore,
+  renderHelpTextCore,
 } from "@capcli/protocol";
-import { BUNDLE_ENTRY_RE, validateBundleExportFilesCore } from "../src/archive.core.js";
-import { writeBundleExportFiles } from "../src/archive.wire.js";
+import { createAsyncLock, wrapFsErr } from "@capcli/runtime";
+import { BUNDLE_ENTRY_RE, validateBundleExportFilesCore, writeBundleExportFiles } from "../src/archive.wire.js";
 import { embeddedAssetsDir } from "../src/assets-integrity.wire.js";
-import { readExportedBundleBytes, readLatestBundleSha, wrapBundleFsErr } from "../src/bundle-dir.wire.js";
-import { readExportedBundleDir } from "../src/bundle.wire.js";
-import { projectCaps, projectDrift, projectServersCore, summarizeCoverage } from "../src/caps-projection.core.js";
-import { CAPS_VIEW_ENTRY, toCapsSyncEntitiesCore } from "../src/caps-sync.core.js";
+import { readExportedBundleBytes, readExportedBundleDir, readLatestBundleSha } from "../src/bundle.wire.js";
+import {
+  CAPS_VIEW_ENTRY,
+  computeSnapshotSha,
+  projectCaps,
+  projectDrift,
+  projectServersCore,
+  summarizeCoverage,
+  toCapsSyncEntitiesCore,
+} from "../src/caps-projection.core.js";
 import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "../src/default-views.core.js";
 import { readPipedStdin, scheduleAfterReply, startDispatchInterval } from "../src/dispatch-timer.wire.js";
+import { buildPagedHelpResult } from "../src/dispatch.wire.js";
 import { extractFenceTargetKeyCore } from "../src/fence-key.core.js";
-import { buildHelpText, buildPagedHelpResult } from "../src/help-page.core.js";
 import {
   projectDryRunMatch,
   projectInspectCell,
@@ -37,14 +43,14 @@ import {
   projectInspectResource,
   projectInspectTurn,
   projectSessionSummary,
-} from "../src/inspect-projection.core.js";
-import { resolveInspectTargetCore, resolveStaticInspectTargetCore } from "../src/inspect-target.core.js";
+  resolveInspectTargetCore,
+  resolveStaticInspectTargetCore,
+} from "../src/inspect.core.js";
 import { mergeBoundaryPaginationCore, toJcsObjectCore, withCursorFooterCore, withFrameMetaCore } from "../src/jcs-payload.core.js";
 import { materializeWorktreeSdk, writeBundleFiles } from "../src/materialize.wire.js";
 import { projectAttentionSnapshot, renderPrometheusMetrics } from "../src/metrics.core.js";
 import { createMirrorController, createS3Deps, isFatalMirrorFailure } from "../src/mirror-controller.wire.js";
-import { createMirrorLock, flushMirrorOnStop, resolveWorkspaceMirror, syncMirrorOnCommit } from "../src/mirror-sync.wire.js";
-import { computeSnapshotSha, receiptOutResult } from "../src/receipt.core.js";
+import { flushMirrorOnStop, resolveWorkspaceMirror, syncMirrorOnCommit } from "../src/mirror-sync.wire.js";
 import {
   renderInstanceConfig,
   renderRootConfig,
@@ -64,7 +70,11 @@ import {
   resolveTransportAuthTokenCore,
   resolveTransportCommandSpecCore,
 } from "../src/surface-policy.core.js";
+import { openSyncCacheDb } from "../src/sync-cache.wire.js";
+import { buildSyncDbConfig } from "../src/sync.core.js";
+import { receiptOutResult } from "../src/transport.wire.js";
 
+import { buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "../src/sync-read.wire.js";
 import {
   compileEntityPolicyConfigCore,
   externalViewEntryCore,
@@ -72,7 +82,7 @@ import {
   resolveExternalViewSpecCore,
   resolveRegisteredViewEntryCore,
   scalarFenceColsCore,
-} from "../src/sync-entity-policy.core.js";
+} from "../src/sync.core.js";
 import {
   buildAuthzIdentityCore,
   buildAuthzIdentityKeyCore,
@@ -80,10 +90,7 @@ import {
   extractScopeParamsCore,
   mergeKnownFieldsCore,
   parseScopeMetadataCore,
-  resolveBaselinePrefixHitCore,
-  resolveScopeMetaPrefixHitCore,
-} from "../src/sync-scope-meta.core.js";
-import { buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "../src/sync-scope.wire.js";
+} from "../src/sync.core.js";
 import type { SyncSession } from "../src/transport.types.js";
 
 const roots: string[] = [];
@@ -272,8 +279,13 @@ describe("archive + bundle dir cores", () => {
     expect(readLatestBundleSha(bundles)).toBe(shaA);
     writeFileSync(join(bundles, shaB, "registry.json"), "{}");
     expect(readLatestBundleSha(bundles)).toBeNull();
-    expect(wrapBundleFsErr(null, "/nope").message.length).toBeGreaterThan(0);
-    expect(wrapBundleFsErr(new Error("boom"), "/nope").message.length).toBeGreaterThan(0);
+    expect(
+      wrapFsErr(null, "/nope", { missingCode: DiagCode.E_NEEDS_INPUT, missingMessage: "bundle file missing: /nope" }).message.length,
+    ).toBeGreaterThan(0);
+    expect(
+      wrapFsErr(new Error("boom"), "/nope", { missingCode: DiagCode.E_NEEDS_INPUT, missingMessage: "bundle file missing: /nope" }).message
+        .length,
+    ).toBeGreaterThan(0);
   });
 
   test("readExportedBundleBytes rejects unexpected/disallowed entries and non-dirs", () => {
@@ -356,7 +368,7 @@ describe("caps projection cores", () => {
       ambiguousByResource: { api: 2 },
       pendingApplies: [],
       servers: [{ id: "io", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false }],
-      opts: { attentionOnly: false, sliceCell: "order", sessionId: "sess", scopeKey: "*", limit: 2 },
+      opts: { attentionOnly: false, slice: "order", sessionId: "sess", scopeKey: "*", limit: 2 },
       matchRight: () => true,
     });
     expect(caps.session).toBe("sess");
@@ -675,8 +687,8 @@ describe("jcs payload + surface policy cores", () => {
     expect(() => assertSyncFlagsAllowedCore("inspect", { turns: true }, { format: "json", since: "tok" }, "cell")).not.toThrow();
     expect(() => assertSyncFlagsAllowedCore("emit", {}, { format: "json", ifState: "tok" })).not.toThrow();
     expect(() => assertSyncFlagsAllowedCore("query", {}, { format: "json", ifState: "tok" })).toThrow(/--if-state is invalid/);
-    expect(() => assertInspectFlagApplicabilityCore("view", { forPermit: "perm_1" })).toThrow(/only valid on inspect <cell>/);
-    expect(() => assertInspectFlagApplicabilityCore("cell", { forPermit: "perm_1", turns: true })).toThrow(/invalid with --turns/);
+    expect(() => assertInspectFlagApplicabilityCore("view", { for_permit: "perm_1" })).toThrow(/only valid on inspect <cell>/);
+    expect(() => assertInspectFlagApplicabilityCore("cell", { for_permit: "perm_1", turns: true })).toThrow(/invalid with --turns/);
     expect(() => assertInspectFlagApplicabilityCore("view", { turns: true })).toThrow(/--turns is invalid/);
     expect(() => assertInspectFlagApplicabilityCore("cell", { within: "1h" })).toThrow(/require --turns/);
     expect(() => assertInspectFlagApplicabilityCore("cell", { turns: true, within: "1h" }, { format: "json" })).not.toThrow();
@@ -742,31 +754,38 @@ describe("sync scope meta + entity policy cores", () => {
     expect(
       extractScopeParamsCore({ scope: "s", command: "query", canonical_filters: null, authz_identity: "a", schema_hash: "h" }),
     ).toEqual({});
-    const rows = [
-      { scope: "scope_aaa", state_digest: "state_111", cas: "cas1", read_epoch: 1, bundle_sha: "sha1" },
-      { scope: "scope_aab", state_digest: "state_112", cas: "cas2", read_epoch: 1, bundle_sha: "sha1" },
-    ];
-    expect(resolveBaselinePrefixHitCore(rows, "scope_aaa", "state_111")?.cas).toBe("cas1");
-    expect(resolveBaselinePrefixHitCore(rows, "scope_zzz", "state_111")).toBeNull();
-    expect(resolveBaselinePrefixHitCore(rows, "scope_aaa", "state_999")).toBeNull();
-    expect(() => resolveBaselinePrefixHitCore(rows, "scope_aa", "state_111")).toThrow(/ambiguous baseline scope/);
-    expect(() =>
-      resolveBaselinePrefixHitCore(
-        [
-          { scope: "scope_aaa", state_digest: "state_111", cas: "c1", read_epoch: 1, bundle_sha: "s" },
-          { scope: "scope_aaa", state_digest: "state_112", cas: "c2", read_epoch: 1, bundle_sha: "s" },
-        ],
-        "scope_aaa",
-        "state_11",
-      ),
-    ).toThrow(/ambiguous baseline state/);
-    const metaRows = [
-      { scope: "scope_aaa", meta_json: "{}" },
-      { scope: "scope_aab", meta_json: '{"x":1}' },
-    ];
-    expect(resolveScopeMetaPrefixHitCore(metaRows, "scope_aab")).toBe('{"x":1}');
-    expect(resolveScopeMetaPrefixHitCore(metaRows, "scope_zzz")).toBeNull();
-    expect(() => resolveScopeMetaPrefixHitCore(metaRows, "scope_aa")).toThrow(/ambiguous scope prefix/);
+    const cacheDir = tempRoot();
+    const cache = openSyncCacheDb(buildSyncDbConfig(cacheDir));
+    try {
+      const meta = (scope: string) => ({
+        scope,
+        command: "query",
+        canonical_filters: null,
+        authz_identity: "perm_1:tenant_a",
+        schema_hash: "hash",
+      });
+      const record = (scope: string, stateDigest: string, cas: string) => ({
+        scope,
+        state_digest: stateDigest,
+        cas,
+        entities: [],
+        read_epoch: 1,
+        bundle_sha: "sha1",
+      });
+      cache.putState(meta("scope_aaa"), record("scope_aaa", "state_111", "cas1"));
+      cache.putState(meta("scope_aab"), record("scope_aab", "state_112", "cas2"));
+      expect(cache.getBaseline("scope_aaa", "state_111")?.cas).toBe("cas1");
+      expect(cache.getBaseline("scope_zzz", "state_111")).toBeNull();
+      expect(cache.getBaseline("scope_aaa", "state_999")).toBeNull();
+      expect(() => cache.getBaseline("scope_aa", "state_11")).toThrow(/ambiguous baseline scope/);
+      cache.putState(meta("scope_aaa"), record("scope_aaa", "state_112", "cas3"));
+      expect(() => cache.getBaseline("scope_aaa", "state_11")).toThrow(/ambiguous baseline state/);
+      expect(cache.getScopeMeta("scope_aab")?.scope).toBe("scope_aab");
+      expect(cache.getScopeMeta("scope_zzz")).toBeNull();
+      expect(() => cache.getScopeMeta("scope_aa")).toThrow(/ambiguous scope prefix/);
+    } finally {
+      cache.close();
+    }
   });
 
   test("entity policy compile, fence cols, registered + external resolution", () => {
@@ -793,7 +812,7 @@ describe("sync scope meta + entity policy cores", () => {
     expect(entry.columns.find((c) => c.name === "nick")?.nullable).toBe(true);
     expect(entry.columns.find((c) => c.name === "blob")?.type).toBe("json");
     expect(entry.columns.find((c) => c.name === "depth")?.type).toBe("int");
-    expect(entry.columns.find((c) => c.name === "level")?.type).toBe("number");
+    expect(entry.columns.find((c) => c.name === "level")?.type).toBe("int");
     const bare = externalViewEntryCore({ ...externalSpec, row: strSchema, params: strSchema });
     expect(bare.columns).toHaveLength(1);
   });
@@ -899,8 +918,8 @@ describe("metrics, receipt, scaffold, help, default views", () => {
   });
 
   test("help text + paged help offsets and budgets", () => {
-    expect(buildHelpText("status")).toContain("capcli status");
-    expect(buildHelpText("emit")).toContain("Usage: capcli emit");
+    expect(renderHelpTextCore({ verb: "status" })).toContain("capcli status");
+    expect(renderHelpTextCore({ verb: "emit" })).toContain("Usage: capcli emit");
     const page = buildPagedHelpResult("emit", { format: "json", budget: 40 });
     expect(Number(page.data["help_total_lines"])).toBeGreaterThan(1);
     const tail = buildPagedHelpResult("emit", { format: "json", after: "2" });
@@ -978,7 +997,7 @@ describe("mirror controller/lock + dispatch timer", () => {
   });
 
   test("mirror lock serializes and survives errors; no-lease sync/flush are no-ops", async () => {
-    const lock = createMirrorLock();
+    const lock = createAsyncLock().run;
     const order: string[] = [];
     const first = lock(async () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -998,7 +1017,7 @@ describe("mirror controller/lock + dispatch timer", () => {
     expect(await third).toBe(3);
     expect(order).toEqual(["first", "second", "third"]);
     const controller = createMirrorController(undefined);
-    const store = openEngineStore({ dbPath: join(tempRoot(), "capcli.db"), policy: { kind: "bootstrap" } });
+    const store = openEngineStore(join(tempRoot(), "capcli.db"), { kind: "bootstrap" });
     try {
       await syncMirrorOnCommit(store, undefined, controller, lock);
       await syncMirrorOnCommit(store, "s3://b/p", controller, lock, true);

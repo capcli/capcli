@@ -46,13 +46,9 @@ const checksumRange = (
   return [s1, s2];
 };
 
-interface WalHeaderCore {
-  readonly salt: string;
+interface WalHeaderCore extends WalScanInitCore {
   readonly salt1: number;
   readonly salt2: number;
-  readonly pageSize: number;
-  readonly bigEndianChecksums: boolean;
-  readonly checksum: readonly [number, number];
 }
 
 export function parseWalHeaderCore(bytes: Uint8Array): WalHeaderCore | null {

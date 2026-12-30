@@ -55,7 +55,7 @@ const configJson = (overrides: Record<string, unknown> = {}): string =>
 const seedStore = (label: string, config = configJson()): { dir: string; dbPath: string; store: EngineStore } => {
   const dir = makeDir(label);
   const dbPath = join(dir, "private", "capcli.db");
-  const store = openEngineStore({ dbPath, policy: { kind: "bootstrap" } });
+  const store = openEngineStore(dbPath, { kind: "bootstrap" });
   initRuntimeMeta(store, `inst_${label}`, config);
   return { dir, dbPath, store };
 };
@@ -162,7 +162,7 @@ describe("openEngineStore policy enforcement", () => {
   test("bootstrap opens fresh unseeded; existing then opens seeded", () => {
     const { dbPath, store } = seedStore("fresh");
     store.close();
-    const reopened = openEngineStore({ dbPath, mustExist: true, policy: { kind: "existing", requestedEnv: "sim" } });
+    const reopened = openEngineStore(dbPath, { kind: "existing", requestedEnv: "sim" });
     expect(readInstanceConfig(reopened).env).toBe("sim");
     reopened.close();
   });
@@ -170,7 +170,7 @@ describe("openEngineStore policy enforcement", () => {
   test("existing with env mismatch throws E_ENV_MISMATCH at open and returns no handle", () => {
     const { dbPath, store } = seedStore("env");
     store.close();
-    const err = domainErrorOf(() => openEngineStore({ dbPath, policy: { kind: "existing", requestedEnv: "prod" } }));
+    const err = domainErrorOf(() => openEngineStore(dbPath, { kind: "existing", requestedEnv: "prod" }));
     expect(err.diagnostic.code).toBe(DiagCode.E_ENV_MISMATCH);
   });
 
@@ -178,14 +178,14 @@ describe("openEngineStore policy enforcement", () => {
     const { dir, dbPath, store } = seedStore("sync");
     store.close();
     writeFileSync(join(dir, "private", "instance.json"), configJson({ max_workers: 7 }));
-    const err = domainErrorOf(() => openEngineStore({ dbPath, policy: { kind: "existing" } }));
+    const err = domainErrorOf(() => openEngineStore(dbPath, { kind: "existing" }));
     expect(err.diagnostic.code).toBe(DiagCode.E_ENV_MISMATCH);
-    const check = openEngineStore({ dbPath, policy: { kind: "bootstrap" } });
+    const check = openEngineStore(dbPath, { kind: "bootstrap" });
     expect(readInstanceConfig(check).max_workers).toBe(2);
     expect(syncInstanceConfigFromFile(check, dir).max_workers).toBe(7);
     expect(readInstanceConfig(check).max_workers).toBe(7);
     check.close();
-    const reopened = openEngineStore({ dbPath, policy: { kind: "existing" } });
+    const reopened = openEngineStore(dbPath, { kind: "existing" });
     expect(readInstanceConfig(reopened).max_workers).toBe(7);
     expect(reopened.caches.readConfig()?.max_workers).toBe(7);
     reopened.close();
@@ -208,14 +208,12 @@ describe("openEngineStore policy enforcement", () => {
     const { dir, dbPath, store } = seedStore("manifest");
     store.close();
     writeFileSync(join(dir, "system.manifest"), "not a manifest\n");
-    expect(() => openEngineStore({ dbPath, policy: { kind: "existing", workspaceDir: dir } })).toThrow();
+    expect(() => openEngineStore(dbPath, { kind: "existing", workspaceDir: dir })).toThrow();
   });
 
   test("mustExist on missing db throws E_NEEDS_INPUT with init remedy", () => {
     const dir = makeDir("missing");
-    const err = domainErrorOf(() =>
-      openEngineStore({ dbPath: join(dir, "private", "capcli.db"), mustExist: true, policy: { kind: "existing" } }),
-    );
+    const err = domainErrorOf(() => openEngineStore(join(dir, "private", "capcli.db"), { kind: "existing" }));
     expect(err.diagnostic.code).toBe(DiagCode.E_NEEDS_INPUT);
     expect(err.diagnostic.remedy).toContain("capcli init");
   });
@@ -224,7 +222,7 @@ describe("openEngineStore policy enforcement", () => {
     const { dbPath, store } = seedStore("sharded", configJson({ topology_mode: "sharded" }));
     store.close();
     for (const policy of [{ kind: "existing" }, { kind: "bootstrap" }] as const) {
-      const err = errorOf(() => openEngineStore({ dbPath, policy }));
+      const err = errorOf(() => openEngineStore(dbPath, policy));
       expect(err).toBeInstanceOf(UnimplementedError);
       expect(err.message).toContain("sharded");
     }
@@ -234,9 +232,9 @@ describe("openEngineStore policy enforcement", () => {
     const { dir, dbPath, store } = seedStore("shardedfile");
     store.close();
     writeFileSync(join(dir, "private", "instance.json"), configJson({ topology_mode: "sharded" }));
-    const err = domainErrorOf(() => openEngineStore({ dbPath, policy: { kind: "existing" } }));
+    const err = domainErrorOf(() => openEngineStore(dbPath, { kind: "existing" }));
     expect(err.diagnostic.code).toBe(DiagCode.E_ENV_MISMATCH);
-    const check = openEngineStore({ dbPath, policy: { kind: "bootstrap" } });
+    const check = openEngineStore(dbPath, { kind: "bootstrap" });
     expect(readInstanceConfig(check).topology_mode).toBe("standalone");
     check.close();
   });

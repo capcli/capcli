@@ -1,32 +1,19 @@
-export { normalizeBindAddr, normalizeRpcAddr } from "./addr.core.js";
+export { normalizeBindAddr, parseMcpHttpAddr, rpcTlsOptionsFromWire } from "./addr.core.js";
 export { type BinSpec, runBinMain, startBin, startRemoteBin } from "./bin-main.wire.js";
-export { HELP_ENV_LINES, buildCliHelpText, buildRemoteCliHelpText } from "./cli-help.core.js";
 export {
-  type ArgvFlagValue,
-  CliFlagError,
-  type MetaAction,
-  type ParsedTransportCommand,
   type ShellInvocation,
-  type ShellParseOptions,
-  type TransportCommandCatalog,
-  beforeDashDash,
-  flagNameOf,
   parseMetaAction,
   parseShellInvocation,
-  parseTransportCommandArgv,
-  readArgvFlagValue,
   rejectBannedFlags,
   scanBinMeta,
   scanOutputFormat,
   validateShellInvocation,
-  shortFlagHint,
   wantsJsonFormat,
   wantsVersion,
 } from "./cli-parse.core.js";
-export { type ServeTransportCliOptions, serveTransportCli, serveTransportForShell } from "./cli-serve.wire.js";
-export type { BlobPutResult, TransportProgressEvent } from "./client.types.js";
-export { type ControlEmitSpec, emitControlResult, okVerbResult } from "./control-emit.wire.js";
-export { parseMcpHttpAddr, rpcTlsOptionsFromWire } from "./flag-values.core.js";
+export { serveTransportCli } from "./cli-serve.wire.js";
+export type { BlobPutResult, TransportApp } from "./client.types.js";
+export { HELP_ENV_LINES, emitControlResult } from "./control-emit.wire.js";
 export { formatCapsResult, formatControlResult, formatDrift, formatDryRun, formatSurfaceResult, formatVerify } from "./format.core.js";
 export {
   formatInspectCell,
@@ -35,14 +22,22 @@ export {
   formatInspectSession,
   formatInspectTurn,
 } from "./format-inspect.core.js";
-export { resolveInlineJsonArg } from "./inline-json.wire.js";
-export { type ShellMainSpec, resolveShellHeaders, runMcpWithApp, runShellMain } from "./main-shell.wire.js";
-export { type McpHttpServeOptions, serveMcpHttp } from "./mcp-http.wire.js";
+export {
+  type ShellDispatch,
+  type ShellMainSpec,
+  prepareShellDispatch,
+  resolveShellHeaders,
+  runMcpWithApp,
+  runShellMain,
+  serveShellApp,
+} from "./main-shell.wire.js";
+export { serveMcpHttp } from "./mcp-http.wire.js";
 export { serveMcpStdio } from "./mcp-stdio.wire.js";
 export type { McpHttpAddr, McpHttpOptions, McpHttpServerHandle, ServeMcpOptions, TransportAuthOptions } from "./mcp.types.js";
 export { deliverBlobPutResult, deliverRemoteResult, requestedOutFile, writeRequestedOutFile } from "./output-delivery.wire.js";
 export { createRemoteTransportApp } from "./remote-app.wire.js";
 export { runRemoteMain } from "./remote-main.wire.js";
+export { resolveInlineJsonArg } from "./rpc-arg-resolve.wire.js";
 export { handleRemoteBlobPut } from "./rpc-blob.wire.js";
 export { invokeRpcControlVerb, invokeRpcSocket, uploadBlob } from "./rpc-client.wire.js";
 export { mapSurfaceFailure } from "./rpc-corr.wire.js";

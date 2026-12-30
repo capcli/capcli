@@ -6,13 +6,20 @@ import type {
   ClockFn,
   Culprit,
   DiagnosticCode,
+  IpcMethod,
   JcsObject,
+  JcsValue,
   MirrorConfig,
   MirrorLease,
+  QueryRouteRequest,
+  QueryRouteResult,
   RegistryJson,
+  RepairRequest,
+  RepairResponse,
   ResolvedViewSpec,
   RuntimeEnv,
   SchemaNode,
+  ServerHealth,
   Taint,
   TransitionPair,
   TurnInputEnvelope,
@@ -241,7 +248,7 @@ export interface S3Credentials {
   readonly endpoint?: string | undefined;
 }
 
-export type S3TransportRequest = Omit<PinnedHttpRequest, "egressHosts">;
+export type S3TransportRequest = Omit<PinnedHttpRequest, "egress_hosts">;
 
 export type S3TransportFn = (req: S3TransportRequest) => Promise<PinnedHttpResponse>;
 
@@ -290,7 +297,7 @@ export type SqlViewQueryFn = (input: SqlViewQueryInput) => Promise<ViewEnvelope>
 
 export interface EngineHandleOptions {
   readonly mirror?: MirrorBinding | undefined;
-  readonly vaultScan?: VaultScanFn | undefined;
+  readonly vaultScan?: VaultScanFn | null | undefined;
   readonly sqlViewQuery?: SqlViewQueryFn | undefined;
   readonly requireVaultScan?: boolean | undefined;
 }
@@ -320,4 +327,16 @@ export interface PreparedTurnContext {
   readonly turnInput: TurnInputEnvelope;
   readonly prefetched: Readonly<Record<string, TurnViewData>>;
   readonly registry: RegistryJson | null;
+}
+
+export type EmbeddedServerHandler = (method: IpcMethod, params: JcsObject) => Promise<JcsValue>;
+
+export interface PeerOps {
+  readonly kernelSocketPath: string;
+  readonly queryRoute: (req: QueryRouteRequest) => Promise<QueryRouteResult>;
+  readonly health: (serverId?: string) => Promise<ServerHealth>;
+  readonly repair: (req: RepairRequest) => Promise<RepairResponse>;
+  readonly registerEmbedded: (serverId: string, handler: EmbeddedServerHandler) => void;
+  readonly restartServer: (serverId: string) => Promise<void>;
+  readonly stop: () => Promise<void>;
 }

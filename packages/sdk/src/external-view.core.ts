@@ -3,7 +3,6 @@ import {
   type ExternalViewSpec,
   type JcsObject,
   type SchemaNode,
-  type TaintPolicy,
   assertStrictJcs,
   contractFail,
   isArrayOf,
@@ -12,26 +11,24 @@ import {
   unwrapSchema,
   validateSchemaNode,
 } from "@capcli/protocol";
+import { type PhasedNext, makePhasedBuilder } from "./builder.core.js";
 import type { ExternalViewBuilder, InitialExternalViewPhase } from "./external-view.types.js";
 import { assertNonEmptyCore, assertSafeEntityIdCore } from "./fail.core.js";
 import { isSchemaNodeCarrier, once } from "./schema.core.js";
 
-interface ExternalViewState {
-  readonly provider: string;
-  readonly view: string;
+interface ExternalViewState extends Omit<ExternalViewSpec, "doc" | "params" | "row" | "sim_mock"> {
   readonly doc?: string;
-  readonly taintPolicy: TaintPolicy;
   readonly params?: SchemaNode;
   readonly row?: SchemaNode;
-  readonly simMock?: readonly JcsObject[];
+  readonly sim_mock?: readonly JcsObject[];
 }
 
 interface ExternalViewBuilderCore {
   readonly doc: (text: string) => ExternalViewBuilderCore;
-  readonly taintPolicy: (policy: unknown) => ExternalViewBuilderCore;
+  readonly taint_policy: (policy: unknown) => ExternalViewBuilderCore;
   readonly params: (schema: unknown) => ExternalViewBuilderCore;
   readonly row: (schema: unknown) => ExternalViewBuilderCore;
-  readonly simMock: (rows: unknown) => ExternalViewBuilderCore;
+  readonly sim_mock: (rows: unknown) => ExternalViewBuilderCore;
   readonly build: () => ExternalViewSpec;
 }
 
@@ -42,11 +39,11 @@ const objectSchemaOf = (schema: unknown, label: string): SchemaNode => {
 };
 
 const normalizeSimMock = (rows: unknown, label: string): readonly JcsObject[] => {
-  if (!isArrayOf(rows)) return contractFail(`${label} simMock must be an array of row objects`);
+  if (!isArrayOf(rows)) return contractFail(`${label} sim_mock must be an array of row objects`);
   return Object.freeze(
     rows.map((row, index) => {
       const value = assertStrictJcs(row);
-      if (!isJcsObject(value)) return contractFail(`${label} simMock[${index}] must be an object`);
+      if (!isJcsObject(value)) return contractFail(`${label} sim_mock[${index}] must be an object`);
       return Object.freeze(value);
     }),
   );
@@ -57,48 +54,45 @@ const buildSpec = (state: ExternalViewState): ExternalViewSpec => {
   if (state.doc === undefined) return contractFail(`${label} missing .doc()`);
   if (state.params === undefined) return contractFail(`${label} missing .params()`);
   if (state.row === undefined) return contractFail(`${label} missing .row()`);
-  if (state.simMock === undefined) return contractFail(`${label} missing .simMock()`);
-  for (const [index, row] of state.simMock.entries()) {
+  if (state.sim_mock === undefined) return contractFail(`${label} missing .sim_mock()`);
+  for (const [index, row] of state.sim_mock.entries()) {
     const errs = validateSchemaNode(state.row, row);
-    if (errs.length > 0) return contractFail(`${label} simMock[${index}] does not match row schema: ${errs.join("; ")}`);
+    if (errs.length > 0) return contractFail(`${label} sim_mock[${index}] does not match row schema: ${errs.join("; ")}`);
   }
   return Object.freeze({
     provider: state.provider,
     view: state.view,
     doc: state.doc,
-    taint_policy: state.taintPolicy,
+    taint_policy: state.taint_policy,
     params: state.params,
     row: state.row,
-    sim_mock: state.simMock,
+    sim_mock: state.sim_mock,
   });
 };
 
-const makeBuilder = (state: ExternalViewState): ExternalViewBuilderCore => {
+const externalViewMethods = (state: ExternalViewState, next: PhasedNext<ExternalViewState>): ExternalViewBuilderCore => {
   const label = `externalView ${state.provider}.${state.view}`;
-  const next = (patch: Partial<ExternalViewState>): ExternalViewBuilderCore => makeBuilder({ ...state, ...patch });
-  return Object.freeze({
+  return {
     doc: (text: string) => next({ doc: once(state.doc, "doc", assertNonEmptyCore(text, `${label} doc`)) }),
-    taintPolicy: (policy: unknown) => {
+    taint_policy: (policy: unknown) => {
       const hit = typeof policy === "string" ? pickOneOf(EXTERNAL_VIEW_TAINT_POLICIES, policy) : undefined;
-      return hit !== undefined ? next({ taintPolicy: hit }) : contractFail(`${label} taintPolicy must be aggregate or clean_only`);
+      return hit !== undefined ? next({ taint_policy: hit }) : contractFail(`${label} taint_policy must be aggregate or clean_only`);
     },
     params: (schema: unknown) => next({ params: once(state.params, "params", objectSchemaOf(schema, `${label} params`)) }),
     row: (schema: unknown) => next({ row: once(state.row, "row", objectSchemaOf(schema, `${label} row`)) }),
-    simMock: (rows: unknown) => next({ simMock: once(state.simMock, "simMock", normalizeSimMock(rows, label)) }),
+    sim_mock: (rows: unknown) => next({ sim_mock: once(state.sim_mock, "sim_mock", normalizeSimMock(rows, label)) }),
     build: () => buildSpec(state),
-  });
+  };
 };
 
-const isPhasedExternalViewBuilder = (
-  builder: ExternalViewBuilderCore,
-): builder is ExternalViewBuilderCore & ExternalViewBuilder<InitialExternalViewPhase> =>
-  [builder.doc, builder.taintPolicy, builder.params, builder.row, builder.simMock, builder.build].every((fn) => typeof fn === "function");
-
-export const externalView = (provider: string, view: string): ExternalViewBuilder<InitialExternalViewPhase> => {
-  const builder = makeBuilder({
-    provider: assertSafeEntityIdCore(provider, "externalView provider"),
-    view: assertSafeEntityIdCore(view, "externalView view"),
-    taintPolicy: "aggregate",
-  });
-  return isPhasedExternalViewBuilder(builder) ? builder : contractFail("externalView builder shape corrupt");
-};
+export const externalView = (provider: string, view: string): ExternalViewBuilder<InitialExternalViewPhase> =>
+  makePhasedBuilder<ExternalViewState, ExternalViewBuilderCore, ExternalViewBuilder<InitialExternalViewPhase>>(
+    {
+      provider: assertSafeEntityIdCore(provider, "externalView provider"),
+      view: assertSafeEntityIdCore(view, "externalView view"),
+      taint_policy: "aggregate",
+    },
+    externalViewMethods,
+    ["doc", "taint_policy", "params", "row", "sim_mock", "build"],
+    "externalView",
+  );

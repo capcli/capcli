@@ -9,7 +9,7 @@ export const { manifest, handle, fixtures } = cell("node")
   .partitioned("id")
   .state(nodeState)
   .messages({
-    upsert: { schema: nodeState, requireClean: false },
+    upsert: { schema: nodeState, require_clean: false },
   })
   .handlers({
     upsert: ({ ctx, payload }) => (payload.id !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate(payload)]),

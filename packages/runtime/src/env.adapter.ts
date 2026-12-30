@@ -17,4 +17,10 @@ export function readEnvVarStrict(name: string, remedy: string): string | undefin
   return raw;
 }
 
-export { homedir, tmpdir };
+export function homeDir(): string {
+  return homedir();
+}
+
+export function tempDir(): string {
+  return tmpdir();
+}

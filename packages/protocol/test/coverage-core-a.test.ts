@@ -66,7 +66,8 @@ describe("archive entries and blob refs", () => {
   test("sorts, skips root markers, slices", () => {
     const out = normalizeArchiveEntries([entry("b.js"), entry(".capcli-root"), entry("instance.json"), entry("a.js")], "cell1");
     expect(out.entries.map((e) => e.path)).toEqual(["a.js", "b.js"]);
-    expect(out.sliceCell).toBe("cell1");
+    expect(out.slice).toBe("cell1");
+    expect(Object.hasOwn(out, "sliceCell")).toBe(false);
   });
   test("mapBlobRefs walks strings, arrays, objects, scalars", () => {
     const resolved = mapBlobRefs({ a: "@blob:img.png", b: ["@blob:x", 1, null, true], c: "plain" }, (p) => `resolved:${p}`);

@@ -8,14 +8,12 @@ import {
   type IoExecutionResult,
   type IoOutboxQuotaRecord,
   type JcsObject,
+  type JcsValue,
   type ResourceSpec,
   type SimMode,
-  type UrlLike,
   assertSafeEgressUrl,
   createCapcliError,
-  encodeBase64Pure,
   isJcsObject,
-  isLoopbackHost,
   normalizeIoReplyCore,
   parseHttpDateMsCore,
   parseJcs,
@@ -36,38 +34,19 @@ const parseRetryAfterMs = (header: string | null, nowMs: number, parseHttpDate: 
   return Number.isFinite(raw) ? Math.max(1_000, Math.min(300_000, Math.round(raw))) : 5_000;
 };
 
-const parseEgressBaseUrl = (
-  baseUrl: string,
-  opts: { readonly httpsOnly?: boolean | undefined; readonly allowLoopback?: boolean | undefined },
-): UrlLike => {
-  if (opts.allowLoopback === true) {
-    let url: UrlLike | null = null;
-    try {
-      url = parseUrl(baseUrl);
-    } catch {
-      url = null;
-    }
-    if (url !== null && isLoopbackHost(url.hostname.toLowerCase())) {
-      if ((url.protocol !== "http:" && url.protocol !== "https:") || (opts.httpsOnly === true && url.protocol !== "https:"))
-        throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `blocked egress protocol ${url.protocol}`, culprit: "caller" });
-      if (url.username.length > 0 || url.password.length > 0)
-        throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "egress url must not embed credentials", culprit: "caller" });
-      return url;
-    }
-  }
-  return assertSafeEgressUrl(baseUrl, { httpsOnly: opts.httpsOnly ?? false });
-};
-
 export function resolveIoTargetUrlCore(
   baseUrl: string,
   pathTemplate: string,
   params: JcsObject,
-  egressHosts: readonly string[],
-  opts: { readonly httpsOnly?: boolean | undefined; readonly allowLoopback?: boolean | undefined } = {},
+  egress_hosts: readonly string[],
+  opts: { readonly https_only?: boolean | undefined; readonly allow_loopback?: boolean | undefined } = {},
 ): string {
-  const base = parseEgressBaseUrl(baseUrl, opts);
-  if (!hostMatchesAllowlist(base.hostname.toLowerCase(), egressHosts)) {
-    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `host ${base.hostname} not in egressHosts`, culprit: "caller" });
+  const base = assertSafeEgressUrl(baseUrl, {
+    https_only: opts.https_only ?? false,
+    ...(opts.allow_loopback !== undefined ? { allow_loopback: opts.allow_loopback } : {}),
+  });
+  if (!hostMatchesAllowlist(base.hostname.toLowerCase(), egress_hosts)) {
+    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `host ${base.hostname} not in egress_hosts`, culprit: "caller" });
   }
   if (pathTemplate.startsWith("//") || pathTemplate.includes("://"))
     throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "unsafe path template", culprit: "caller" });
@@ -99,6 +78,7 @@ export function buildIoRequestHeadersCore(
   idempotencyHeader: string | undefined,
   idempotencyKey: string,
   hmacSha256Hex: HmacFn,
+  encodeBase64: (bytes: Uint8Array) => string,
 ): Readonly<Record<string, string>> {
   const secret = secrets[auth.vault_ref];
   if (secret === undefined || secret.length === 0)
@@ -108,7 +88,7 @@ export function buildIoRequestHeadersCore(
   }
   const authHdr: Readonly<Record<HttpAuthSpec["type"], Readonly<Record<string, string>>>> = {
     bearer: { authorization: `Bearer ${secret}` },
-    basic: { authorization: `Basic ${encodeBase64Pure(utf8Bytes(secret))}` },
+    basic: { authorization: `Basic ${encodeBase64(utf8Bytes(secret))}` },
     hmac: { "x-signature": hmacSha256Hex(secret, idempotencyKey) },
   };
   return {
@@ -149,6 +129,33 @@ export function classifyIoResponse(
     };
   }
   return { status: "failed", http_status: status, error_code: DiagCode.E_IO_UPSTREAM };
+}
+
+interface MockOutboxSettlementInput {
+  readonly status: number;
+  readonly delivery: IoDeliveryMode;
+  readonly nowMs: number;
+  readonly retryAfterHeader?: string | null | undefined;
+  readonly attempts?: number | undefined;
+  readonly maxAttempts?: number | undefined;
+  readonly body?: JcsValue | undefined;
+  readonly outboxId: string;
+}
+
+export function classifyMockOutboxSettlement(input: MockOutboxSettlementInput): IoExecutionResult {
+  const base = classifyIoResponse(
+    input.status,
+    input.delivery,
+    input.nowMs,
+    input.retryAfterHeader ?? null,
+    undefined,
+    input.attempts,
+    input.maxAttempts,
+  );
+  if (base.status === "retry" || base.status === "ambiguous") return base;
+  if (base.status === "done")
+    return { ...base, reply_payload: normalizeIoReplyCore(true, input.body, undefined, input.status, input.outboxId) };
+  return { ...base, reply_payload: normalizeIoReplyCore(false, undefined, base.error_code, input.status, input.outboxId) };
 }
 
 export function assertIoRateQuotaCore(minCount: number, monthCount: number, callsPerMin: number, callsPerMonth: number): void {

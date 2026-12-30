@@ -2,7 +2,7 @@ import { type SqlScalar, fromEntries, safeTargetCellParts } from "@capcli/protoc
 import { whereSqlOf, withScopeClauseCore } from "./query-scope.core.js";
 import type { CellCountRecord, EngineMetricsSnapshot, EngineScopedCounts, EngineStore } from "./store.types.js";
 
-export type EngineDbCounts = Pick<EngineMetricsSnapshot, "quarantinedCells" | "dlqDepth" | "ambiguousIo" | "secretLeaks">;
+type EngineDbCounts = Pick<EngineMetricsSnapshot, "quarantinedCells" | "dlqDepth" | "ambiguousIo" | "secretLeaks">;
 
 export const readEngineDbCounts = (store: EngineStore): EngineDbCounts =>
   store.txn.withDb("ro", (db) => ({
@@ -66,7 +66,7 @@ function aggregateCellCounts(store: EngineStore, scopeKey: string, cellType?: st
       if (r.status === "quarantined") acc.quarantined += r.cnt;
     }
     for (const d of dlqRows) {
-      const { cellType: cellId } = safeTargetCellParts(d.target);
+      const { cell_type: cellId } = safeTargetCellParts(d.target);
       if (cellId.length > 0 && (cellType === undefined || cellId === cellType)) getAcc(cellId).dlq += d.cnt;
     }
     return [...map.entries()].map(([ct, v]) => ({

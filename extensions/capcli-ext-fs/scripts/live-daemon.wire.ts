@@ -179,10 +179,10 @@ export const { manifest, handle, fixtures } = cell("note")
   .state(noteState)
   .rights([])
   .messages({
-    create: { schema: noteState, requireClean: true },
-    patch: { schema: s.object({ title: s.string().optional(), body: s.string().optional() }), requireClean: true },
-    bridge_patch: { schema: s.object({ title: s.string().optional(), body: s.string().optional() }), requireClean: false },
-    remove: { schema: s.object({}), requireClean: true },
+    create: { schema: noteState, require_clean: true },
+    patch: { schema: s.object({ title: s.string().optional(), body: s.string().optional() }), require_clean: true },
+    bridge_patch: { schema: s.object({ title: s.string().optional(), body: s.string().optional() }), require_clean: false },
+    remove: { schema: s.object({}), require_clean: true },
   })
   .handlers({
     create: ({ payload, ctx }) => (payload.id !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })]),
@@ -205,7 +205,7 @@ export const { manifest, handle, fixtures } = cell("audit_log")
   .partitioned("id")
   .state(auditState)
   .rights([])
-  .messages({ record: { schema: auditState, requireClean: true } })
+  .messages({ record: { schema: auditState, require_clean: true } })
   .handlers({
     record: ({ payload, ctx }) => (payload.id !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })]),
   })
@@ -223,8 +223,8 @@ export const { manifest, handle, fixtures } = cell("settings")
   .state(settingsState)
   .rights([])
   .messages({
-    configure: { schema: settingsState, requireClean: true },
-    remove: { schema: s.object({}), requireClean: true },
+    configure: { schema: settingsState, require_clean: true },
+    remove: { schema: s.object({}), require_clean: true },
   })
   .handlers({
     configure: ({ payload, ctx }) => (payload.id !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })]),
@@ -765,7 +765,7 @@ async function flowTaint(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Array): Prom
   } catch (error) {
     taintCode = error instanceof FsTransportError ? error.code : "";
   }
-  check("13 untrusted emit to requireClean target E_TAINT_REJECTED", taintCode === "E_TAINT_REJECTED", taintCode);
+  check("13 untrusted emit to require_clean target E_TAINT_REJECTED", taintCode === "E_TAINT_REJECTED", taintCode);
   check("13 rejected emit created nothing", ctx.index.get("note", "taint1") === undefined);
   const clean = mustObject(await ctx.invoker.invoke("emit", taintEmit("live-taint-clean-1", "fs:live-taint-clean")), "emit");
   check("14 clean create settled epoch 1", clean["state_epoch"] === 1, `commit_seq=${clean["commit_seq"]}`);

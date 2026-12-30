@@ -13,7 +13,7 @@ const ctx: SurfaceContext = {
 
 describe("__svc multi-call dispatch", () => {
   test("names are io|view|surface", () => {
-    expect(SVC_NAMES).toEqual(["io", "view", "surface"]);
+    expect(SVC_NAMES).toEqual(["io", "view"]);
   });
 
   test("unknown and surface entries fail typed without spawning", async () => {

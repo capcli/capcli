@@ -1,42 +1,138 @@
-import { assertInstanceConfigNoDrift, readActiveRegistry, readInstanceConfig } from "@capcli/engine";
-import type { EngineStore } from "@capcli/engine";
 import {
+  type EngineStore,
   assertEnvMatch,
+  assertInstanceConfigNoDrift,
   claimMirrorOnBoot,
   clearHeartbeat,
   disableWalAutocheckpoint,
+  openEngineStore,
   readActiveBundle,
+  readActiveRegistry,
+  readEngineMetricsSnapshot,
+  readInstanceConfig,
   readRuntimeMeta,
 } from "@capcli/engine";
-import { DiagCode, type MirrorLease, type WebhookServerHandle, createCapcliError, parseRootConfig } from "@capcli/protocol";
-import { nowMs } from "@capcli/runtime";
-import { readOptionalTextFile, resolveCanonicalPath, writeTextFile } from "@capcli/runtime";
+import { loadStagedBundle } from "@capcli/governance";
+import {
+  DEFAULT_SYSTEM_LIMITS,
+  DiagCode,
+  type MirrorLease,
+  type RegistryJson,
+  type ResolvedViewSpec,
+  type Semaphore,
+  type ViewSpec,
+  type WebhookEntry,
+  type WebhookServerHandle,
+  createCapcliError,
+  decodeUtf8,
+  objectEntries,
+  objectValues,
+  parseRootConfig,
+  parseSignalTarget,
+} from "@capcli/protocol";
+import { fileExists, joinPath, nowMs, readOptionalTextFile, resolveCanonicalPath, writeTextFile } from "@capcli/runtime";
+import { buildViewDefinition } from "@capcli/sql-view-server";
+import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core.js";
 import { materializeEmbeddedSdk } from "./materialize.wire.js";
-import { createS3Deps } from "./mirror-controller.wire.js";
-import type { MirrorController } from "./mirror-controller.wire.js";
+import { renderPrometheusMetrics } from "./metrics.core.js";
+import { type MirrorController, createS3Deps } from "./mirror-controller.wire.js";
 import { flushMirrorOnStop } from "./mirror-sync.wire.js";
-import { hydrateBundleDir, openExistingSurfaceStore } from "./store.wire.js";
-import type { DaemonHandle, DaemonRuntimeSnapshot, DaemonStartOptions, MirrorLock } from "./surface.types.js";
-import { collectWebhookEntriesCore } from "./webhook-entries.core.js";
+import { hydrateBundleDir } from "./store.wire.js";
+import type { DaemonHandle, DaemonStartOptions, RuntimeSnapshot } from "./surface.types.js";
 
-export function loadDaemonRuntime(store: EngineStore, stateDir: string): DaemonRuntimeSnapshot {
-  const bundlesDir = `${stateDir}/public/bundles`;
-  const config = readInstanceConfig(store);
-  const journalArchiveDir = config.journal_archive_mode === "archive" ? `${stateDir}/private/archive` : null;
-  const { meta, bundle } = readActiveBundle(store);
-  void config;
-  if (meta.active_bundle_sha === null || bundle === null) {
-    return { activeBundleSha: null, journalArchiveDir, resources: {}, webhooks: [] };
+function webhookEntriesOf(registry: RegistryJson | null): readonly WebhookEntry[] {
+  const entries: WebhookEntry[] = [];
+  for (const res of objectValues(registry?.resources ?? {})) {
+    if (res.webhook === undefined) continue;
+    const parsed = parseSignalTarget(res.webhook.target);
+    const msgSpec = parsed.kind === "cell" ? registry?.cells[parsed.cellId]?.messages[parsed.msgName] : undefined;
+    if (msgSpec !== undefined) entries.push({ resource: res, target_schema: msgSpec.schema, require_clean: msgSpec.require_clean });
   }
-  hydrateBundleDir(store, meta.active_bundle_sha, `${bundlesDir}/${meta.active_bundle_sha}`);
-  const registry = readActiveRegistry(store);
-  if (registry === null) return { activeBundleSha: null, journalArchiveDir, resources: {}, webhooks: [] };
+  return entries;
+}
+
+function viewDefsOf(
+  registryViews: Readonly<Record<string, ViewSpec>>,
+  cellJsFiles: Readonly<Record<string, Uint8Array>>,
+): Readonly<Record<string, ResolvedViewSpec>> {
+  const defs: Record<string, ResolvedViewSpec> = {};
+  for (const [viewId, entry] of objectEntries(registryViews)) {
+    const bundleSql = cellJsFiles[`views/${viewId}.sql`];
+    if (bundleSql !== undefined && bundleSql.byteLength > 0) {
+      defs[viewId] = buildViewDefinition(viewId, decodeUtf8(bundleSql), entry);
+    } else if (isDefaultViewIdCore(viewId)) {
+      defs[viewId] = buildViewDefinition(viewId, getDefaultViewsSqlCore()[viewId], entry);
+    } else {
+      throw createCapcliError({
+        code: DiagCode.E_SCHEMA_DRIFT,
+        remedy: `active bundle view ${viewId} has no verified views/${viewId}.sql; refusing disk fallback`,
+        culprit: "engine",
+      });
+    }
+  }
+  for (const viewId of Object.keys(getDefaultViewsSqlCore())) {
+    if (defs[viewId] !== undefined || !isDefaultViewIdCore(viewId)) continue;
+    defs[viewId] = buildViewDefinition(viewId, getDefaultViewsSqlCore()[viewId], getDefaultViewEntryCore(viewId));
+  }
+  return defs;
+}
+
+export function loadRuntimeSnapshot(
+  store: EngineStore,
+  stateDir: string,
+  opts?: { readonly hydrate?: boolean | undefined },
+): RuntimeSnapshot {
+  const instance = readInstanceConfig(store);
+  const journalArchiveDir = instance.journal_archive_mode === "archive" ? `${stateDir}/private/archive` : null;
+  const { meta, bundle } = readActiveBundle(store);
+  const activeBundleSha = meta.active_bundle_sha !== null && bundle !== null ? meta.active_bundle_sha : null;
+  if (activeBundleSha !== null && opts?.hydrate !== false)
+    hydrateBundleDir(store, activeBundleSha, `${stateDir}/public/bundles/${activeBundleSha}`);
+  const registry = activeBundleSha !== null ? readActiveRegistry(store) : null;
+  const staged = activeBundleSha === null ? null : loadStagedBundle(joinPath(stateDir, "public", "bundles"), activeBundleSha, instance.env);
+  const resources = registry?.resources ?? {};
   return {
-    activeBundleSha: meta.active_bundle_sha,
+    activeBundleSha: registry === null ? null : activeBundleSha,
     journalArchiveDir,
-    resources: registry.resources,
-    webhooks: collectWebhookEntriesCore(registry),
+    instance,
+    endpoints: instance.endpoints,
+    simMode: instance.sim.mode,
+    env: instance.env,
+    resources,
+    maxWorkers: instance.max_workers,
+    limits: registry?.limits ?? DEFAULT_SYSTEM_LIMITS,
+    vaultBackend: instance.vault.backend,
+    vaultRefs: objectValues(resources).flatMap((res) => res.vault_refs ?? []),
+    webhooks: webhookEntriesOf(registry),
+    viewDefs: viewDefsOf(registry?.views ?? {}, staged?.cell_js_files ?? {}),
+    dbPath: store.dbPath,
   };
+}
+
+export function loadRuntimeSnapshotFromStateDir(stateDir: string): RuntimeSnapshot {
+  const store = openEngineStore(joinPath(stateDir, "private", "capcli.db"), { kind: "readonly", stateDir });
+  try {
+    return loadRuntimeSnapshot(store, stateDir, { hydrate: false });
+  } finally {
+    store.close();
+  }
+}
+
+export function renderReadonlySvcMetrics(dbPath: string): string {
+  if (!fileExists(dbPath))
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `svc metrics snapshot unavailable: daemon store ${dbPath} does not exist; run capcli init and capcli up`,
+      culprit: "engine",
+      retryable: true,
+      nextCommand: "capcli up",
+    });
+  const store = openEngineStore(dbPath, { kind: "readonly" });
+  try {
+    return renderPrometheusMetrics(readEngineMetricsSnapshot(store));
+  } finally {
+    store.close();
+  }
 }
 
 export async function bootDaemonStore(
@@ -51,7 +147,12 @@ export async function bootDaemonStore(
     const expectedInstanceId = root !== null ? root.instance_id : readRuntimeMeta(store).instance_id;
     store.close();
     mirrorLease = await claimMirrorOnBoot({ uri: opts.mirrorUri, sync: false }, store.dbPath, expectedInstanceId, nowMs(), createS3Deps());
-    activeStore = openExistingSurfaceStore({ storePath: store.dbPath, ...opts, requestedEnv: opts.env });
+    activeStore = openEngineStore(store.dbPath, {
+      kind: "existing",
+      workspaceDir: opts.workspaceDir,
+      stateDir: opts.stateDir,
+      requestedEnv: opts.env,
+    });
   }
   try {
     if (opts.mirrorUri !== undefined) disableWalAutocheckpoint(activeStore);
@@ -87,7 +188,7 @@ interface DaemonHandleInput {
   readonly webhookRef: { current: WebhookServerHandle | undefined };
   readonly mirrorUri: string | undefined;
   readonly mirror: MirrorController;
-  readonly withMirrorLock: MirrorLock;
+  readonly withMirrorLock: Semaphore["run"];
 }
 
 export function createDaemonHandle(input: DaemonHandleInput): DaemonHandle {

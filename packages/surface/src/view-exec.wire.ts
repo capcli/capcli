@@ -1,5 +1,4 @@
-import type { EngineStore } from "@capcli/engine";
-import { type ServerSupervisor, readInstanceConfig, readRuntimeMeta } from "@capcli/engine";
+import { type EngineStore, type ServerSupervisor, readInstanceConfig, readRuntimeMeta } from "@capcli/engine";
 import {
   DiagCode,
   type JcsObject,
@@ -36,7 +35,7 @@ function resolveViewSql(store: EngineStore, stateDir: string, safeId: string, ac
   }
   return isDefaultViewIdCore(safeId) ? getDefaultViewsSqlCore()[safeId] : null;
 }
-export interface WorkspaceViewRequest {
+interface WorkspaceViewRequest {
   readonly store: EngineStore;
   readonly stateDir: string;
   readonly viewId: string;
@@ -49,7 +48,7 @@ export interface WorkspaceViewRequest {
   readonly supervisor?: ServerSupervisor | undefined;
 }
 
-export async function executeWorkspaceView(req: WorkspaceViewRequest): Promise<{
+async function executeWorkspaceView(req: WorkspaceViewRequest): Promise<{
   readonly items: readonly JcsObject[];
   readonly read_epoch: number;
   readonly envelope: ViewEnvelope;

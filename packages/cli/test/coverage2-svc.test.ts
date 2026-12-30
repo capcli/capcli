@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { decodeIpcFrame, encodeIpcFrame, isJcsObject } from "@capcli/protocol";
 import { connectSocket, serveIpcSocket } from "@capcli/runtime";
 import { type SurfaceContext, runInitVerb } from "@capcli/surface";
-import { SVC_NAMES, readSvcEnv, renderReadonlySvcMetrics, runSvcMain, startSvcMain } from "../src/svc.wire.js";
+import { renderReadonlySvcMetrics } from "@capcli/surface";
+import { SVC_NAMES, readSvcEnv, runSvcMain, startSvcMain } from "../src/svc.wire.js";
 
 const roots: string[] = [];
 let ws = "";
@@ -173,7 +174,7 @@ describe("svc env and dispatch gates", () => {
     restoreEnv();
   });
   test("unknown and surface svc names exit with error code", async () => {
-    expect(SVC_NAMES).toEqual(["io", "view", "surface"]);
+    expect(SVC_NAMES).toEqual(["io", "view"]);
     expect(await runSvcMain(["__svc", "nope"], ctx)).not.toBe(0);
     expect(await runSvcMain(["__svc"], ctx)).not.toBe(0);
     expect(await runSvcMain(["__svc", "surface"], ctx)).not.toBe(0);

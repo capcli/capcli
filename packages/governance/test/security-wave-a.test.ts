@@ -83,7 +83,7 @@ const configJson = (endpoints: InstanceConfig["endpoints"] = {}): string =>
     servers: [],
   });
 const openStore = (dir: string, config: string = configJson()) => {
-  const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_test", config);
   return store;
 };
@@ -472,8 +472,8 @@ describe("webhook dedup precedence", () => {
             now_ms: now,
           },
           secrets: [secret],
-          targetSchema: idSchema,
-          requireClean: false,
+          target_schema: idSchema,
+          require_clean: false,
         });
       };
       const first = await deliver("a");

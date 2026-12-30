@@ -24,30 +24,33 @@ const EMPTY_OBJ: SchemaNode = { kind: "object", properties: {}, required: [], ad
 const MAX_SERVER_COMBOS = 64;
 const REQUIRED_ID_FIRST_CHAR_RE = /^[A-Za-z]/;
 
-function fail(msg: string): never {
-  throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: msg, culprit: "caller" });
-}
-function ssrfFail(msg: string): never {
-  throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: msg, culprit: "caller" });
-}
-
 export const assertResourceEntityIdCore = (id: string, label: string): string => {
   assertEntityId(id, label);
-  if (!REQUIRED_ID_FIRST_CHAR_RE.test(id.slice(0, 1))) fail(`${label} '${id}' must start with a letter`);
+  if (!REQUIRED_ID_FIRST_CHAR_RE.test(id.slice(0, 1)))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: `${label} '${id}' must start with a letter`, culprit: "caller" });
   return id;
 };
 
 export function assertOpenApiSsrfSafeCore(sourceUrl: string): void {
   try {
-    assertSafeEgressUrl(sourceUrl, { httpsOnly: true });
+    assertSafeEgressUrl(sourceUrl, { https_only: true });
   } catch (err) {
-    ssrfFail(`blocked OpenAPI URL ${sourceUrl}: ${err instanceof Error ? err.message : String(err)}`);
+    throw createCapcliError({
+      code: DiagCode.E_IO_SSRF,
+      remedy: `blocked OpenAPI URL ${sourceUrl}: ${err instanceof Error ? err.message : String(err)}`,
+      culprit: "caller",
+    });
   }
 }
 
 const serverVarCandidates = (vars: JcsObject, name: string): readonly string[] => {
   const spec = vars[name];
-  if (!isJcsObject(spec) || typeof spec["default"] !== "string") fail(`OpenAPI server variable {${name}} missing default`);
+  if (!isJcsObject(spec) || typeof spec["default"] !== "string")
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_RESOURCE,
+      remedy: `OpenAPI server variable {${name}} missing default`,
+      culprit: "caller",
+    });
   const candidates = isArrayOf(spec["enum"]) ? spec["enum"].filter((v): v is string => typeof v === "string") : [];
   if (!candidates.includes(spec["default"])) candidates.push(spec["default"]);
   return candidates;
@@ -59,7 +62,12 @@ const expandServerCombos = (vars: JcsObject): readonly Readonly<Record<string, s
     const candidates = serverVarCandidates(vars, name);
     const expanded: Record<string, string>[] = [];
     for (const combo of combos) for (const candidate of candidates) expanded.push({ ...combo, [name]: candidate });
-    if (expanded.length > MAX_SERVER_COMBOS) fail(`OpenAPI server variables exceed ${MAX_SERVER_COMBOS} bounded combinations`);
+    if (expanded.length > MAX_SERVER_COMBOS)
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_RESOURCE,
+        remedy: `OpenAPI server variables exceed ${MAX_SERVER_COMBOS} bounded combinations`,
+        culprit: "caller",
+      });
     combos = expanded;
   }
   return combos;
@@ -82,17 +90,25 @@ const isLocalServerUrl = (raw: string): boolean => {
 
 export function assertOpenApiServersSafeCore(rawJson: string, opts: { readonly allowLocalServers?: boolean } = {}): void {
   const doc = parseJcs(rawJson);
-  if (!isJcsObject(doc)) fail("OpenAPI document must be JSON object");
+  if (!isJcsObject(doc))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: "OpenAPI document must be JSON object", culprit: "caller" });
   const servers = doc["servers"];
   if (servers === undefined) return;
-  if (!isArrayOf(servers)) fail("OpenAPI servers must be array");
+  if (!isArrayOf(servers))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: "OpenAPI servers must be array", culprit: "caller" });
   for (const srv of servers) {
-    if (!isJcsObject(srv) || typeof srv["url"] !== "string") fail("OpenAPI server entry missing url");
+    if (!isJcsObject(srv) || typeof srv["url"] !== "string")
+      throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: "OpenAPI server entry missing url", culprit: "caller" });
     const vars = isJcsObject(srv["variables"]) ? srv["variables"] : {};
     for (const combo of expandServerCombos(vars)) {
       const expanded = srv["url"].replace(/\{([^}]+)\}/g, (_m, k: string) => {
         const val = combo[k];
-        if (val === undefined && !hasOwn(vars, k)) fail(`OpenAPI server URL references unknown variable {${k}}`);
+        if (val === undefined && !hasOwn(vars, k))
+          throw createCapcliError({
+            code: DiagCode.E_VERIFY_RESOURCE,
+            remedy: `OpenAPI server URL references unknown variable {${k}}`,
+            culprit: "caller",
+          });
         return val ?? "";
       });
       if (opts.allowLocalServers === true && isLocalServerUrl(expanded)) continue;
@@ -106,19 +122,27 @@ const resolveRef = (
   raw: JcsValue,
   seen: ReadonlySet<string>,
 ): { readonly obj: JcsObject; readonly seen: ReadonlySet<string> } => {
-  if (!isJcsObject(raw)) fail("OpenAPI schema must be object");
+  if (!isJcsObject(raw))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: "OpenAPI schema must be object", culprit: "caller" });
   const ref = raw["$ref"];
   if (ref === undefined) return { obj: raw, seen };
-  if (typeof ref !== "string" || !ref.startsWith("#/")) fail(`external or invalid OpenAPI $ref ${String(ref)}`);
-  if (seen.has(ref)) fail(`cyclic OpenAPI $ref ${ref}`);
+  if (typeof ref !== "string" || !ref.startsWith("#/"))
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_RESOURCE,
+      remedy: `external or invalid OpenAPI $ref ${String(ref)}`,
+      culprit: "caller",
+    });
+  if (seen.has(ref)) throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: `cyclic OpenAPI $ref ${ref}`, culprit: "caller" });
   let cur: JcsValue = root;
   for (const seg of ref
     .slice(2)
     .split("/")
     .map((p) => p.replace(/~1/g, "/").replace(/~0/g, "~"))) {
-    if (!isJcsObject(cur) || !hasOwn(cur, seg)) fail(`unresolved OpenAPI $ref ${ref}`);
+    if (!isJcsObject(cur) || !hasOwn(cur, seg))
+      throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: `unresolved OpenAPI $ref ${ref}`, culprit: "caller" });
     const next: JcsValue | undefined = cur[seg];
-    if (next === undefined) fail(`unresolved OpenAPI $ref ${ref}`);
+    if (next === undefined)
+      throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: `unresolved OpenAPI $ref ${ref}`, culprit: "caller" });
     cur = next;
   }
   return resolveRef(root, cur, new Set([...seen, ref]));
@@ -129,7 +153,8 @@ const toEnumNode = (rawEnum: readonly JcsValue[]): SchemaNode => {
     (v): v is string | number | boolean => typeof v === "string" || typeof v === "number" || typeof v === "boolean",
   );
   const [first, ...rest] = values;
-  if (first === undefined) fail("OpenAPI enum has no primitive values");
+  if (first === undefined)
+    throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: "OpenAPI enum has no primitive values", culprit: "caller" });
   return { kind: "enum", values: [first, ...rest], meta: {} };
 };
 
@@ -146,7 +171,12 @@ const toObjectNode = (root: JcsObject, obj: JcsObject, refSeen: ReadonlySet<stri
 
 const assertNoCombinators = (obj: JcsObject): void => {
   for (const combinator of ["oneOf", "anyOf", "allOf", "not"]) {
-    if (hasOwn(obj, combinator)) fail(`OpenAPI ${combinator} schemas are not supported; use concrete types`);
+    if (hasOwn(obj, combinator))
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_RESOURCE,
+        remedy: `OpenAPI ${combinator} schemas are not supported; use concrete types`,
+        culprit: "caller",
+      });
   }
 };
 
@@ -155,14 +185,24 @@ const toTypedNode = (root: JcsObject, obj: JcsObject, refSeen: ReadonlySet<strin
   if (t === "string" || t === "boolean" || t === "number") return { kind: "primitive", primitive: t, meta: {} };
   if (t === "integer") return { kind: "primitive", primitive: "int", meta: {} };
   if (t === "array") {
-    if (obj["items"] === undefined) fail("OpenAPI array schema missing items");
+    if (obj["items"] === undefined)
+      throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: "OpenAPI array schema missing items", culprit: "caller" });
     return { kind: "array", items: toSchemaNode(root, obj["items"], refSeen), meta: {} };
   }
   if (t === "object" || isJcsObject(obj["properties"])) {
-    if (t !== "object" && t !== undefined) fail(`unsupported OpenAPI schema type ${String(t)}`);
+    if (t !== "object" && t !== undefined)
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_RESOURCE,
+        remedy: `unsupported OpenAPI schema type ${String(t)}`,
+        culprit: "caller",
+      });
     return toObjectNode(root, obj, refSeen);
   }
-  return fail("OpenAPI schema is untyped (no type/enum/properties); refusing to collapse to empty object");
+  throw createCapcliError({
+    code: DiagCode.E_VERIFY_RESOURCE,
+    remedy: "OpenAPI schema is untyped (no type/enum/properties); refusing to collapse to empty object",
+    culprit: "caller",
+  });
 };
 
 const toSchemaNode = (root: JcsObject, raw: JcsValue, seen: ReadonlySet<string> = new Set()): SchemaNode => {
@@ -230,7 +270,8 @@ const collectOpsForPath = (
     const opRaw = item[method.toLowerCase()];
     if (!isJcsObject(opRaw) || typeof opRaw["operationId"] !== "string") continue;
     const opId = opRaw["operationId"];
-    if (found.has(opId) || entries.some(([id]) => id === opId)) fail(`duplicate OpenAPI operationId ${opId}`);
+    if (found.has(opId) || entries.some(([id]) => id === opId))
+      throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: `duplicate OpenAPI operationId ${opId}`, culprit: "caller" });
     entries.push([opId, buildOpLock({ root, path, method, opId, item, opRaw })]);
   }
   return entries;
@@ -239,10 +280,15 @@ const collectOpsForPath = (
 export function parseOpenApiJsonCore(rawJson: string, selectedOps: readonly string[], specSha256: string): readonly OpenApiOpLock[] {
   assertSha256Hex(specSha256, "caller");
   if (selectedOps.length === 0 || selectedOps.length > FROZEN_LIMITS.MAX_OPENAPI_OPS) {
-    fail(`selectedOps count must be 1..${FROZEN_LIMITS.MAX_OPENAPI_OPS}`);
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_RESOURCE,
+      remedy: `selectedOps count must be 1..${FROZEN_LIMITS.MAX_OPENAPI_OPS}`,
+      culprit: "caller",
+    });
   }
   const root = parseJcs(rawJson);
-  if (!isJcsObject(root) || !isJcsObject(root["paths"])) fail("OpenAPI document missing paths object");
+  if (!isJcsObject(root) || !isJcsObject(root["paths"]))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: "OpenAPI document missing paths object", culprit: "caller" });
   const found = new Map<string, OpenApiOpLock>();
   for (const [path, item] of objectEntries(root["paths"])) {
     if (!isJcsObject(item)) continue;
@@ -250,7 +296,8 @@ export function parseOpenApiJsonCore(rawJson: string, selectedOps: readonly stri
   }
   return [...new Set(selectedOps)].sort(cmpLex).map((opId) => {
     const op = found.get(opId);
-    if (op === undefined) fail(`OpenAPI operationId ${opId} not found`);
+    if (op === undefined)
+      throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: `OpenAPI operationId ${opId} not found`, culprit: "caller" });
     return op;
   });
 }

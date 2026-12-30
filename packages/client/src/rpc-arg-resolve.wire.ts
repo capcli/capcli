@@ -1,9 +1,13 @@
 import {
+  DiagCode,
   type JcsObject,
   type JcsValue,
   TRANSPORT_HEADERS,
   buildWireEnvelopeCore,
   canonicalizeJcs,
+  createCapcliError,
+  parseJcs,
+  parsedCommandOfWireCore,
   resolveSessionId,
   stripUndefined,
 } from "@capcli/protocol";
@@ -11,28 +15,65 @@ import {
   collectWorktreeArchive,
   encodeTransportArchive,
   readEnvMap,
+  readFdText,
   readWorktreeBlobBytes,
   relativizeWorkspacePath,
   resolveBlobRefsAsync,
   resolveClientPayloadInput,
+  stdinIsTty,
 } from "@capcli/runtime";
 import type { TransportInvocationInput } from "@dyffr/contracts";
+import type { ShellInvocation } from "./cli-parse.core.js";
 import { isDryRunInput } from "./output-delivery.wire.js";
 import { mimeFromPath } from "./rpc-blob.wire.js";
 import { uploadBlob } from "./rpc-client.wire.js";
+import { readStdinText } from "./stdio.wire.js";
 
-async function resolveClientJsonArg(
-  rawArg: string,
-  endpoint: string,
-  permitToken: string | undefined,
-  workspaceDir: string,
-  scopeKey: string | undefined,
-): Promise<string> {
+const withWireArg = (shell: ShellInvocation, key: string, value: JcsValue): ShellInvocation => {
+  const wireArgs = { ...shell.wireArgs, [key]: value };
+  return { ...shell, wireArgs, command: parsedCommandOfWireCore(shell.verb, shell.positional, wireArgs) };
+};
+
+type BlobUploader = (blobPath: string) => Promise<string>;
+
+const INLINE_JSON_KEYS: Readonly<Record<string, string | undefined>> = { query: "params", emit: "payload" };
+
+async function resolvePayloadArg(rawArg: string, workspaceDir: string, upload?: BlobUploader): Promise<string> {
   const parsed = resolveClientPayloadInput(rawArg, workspaceDir);
-  const resolved = await resolveBlobRefsAsync(parsed, (blobPath: string) =>
-    uploadBlob(endpoint, permitToken, scopeKey, readWorktreeBlobBytes(blobPath, workspaceDir), mimeFromPath(blobPath)),
-  );
+  const resolved = upload === undefined ? parsed : await resolveBlobRefsAsync(parsed, upload);
   return canonicalizeJcs(resolved);
+}
+
+function withSecretFromStdin(shell: ShellInvocation): ShellInvocation {
+  const isSecretSet = shell.positional[0] === "secret-set" || (shell.positional[0] === "secret" && shell.positional[1] === "set");
+  if (shell.verb !== "permit" || !isSecretSet || shell.wireArgs["secret_value"] !== undefined || stdinIsTty()) return shell;
+  const secret = readFdText(0).trimEnd();
+  if (secret.length === 0) return shell;
+  return withWireArg(shell, "secret_value", secret);
+}
+
+export async function resolveInlineJsonArg(input: ShellInvocation, workspaceDir: string): Promise<ShellInvocation> {
+  const shell = withSecretFromStdin(input);
+  if (shell.verb === "permit") return shell;
+  const key = INLINE_JSON_KEYS[shell.verb];
+  if (key === undefined) return shell;
+  const raw = shell.wireArgs[key];
+  if (typeof raw === "string" && (raw.startsWith("{") || raw.startsWith("["))) {
+    try {
+      parseJcs(raw);
+    } catch {
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `invalid ${key} JSON for ${shell.verb}: not valid JSON`,
+        culprit: "caller",
+      });
+    }
+  }
+  if (typeof raw !== "string" || (raw !== "-" && !(key === "params" && raw.startsWith("@")))) return shell;
+  const resolved = raw === "-" ? readStdinText() : await resolvePayloadArg(raw, workspaceDir);
+  if (resolved === null)
+    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `pipe JSON via stdin for ${shell.verb} ${key} -`, culprit: "caller" });
+  return withWireArg(shell, key, resolved);
 }
 
 async function resolveTransportArgs(
@@ -43,17 +84,16 @@ async function resolveTransportArgs(
 ): Promise<Record<string, JcsValue>> {
   const next: Record<string, JcsValue> = { ...stripUndefined(input.args) };
   for (const key of ["bundle_out", "out", "arg"]) {
-    if (next[key] !== undefined)
-      next[key] = typeof next[key] === "string" ? relativizeWorkspacePath(workspaceDir, next[key], { realpathBase: true }) : next[key];
+    if (typeof next[key] === "string") next[key] = relativizeWorkspacePath(workspaceDir, next[key], { realpathBase: true });
   }
-  if (input.command !== "emit") return next;
-  if (isDryRunInput(input)) return next;
+  if (input.command !== "emit" || isDryRunInput(input)) return next;
   const scopeKey =
     input.headers?.[TRANSPORT_HEADERS.SCOPE] ?? (typeof input.args["scope_key"] === "string" ? input.args["scope_key"] : undefined);
-  if (typeof next["payload"] === "string")
-    next["payload"] = await resolveClientJsonArg(next["payload"], endpoint, permitToken, workspaceDir, scopeKey);
-  if (typeof next["state"] === "string")
-    next["state"] = await resolveClientJsonArg(next["state"], endpoint, permitToken, workspaceDir, scopeKey);
+  const upload: BlobUploader = (blobPath) =>
+    uploadBlob(endpoint, permitToken, scopeKey, readWorktreeBlobBytes(blobPath, workspaceDir), mimeFromPath(blobPath));
+  for (const key of ["payload", "state"]) {
+    if (typeof next[key] === "string") next[key] = await resolvePayloadArg(next[key], workspaceDir, upload);
+  }
   return next;
 }
 
@@ -67,8 +107,7 @@ export async function buildTransportRpcLine(
   const archive = input.command === "verify" ? collectWorktreeArchive(workspaceDir, sliceVal) : undefined;
   const wireArchive: JcsObject = archive !== undefined ? { archive: encodeTransportArchive(archive) } : {};
   const args = await resolveTransportArgs(endpoint, permitToken, workspaceDir, input);
-  const hdrSession = input.headers?.[TRANSPORT_HEADERS.SESSION];
-  const session = hdrSession !== undefined ? hdrSession : resolveSessionId(undefined, readEnvMap());
+  const session = input.headers?.[TRANSPORT_HEADERS.SESSION] ?? resolveSessionId(undefined, readEnvMap());
   const hdrOut = input.headers?.[TRANSPORT_HEADERS.OUT];
   const headers: Record<string, string> = {
     ...input.headers,

@@ -1,5 +1,8 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import type ts from "typescript";
+import type { SourceEntry } from "./ast-shared.core.js";
+import { OWNER_RULES, declaredSymbolNames } from "./owners.core.js";
 import { type GateIssue, listFilesByExtension, relPosix } from "./types.core.js";
 
 const DEMO_GENERATED_HEADINGS: ReadonlySet<string> = new Set(["tsconfig.json"]);
@@ -44,7 +47,17 @@ function checkDemoHeading(rootDir: string, lines: readonly string[], i: number, 
   const target = heading[1] ?? "";
   if (DEMO_GENERATED_HEADINGS.has(target)) return i;
   const sourcePath = join(rootDir, "examples", "escrow-system", target);
-  if (!existsSync(sourcePath)) return i;
+  if (!existsSync(sourcePath)) {
+    if (/^(?:lib|resources|views|cells|scenarios|server)\/[^*]+\.(?:ts|sql|json|md)$/.test(target))
+      issues.push({
+        file: "docs/capcli.demo.md",
+        line: i + 1,
+        col: 1,
+        rule: "demo-heading-unbacked",
+        message: `demo heading '${target}' has no backing file examples/escrow-system/${target}`,
+      });
+    return i;
+  }
   const block = demoBlockAt(lines, i);
   if (block === null) return i;
   const text = lines
@@ -107,9 +120,25 @@ function checkGateAllowlistPathsExist(rootDir: string, issues: GateIssue[]): voi
   }
 }
 
-export function checkDocsAndGateLocks(rootDir: string, issues: GateIssue[]): void {
+function checkOwnerRulesLive(programSfs: ReadonlyMap<string, ts.SourceFile>, issues: GateIssue[]): void {
+  const entries: SourceEntry[] = [...programSfs.entries()].map(([rel, sf]) => ({ rel, sf }));
+  const names = declaredSymbolNames(entries);
+  for (const rule of OWNER_RULES) {
+    if (![...names].some((name) => rule.pattern.test(name)))
+      issues.push({
+        file: "scripts/gate/owners.core.ts",
+        line: 1,
+        col: 1,
+        rule: "owner-rule-dead",
+        message: `owner pattern ${rule.pattern} matches zero live symbols (${rule.reason}); delete or repoint the dead rule`,
+      });
+  }
+}
+
+export function checkDocsAndGateLocks(rootDir: string, programSfs: ReadonlyMap<string, ts.SourceFile>, issues: GateIssue[]): void {
   checkGhostDocRefs(rootDir, issues);
   checkDemoDrift(rootDir, issues);
   checkJscpdIgnoreLock(rootDir, issues);
   checkGateAllowlistPathsExist(rootDir, issues);
+  checkOwnerRulesLive(programSfs, issues);
 }

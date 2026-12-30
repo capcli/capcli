@@ -2,13 +2,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ServerSupervisor } from "@capcli/engine";
-import type { ParsedCommand, VerbResult } from "@capcli/protocol";
-import type { JcsObject } from "@capcli/protocol";
-import { activeContracts, dryRunPlan, knownCellIds } from "../src/init-plan.wire.js";
-import { ensureBundleSigningKey } from "../src/init-workspace.wire.js";
-import { runInitVerb } from "../src/init.wire.js";
-import { assertCliEnvReady, assertOfflineDispatchAllowed, dispatchVerb } from "../src/lifecycle.wire.js";
+import { type ServerSupervisor, assertRuntimeEnvConfig } from "@capcli/engine";
+import type { JcsObject, ParsedCommand, VerbResult } from "@capcli/protocol";
+import { assertOfflineDispatchAllowed, dispatchVerb } from "../src/dispatch.wire.js";
+import { activeContracts, dryRunPlan, ensureBundleSigningKey, knownCellIds, runInitVerb } from "../src/init.wire.js";
 import type { LocalSurfaceContext, SurfaceContext } from "../src/surface.types.js";
 import { withLocalTransportApp } from "../src/transport.wire.js";
 
@@ -69,8 +66,8 @@ import { cell, int, s } from "@capcli/sdk";
 export default cell("order").doc("Order approval cell. Second sentence here.").summary("Orders").partitioned("id")
 .state(s.object({ id: s.string(), status: s.enum(["awaiting_approval","approved","open"]).index(), amount: s.int(), gate_id: s.string().nullable() }))
 .messages({
- open: { schema: s.object({ id: s.string(), amount: s.int() }), requireClean: true, transitions: [["null","awaiting_approval"]] },
- approve: { schema: s.object({ id: s.string(), gate_id: s.string(), decision: s.string(), note: s.string().optional() }), requireClean: true, requireRight: "approve:order.gate", transitions: [["awaiting_approval","approved"]] },
+ open: { schema: s.object({ id: s.string(), amount: s.int() }), require_clean: true, transitions: [["null","awaiting_approval"]] },
+ approve: { schema: s.object({ id: s.string(), gate_id: s.string(), decision: s.string(), note: s.string().optional() }), require_clean: true, require_right: "approve:order.gate", transitions: [["awaiting_approval","approved"]] },
  ping2: { schema: s.object({ id: s.string() }), transitions: [["approved","open"],["open","open"]] },
 })
 .handlers({
@@ -83,19 +80,19 @@ export default cell("order").doc("Order approval cell. Second sentence here.").s
 `;
 const API_RESOURCE = `
 import { resource, s } from "@capcli/sdk";
-export default resource("api").http({ baseUrlRef: "endpoint://api_base", auth: { type: "bearer", vaultRef: "vault://api_sk" }, rateLimit: { callsPerMin: 60, callsPerMonth: 1000 } })
-.operations({ echo: { method: "POST", path: "/echo", delivery: "idempotent", idempotencyHeader: "Idempotency-Key", req: s.object({ id: s.string() }), res: s.object({ id: s.string() }), simMock: { id: "sim" } } })
-.webhook({ signatureHeader: "x-sig", scheme: "hmac_sha256", vaultRef: "vault://api_whsec", toleranceSeconds: 300, target: "order.ping2", scopeKeyFrom: "$.scope_key", partitionKeyFrom: "$.id", payloadMap: { id: "$.id" } })
+export default resource("api").http({ base_url_ref: "endpoint://api_base", auth: { type: "bearer", vault_ref: "vault://api_sk" }, rate_limit: { calls_per_min: 60, calls_per_month: 1000 } })
+.operations({ echo: { method: "POST", path: "/echo", delivery: "idempotent", idempotency_header: "Idempotency-Key", req: s.object({ id: s.string() }), res: s.object({ id: s.string() }), sim_mock: { id: "sim" } } })
+.webhook({ signature_header: "x-sig", scheme: "hmac_sha256", vault_ref: "vault://api_whsec", tolerance_seconds: 300, target: "order.ping2", scope_key_from: "$.scope_key", partition_key_from: "$.id", payload_map: { id: "$.id" } })
 .build();
 `;
 const GRAPH_VIEW = `
 import { externalView, int, s } from "@capcli/sdk";
 export default externalView("graph", "impact")
   .doc("Transitive outbound graph impact traversal")
-  .taintPolicy("aggregate")
+  .taint_policy("aggregate")
   .params(s.object({ root: s.string(), max_depth: s.int().optional() }))
   .row(s.object({ id: s.string(), depth: s.int(), title: s.string() }))
-  .simMock([{ id: "n2", depth: int(1), title: "Downstream" }])
+  .sim_mock([{ id: "n2", depth: int(1), title: "Downstream" }])
   .build();
 `;
 
@@ -188,17 +185,17 @@ beforeAll(async () => {
 describe("init variants", () => {
   test.serial("dry-run plans for workspace/scaffold/resource/worktree/refresh modes", async () => {
     const fresh = tempWs();
-    const plan = dryRunPlan(ctxFor(fresh), { dryRun: true, seed: true }, []);
+    const plan = dryRunPlan(ctxFor(fresh), { dry_run: true, seed: true }, []);
     expect(plan.ok).toBe(true);
     expect(JSON.stringify(plan.data)).toContain("would_write");
-    const scaffoldPlan = dryRunPlan(ctx, { dryRun: true }, ["scaffold", "cell", "draftx"]);
+    const scaffoldPlan = dryRunPlan(ctx, { dry_run: true }, ["scaffold", "cell", "draftx"]);
     expect(scaffoldPlan.ok).toBe(true);
-    expect(dryRunPlan(ctx, { dryRun: true, refreshSurface: true }, []).ok).toBe(true);
-    expect(dryRunPlan(ctx, { dryRun: true, sliceCell: "order" }, []).ok).toBe(true);
+    expect(dryRunPlan(ctx, { dry_run: true, refresh_surface: true }, []).ok).toBe(true);
+    expect(dryRunPlan(ctx, { dry_run: true, slice: "order" }, []).ok).toBe(true);
     expect(activeContracts(ctx).registry).not.toBeNull();
     expect(knownCellIds(ctx).has("order")).toBe(true);
     expect(ensureBundleSigningKey(ctx.stateDir).length).toBeGreaterThan(0);
-    const viaVerb = await runInitVerb(ctxFor(fresh), { dryRun: true, seed: true }, [], noRpc);
+    const viaVerb = await runInitVerb(ctxFor(fresh), { dry_run: true, seed: true }, [], noRpc);
     expect(viaVerb.ok).toBe(true);
     expect(existsSync(join(fresh, "system.manifest"))).toBe(false);
   });
@@ -210,7 +207,7 @@ describe("init variants", () => {
     expect((await runInitVerb(ctx, {}, ["scaffold", "view", "draftview"], noRpc)).ok).toBe(true);
     expect((await runInitVerb(ctx, {}, ["scaffold", "scenario", "draftscen"], noRpc)).ok).toBe(true);
     expect(await codeOf(runInitVerb(ctx, {}, ["scaffold", "cell", "Bad Name!"], noRpc))).toContain("E_");
-    expect((await runInitVerb(ctx, { refreshSurface: true }, [], noRpc)).ok).toBe(true);
+    expect((await runInitVerb(ctx, { refresh_surface: true }, [], noRpc)).ok).toBe(true);
     expect(await codeOf(runInitVerb(ctx, { seed: true }, [], noRpc))).toContain("already");
     rmSync(join(ws, "cells", "draftcell.ts"), { force: true });
     rmSync(join(ws, "views", "draftview.sql"), { force: true });
@@ -218,9 +215,9 @@ describe("init variants", () => {
   });
 
   test.serial("worktree init for known slice, unknown slice rejected", async () => {
-    const worktree = await runInitVerb(ctx, { sliceCell: "order" }, [], noRpc);
+    const worktree = await runInitVerb(ctx, { slice: "order" }, [], noRpc);
     expect(worktree.ok).toBe(true);
-    expect(await codeOf(runInitVerb(ctx, { sliceCell: "ghost" }, [], noRpc))).toContain("E_");
+    expect(await codeOf(runInitVerb(ctx, { slice: "ghost" }, [], noRpc))).toContain("E_");
   });
 
   test.serial("openapi resource from confined local file; missing and escaping paths rejected", async () => {
@@ -265,7 +262,7 @@ describe("init variants", () => {
       expect(prodInit.ok).toBe(true);
       expect(existsSync(join(prod, ".capcli", "private", "keys", "agent.key"))).toBe(false);
       const scoped = tempWs();
-      const scopedInit = await runInitVerb(ctxFor(scoped), { seed: true, env: "prod", scopeKey: "tenant_a" }, [], noRpc);
+      const scopedInit = await runInitVerb(ctxFor(scoped), { seed: true, env: "prod", scope_key: "tenant_a" }, [], noRpc);
       expect(scopedInit.ok).toBe(true);
     },
     30_000,
@@ -276,7 +273,7 @@ describe("status + lifecycle dispatch", () => {
   test.serial("status plain/caps/attention/drift/receipt/session and combo errors", async () => {
     const plain = await run(asRoot({ verb: "status", positional: [], options: {} }));
     expect(plain.ok).toBe(true);
-    const caps = await run(asRoot({ verb: "status", positional: [], options: { caps: true, sliceCell: "order", session: "sess1" } }));
+    const caps = await run(asRoot({ verb: "status", positional: [], options: { caps: true, slice: "order", session: "sess1" } }));
     expect(JSON.stringify(caps.data)).toContain("order");
     const attention = await run(asRoot({ verb: "status", positional: [], options: { attention: true } }));
     expect(attention.ok).toBe(true);
@@ -286,7 +283,7 @@ describe("status + lifecycle dispatch", () => {
     expect(receipt.ok).toBe(true);
     expect(await codeOf(run(asRoot({ verb: "status", positional: [], options: { caps: true, drift: true } })))).toContain("E_");
     expect(await codeOf(run(asRoot({ verb: "status", positional: [], options: { watch: true } })))).toContain("E_");
-    expect(await codeOf(run(asRoot({ verb: "status", positional: [], options: { caps: true, sliceCell: "ghost" } })))).toContain("E_");
+    expect(await codeOf(run(asRoot({ verb: "status", positional: [], options: { caps: true, slice: "ghost" } })))).toContain("E_");
     expect(await codeOf(run(asRoot({ verb: "status", positional: ["extra"], options: {} })))).toContain("E_");
   });
 
@@ -321,7 +318,7 @@ describe("status + lifecycle dispatch", () => {
     expect(await codeOf(run({ verb: "up", positional: [], options: {} }))).toContain("E_");
     expect(await codeOf(run({ verb: "mcp", positional: [], options: {} }))).toContain("E_");
     expect(await codeOf(run({ verb: "query", positional: ["orders"], options: {} }))).toContain("E_");
-    expect(() => assertCliEnvReady()).not.toThrow();
+    expect(() => assertRuntimeEnvConfig()).not.toThrow();
     expect(() => assertOfflineDispatchAllowed(ctx.storePath, "status")).not.toThrow();
   });
 });
@@ -338,7 +335,7 @@ describe("permit verbs", () => {
       asRoot({
         verb: "permit",
         positional: ["grant"],
-        options: { dryRun: true, rights: ["view:orders"], principal: "agent", turnBudget: 50 },
+        options: { dry_run: true, rights: ["view:orders"], principal: "agent", turn_budget: 50 },
       }),
     );
     expect(dryGrant.ok).toBe(true);
@@ -346,7 +343,7 @@ describe("permit verbs", () => {
       asRoot({
         verb: "permit",
         positional: ["grant"],
-        options: { rights: ["view:orders", "emit:order.open"], principal: "agent", turnBudget: 50, scopeKey: "tenant_a" },
+        options: { rights: ["view:orders", "emit:order.open"], principal: "agent", turn_budget: 50, scope_key: "tenant_a" },
       }),
     );
     expect(grant.ok).toBe(true);
@@ -356,13 +353,13 @@ describe("permit verbs", () => {
       await codeOf(run(asRoot({ verb: "permit", positional: ["grant"], options: { rights: ["view:ghost"], principal: "agent" } }))),
     ).toContain("E_");
     expect(
-      await codeOf(run(asRoot({ verb: "permit", positional: ["grant"], options: { rights: ["view:orders"], turnBudget: 0 } }))),
+      await codeOf(run(asRoot({ verb: "permit", positional: ["grant"], options: { rights: ["view:orders"], turn_budget: 0 } }))),
     ).toContain("E_");
     expect(await codeOf(run(asRoot({ verb: "permit", positional: ["grant"], options: { rights: ["not a right"] } })))).toContain("E_");
     expect(await codeOf(run(asRoot({ verb: "permit", positional: ["lst"], options: {} })))).toContain("did you mean");
     expect(await codeOf(run(asRoot({ verb: "permit", positional: ["inspect"], options: {} })))).toContain("E_");
     expect(await codeOf(run(asRoot({ verb: "permit", positional: ["list"], options: { rights: ["view:orders"] } })))).toContain("E_");
-    const dryRevoke = await run(asRoot({ verb: "permit", positional: ["revoke", grantedId], options: { dryRun: true } }));
+    const dryRevoke = await run(asRoot({ verb: "permit", positional: ["revoke", grantedId], options: { dry_run: true } }));
     expect(dryRevoke.ok).toBe(true);
     expect(await codeOf(run(asRoot({ verb: "permit", positional: ["revoke", grantedId], options: {} })))).toContain("E_");
     const revoked = await run(asRoot({ verb: "permit", positional: ["revoke", grantedId], options: { confirm: true } }));
@@ -399,7 +396,7 @@ const outcomeText = (outcome: unknown): string => JSON.stringify(outcome);
 describe("emit verbs (offline admission + dry-run)", () => {
   test.serial("admit, dedup, fixture dry-run, state override, @file payload", async () => {
     const admitted = await run(
-      asRoot({ verb: "emit", positional: ["order:o1.open"], options: { target: "order:o1.open", dedupKey: "cov-dedup-1" } }),
+      asRoot({ verb: "emit", positional: ["order:o1.open"], options: { target: "order:o1.open", dedup_key: "cov-dedup-1" } }),
     ).catch((err: unknown) => err);
     expect(String(admitted)).toContain("missing required");
     const emit = await invoke("emit", {
@@ -522,7 +519,7 @@ describe("data verbs", () => {
     const sha = String(put.data["sha256"] ?? put.data["sha"] ?? "");
     expect(sha.length).toBeGreaterThan(0);
     const dryPut = await run(
-      asRoot({ verb: "data", positional: ["blob-put", "blob.json"], options: { dryRun: true, mime: "application/json" } }),
+      asRoot({ verb: "data", positional: ["blob-put", "blob.json"], options: { dry_run: true, mime: "application/json" } }),
     );
     expect(dryPut.ok).toBe(true);
     const get = await run(asRoot({ verb: "data", positional: ["blob-get", sha], options: { out: join(ws, "blob-out.json") } }));
@@ -532,13 +529,13 @@ describe("data verbs", () => {
       "E_",
     );
     expect(await codeOf(run(asRoot({ verb: "data", positional: ["blob-get", sha], options: {} })))).toContain("E_");
-    const dryBackup = await run(asRoot({ verb: "data", positional: ["backup"], options: { dryRun: true } }));
+    const dryBackup = await run(asRoot({ verb: "data", positional: ["backup"], options: { dry_run: true } }));
     expect(dryBackup.ok).toBe(true);
     const backup = await run(asRoot({ verb: "data", positional: ["backup", join(ws, "backups")], options: {} }));
     expect(backup.ok).toBe(true);
     const snapPath = String(backup.data["file_path"] ?? "");
     expect(existsSync(snapPath)).toBe(true);
-    const dryRestore = await run(asRoot({ verb: "data", positional: ["restore", snapPath], options: { dryRun: true } }));
+    const dryRestore = await run(asRoot({ verb: "data", positional: ["restore", snapPath], options: { dry_run: true } }));
     expect(dryRestore.ok).toBe(true);
     expect(await codeOf(run(asRoot({ verb: "data", positional: ["restore", snapPath], options: {} })))).toContain("E_");
     expect(await codeOf(run(asRoot({ verb: "data", positional: ["repair", "order"], options: {} })))).toContain("E_");
@@ -560,14 +557,14 @@ describe("verify + apply variants", () => {
       try {
         const runV = (parsed: ParsedCommand): Promise<VerbResult> =>
           dispatchVerb(fixture.ctx, { ...parsed, options: { ...parsed.options, permit: fixture.rootToken } }, noRpc);
-        const contracts = await runV({ verb: "verify", positional: [], options: { fast: true, contractsOnly: true } });
+        const contracts = await runV({ verb: "verify", positional: [], options: { fast: true, contracts_only: true } });
         expect(contracts.ok).toBe(true);
-        const infer = await runV({ verb: "verify", positional: [], options: { fast: true, inferRights: true } });
+        const infer = await runV({ verb: "verify", positional: [], options: { fast: true, infer_rights: true } });
         expect(infer.ok).toBe(true);
         const bundleOut = await runV({
           verb: "verify",
           positional: [],
-          options: { fast: true, bundleOut: join(fixture.ws, "bundle-out") },
+          options: { fast: true, bundle_out: join(fixture.ws, "bundle-out") },
         });
         expect(String(bundleOut.data["bundle_sha256"])).toMatch(/^[0-9a-f]{64}$/);
         expect(existsSync(join(fixture.ws, "bundle-out", "registry.json"))).toBe(true);
@@ -575,9 +572,9 @@ describe("verify + apply variants", () => {
         expect(["applied", "staged", "noop"].includes(String(applyExported.data["outcome"]))).toBe(true);
         rmSync(join(fixture.ws, "bundle-out"), { recursive: true, force: true });
         expect(await codeOf(runV({ verb: "apply", positional: ["not-a-target!!"], options: {} }))).toContain("E_");
-        expect(await codeOf(runV({ verb: "apply", positional: [], options: { approveId: "pend_404" } }))).toContain("E_");
-        expect(await codeOf(runV({ verb: "apply", positional: [], options: { rejectId: "pend_404" } }))).toContain("E_");
-        const stageOnly = await runV({ verb: "apply", positional: [], options: { stageOnly: true } });
+        expect(await codeOf(runV({ verb: "apply", positional: [], options: { approve: "pend_404" } }))).toContain("E_");
+        expect(await codeOf(runV({ verb: "apply", positional: [], options: { reject: "pend_404" } }))).toContain("E_");
+        const stageOnly = await runV({ verb: "apply", positional: [], options: { stage: true } });
         expect(stageOnly.ok).toBe(true);
       } finally {
         void fixture;
@@ -640,7 +637,7 @@ describe("sync fence, denial thrash, remote data, inspect ids", () => {
       asRoot({
         verb: "permit",
         positional: ["grant"],
-        options: { rights: ["view:starter"], principal: "agent", turnBudget: 100, scopeKey: "tenant_a" },
+        options: { rights: ["view:starter"], principal: "agent", turn_budget: 100, scope_key: "tenant_a" },
       }),
     );
     const scopedToken = String(grant.data["token"] ?? grant.data["permit_token"] ?? "");

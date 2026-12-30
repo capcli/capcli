@@ -55,7 +55,7 @@ const spec = (provider: string, view: string): ExternalViewSpec => ({
 describe("data repair cell/provider collision", () => {
   test("ambiguous bare target errors naming both; cell:pk repairs; provider-only routes", async () => {
     const stateDir = mkdtempSync(join(tmpdir(), "capcli-repair-collision-"));
-    const store = openEngineStore({ dbPath: join(stateDir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+    const store = openEngineStore(join(stateDir, "private", "capcli.db"), { kind: "bootstrap" });
     const repairedProviders: string[] = [];
     const supervisor: ServerSupervisor = {
       stateDir,

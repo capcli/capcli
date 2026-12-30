@@ -1,11 +1,10 @@
 #!/usr/bin/env bun
-import { buildCliHelpText, startBin } from "@capcli/client";
+import { startBin } from "@capcli/client";
 import { resolveStateDir } from "@capcli/protocol";
 import { readEnvVar, readHostUid, readProcessArgv, resolveWorkspaceDir, stdoutIsTty } from "@capcli/runtime";
 
 startBin(import.meta.main, readProcessArgv(), {
   packageName: "@capcli/cli",
-  helpText: buildCliHelpText,
   run: async (argv) => {
     const { runCliMain } = await import("./channel.wire.js");
     const workspaceDir = resolveWorkspaceDir();

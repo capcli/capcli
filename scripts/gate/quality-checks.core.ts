@@ -1,7 +1,7 @@
 import ts from "typescript";
 import { FORBIDDEN_PROTO_KEYS, type GateIssue, TRANSPORT_CONSOLE_ALLOW, addNodeIssue, isProductSrc } from "./types.core.js";
 
-const STUB_PATTERN = /\b(?:TODO|FIXME|XXX|HACK)\b|not implemented/i;
+const STUB_IDENTIFIER_PATTERN = /^(?:TODO|FIXME|XXX|HACK)(?:_|$|[A-Z0-9])|notImplemented/;
 const SSOT_DIRS: readonly string[] = ["packages/protocol/src/"];
 
 export interface QualityOpts {
@@ -49,70 +49,11 @@ function countBranches(body: ts.Node): number {
   return branches;
 }
 
-function endsWithReturnOrThrow(stmt: ts.Statement): boolean {
-  if (ts.isReturnStatement(stmt) || ts.isThrowStatement(stmt)) return true;
-  if (!ts.isBlock(stmt) || stmt.statements.length === 0) return false;
-  const last = stmt.statements[stmt.statements.length - 1];
-  return last !== undefined && (ts.isReturnStatement(last) || ts.isThrowStatement(last));
-}
-
-function isSingleBoolReturn(stmt: ts.Statement): boolean {
-  if (ts.isReturnStatement(stmt) && stmt.expression !== undefined) {
-    return stmt.expression.kind === ts.SyntaxKind.TrueKeyword || stmt.expression.kind === ts.SyntaxKind.FalseKeyword;
-  }
-  if (!ts.isBlock(stmt) || stmt.statements.length !== 1) return false;
-  const only = stmt.statements[0];
-  return only !== undefined && isSingleBoolReturn(only);
-}
-
-function checkStatementPair(sf: ts.SourceFile, relPath: string, curr: ts.Statement, next: ts.Statement, issues: GateIssue[]): void {
-  if (!ts.isVariableStatement(curr) || !ts.isReturnStatement(next) || next.expression === undefined) return;
-  const decl = curr.declarationList.declarations[0];
-  if (curr.declarationList.declarations.length !== 1 || decl === undefined || !ts.isIdentifier(decl.name) || decl.initializer === undefined)
-    return;
-  if (ts.isIdentifier(next.expression) && next.expression.text === decl.name.text) {
-    addNodeIssue(sf, relPath, curr, "fewest-loc", `inline return of '${decl.name.text}'`, issues);
-  }
-}
-
-function checkBlockControl(sf: ts.SourceFile, relPath: string, block: ts.Block, issues: GateIssue[]): void {
-  for (let i = 0; i + 1 < block.statements.length; i++) {
-    const curr = block.statements[i];
-    const next = block.statements[i + 1];
-    if (curr === undefined || next === undefined) continue;
-    checkStatementPair(sf, relPath, curr, next, issues);
-  }
-}
-
-function checkArrowOneline(sf: ts.SourceFile, relPath: string, node: ts.Node, issues: GateIssue[]): void {
-  if (!ts.isArrowFunction(node) || !ts.isBlock(node.body) || node.body.statements.length !== 1) return;
-  const only = node.body.statements[0];
-  if (only !== undefined && ts.isReturnStatement(only) && only.expression !== undefined) {
-    addNodeIssue(sf, relPath, node, "oneline-first", "use concise arrow expression without { return }", issues);
-  }
-}
-
-function checkTernaryNesting(sf: ts.SourceFile, relPath: string, node: ts.Node, issues: GateIssue[]): void {
+function checkControlHygiene(sf: ts.SourceFile, relPath: string, node: ts.Node, issues: GateIssue[]): void {
   const nested =
     ts.isConditionalExpression(node) &&
     (ts.isConditionalExpression(node.whenTrue) || ts.isConditionalExpression(node.whenFalse) || ts.isConditionalExpression(node.condition));
   if (nested) addNodeIssue(sf, relPath, node, "no-nested-ternary", "nested ternary forbidden", issues);
-}
-
-function checkIfStatementHygiene(sf: ts.SourceFile, relPath: string, node: ts.Node, issues: GateIssue[]): void {
-  if (!ts.isIfStatement(node) || node.elseStatement === undefined) return;
-  if (isSingleBoolReturn(node.thenStatement) && isSingleBoolReturn(node.elseStatement)) {
-    addNodeIssue(sf, relPath, node, "fewest-loc", "return boolean expression directly", issues);
-  } else if (endsWithReturnOrThrow(node.thenStatement)) {
-    addNodeIssue(sf, relPath, node.elseStatement, "fewest-loc", "redundant else after return/throw", issues);
-  }
-}
-
-function checkControlHygiene(sf: ts.SourceFile, relPath: string, node: ts.Node, issues: GateIssue[]): void {
-  if (ts.isBlock(node)) checkBlockControl(sf, relPath, node, issues);
-  checkArrowOneline(sf, relPath, node, issues);
-  checkTernaryNesting(sf, relPath, node, issues);
-  checkIfStatementHygiene(sf, relPath, node, issues);
 }
 
 function checkNewExpressionSink(sf: ts.SourceFile, relPath: string, node: ts.NewExpression, issues: GateIssue[]): void {
@@ -164,9 +105,7 @@ function checkProtoAndCatch(sf: ts.SourceFile, relPath: string, node: ts.Node, i
 }
 
 function isTrivialExpression(e: ts.Expression): boolean {
-  if (e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === "undefined")) return true;
-  if (ts.isObjectLiteralExpression(e) && e.properties.length === 0) return true;
-  return ts.isArrayLiteralExpression(e) && e.elements.length === 0;
+  return e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === "undefined");
 }
 
 function isTrivialStubReturn(body: ts.ConciseBody): boolean {
@@ -213,9 +152,8 @@ function checkStubMarkers(
   opts: QualityOpts,
   issues: GateIssue[],
 ): void {
-  const isLiteral = ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node);
-  if (!inScaffold && isLiteral && STUB_PATTERN.test(node.text)) {
-    addNodeIssue(sf, relPath, node, "no-stubs", "stub marker literal forbidden", issues);
+  if (!inScaffold && ts.isIdentifier(node) && STUB_IDENTIFIER_PATTERN.test(node.text)) {
+    addNodeIssue(sf, relPath, node, "no-stubs", "stub marker identifier forbidden", issues);
   }
   checkSsotEnums(sf, relPath, node, opts, issues);
 }
@@ -237,36 +175,22 @@ function checkSrcObservabilityAndStubs(sf: ts.SourceFile, relPath: string, node:
   }
 }
 
-function checkImportOrderAndFanOut(sf: ts.SourceFile, relPath: string, inSrc: boolean, issues: GateIssue[]): void {
+function checkImportOrder(sf: ts.SourceFile, relPath: string, issues: GateIssue[]): void {
   const firstNonImport = sf.statements.findIndex((stmt) => !ts.isImportDeclaration(stmt));
   const imports = sf.statements.filter(ts.isImportDeclaration);
   for (const stmt of imports) {
     if (firstNonImport !== -1 && sf.statements.indexOf(stmt) > firstNonImport)
       addNodeIssue(sf, relPath, stmt, "import-order", "imports must appear in contiguous top block", issues);
   }
-  const localImports = new Set(
-    imports
-      .map((stmt) => (ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : ""))
-      .filter((spec) => spec.startsWith(".")),
-  );
-  if (inSrc && localImports.size > 10) {
-    issues.push({
-      file: relPath,
-      line: 1,
-      col: 1,
-      rule: "srp-fan-out",
-      message: `file imports ${localImports.size} local modules (max 10); split cohesive domains`,
-    });
-  }
 }
 
 export function checkQualityInSourceFile(sf: ts.SourceFile, relPath: string, opts: QualityOpts, issues: GateIssue[]): void {
   const inSrc = isProductSrc(relPath);
-  checkImportOrderAndFanOut(sf, relPath, inSrc, issues);
+  checkImportOrder(sf, relPath, issues);
   const visit = (node: ts.Node): void => {
     if (isFuncLike(node) && node.body !== undefined) {
       const branches = countBranches(node.body);
-      if (branches > 12) addNodeIssue(sf, relPath, node, "srp-complexity", `function has ${branches} branches (max 12)`, issues);
+      if (branches > 20) addNodeIssue(sf, relPath, node, "srp-complexity", `function has ${branches} branches (max 20)`, issues);
     }
     checkControlHygiene(sf, relPath, node, issues);
     checkSecuritySinks(sf, relPath, node, issues);

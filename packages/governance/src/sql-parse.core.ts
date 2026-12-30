@@ -180,13 +180,10 @@ const PUNCTS: readonly string[] = Object.freeze(["(", ")", ",", "."]);
 const UNICODE_SPACE_RE = /[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]/;
 const FORBIDDEN_CHARS: readonly string[] = Object.freeze([";", "\0", "`", "[", '"', "?", "@", "$"]);
 
-export function sqlFail(viewId: string, msg: string): never {
-  throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: ${msg}`, culprit: "cell" });
-}
-
 function readStringTok(viewId: string, sql: string, start: number): { readonly tok: Tok; readonly next: number } {
   const lit = readSqlString(sql, start);
-  if (!lit.terminated) return sqlFail(viewId, "unterminated string literal");
+  if (!lit.terminated)
+    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: unterminated string literal`, culprit: "cell" });
   return { tok: { kind: "str", raw: lit.value, norm: lit.value }, next: lit.next };
 }
 
@@ -204,7 +201,8 @@ function readNumberTok(viewId: string, sql: string, start: number): { readonly t
     j += 1;
     while (j < sql.length && /[0-9]/.test(sql[j] ?? "")) j += 1;
   }
-  if (isSqlIdentStart(sql[j] ?? "")) sqlFail(viewId, "invalid numeric literal");
+  if (isSqlIdentStart(sql[j] ?? ""))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: invalid numeric literal`, culprit: "cell" });
   const raw = sql.slice(start, j);
   return { tok: { kind: "num", raw, norm: raw }, next: j };
 }
@@ -212,8 +210,10 @@ function readNumberTok(viewId: string, sql: string, start: number): { readonly t
 function readSymbolTok(viewId: string, sql: string, i: number): { readonly tok: Tok; readonly next: number } | null {
   const ch = sql[i] ?? "";
   const two = sql.slice(i, i + 2);
-  if (two === "--" || two === "/*" || two === "*/") sqlFail(viewId, "SQL comments forbidden");
-  if (FORBIDDEN_CHARS.includes(ch)) sqlFail(viewId, `forbidden token '${ch}'`);
+  if (two === "--" || two === "/*" || two === "*/")
+    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: SQL comments forbidden`, culprit: "cell" });
+  if (FORBIDDEN_CHARS.includes(ch))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: forbidden token '${ch}'`, culprit: "cell" });
   if (TWO_OPS.includes(two)) return { tok: { kind: "op", raw: two, norm: two }, next: i + 2 };
   if (ONE_OPS.includes(ch)) return { tok: { kind: "op", raw: ch, norm: ch }, next: i + 1 };
   if (PUNCTS.includes(ch)) return { tok: { kind: "punct", raw: ch, norm: ch }, next: i + 1 };
@@ -226,19 +226,25 @@ function readNextToken(viewId: string, sql: string, i: number): { readonly tok: 
   if (symbol !== null) return symbol;
   if (ch === "'") return readStringTok(viewId, sql, i);
   if (ch === ":") {
-    if (!isSqlIdentStart(sql[i + 1] ?? "")) sqlFail(viewId, "invalid named parameter");
+    if (!isSqlIdentStart(sql[i + 1] ?? ""))
+      throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: invalid named parameter`, culprit: "cell" });
     return readWordTok(sql, i, "param");
   }
   if (/[0-9]/.test(ch)) return readNumberTok(viewId, sql, i);
   if (isSqlIdentStart(ch)) return readWordTok(sql, i, "ident");
-  return sqlFail(viewId, `unexpected character '${ch}'`);
+  throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: unexpected character '${ch}'`, culprit: "cell" });
 }
 
 export function tokenizeSql(viewId: string, sql: string): readonly Tok[] {
   const toks: Tok[] = [];
   let i = 0;
   while (i < sql.length) {
-    if (UNICODE_SPACE_RE.test(sql[i] ?? "")) sqlFail(viewId, "unicode whitespace forbidden in view SQL");
+    if (UNICODE_SPACE_RE.test(sql[i] ?? ""))
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `view ${viewId}: unicode whitespace forbidden in view SQL`,
+        culprit: "cell",
+      });
     if (/\s/.test(sql[i] ?? "")) {
       i += 1;
       continue;
@@ -247,7 +253,8 @@ export function tokenizeSql(viewId: string, sql: string): readonly Tok[] {
     if (sql.startsWith("-- @", i)) {
       const eol = sql.indexOf("\n", i);
       const line = sql.slice(i, eol === -1 ? sql.length : eol);
-      if (!/^-- @(cell|key|priority|optional|fence-cols) [A-Za-z0-9_,]+$/.test(line)) sqlFail(viewId, "SQL comments forbidden");
+      if (!/^-- @(cell|key|priority|optional|fence-cols) [A-Za-z0-9_,]+$/.test(line))
+        throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: SQL comments forbidden`, culprit: "cell" });
       i = eol === -1 ? sql.length : eol + 1;
       continue;
     }
@@ -268,17 +275,24 @@ const at = (c: Cursor): Tok | undefined => c.toks[c.pos];
 const isKw = (c: Cursor, kw: string): boolean => at(c)?.kind === "ident" && at(c)?.norm === kw;
 const isTok = (c: Cursor, kind: TokKind, norm: string): boolean => at(c)?.kind === kind && at(c)?.norm === norm;
 const adv = (c: Cursor, n = 1): Cursor => ({ ...c, pos: c.pos + n });
-const eat = (c: Cursor): ParseStep<Tok> => {
+const requireTok = (c: Cursor, expected: string): Tok => {
   const t = at(c);
-  if (t === undefined) sqlFail(c.viewId, "unexpected end of SQL");
+  if (t === undefined) throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: ${expected}`, culprit: "cell" });
+  return t;
+};
+
+const eat = (c: Cursor): ParseStep<Tok> => {
+  const t = requireTok(c, "unexpected end of SQL");
   return { value: t, pos: c.pos + 1 };
 };
 const expectKw = (c: Cursor, kw: string): Cursor => {
-  if (!isKw(c, kw)) sqlFail(c.viewId, `expected ${kw.toUpperCase()}`);
+  if (!isKw(c, kw))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: expected ${kw.toUpperCase()}`, culprit: "cell" });
   return adv(c);
 };
 const expectPunct = (c: Cursor, p: string): Cursor => {
-  if (!isTok(c, "punct", p)) sqlFail(c.viewId, `expected '${p}'`);
+  if (!isTok(c, "punct", p))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: expected '${p}'`, culprit: "cell" });
   return adv(c);
 };
 const optKw = (c: Cursor, kw: string): ParseStep<boolean> => (isKw(c, kw) ? { value: true, pos: c.pos + 1 } : { value: false, pos: c.pos });
@@ -315,7 +329,12 @@ const parseCaseExpr = (c: Cursor): ParseStep<Expr> => {
     branches.push({ when: whenStep.value, thenExpr: thenStep.value });
     cur = { ...cur, pos: thenStep.pos };
   }
-  if (branches.length === 0) sqlFail(c.viewId, "CASE requires at least one WHEN branch");
+  if (branches.length === 0)
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_VIEW,
+      remedy: `view ${c.viewId}: CASE requires at least one WHEN branch`,
+      culprit: "cell",
+    });
   const elseStep = isKw(cur, "else") ? parseOr(adv(cur)) : null;
   const endCur = expectKw(elseStep !== null ? { ...cur, pos: elseStep.pos } : cur, "end");
   return { value: { k: "case", branches, elseExpr: elseStep?.value ?? null }, pos: endCur.pos };
@@ -326,13 +345,19 @@ const parseCastExpr = (c: Cursor, after: Cursor): ParseStep<Expr> => {
   const afterAs = expectKw({ ...after, pos: inner.pos }, "as");
   const typeTok = eat(afterAs);
   const toType = typeTok.value.kind === "ident" ? CAST_TYPES[typeTok.value.norm] : undefined;
-  if (toType === undefined) sqlFail(c.viewId, `forbidden CAST target ${typeTok.value.raw}`);
+  if (toType === undefined)
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_VIEW,
+      remedy: `view ${c.viewId}: forbidden CAST target ${typeTok.value.raw}`,
+      culprit: "cell",
+    });
   return { value: { k: "cast", expr: inner.value, toType }, pos: expectPunct({ ...afterAs, pos: typeTok.pos }, ")").pos };
 };
 
 const parseCallExpr = (c: Cursor, tok: Tok, after: Cursor): ParseStep<Expr> => {
   if (tok.norm === "cast") return parseCastExpr(c, after);
-  if (!hasOwn(ALLOWED_FUNCS, tok.norm)) sqlFail(c.viewId, `forbidden function ${tok.raw}`);
+  if (!hasOwn(ALLOWED_FUNCS, tok.norm))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: forbidden function ${tok.raw}`, culprit: "cell" });
   const args = parseCallArgs(after, tok.norm);
   return { value: { k: "call", name: tok.norm, args: args.value }, pos: args.pos };
 };
@@ -343,7 +368,12 @@ const parseIdentExpr = (c: Cursor, tok: Tok): ParseStep<Expr> => {
   if (isTok(after, "punct", "(")) return parseCallExpr(c, tok, after);
   if (isTok(after, "punct", ".")) {
     const col = eat(adv(after));
-    if (col.value.kind !== "ident") sqlFail(c.viewId, "expected column name after '.'");
+    if (col.value.kind !== "ident")
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `view ${c.viewId}: expected column name after '.'`,
+        culprit: "cell",
+      });
     return { value: { k: "col", tbl: tok.norm, name: col.value.norm }, pos: col.pos };
   }
   return { value: { k: "col", tbl: null, name: tok.norm }, pos: after.pos };
@@ -359,14 +389,18 @@ const literalExpr = (t: Tok): Expr | null => {
 
 const parseParenExpr = (c: Cursor): ParseStep<Expr> => {
   const inner = adv(c);
-  if (isKw(inner, "select")) sqlFail(c.viewId, "scalar/expression subqueries forbidden");
+  if (isKw(inner, "select"))
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_VIEW,
+      remedy: `view ${c.viewId}: scalar/expression subqueries forbidden`,
+      culprit: "cell",
+    });
   const expr = parseOr(inner);
   return { value: { k: "paren", expr: expr.value }, pos: expectPunct({ ...c, pos: expr.pos }, ")").pos };
 };
 
 const parsePrimary = (c: Cursor): ParseStep<Expr> => {
-  const t = at(c);
-  if (t === undefined) sqlFail(c.viewId, "expected expression");
+  const t = requireTok(c, "expected expression");
   if (t.kind === "punct" && t.norm === "(") return parseParenExpr(c);
   if (t.kind === "op" && t.norm === "-") {
     const sub = parsePrimary(adv(c));
@@ -375,7 +409,7 @@ const parsePrimary = (c: Cursor): ParseStep<Expr> => {
   const lit = literalExpr(t);
   if (lit !== null) return { value: lit, pos: c.pos + 1 };
   if (t.kind === "ident") return parseIdentExpr(c, t);
-  return sqlFail(c.viewId, `unexpected token '${t.raw}'`);
+  throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: unexpected token '${t.raw}'`, culprit: "cell" });
 };
 
 const parseLeftAssoc = (c: Cursor, ops: readonly string[], nextFn: (cur: Cursor) => ParseStep<Expr>): ParseStep<Expr> => {
@@ -399,7 +433,8 @@ const CMP_TOK_OPS: readonly string[] = Object.freeze(["=", "!=", "<>", "<", "<="
 
 const parseInItems = (c: Cursor, left: Expr, negated: boolean): ParseStep<Expr> => {
   const cur = expectPunct(c, "(");
-  if (isKw(cur, "select")) sqlFail(c.viewId, "IN subquery forbidden");
+  if (isKw(cur, "select"))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: IN subquery forbidden`, culprit: "cell" });
   const items = parseList(cur, parseOr);
   return { value: { k: "in", expr: left, items: items.value, negated }, pos: expectPunct({ ...cur, pos: items.pos }, ")").pos };
 };
@@ -418,7 +453,7 @@ const parseCmp = (c: Cursor): ParseStep<Expr> => {
     const rhs = parseConcat(adv(cur));
     return { value: { k: "bin", op: neg.value ? "not_like" : "like", left: lhs.value, right: rhs.value }, pos: rhs.pos };
   }
-  if (neg.value) sqlFail(c.viewId, "unexpected NOT");
+  if (neg.value) throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: unexpected NOT`, culprit: "cell" });
   const opTok = at(cur);
   if (opTok !== undefined && opTok.kind === "op" && CMP_TOK_OPS.includes(opTok.norm)) {
     const rhs = parseConcat(adv(cur));
@@ -439,7 +474,8 @@ const parseOr = (c: Cursor): ParseStep<Expr> => parseLeftAssoc(c, ["or"], parseA
 const parseAlias = (c: Cursor): ParseStep<string | null> => {
   if (isKw(c, "as")) {
     const id = eat(adv(c));
-    if (id.value.kind !== "ident") sqlFail(c.viewId, "expected alias identifier");
+    if (id.value.kind !== "ident")
+      throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: expected alias identifier`, culprit: "cell" });
     return { value: id.value.norm, pos: id.pos };
   }
   const t = at(c);
@@ -463,7 +499,11 @@ const parseList = <T>(c: Cursor, readOne: (cur: Cursor, idx: number) => ParseSte
 const defaultAlias = (viewId: string, expr: Expr, idx: number): string => {
   const u = expr.k === "paren" ? expr.expr : expr;
   if (u.k === "col") return u.name;
-  return sqlFail(viewId, `projection #${idx + 1} requires explicit AS alias`);
+  throw createCapcliError({
+    code: DiagCode.E_VERIFY_VIEW,
+    remedy: `view ${viewId}: projection #${idx + 1} requires explicit AS alias`,
+    culprit: "cell",
+  });
 };
 
 const parseExprCursor = (c: Cursor): { readonly expr: ParseStep<Expr>; readonly cur: Cursor } => {
@@ -475,7 +515,8 @@ const parseProjection = (c: Cursor, idx: number): ParseStep<Proj> => {
   const { expr, cur } = parseExprCursor(c);
   if (isKw(cur, "as")) {
     const id = eat(adv(cur));
-    if (id.value.kind !== "ident") sqlFail(c.viewId, "expected column alias");
+    if (id.value.kind !== "ident")
+      throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: expected column alias`, culprit: "cell" });
     return { value: { expr: expr.value, alias: id.value.norm }, pos: id.pos };
   }
   return { value: { expr: expr.value, alias: defaultAlias(c.viewId, expr.value, idx) }, pos: cur.pos };
@@ -509,7 +550,8 @@ const parseSource = (viewId: string, c: Cursor, ctes: CteMap, proveSubquery: Pro
     };
   }
   const tbl = eat(c);
-  if (tbl.value.kind !== "ident") sqlFail(viewId, "expected table name");
+  if (tbl.value.kind !== "ident")
+    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: expected table name`, culprit: "cell" });
   const cte = ctes[tbl.value.norm];
   if (cte !== undefined) {
     const alias = parseAlias({ ...c, pos: tbl.pos });
@@ -525,7 +567,12 @@ const parseSource = (viewId: string, c: Cursor, ctes: CteMap, proveSubquery: Pro
     };
   }
   const cols = SQL_TABLES[tbl.value.norm];
-  if (cols === undefined) sqlFail(viewId, `forbidden or unknown table ${tbl.value.raw}`);
+  if (cols === undefined)
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_VIEW,
+      remedy: `view ${viewId}: forbidden or unknown table ${tbl.value.raw}`,
+      culprit: "cell",
+    });
   const alias = parseAlias({ ...c, pos: tbl.pos });
   return { value: { kind: "table", alias: alias.value, table: tbl.value.norm, cols }, pos: alias.pos };
 };
@@ -547,7 +594,8 @@ const parseJoins = (
     onExprs.push(on.value);
     cur = { ...cur, pos: on.pos };
   }
-  if (FORBIDDEN_JOINS.some((kw) => isKw(cur, kw))) sqlFail(viewId, "only INNER JOIN permitted");
+  if (FORBIDDEN_JOINS.some((kw) => isKw(cur, kw)))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: only INNER JOIN permitted`, culprit: "cell" });
   return { sources, onExprs, cur };
 };
 
@@ -584,8 +632,14 @@ const parseWithCtes = (
     ownCtes: CteMap,
   ): { readonly ctes: CteMap; readonly ownCtes: CteMap; readonly pos: number } => {
     const nameTok = eat(itemCur);
-    if (nameTok.value.kind !== "ident") sqlFail(viewId, "expected CTE name");
-    if (Object.hasOwn(ctes, nameTok.value.norm)) sqlFail(viewId, `duplicate CTE ${nameTok.value.raw}`);
+    if (nameTok.value.kind !== "ident")
+      throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: expected CTE name`, culprit: "cell" });
+    if (Object.hasOwn(ctes, nameTok.value.norm))
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `view ${viewId}: duplicate CTE ${nameTok.value.raw}`,
+        culprit: "cell",
+      });
     const afterAs = expectPunct(expectKw({ ...itemCur, pos: nameTok.pos }, "as"), "(");
     const sub = proveSubquery(afterAs.pos, ctes);
     const nextCtes = { ...ctes, [nameTok.value.norm]: sub.value };
@@ -621,7 +675,8 @@ export function parseSelectAst(
   cur = { ...cur, pos: orderBy.pos };
   const limit = parseLimit(cur);
   cur = { ...cur, pos: limit.pos };
-  if (SET_OPS.some((kw) => isKw(cur, kw))) sqlFail(viewId, "set operations forbidden");
+  if (SET_OPS.some((kw) => isKw(cur, kw)))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: set operations forbidden`, culprit: "cell" });
   return {
     value: {
       distinct: distinct.value,

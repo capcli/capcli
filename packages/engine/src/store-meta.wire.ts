@@ -6,9 +6,10 @@ import {
   type SqlScalar,
   assertBundleSha64,
   createCapcliError,
+  errorMessageOfCore,
+  isDomainErrorLike,
 } from "@capcli/protocol";
 import type { BootPragmaSnapshot } from "./driver.types.js";
-import { errMessageCore } from "./fault.core.js";
 import { assertMirrorNotFenced, assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import { buildCellIndexDdlCore } from "./store-schema.core.js";
 import type { EngineStore, RuntimeMetaSqlRow, SchemaStateCore } from "./store.types.js";
@@ -124,10 +125,10 @@ export function readSchemaState(store: EngineStore): SchemaStateCore {
         schemaSql: tables.flatMap((r) => (r.sql === null ? [] : [r.sql])),
       };
     } catch (err) {
-      if (err instanceof Error && err.name === "CapcliDomainError") throw err;
+      if (isDomainErrorLike(err)) throw err;
       throw createCapcliError({
         code: DiagCode.E_SCHEMA_DRIFT,
-        remedy: `unreadable database schema: ${errMessageCore(err)}`,
+        remedy: `unreadable database schema: ${errorMessageOfCore(err)}`,
         culprit: "engine",
       });
     }

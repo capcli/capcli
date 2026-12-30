@@ -2,6 +2,7 @@ import {
   CapcliDomainError,
   DiagCode,
   FROZEN_LIMITS,
+  type Semaphore,
   concatBytes,
   createCapcliError,
   decodeUtf8,
@@ -14,18 +15,20 @@ import {
   type TimerHandle,
   afterMs,
   awaitListenerReady,
+  createSemaphore,
   createSocketWriter,
   currentPlatform,
-  dirname,
   ensureDir,
+  flushDrainedWriter,
   listenSocket,
   lstat,
   nowMs,
+  parentDir,
   probeUnixSocket,
   sleepMs,
   unlinkFile,
 } from "@capcli/runtime";
-import type { LineErrorFormatter, RpcGate, RpcLineHandler, RpcServerHandle, RpcSocketDeps } from "./surface.types.js";
+import type { LineErrorFormatter, RpcLineHandler, RpcServerHandle } from "./surface.types.js";
 
 interface SocketState {
   chunks: Uint8Array[];
@@ -60,7 +63,7 @@ const failAndClose = (input: {
   readonly state: SocketState;
   readonly formatLineError: LineErrorFormatter;
   readonly msg: string;
-  readonly code?: string | undefined;
+  readonly code: string;
   readonly retryable?: boolean | undefined;
 }): void => {
   const { socket, state, formatLineError, msg, code, retryable } = input;
@@ -68,7 +71,7 @@ const failAndClose = (input: {
   state.closeAfterDrain = true;
   state.deadlineTimer?.cancel();
   state.writer.markCloseAfterDrain();
-  writeFramed(socket, state, formatLineError(msg, code, retryable));
+  writeFramed(socket, state, formatLineError({ code, message: msg, retryable: retryable ?? false }));
 };
 
 const armDeadlineTimer = (socket: { readonly terminate: () => void }, state: SocketState, formatLineError: LineErrorFormatter): void => {
@@ -105,15 +108,6 @@ export function normalizeRpcSocketPath(socketPath: string): string {
   return /^\/[a-zA-Z]:[\\/]/.test(raw) ? raw.slice(1) : raw;
 }
 
-function socketFileError(action: string, rawPath: string, code: string | undefined, advice: string): Error {
-  return createCapcliError({
-    code: DiagCode.E_IO_UPSTREAM,
-    remedy: `cannot ${action} rpc socket file ${rawPath}${code !== undefined ? ` (${code})` : ""}; ${advice}`,
-    culprit: "engine",
-    retryable: true,
-  });
-}
-
 async function unlinkSocketFile(rawPath: string): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -123,7 +117,12 @@ async function unlinkSocketFile(rawPath: string): Promise<void> {
       const code = extractErrCode(err);
       if (code === "ENOENT") return;
       if ((code !== "EBUSY" && code !== "EPERM" && code !== "EACCES") || attempt >= 4)
-        throw socketFileError("remove", rawPath, code, "stop the process holding it and retry");
+        throw createCapcliError({
+          code: DiagCode.E_IO_UPSTREAM,
+          remedy: `cannot remove rpc socket file ${rawPath}${code !== undefined ? ` (${code})` : ""}; stop the process holding it and retry`,
+          culprit: "engine",
+          retryable: true,
+        });
       await sleepMs(50 * (attempt + 1));
     }
   }
@@ -147,15 +146,6 @@ export interface RpcSocketFileDeps {
 
 function defaultSocketFileDeps(): RpcSocketFileDeps {
   return { platform: currentPlatform(), stat: lstat, probe: probeUnixSocket, remove: unlinkSocketFile };
-}
-
-function heldSocketError(rawPath: string, detail: string): Error {
-  return createCapcliError({
-    code: DiagCode.E_IO_UPSTREAM,
-    remedy: `rpc socket held by another process: ${rawPath} (${detail}); stop the daemon holding it and retry`,
-    culprit: "engine",
-    retryable: true,
-  });
 }
 
 const isAccessDenied = (err: unknown): boolean => {
@@ -189,12 +179,23 @@ function statSocketFile(rawPath: string, deps: RpcSocketFileDeps): SocketStat | 
     const code = extractErrCode(err);
     if (code === "ENOENT") return "missing";
     if (isAccessDenied(err)) return "denied";
-    throw socketFileError("inspect", rawPath, code, "fix its permissions and retry");
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `cannot inspect rpc socket file ${rawPath}${code !== undefined ? ` (${code})` : ""}; fix its permissions and retry`,
+      culprit: "engine",
+      retryable: true,
+    });
   }
 }
 
 async function removeDeniedSocketFile(rawPath: string, deps: RpcSocketFileDeps): Promise<void> {
-  if (!isWin32SockPath(deps.platform, rawPath)) throw heldSocketError(rawPath, "lstat denied access");
+  if (!isWin32SockPath(deps.platform, rawPath))
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `rpc socket held by another process: ${rawPath} (lstat denied access); stop the daemon holding it and retry`,
+      culprit: "engine",
+      retryable: true,
+    });
   await removeStaleSocketFile(rawPath, deps);
 }
 
@@ -212,7 +213,12 @@ export async function assertRpcSocketUnbound(rawPath: string, deps: RpcSocketFil
   try {
     live = await deps.probe(rawPath);
   } catch (err) {
-    throw heldSocketError(rawPath, err instanceof Error ? err.message : String(err));
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `rpc socket held by another process: ${rawPath} (${err instanceof Error ? err.message : String(err)}); stop the daemon holding it and retry`,
+      culprit: "engine",
+      retryable: true,
+    });
   }
   if (live) throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `rpc socket already bound by live daemon: ${rawPath}` });
   if (stat === "denied") {
@@ -268,7 +274,7 @@ function enqueueLines(input: {
   readonly socket: { readonly terminate: () => void };
   readonly state: SocketState;
   readonly lines: readonly string[];
-  readonly gate: RpcGate;
+  readonly gate: Semaphore;
   readonly active: Set<Promise<void>>;
   readonly onLine: RpcLineHandler;
   readonly formatLineError: LineErrorFormatter;
@@ -279,15 +285,19 @@ function enqueueLines(input: {
     const next = state.chain.then(async () => {
       const release = gate.tryAcquire();
       let reply: string;
-      if (release === null) reply = formatLineError("rpc server saturated", DiagCode.E_IO_RATE_LIMIT, true);
+      if (release === null) reply = formatLineError({ code: DiagCode.E_IO_RATE_LIMIT, message: "rpc server saturated", retryable: true });
       else {
         try {
           reply = await onLine(line, state.peerUid);
         } catch (err) {
           reply =
             err instanceof CapcliDomainError
-              ? formatLineError(err.diagnostic.remedy, err.diagnostic.code)
-              : formatLineError(err instanceof Error ? err.message : String(err));
+              ? formatLineError({ code: err.diagnostic.code, message: err.diagnostic.remedy, retryable: err.diagnostic.retryable ?? false })
+              : formatLineError({
+                  code: DiagCode.E_IO_UPSTREAM,
+                  message: err instanceof Error ? err.message : String(err),
+                  retryable: false,
+                });
         } finally {
           release();
         }
@@ -311,17 +321,16 @@ export async function startRpcSocketServer(
   socketPath: string,
   onLine: RpcLineHandler,
   formatLineError: LineErrorFormatter,
-  deps: RpcSocketDeps,
 ): Promise<RpcServerHandle> {
   const rawPath = normalizeRpcSocketPath(socketPath);
-  const sockDir = dirname(rawPath);
+  const sockDir = parentDir(rawPath);
   ensureDir(sockDir, { mode: 0o700 });
   if (lstat(sockDir).isSymbolicLink)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink rpc dir forbidden: ${sockDir}`, culprit: "engine" });
   await assertRpcSocketUnbound(rawPath);
   const stateMap = new WeakMap<RuntimeSocket, SocketState>();
   const active = new Set<Promise<void>>();
-  const gate = deps.createGate(MAX_CONCURRENT_RPCS);
+  const gate = createSemaphore(MAX_CONCURRENT_RPCS);
   const listener = listenSocket({
     unix: rawPath,
     socket: {
@@ -352,7 +361,7 @@ export async function startRpcSocketServer(
             state: st,
             formatLineError,
             msg: extracted.error,
-            code: extracted.code,
+            code: extracted.code ?? DiagCode.E_CONTRACT_VIOLATION,
             retryable: extracted.code === DiagCode.E_IO_RATE_LIMIT,
           });
           return;
@@ -363,8 +372,7 @@ export async function startRpcSocketServer(
         enqueueLines({ socket: sock, state: st, lines: extracted.lines, gate, active, onLine, formatLineError });
       },
       drain(sock) {
-        const st = stateMap.get(sock);
-        if (st !== undefined) st.writer.flush();
+        flushDrainedWriter(stateMap.get(sock));
       },
       error(sock) {
         markSocketClosed(stateMap.get(sock));
@@ -380,7 +388,17 @@ export async function startRpcSocketServer(
     endpoint: rawPath,
     stop: async () => {
       await listener.stop(false);
-      await deps.drainActive(active);
+      if (active.size > 0) {
+        let timer: TimerHandle | undefined;
+        const timeout = new Promise<void>((resolveTimeout) => {
+          timer = afterMs(5_000, resolveTimeout);
+        });
+        try {
+          await Promise.race([Promise.allSettled([...active]), timeout]);
+        } finally {
+          timer?.cancel();
+        }
+      }
       await listener.stop(true);
       await cleanupRpcSocketFile(rawPath);
     },

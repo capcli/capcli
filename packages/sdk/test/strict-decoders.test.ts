@@ -17,16 +17,16 @@ const call = (builder: unknown, method: string, arg: unknown): unknown => {
 };
 
 const http = {
-  baseUrlRef: "endpoint://stripe",
-  auth: { type: "bearer", vaultRef: "vault://stripe/key" },
-  rateLimit: { callsPerMin: 10, callsPerMonth: 100 },
+  base_url_ref: "endpoint://stripe",
+  auth: { type: "bearer", vault_ref: "vault://stripe/key" },
+  rate_limit: { calls_per_min: 10, calls_per_month: 100 },
 };
 const operations = {
   charge: {
     method: "POST",
     path: "/charge",
     delivery: "idempotent",
-    idempotencyHeader: "Idempotency-Key",
+    idempotency_header: "Idempotency-Key",
     req: s.object({}),
     res: s.object({}),
   },
@@ -35,24 +35,24 @@ const operations = {
 describe("sdk resource closed keys", () => {
   test("unknown keys reject at every level", () => {
     expect(() => call(resource("stripe"), "http", { ...http, bogus: 1 })).toThrow("unknown http key");
-    expect(() => call(resource("stripe"), "http", { ...http, auth: { ...http.auth, bogus: 1 } })).toThrow("unknown http.auth key");
-    expect(() => call(resource("stripe"), "http", { ...http, rateLimit: { ...http.rateLimit, bogus: 1 } })).toThrow(
-      "unknown http.rateLimit key",
+    expect(() => call(resource("stripe"), "http", { ...http, auth: { ...http.auth, bogus: 1 } })).toThrow("unknown http auth key");
+    expect(() => call(resource("stripe"), "http", { ...http, rate_limit: { ...http.rate_limit, bogus: 1 } })).toThrow(
+      "unknown http rate_limit key",
     );
     expect(() =>
-      call(call(resource("stripe"), "http", http), "openapiLock", { specSha256: "a".repeat(64), ops: ["charge"], bogus: 1 }),
-    ).toThrow("unknown openapiLock key");
+      call(call(resource("stripe"), "http", http), "openapi_lock", { spec_sha256: "a".repeat(64), ops: ["charge"], bogus: 1 }),
+    ).toThrow("unknown openapi_lock key");
     expect(() => call(call(resource("stripe"), "http", http), "operations", { charge: { ...operations.charge, bogus: 1 } })).toThrow(
       "unknown operation charge key",
     );
     expect(() =>
       call(call(call(resource("stripe"), "http", http), "operations", operations), "webhook", {
-        signatureHeader: "x-sig",
+        signature_header: "x-sig",
         scheme: "hmac_sha256",
-        vaultRef: "vault://stripe/hook",
-        toleranceSeconds: 300,
+        vault_ref: "vault://stripe/hook",
+        tolerance_seconds: 300,
         target: "orders.paid",
-        scopeKey: "tenant_a",
+        scope_key: "tenant_a",
         bogus: 1,
       }),
     ).toThrow("unknown webhook key");

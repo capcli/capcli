@@ -1,19 +1,18 @@
+import type { CellMessageManifest, TransitionPair } from "./cell.types.js";
 import { DiagCode, createCapcliError } from "./diagnostics.core.js";
 import { AUTH_TYPES, HTTP_METHODS, WEBHOOK_SCHEMES } from "./enums.core.js";
 import { CRLF_RE } from "./ids.core.js";
-import { assertEntityId, assertSha256Hex, isEndpointRef, isVaultRef } from "./ids.core.js";
+import { assertEntityId, assertSha256Hex, assertVaultRef, isEndpointRef, isVaultRef } from "./ids.core.js";
 import { hasCtrlChar } from "./ids.core.js";
-import { FROZEN_LIMITS } from "./limits.core.js";
+import { AWAITING_APPROVAL_STATUS, FROZEN_LIMITS } from "./limits.core.js";
 import { hasOwn, isArrayOf, objectEntries } from "./object.core.js";
-import type { ResourceOpSpec, ResourceSpec, VaultRef, WebhookSpec } from "./resource.types.js";
+import type { HttpAuthType, ResourceOpSpec, ResourceSpec, VaultRef, WebhookSpec } from "./resource.types.js";
 import { parseSignalTarget } from "./target.core.js";
-
-function failResource(msg: string): never {
-  throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: msg, culprit: "caller" });
-}
+import type { JcsValue } from "./wire.types.js";
 
 function assertHeaderName(value: string, label: string): string {
-  if (value.length === 0 || hasCtrlChar(value)) return failResource(`${label} must be a clean non-empty header name`);
+  if (value.length === 0 || hasCtrlChar(value))
+    throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: `${label} must be a clean non-empty header name`, culprit: "caller" });
   return value;
 }
 
@@ -21,19 +20,39 @@ function webhookVaultRefs(resource: ResourceSpec): readonly VaultRef[] {
   const webhook = resource.webhook;
   if (webhook === undefined) return [];
   const refs = typeof webhook.vault_ref === "string" ? [webhook.vault_ref] : webhook.vault_ref;
-  if (refs.length === 0) return failResource("webhook requires at least one vault_ref");
+  if (refs.length === 0)
+    throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: "webhook requires at least one vault_ref", culprit: "caller" });
   return refs;
 }
 
 function validateHttp(resource: ResourceSpec): void {
   assertEntityId(resource.id, "resource id");
-  if (!isEndpointRef(resource.http.base_url_ref)) failResource(`invalid base_url_ref ${JSON.stringify(resource.http.base_url_ref)}`);
-  if (!AUTH_TYPES.includes(resource.http.auth.type)) failResource(`invalid auth type ${resource.http.auth.type}`);
-  if (!isVaultRef(resource.http.auth.vault_ref)) failResource(`invalid vault_ref ${JSON.stringify(resource.http.auth.vault_ref)}`);
+  if (!isEndpointRef(resource.http.base_url_ref))
+    throw createCapcliError({
+      code: "E_VERIFY_RESOURCE",
+      remedy: `invalid base_url_ref ${JSON.stringify(resource.http.base_url_ref)}`,
+      culprit: "caller",
+    });
+  if (!AUTH_TYPES.includes(resource.http.auth.type))
+    throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: `invalid auth type ${resource.http.auth.type}`, culprit: "caller" });
+  if (!isVaultRef(resource.http.auth.vault_ref))
+    throw createCapcliError({
+      code: "E_VERIFY_RESOURCE",
+      remedy: `invalid vault_ref ${JSON.stringify(resource.http.auth.vault_ref)}`,
+      culprit: "caller",
+    });
   if (!Number.isSafeInteger(resource.http.rate_limit.calls_per_min) || resource.http.rate_limit.calls_per_min < 1)
-    failResource("rate_limit.calls_per_min must be a positive integer");
+    throw createCapcliError({
+      code: "E_VERIFY_RESOURCE",
+      remedy: "rate_limit.calls_per_min must be a positive integer",
+      culprit: "caller",
+    });
   if (!Number.isSafeInteger(resource.http.rate_limit.calls_per_month) || resource.http.rate_limit.calls_per_month < 1)
-    failResource("rate_limit.calls_per_month must be a positive integer");
+    throw createCapcliError({
+      code: "E_VERIFY_RESOURCE",
+      remedy: "rate_limit.calls_per_month must be a positive integer",
+      culprit: "caller",
+    });
 }
 
 const hasInvalidOpPath = (op: ResourceOpSpec): boolean =>
@@ -46,18 +65,33 @@ const hasInvalidOpPath = (op: ResourceOpSpec): boolean =>
 
 function validateOperation(name: string, op: ResourceOpSpec): void {
   assertEntityId(name, "operation name");
-  if (!HTTP_METHODS.includes(op.method)) failResource(`invalid http method ${op.method} on ${name}`);
-  if (hasInvalidOpPath(op)) failResource(`invalid path ${JSON.stringify(op.path)} on ${name}`);
+  if (!HTTP_METHODS.includes(op.method))
+    throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: `invalid http method ${op.method} on ${name}`, culprit: "caller" });
+  if (hasInvalidOpPath(op))
+    throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: `invalid path ${JSON.stringify(op.path)} on ${name}`, culprit: "caller" });
   if (op.idempotency_header !== undefined) assertHeaderName(op.idempotency_header, `${name}.idempotency_header`);
   if (op.delivery === "idempotent" && (op.method === "POST" || op.method === "PATCH") && op.idempotency_header === undefined)
-    failResource(`idempotent ${op.method} ${name} requires idempotency_header`);
+    throw createCapcliError({
+      code: "E_VERIFY_RESOURCE",
+      remedy: `idempotent ${op.method} ${name} requires idempotency_header`,
+      culprit: "caller",
+    });
 }
 
 function validateOperations(resource: ResourceSpec): void {
   const opEntries = objectEntries(resource.operations);
-  if (opEntries.length === 0) failResource(`resource ${resource.id} requires at least one operation`);
+  if (opEntries.length === 0)
+    throw createCapcliError({
+      code: "E_VERIFY_RESOURCE",
+      remedy: `resource ${resource.id} requires at least one operation`,
+      culprit: "caller",
+    });
   if (opEntries.length > FROZEN_LIMITS.MAX_OPENAPI_OPS)
-    failResource(`resource ${resource.id} exceeds ${FROZEN_LIMITS.MAX_OPENAPI_OPS} operations`);
+    throw createCapcliError({
+      code: "E_VERIFY_RESOURCE",
+      remedy: `resource ${resource.id} exceeds ${FROZEN_LIMITS.MAX_OPENAPI_OPS} operations`,
+      culprit: "caller",
+    });
   for (const [name, op] of opEntries) validateOperation(name, op);
 }
 
@@ -65,29 +99,39 @@ function validateOpenApiLock(resource: ResourceSpec): void {
   if (resource.openapi_lock === undefined) return;
   const lock = resource.openapi_lock;
   assertSha256Hex(lock.spec_sha256);
-  if (!isArrayOf(lock.ops) || lock.ops.length === 0) failResource("openapi_lock ops must be non-empty");
+  if (!isArrayOf(lock.ops) || lock.ops.length === 0)
+    throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: "openapi_lock ops must be non-empty", culprit: "caller" });
   for (const op of lock.ops) {
     assertEntityId(op, "openapi_lock op");
-    if (!hasOwn(resource.operations, op)) failResource(`openapi_lock op ${op} missing from operations`);
+    if (!hasOwn(resource.operations, op))
+      throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: `openapi_lock op ${op} missing from operations`, culprit: "caller" });
   }
 }
 
 function validateWebhookScope(webhook: WebhookSpec): void {
   if ((webhook.scope_key !== undefined) === (webhook.scope_key_from !== undefined))
-    failResource("webhook requires exactly one of scope_key or scope_key_from");
+    throw createCapcliError({
+      code: "E_VERIFY_RESOURCE",
+      remedy: "webhook requires exactly one of scope_key or scope_key_from",
+      culprit: "caller",
+    });
   if (webhook.scope_key !== undefined) {
-    if (webhook.scope_key.length === 0) failResource("webhook.scope_key must be non-empty");
-    if (webhook.scope_key === "*") failResource("webhook.scope_key cannot be wildcard");
+    if (webhook.scope_key.length === 0)
+      throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: "webhook.scope_key must be non-empty", culprit: "caller" });
+    if (webhook.scope_key === "*")
+      throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: "webhook.scope_key cannot be wildcard", culprit: "caller" });
   }
-  if (webhook.scope_key_from !== undefined && webhook.scope_key_from.length === 0) failResource("webhook.scope_key_from must be non-empty");
+  if (webhook.scope_key_from !== undefined && webhook.scope_key_from.length === 0)
+    throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: "webhook.scope_key_from must be non-empty", culprit: "caller" });
   if (webhook.partition_key_from !== undefined && webhook.partition_key_from.length === 0)
-    failResource("webhook.partition_key_from must be non-empty");
+    throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: "webhook.partition_key_from must be non-empty", culprit: "caller" });
 }
 
 function validateWebhookPayloadMap(webhook: WebhookSpec): void {
   if (webhook.payload_map === undefined) return;
   for (const [key, value] of objectEntries(webhook.payload_map)) {
-    if (key.length === 0 || value.length === 0) failResource("webhook.payload_map entries must be non-empty");
+    if (key.length === 0 || value.length === 0)
+      throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: "webhook.payload_map entries must be non-empty", culprit: "caller" });
   }
 }
 
@@ -95,9 +139,12 @@ function validateWebhook(resource: ResourceSpec): void {
   if (resource.webhook === undefined) return;
   const webhook = resource.webhook;
   assertHeaderName(webhook.signature_header, "webhook.signature_header");
-  if (!WEBHOOK_SCHEMES.includes(webhook.scheme)) failResource(`invalid webhook scheme ${webhook.scheme}`);
-  if (!Number.isFinite(webhook.tolerance_seconds) || webhook.tolerance_seconds <= 0) failResource("webhook.tolerance_seconds must be > 0");
-  if (parseSignalTarget(webhook.target).kind !== "cell") failResource("webhook.target must be a cell message");
+  if (!WEBHOOK_SCHEMES.includes(webhook.scheme))
+    throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: `invalid webhook scheme ${webhook.scheme}`, culprit: "caller" });
+  if (!Number.isFinite(webhook.tolerance_seconds) || webhook.tolerance_seconds <= 0)
+    throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: "webhook.tolerance_seconds must be > 0", culprit: "caller" });
+  if (parseSignalTarget(webhook.target).kind !== "cell")
+    throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: "webhook.target must be a cell message", culprit: "caller" });
   validateWebhookScope(webhook);
   validateWebhookPayloadMap(webhook);
 }
@@ -105,7 +152,12 @@ function validateWebhook(resource: ResourceSpec): void {
 function validateDeclaredVaultRefs(resource: ResourceSpec): void {
   const declared = new Set<string>(resource.vault_refs);
   for (const ref of [resource.http.auth.vault_ref, ...webhookVaultRefs(resource)]) {
-    if (!declared.has(ref)) failResource(`vault_ref ${ref} missing from declared vault_refs`);
+    if (!declared.has(ref))
+      throw createCapcliError({
+        code: "E_VERIFY_RESOURCE",
+        remedy: `vault_ref ${ref} missing from declared vault_refs`,
+        culprit: "caller",
+      });
   }
 }
 
@@ -127,3 +179,30 @@ export function validateWebhookScopeCore(resolvedScope: string): string {
   }
   return resolvedScope;
 }
+
+export function rankApprovalGateMessage(name: string, spec: CellMessageManifest, transitions: readonly TransitionPair[]): number {
+  const hasGateId = spec.schema.kind === "object" && hasOwn(spec.schema.properties, "gate_id");
+  const fromGate = transitions.some(([from]) => from === AWAITING_APPROVAL_STATUS);
+  if (name === "approve") return 4;
+  if (hasGateId && fromGate) return 3;
+  if (hasGateId) return 2;
+  if (fromGate) return 1;
+  return spec.require_right?.startsWith("approve:") ? 0 : -1;
+}
+
+export const RESOURCE_AUTH_SPEC: {
+  readonly kind: "struct";
+  readonly fields: {
+    readonly type: { readonly kind: "enum"; readonly values: readonly HttpAuthType[] };
+    readonly vault_ref: { readonly kind: "custom"; readonly decode: (value: JcsValue) => VaultRef };
+  };
+} = {
+  kind: "struct",
+  fields: {
+    type: { kind: "enum", values: AUTH_TYPES },
+    vault_ref: {
+      kind: "custom",
+      decode: (value: JcsValue): VaultRef => assertVaultRef(typeof value === "string" ? value : ""),
+    },
+  },
+};

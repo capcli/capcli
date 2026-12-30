@@ -1,6 +1,7 @@
 import {
   type AuthenticatedPermit,
   DiagCode,
+  type DiagnosticCode,
   FROZEN_LIMITS,
   type PermitAuthContext,
   type PermitGrantInput,
@@ -80,15 +81,44 @@ export function assertActivePermitCore(row: PermitRow | null, ctx: PermitAuthCon
   };
 }
 
+interface PermitLivenessInput {
+  readonly revoked: boolean;
+  readonly expiresAt: number | null;
+  readonly pausedUntil: number | null;
+  readonly budget: number | null;
+  readonly continuation?: boolean | undefined;
+  readonly nowMs: number;
+}
+
+export function permitLivenessDenialsCore(
+  input: PermitLivenessInput,
+): readonly { readonly code: DiagnosticCode; readonly remedy: string }[] {
+  const out: { readonly code: DiagnosticCode; readonly remedy: string }[] = [];
+  if (input.revoked) out.push({ code: DiagCode.E_PERMIT_REVOKED, remedy: "permit revoked" });
+  if (input.continuation !== true && input.expiresAt !== null && input.expiresAt <= input.nowMs)
+    out.push({ code: DiagCode.E_PERMIT_INVALID, remedy: "permit expired" });
+  if (input.pausedUntil !== null && input.pausedUntil > input.nowMs)
+    out.push({ code: DiagCode.E_THRASH_COOLDOWN, remedy: "permit paused" });
+  if (input.budget !== null && input.continuation !== true && input.budget <= 0)
+    out.push({ code: DiagCode.E_BUDGET_EXHAUSTED, remedy: "permit budget exhausted" });
+  return out;
+}
+
 export function assertPermitRowActiveCore(row: PermitRow | null, label: string, nowMs: number): PermitRow {
   if (row === null) throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: `missing ${label}`, culprit: "caller" });
-  if (row.revoked_at !== null) throw createCapcliError({ code: DiagCode.E_PERMIT_REVOKED, remedy: `${label} revoked`, culprit: "caller" });
-  if (row.expires_at !== null && row.expires_at <= nowMs)
-    throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: `${label} expired`, culprit: "caller" });
-  if (row.paused_until !== null && row.paused_until > nowMs)
-    throw createCapcliError({ code: DiagCode.E_THRASH_COOLDOWN, remedy: `${label} paused`, culprit: "caller" });
-  if (row.turn_budget <= 0)
-    throw createCapcliError({ code: DiagCode.E_BUDGET_EXHAUSTED, remedy: `${label} budget exhausted`, culprit: "caller" });
+  const denied = permitLivenessDenialsCore({
+    revoked: row.revoked_at !== null,
+    expiresAt: row.expires_at,
+    pausedUntil: row.paused_until,
+    budget: row.turn_budget,
+    nowMs,
+  })[0];
+  if (denied !== undefined)
+    throw createCapcliError({
+      code: denied.code,
+      remedy: denied.remedy.replace(/^permit/, label),
+      culprit: "caller",
+    });
   return row;
 }
 

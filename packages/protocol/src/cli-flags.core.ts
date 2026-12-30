@@ -41,15 +41,15 @@ const c = (
   verb: CapcliVerb,
   kind: CliCommandSpec["kind"],
   description: string,
-  positionalKeys: readonly string[],
-  requiredWireKeys: readonly string[] = [],
+  positional_keys: readonly string[],
+  required_wire_keys: readonly string[] = [],
 ): CliCommandSpec =>
   Object.freeze({
     verb,
     kind,
     description,
-    positionalKeys: Object.freeze(positionalKeys),
-    requiredWireKeys: Object.freeze(requiredWireKeys),
+    positional_keys: Object.freeze(positional_keys),
+    required_wire_keys: Object.freeze(required_wire_keys),
   });
 
 export const CLI_COMMAND_SPECS: readonly CliCommandSpec[] = Object.freeze([
@@ -67,26 +67,26 @@ export const CLI_COMMAND_SPECS: readonly CliCommandSpec[] = Object.freeze([
   c("data", "mutate", "data subcommand", ["sub", "arg"], ["sub"]),
 ]);
 
-type FlagExtra = Omit<CliFlagSpec, "cliFlag" | "wireKey" | "kind" | "verbs" | "description">;
+type FlagExtra = Omit<CliFlagSpec, "cli_flag" | "wire_key" | "kind" | "verbs" | "description">;
 
 const f = (input: {
-  readonly cliFlag: string;
-  readonly wireKey: string;
+  readonly cli_flag: string;
+  readonly wire_key: string;
   readonly kind: CliFlagSpec["kind"];
   readonly verbs: CliFlagSpec["verbs"];
   readonly description: string;
   readonly extra?: FlagExtra | undefined;
 }): CliFlagSpec => {
-  const { cliFlag, wireKey, kind, verbs, description, extra } = input;
+  const { cli_flag, wire_key, kind, verbs, description, extra } = input;
   return Object.freeze({
-    cliFlag,
-    wireKey,
+    cli_flag,
+    wire_key,
     kind,
     verbs: verbs === "universal" ? verbs : Object.freeze(verbs),
     description,
     ...extra,
-    ...(extra?.enumValues !== undefined ? { enumValues: Object.freeze(extra.enumValues) } : {}),
-    ...(extra?.universalVerbs !== undefined ? { universalVerbs: Object.freeze(extra.universalVerbs) } : {}),
+    ...(extra?.enum_values !== undefined ? { enum_values: Object.freeze(extra.enum_values) } : {}),
+    ...(extra?.universal_verbs !== undefined ? { universal_verbs: Object.freeze(extra.universal_verbs) } : {}),
   });
 };
 
@@ -95,54 +95,54 @@ const REMOTE_RPC_VERBS = ["down", "mcp", "query", "inspect", "emit", "status", "
 
 const TRANSPORT_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
   f({
-    cliFlag: "--format",
-    wireKey: "format",
+    cli_flag: "--format",
+    wire_key: "format",
     kind: "string",
     verbs: "universal",
     description: "output format",
     extra: {
-      enumValues: OUTPUT_FORMATS,
-      globalValue: true,
+      enum_values: OUTPUT_FORMATS,
+      global_value: true,
     },
   }),
   f({
-    cliFlag: "--since",
-    wireKey: "since",
+    cli_flag: "--since",
+    wire_key: "since",
     kind: "string",
     verbs: ["status", "inspect", "query"],
     description: "sync since cursor",
-    extra: { valueRule: "sync_token" },
+    extra: { value_rule: "sync_token" },
   }),
   f({
-    cliFlag: "--have",
-    wireKey: "have",
+    cli_flag: "--have",
+    wire_key: "have",
     kind: "string",
     verbs: ["status", "inspect", "query"],
     description: "sync have cursor",
-    extra: { valueRule: "sync_have" },
+    extra: { value_rule: "sync_have" },
   }),
   f({
-    cliFlag: "--repair",
-    wireKey: "repair",
+    cli_flag: "--repair",
+    wire_key: "repair",
     kind: "string",
     verbs: ["status", "inspect", "query"],
     description: "sync repair subtree prefix token",
     extra: {
-      valueHint: "<prefix>",
-      valueRule: "sync_token",
+      value_hint: "<prefix>",
+      value_rule: "sync_token",
     },
   }),
   f({
-    cliFlag: "--fields",
-    wireKey: "fields",
+    cli_flag: "--fields",
+    wire_key: "fields",
     kind: "string_list",
     verbs: ["status", "inspect", "query"],
     description: "selected fields",
-    extra: { valueRule: "fields_list" },
+    extra: { value_rule: "fields_list" },
   }),
   f({
-    cliFlag: "--budget",
-    wireKey: "budget",
+    cli_flag: "--budget",
+    wire_key: "budget",
     kind: "number",
     verbs: ["status", "inspect", "query"],
     description: "sync budget",
@@ -153,280 +153,280 @@ const TRANSPORT_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
     },
   }),
   f({
-    cliFlag: "--after",
-    wireKey: "after",
+    cli_flag: "--after",
+    wire_key: "after",
     kind: "string",
     verbs: ["status", "inspect", "query"],
     description: "pagination after cursor",
-    extra: { valueRule: "after_cursor" },
+    extra: { value_rule: "after_cursor" },
   }),
   f({
-    cliFlag: "--if-state",
-    wireKey: "if_state",
+    cli_flag: "--if-state",
+    wire_key: "if_state",
     kind: "string",
     verbs: ["emit"],
     description: "conditional state guard",
-    extra: { valueRule: "sync_token" },
+    extra: { value_rule: "sync_token" },
   }),
 ]);
 
 export const VIEW_SYNC_FLAGS: readonly string[] = Object.freeze(
-  TRANSPORT_FLAG_SPECS.filter((spec) => spec.cliFlag !== "--format" && spec.cliFlag !== "--if-state").map((spec) => spec.cliFlag),
+  TRANSPORT_FLAG_SPECS.filter((spec) => spec.cli_flag !== "--format" && spec.cli_flag !== "--if-state").map((spec) => spec.cli_flag),
 );
 
 export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
-  f({ cliFlag: "--permit", wireKey: "permit", kind: "string", verbs: "universal", description: "permit token" }),
+  f({ cli_flag: "--permit", wire_key: "permit", kind: "string", verbs: "universal", description: "permit token" }),
   f({
-    cliFlag: "--scope-key",
-    wireKey: "scope_key",
+    cli_flag: "--scope-key",
+    wire_key: "scope_key",
     kind: "string",
     verbs: "universal",
     description: "tenant scope key",
     extra: {
-      headerKey: TRANSPORT_HEADERS.SCOPE,
-      universalVerbs: ["init", "query", "inspect", "emit", "status", "permit", "data"],
-      valueRule: "scope_key",
+      header_key: TRANSPORT_HEADERS.SCOPE,
+      universal_verbs: ["init", "query", "inspect", "emit", "status", "permit", "data"],
+      value_rule: "scope_key",
     },
   }),
   f({
-    cliFlag: "--intent",
-    wireKey: "intent",
+    cli_flag: "--intent",
+    wire_key: "intent",
     kind: "string",
     verbs: "universal",
     description: "audit intent",
     extra: {
-      headerKey: TRANSPORT_HEADERS.INTENT,
-      universalVerbs: ["emit", "apply"],
+      header_key: TRANSPORT_HEADERS.INTENT,
+      universal_verbs: ["emit", "apply"],
       max: FROZEN_LIMITS.MAX_INTENT_CHARS,
     },
   }),
   f({
-    cliFlag: "--corr",
-    wireKey: "corr",
+    cli_flag: "--corr",
+    wire_key: "corr",
     kind: "string",
     verbs: "universal",
     description: "correlation id",
     extra: {
-      headerKey: TRANSPORT_HEADERS.CORR,
-      universalVerbs: ["emit"],
-      valueRule: "corr_id",
+      header_key: TRANSPORT_HEADERS.CORR,
+      universal_verbs: ["emit"],
+      value_rule: "corr_id",
     },
   }),
   f({
-    cliFlag: "--pick",
-    wireKey: "pick",
+    cli_flag: "--pick",
+    wire_key: "pick",
     kind: "string",
     verbs: "universal",
     description: "json field path",
     extra: {
-      headerKey: TRANSPORT_HEADERS.PICK,
-      universalVerbs: NO_MCP,
-      valueRule: "pick_path",
+      header_key: TRANSPORT_HEADERS.PICK,
+      universal_verbs: NO_MCP,
+      value_rule: "pick_path",
     },
   }),
   f({
-    cliFlag: "--out",
-    wireKey: "out",
+    cli_flag: "--out",
+    wire_key: "out",
     kind: "string",
     verbs: "universal",
     description: "output file",
-    extra: { headerKey: TRANSPORT_HEADERS.OUT, universalVerbs: NO_MCP },
+    extra: { header_key: TRANSPORT_HEADERS.OUT, universal_verbs: NO_MCP },
   }),
   f({
-    cliFlag: "--dry-run",
-    wireKey: "dry_run",
+    cli_flag: "--dry-run",
+    wire_key: "dry_run",
     kind: "boolean",
     verbs: "universal",
     description: "dry run",
     extra: {
-      headerKey: TRANSPORT_HEADERS.DRY_RUN,
-      universalVerbs: ["init", "emit", "apply", "permit", "data"],
+      header_key: TRANSPORT_HEADERS.DRY_RUN,
+      universal_verbs: ["init", "emit", "apply", "permit", "data"],
     },
   }),
   f({
-    cliFlag: "--confirm",
-    wireKey: "confirm",
+    cli_flag: "--confirm",
+    wire_key: "confirm",
     kind: "boolean",
     verbs: "universal",
     description: "confirm mutation",
     extra: {
-      headerKey: TRANSPORT_HEADERS.CONFIRM,
-      universalVerbs: ["emit", "permit", "data"],
+      header_key: TRANSPORT_HEADERS.CONFIRM,
+      universal_verbs: ["emit", "permit", "data"],
     },
   }),
   f({
-    cliFlag: "--env",
-    wireKey: "env",
+    cli_flag: "--env",
+    wire_key: "env",
     kind: "string",
     verbs: "universal",
     description: "runtime environment",
     extra: {
-      headerKey: TRANSPORT_HEADERS.ENV,
-      enumValues: ["dev", "sim", "prod"],
+      header_key: TRANSPORT_HEADERS.ENV,
+      enum_values: ["dev", "sim", "prod"],
     },
   }),
   f({
-    cliFlag: "--quiet",
-    wireKey: "quiet",
+    cli_flag: "--quiet",
+    wire_key: "quiet",
     kind: "boolean",
     verbs: "universal",
     description: "suppress output",
-    extra: { headerKey: TRANSPORT_HEADERS.QUIET },
+    extra: { header_key: TRANSPORT_HEADERS.QUIET },
   }),
   f({
-    cliFlag: "--no-color",
-    wireKey: "no_color",
+    cli_flag: "--no-color",
+    wire_key: "no_color",
     kind: "boolean",
     verbs: "universal",
     description: "disable ANSI color",
     extra: {
-      headerKey: TRANSPORT_HEADERS.NO_COLOR,
+      header_key: TRANSPORT_HEADERS.NO_COLOR,
     },
   }),
-  f({ cliFlag: "--help", wireKey: "help", kind: "boolean", verbs: "universal", description: "show help" }),
+  f({ cli_flag: "--help", wire_key: "help", kind: "boolean", verbs: "universal", description: "show help" }),
   f({
-    cliFlag: "--slice",
-    wireKey: "slice",
+    cli_flag: "--slice",
+    wire_key: "slice",
     kind: "string",
     verbs: ["init", "status", "verify"],
     description: "cell slice",
     extra: {
-      valueRule: "cell_id",
+      value_rule: "cell_id",
     },
   }),
-  f({ cliFlag: "--seed", wireKey: "seed", kind: "boolean", verbs: ["init"], description: "seed starter workspace" }),
+  f({ cli_flag: "--seed", wire_key: "seed", kind: "boolean", verbs: ["init"], description: "seed starter workspace" }),
   f({
-    cliFlag: "--mirror",
-    wireKey: "mirror",
+    cli_flag: "--mirror",
+    wire_key: "mirror",
     kind: "string",
     verbs: ["init", "up", "down"],
     description: "s3 mirror uri",
     extra: {
-      valueRule: "mirror_uri",
+      value_rule: "mirror_uri",
     },
   }),
   f({
-    cliFlag: "--refresh-surface",
-    wireKey: "refresh_surface",
+    cli_flag: "--refresh-surface",
+    wire_key: "refresh_surface",
     kind: "boolean",
     verbs: ["init"],
     description: "reload instance.json and refresh surface files",
   }),
   f({
-    cliFlag: "--from-corr",
-    wireKey: "from_corr",
+    cli_flag: "--from-corr",
+    wire_key: "from_corr",
     kind: "string",
     verbs: ["init"],
     description: "scaffold from correlation id",
     extra: {
-      valueRule: "id_token",
-      valueRuleHint: "expected a correlation id",
+      value_rule: "id_token",
+      value_rule_hint: "expected a correlation id",
     },
   }),
   f({
-    cliFlag: "--profile",
-    wireKey: "profile",
+    cli_flag: "--profile",
+    wire_key: "profile",
     kind: "string",
     verbs: ["init"],
     description: "built-in init profile",
-    extra: { valueHint: "<name>" },
+    extra: { value_hint: "<name>" },
   }),
   f({
-    cliFlag: "--template",
-    wireKey: "template",
+    cli_flag: "--template",
+    wire_key: "template",
     kind: "string",
     verbs: ["init"],
     description: "local init template directory",
-    extra: { valueHint: "<dir>" },
+    extra: { value_hint: "<dir>" },
   }),
-  f({ cliFlag: "--to-cell", wireKey: "to_cell", kind: "boolean", verbs: ["init"], description: "scaffold cell" }),
-  f({ cliFlag: "--to-scenario", wireKey: "to_scenario", kind: "boolean", verbs: ["init"], description: "scaffold scenario" }),
-  f({ cliFlag: "--to-fixture", wireKey: "to_fixture", kind: "boolean", verbs: ["init"], description: "scaffold fixture" }),
-  f({ cliFlag: "--to-mock", wireKey: "to_mock", kind: "boolean", verbs: ["init"], description: "scaffold mock" }),
-  f({ cliFlag: "--openapi", wireKey: "openapi", kind: "string", verbs: ["init"], description: "openapi spec source" }),
-  f({ cliFlag: "--ops", wireKey: "ops", kind: "string_list", verbs: ["init"], description: "selected openapi ops" }),
-  f({ cliFlag: "--fetch", wireKey: "fetch", kind: "boolean", verbs: ["init"], description: "fetch remote openapi" }),
-  f({ cliFlag: "--attention", wireKey: "attention", kind: "boolean", verbs: ["status"], description: "triage inbox" }),
-  f({ cliFlag: "--caps", wireKey: "caps", kind: "boolean", verbs: ["status"], description: "capabilities" }),
-  f({ cliFlag: "--drift", wireKey: "drift", kind: "boolean", verbs: ["status"], description: "bundle drift" }),
-  f({ cliFlag: "--receipt", wireKey: "receipt", kind: "boolean", verbs: ["status"], description: "last receipt" }),
-  f({ cliFlag: "--watch", wireKey: "watch", kind: "boolean", verbs: ["status"], description: "live refresh" }),
-  f({ cliFlag: "--fast", wireKey: "fast", kind: "boolean", verbs: ["verify"], description: "fast check" }),
-  f({ cliFlag: "--contracts-only", wireKey: "contracts_only", kind: "boolean", verbs: ["verify"], description: "contracts only" }),
-  f({ cliFlag: "--infer-rights", wireKey: "infer_rights", kind: "boolean", verbs: ["verify"], description: "infer rights" }),
-  f({ cliFlag: "--no-surface", wireKey: "no_surface", kind: "boolean", verbs: ["verify"], description: "skip surface" }),
-  f({ cliFlag: "--bundle-out", wireKey: "bundle_out", kind: "string", verbs: ["verify"], description: "export dir" }),
-  f({ cliFlag: "--stage", wireKey: "stage", kind: "boolean", verbs: ["apply"], description: "stage dry-run" }),
+  f({ cli_flag: "--to-cell", wire_key: "to_cell", kind: "boolean", verbs: ["init"], description: "scaffold cell" }),
+  f({ cli_flag: "--to-scenario", wire_key: "to_scenario", kind: "boolean", verbs: ["init"], description: "scaffold scenario" }),
+  f({ cli_flag: "--to-fixture", wire_key: "to_fixture", kind: "boolean", verbs: ["init"], description: "scaffold fixture" }),
+  f({ cli_flag: "--to-mock", wire_key: "to_mock", kind: "boolean", verbs: ["init"], description: "scaffold mock" }),
+  f({ cli_flag: "--openapi", wire_key: "openapi", kind: "string", verbs: ["init"], description: "openapi spec source" }),
+  f({ cli_flag: "--ops", wire_key: "ops", kind: "string_list", verbs: ["init"], description: "selected openapi ops" }),
+  f({ cli_flag: "--fetch", wire_key: "fetch", kind: "boolean", verbs: ["init"], description: "fetch remote openapi" }),
+  f({ cli_flag: "--attention", wire_key: "attention", kind: "boolean", verbs: ["status"], description: "triage inbox" }),
+  f({ cli_flag: "--caps", wire_key: "caps", kind: "boolean", verbs: ["status"], description: "capabilities" }),
+  f({ cli_flag: "--drift", wire_key: "drift", kind: "boolean", verbs: ["status"], description: "bundle drift" }),
+  f({ cli_flag: "--receipt", wire_key: "receipt", kind: "boolean", verbs: ["status"], description: "last receipt" }),
+  f({ cli_flag: "--watch", wire_key: "watch", kind: "boolean", verbs: ["status"], description: "live refresh" }),
+  f({ cli_flag: "--fast", wire_key: "fast", kind: "boolean", verbs: ["verify"], description: "fast check" }),
+  f({ cli_flag: "--contracts-only", wire_key: "contracts_only", kind: "boolean", verbs: ["verify"], description: "contracts only" }),
+  f({ cli_flag: "--infer-rights", wire_key: "infer_rights", kind: "boolean", verbs: ["verify"], description: "infer rights" }),
+  f({ cli_flag: "--no-surface", wire_key: "no_surface", kind: "boolean", verbs: ["verify"], description: "skip surface" }),
+  f({ cli_flag: "--bundle-out", wire_key: "bundle_out", kind: "string", verbs: ["verify"], description: "export dir" }),
+  f({ cli_flag: "--stage", wire_key: "stage", kind: "boolean", verbs: ["apply"], description: "stage dry-run" }),
   f({
-    cliFlag: "--approve",
-    wireKey: "approve",
+    cli_flag: "--approve",
+    wire_key: "approve",
     kind: "string",
     verbs: ["apply"],
     description: "approval id",
-    extra: { valueRule: "id_token", valueRuleHint: "expected a pending apply id" },
+    extra: { value_rule: "id_token", value_rule_hint: "expected a pending apply id" },
   }),
   f({
-    cliFlag: "--reject",
-    wireKey: "reject",
+    cli_flag: "--reject",
+    wire_key: "reject",
     kind: "string",
     verbs: ["apply"],
     description: "reject id",
-    extra: { valueRule: "id_token", valueRuleHint: "expected a pending apply id" },
+    extra: { value_rule: "id_token", value_rule_hint: "expected a pending apply id" },
   }),
   f({
-    cliFlag: "--session",
-    wireKey: "session",
+    cli_flag: "--session",
+    wire_key: "session",
     kind: "string",
     verbs: ["status", "inspect", "emit"],
     description: "session audit label",
     extra: {
-      headerKey: TRANSPORT_HEADERS.SESSION,
-      valueRule: "session_label",
+      header_key: TRANSPORT_HEADERS.SESSION,
+      value_rule: "session_label",
       max: FROZEN_LIMITS.MAX_SESSION_ID_CHARS,
     },
   }),
   f({
-    cliFlag: "--for",
-    wireKey: "for",
+    cli_flag: "--for",
+    wire_key: "for",
     kind: "string",
     verbs: ["inspect"],
     description: "target permit for coverage",
     extra: {
-      valueRule: "id_token",
-      valueRuleHint: "expected a permit id",
+      value_rule: "id_token",
+      value_rule_hint: "expected a permit id",
     },
   }),
-  f({ cliFlag: "--turns", wireKey: "turns", kind: "boolean", verbs: ["inspect"], description: "list journal turns" }),
+  f({ cli_flag: "--turns", wire_key: "turns", kind: "boolean", verbs: ["inspect"], description: "list journal turns" }),
   f({
-    cliFlag: "--within",
-    wireKey: "within",
+    cli_flag: "--within",
+    wire_key: "within",
     kind: "string",
     verbs: ["inspect"],
     description: "journal lookback duration",
     extra: {
-      valueRule: "within_duration",
+      value_rule: "within_duration",
     },
   }),
   f({
-    cliFlag: "--outcome",
-    wireKey: "outcome",
+    cli_flag: "--outcome",
+    wire_key: "outcome",
     kind: "string",
     verbs: ["inspect"],
     description: "filter turns by outcome",
-    extra: { enumValues: JOURNAL_OUTCOMES },
+    extra: { enum_values: JOURNAL_OUTCOMES },
   }),
   f({
-    cliFlag: "--limit",
-    wireKey: "limit",
+    cli_flag: "--limit",
+    wire_key: "limit",
     kind: "number",
     verbs: ["inspect"],
     description: "max rows returned",
     extra: { integer: true, min: 1, max: MAX_LIMIT_ROWS },
   }),
-  f({ cliFlag: "--target", wireKey: "target", kind: "string", verbs: ["emit"], description: "explicit target" }),
+  f({ cli_flag: "--target", wire_key: "target", kind: "string", verbs: ["emit"], description: "explicit target" }),
   f({
-    cliFlag: "--expected-epoch",
-    wireKey: "expected_epoch",
+    cli_flag: "--expected-epoch",
+    wire_key: "expected_epoch",
     kind: "number",
     verbs: ["emit"],
     description: "epoch guard",
@@ -437,159 +437,159 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
     },
   }),
   f({
-    cliFlag: "--dedup-key",
-    wireKey: "dedup_key",
+    cli_flag: "--dedup-key",
+    wire_key: "dedup_key",
     kind: "string",
     verbs: ["emit"],
     description: "idempotency key",
     extra: {
-      valueRule: "idempotency_key",
+      value_rule: "idempotency_key",
     },
   }),
-  f({ cliFlag: "--wait", wireKey: "wait", kind: "boolean", verbs: ["emit", "permit"], description: "wait for settle" }),
+  f({ cli_flag: "--wait", wire_key: "wait", kind: "boolean", verbs: ["emit", "permit"], description: "wait for settle" }),
   f({
-    cliFlag: "--replay-dlq",
-    wireKey: "replay_dlq",
+    cli_flag: "--replay-dlq",
+    wire_key: "replay_dlq",
     kind: "string",
     verbs: ["emit"],
     description: "dlq signal id",
-    extra: { valueRule: "id_token", valueRuleHint: "expected a signal id" },
+    extra: { value_rule: "id_token", value_rule_hint: "expected a signal id" },
   }),
   f({
-    cliFlag: "--fixture",
-    wireKey: "fixture",
+    cli_flag: "--fixture",
+    wire_key: "fixture",
     kind: "string",
     verbs: ["emit"],
     description: "cell fixture name",
-    extra: { valueRule: "id_token", valueRuleHint: "expected a fixture name" },
+    extra: { value_rule: "id_token", value_rule_hint: "expected a fixture name" },
   }),
-  f({ cliFlag: "--state", wireKey: "state", kind: "string", verbs: ["emit"], description: "dry-run pre-state json or @file" }),
+  f({ cli_flag: "--state", wire_key: "state", kind: "string", verbs: ["emit"], description: "dry-run pre-state json or @file" }),
   f({
-    cliFlag: "--principal",
-    wireKey: "principal",
+    cli_flag: "--principal",
+    wire_key: "principal",
     kind: "string",
     verbs: ["permit"],
     description: "principal class",
-    extra: { enumValues: ["human", "agent", "service"] },
+    extra: { enum_values: ["human", "agent", "service"] },
   }),
   f({
-    cliFlag: "--taint",
-    wireKey: "taint",
+    cli_flag: "--taint",
+    wire_key: "taint",
     kind: "string",
     verbs: ["permit"],
     description: "taint class",
-    extra: { enumValues: ["clean", "untrusted"] },
+    extra: { enum_values: ["clean", "untrusted"] },
   }),
-  f({ cliFlag: "--rights", wireKey: "rights", kind: "string_list", verbs: ["permit"], description: "comma-separated rights" }),
+  f({ cli_flag: "--rights", wire_key: "rights", kind: "string_list", verbs: ["permit"], description: "comma-separated rights" }),
   f({
-    cliFlag: "--turn-budget",
-    wireKey: "turn_budget",
+    cli_flag: "--turn-budget",
+    wire_key: "turn_budget",
     kind: "number",
     verbs: ["permit"],
     description: "turn budget",
     extra: { integer: true, min: 1, max: MAX_TURN_BUDGET },
   }),
   f({
-    cliFlag: "--webhook",
-    wireKey: "webhook",
+    cli_flag: "--webhook",
+    wire_key: "webhook",
     kind: "string",
     verbs: ["permit"],
     description: "webhook resource",
-    extra: { valueRule: "cell_id", valueRuleHint: "expected a resource id" },
+    extra: { value_rule: "cell_id", value_rule_hint: "expected a resource id" },
   }),
-  f({ cliFlag: "--note", wireKey: "note", kind: "string", verbs: ["permit"], description: "approval note" }),
+  f({ cli_flag: "--note", wire_key: "note", kind: "string", verbs: ["permit"], description: "approval note" }),
   f({
-    cliFlag: "--secret-value",
-    wireKey: "secret_value",
+    cli_flag: "--secret-value",
+    wire_key: "secret_value",
     kind: "string",
     verbs: ["permit"],
     description: "secret value read from client stdin and carried in the RPC payload for permit secret-set; never an argv flag",
-    extra: { wireOnly: true },
+    extra: { wire_only: true },
   }),
   f({
-    cliFlag: "--mime",
-    wireKey: "mime",
+    cli_flag: "--mime",
+    wire_key: "mime",
     kind: "string",
     verbs: ["data"],
     description: "blob mime",
     extra: {
-      valueRule: "mime_type",
+      value_rule: "mime_type",
     },
   }),
-  f({ cliFlag: "--drop-poison", wireKey: "drop_poison", kind: "boolean", verbs: ["data"], description: "drop poisoned signal" }),
+  f({ cli_flag: "--drop-poison", wire_key: "drop_poison", kind: "boolean", verbs: ["data"], description: "drop poisoned signal" }),
   f({
-    cliFlag: "--resolution",
-    wireKey: "resolution",
+    cli_flag: "--resolution",
+    wire_key: "resolution",
     kind: "string",
     verbs: ["data"],
     description: "reconcile resolution",
-    extra: { enumValues: ["ok", "fail"] },
+    extra: { enum_values: ["ok", "fail"] },
   }),
-  f({ cliFlag: "--payload", wireKey: "payload", kind: "string", verbs: ["data"], description: "reconcile payload" }),
-  f({ cliFlag: "--recovery", wireKey: "recovery", kind: "boolean", verbs: ["up"], description: "recovery readonly mode" }),
-  f({ cliFlag: "--webhook-addr", wireKey: "webhook_addr", kind: "string", verbs: ["up"], description: "webhook bind address" }),
+  f({ cli_flag: "--payload", wire_key: "payload", kind: "string", verbs: ["data"], description: "reconcile payload" }),
+  f({ cli_flag: "--recovery", wire_key: "recovery", kind: "boolean", verbs: ["up"], description: "recovery readonly mode" }),
+  f({ cli_flag: "--webhook-addr", wire_key: "webhook_addr", kind: "string", verbs: ["up"], description: "webhook bind address" }),
   f({
-    cliFlag: "--rpc-addr",
-    wireKey: "rpc_addr",
+    cli_flag: "--rpc-addr",
+    wire_key: "rpc_addr",
     kind: "string",
     verbs: ["init", "up"],
     description: "rpc bind address",
-    extra: { valueRule: "rpc_addr" },
+    extra: { value_rule: "rpc_addr" },
   }),
   f({
-    cliFlag: "--rpc-addr",
-    wireKey: "rpc_addr",
+    cli_flag: "--rpc-addr",
+    wire_key: "rpc_addr",
     kind: "string",
     verbs: REMOTE_RPC_VERBS,
     description: "daemon rpc endpoint",
-    extra: { cliOnly: true, valueRule: "rpc_addr" },
+    extra: { cli_only: true, value_rule: "rpc_addr" },
   }),
   f({
-    cliFlag: "--rpc-tls-cert",
-    wireKey: "rpc_tls_cert",
+    cli_flag: "--rpc-tls-cert",
+    wire_key: "rpc_tls_cert",
     kind: "string",
     verbs: ["up"],
     description: "rpc TLS certificate file or PEM",
-    extra: { cliOnly: true },
+    extra: { cli_only: true },
   }),
   f({
-    cliFlag: "--rpc-tls-key",
-    wireKey: "rpc_tls_key",
+    cli_flag: "--rpc-tls-key",
+    wire_key: "rpc_tls_key",
     kind: "string",
     verbs: ["up"],
     description: "rpc TLS private key file or PEM",
-    extra: { cliOnly: true },
+    extra: { cli_only: true },
   }),
   f({
-    cliFlag: "--rpc-tls-ca",
-    wireKey: "rpc_tls_ca",
+    cli_flag: "--rpc-tls-ca",
+    wire_key: "rpc_tls_ca",
     kind: "string",
     verbs: ["up"],
     description: "rpc TLS client CA file or PEM for mTLS",
-    extra: { cliOnly: true },
+    extra: { cli_only: true },
   }),
   f({
-    cliFlag: "--rpc-allow-plaintext-nonloopback",
-    wireKey: "rpc_allow_plaintext_nonloopback",
+    cli_flag: "--rpc-allow-plaintext-nonloopback",
+    wire_key: "rpc_allow_plaintext_nonloopback",
     kind: "boolean",
     verbs: ["up"],
     description: "allow plaintext non-loopback rpc/webhook bind",
     extra: {
-      cliOnly: true,
+      cli_only: true,
     },
   }),
-  f({ cliFlag: "--mcp-addr", wireKey: "mcp_addr", kind: "string", verbs: ["mcp"], description: "mcp streamable http bind address" }),
+  f({ cli_flag: "--mcp-addr", wire_key: "mcp_addr", kind: "string", verbs: ["mcp"], description: "mcp streamable http bind address" }),
   ...TRANSPORT_FLAG_SPECS,
   f({
-    cliFlag: "--state-dir",
-    wireKey: "state_dir",
+    cli_flag: "--state-dir",
+    wire_key: "state_dir",
     kind: "string",
     verbs: "universal",
     description: "state directory",
     extra: {
-      valueHint: "<path>",
-      cliOnly: true,
-      globalValue: true,
+      value_hint: "<path>",
+      cli_only: true,
+      global_value: true,
     },
   }),
 ]);
@@ -649,20 +649,20 @@ const VALUE_RULES: Readonly<Record<CliFlagValueRule, ValueRuleDef>> = Object.fre
 const usageFor = (verb: CapcliVerb | undefined): string | undefined => (verb === undefined ? undefined : `capcli ${verb} --help`);
 
 function assertValueRule(spec: CliFlagSpec, raw: string, verb: CapcliVerb | undefined): void {
-  if (spec.valueRule === undefined) return;
-  const rule = VALUE_RULES[spec.valueRule];
+  if (spec.value_rule === undefined) return;
+  const rule = VALUE_RULES[spec.value_rule];
   if (rule.test !== undefined ? rule.test(raw) : rule.re?.test(raw) === true) return;
   const message =
     rule.message !== undefined
-      ? rule.message(spec.cliFlag, raw)
-      : `invalid ${spec.cliFlag} value ${JSON.stringify(raw)}; ${spec.valueRuleHint ?? rule.hint}`;
+      ? rule.message(spec.cli_flag, raw)
+      : `invalid ${spec.cli_flag} value ${JSON.stringify(raw)}; ${spec.value_rule_hint ?? rule.hint}`;
   throw contractError(message, usageFor(verb));
 }
 
 function validateBoolean(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined, strict: boolean): boolean {
   if (typeof raw === "boolean") return raw;
   if (!strict && (raw === "true" || raw === "false")) return raw === "true";
-  throw contractError(`invalid ${spec.cliFlag} value ${JSON.stringify(raw)}; valid values: true|false`, usageFor(verb));
+  throw contractError(`invalid ${spec.cli_flag} value ${JSON.stringify(raw)}; valid values: true|false`, usageFor(verb));
 }
 
 function parseIntegerRaw(raw: JcsValue, strict: boolean): number {
@@ -682,23 +682,23 @@ function validateRangedNumber(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb
   const min = spec.min ?? 0;
   const max = spec.max ?? 0;
   if (!Number.isInteger(parsed) || Object.is(parsed, -0) || parsed < min || parsed > max)
-    throw contractError(`${spec.cliFlag} must be an integer ${min}..${max}`, usageFor(verb));
+    throw contractError(`${spec.cli_flag} must be an integer ${min}..${max}`, usageFor(verb));
   return parsed;
 }
 
 function validateUnrangedNumber(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined, strict: boolean): number {
   const parsed = parseDecimalRaw(raw, strict);
   if (!Number.isFinite(parsed) || Object.is(parsed, -0))
-    throw contractError(`flag ${spec.cliFlag} requires a finite JCS number`, usageFor(verb));
+    throw contractError(`flag ${spec.cli_flag} requires a finite JCS number`, usageFor(verb));
   if (spec.integer === true && !Number.isSafeInteger(parsed))
-    throw contractError(`flag ${spec.cliFlag} requires a safe integer`, usageFor(verb));
-  if (spec.min !== undefined && parsed < spec.min) throw contractError(`flag ${spec.cliFlag} must be >= ${spec.min}`, usageFor(verb));
-  if (spec.max !== undefined && parsed > spec.max) throw contractError(`flag ${spec.cliFlag} must be <= ${spec.max}`, usageFor(verb));
+    throw contractError(`flag ${spec.cli_flag} requires a safe integer`, usageFor(verb));
+  if (spec.min !== undefined && parsed < spec.min) throw contractError(`flag ${spec.cli_flag} must be >= ${spec.min}`, usageFor(verb));
+  if (spec.max !== undefined && parsed > spec.max) throw contractError(`flag ${spec.cli_flag} must be <= ${spec.max}`, usageFor(verb));
   return parsed;
 }
 
 function validateNumber(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined, strict: boolean): number {
-  if (typeof raw === "string" && raw.length === 0) throw contractError(`flag ${spec.cliFlag} requires a non-empty value`, usageFor(verb));
+  if (typeof raw === "string" && raw.length === 0) throw contractError(`flag ${spec.cli_flag} requires a non-empty value`, usageFor(verb));
   return spec.min !== undefined && spec.max !== undefined
     ? validateRangedNumber(spec, raw, verb, strict)
     : validateUnrangedNumber(spec, raw, verb, strict);
@@ -706,9 +706,9 @@ function validateNumber(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | und
 
 function listItems(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined, strict: boolean): readonly string[] {
   if (typeof raw === "string" && !strict) return raw.split(",").map((item) => item.trim());
-  if (!isArrayOf(raw)) throw contractError(`flag ${spec.cliFlag} requires string[]`, usageFor(verb));
+  if (!isArrayOf(raw)) throw contractError(`flag ${spec.cli_flag} requires string[]`, usageFor(verb));
   return raw.map((item) => {
-    if (typeof item !== "string") throw contractError(`flag ${spec.cliFlag} requires string[]`, usageFor(verb));
+    if (typeof item !== "string") throw contractError(`flag ${spec.cli_flag} requires string[]`, usageFor(verb));
     return strict ? item : item.trim();
   });
 }
@@ -716,9 +716,9 @@ function listItems(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefine
 function validateList(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined, strict: boolean): readonly string[] {
   const items = listItems(spec, raw, verb, strict);
   if (items.length === 0 || items.some((item) => item.length === 0))
-    throw contractError(`flag ${spec.cliFlag} requires a non-empty comma-separated list without empty items`, usageFor(verb));
-  if (new Set(items).size !== items.length) throw contractError(`flag ${spec.cliFlag} has duplicate items`, usageFor(verb));
-  if (spec.valueRule === "fields_list") {
+    throw contractError(`flag ${spec.cli_flag} requires a non-empty comma-separated list without empty items`, usageFor(verb));
+  if (new Set(items).size !== items.length) throw contractError(`flag ${spec.cli_flag} has duplicate items`, usageFor(verb));
+  if (spec.value_rule === "fields_list") {
     for (const item of items) {
       if (VALUE_RULES.fields_list.re?.test(item) !== true)
         throw createCapcliError({
@@ -732,13 +732,16 @@ function validateList(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undef
 }
 
 function validateString(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined): string {
-  if (typeof raw !== "string") throw contractError(`flag ${spec.cliFlag} requires string`, usageFor(verb));
-  if (raw.length === 0) throw contractError(`flag ${spec.cliFlag} requires a non-empty value`, usageFor(verb));
-  if (spec.enumValues !== undefined && !spec.enumValues.includes(raw))
-    throw contractError(`invalid ${spec.cliFlag} value ${JSON.stringify(raw)}; valid values: ${spec.enumValues.join("|")}`, usageFor(verb));
+  if (typeof raw !== "string") throw contractError(`flag ${spec.cli_flag} requires string`, usageFor(verb));
+  if (raw.length === 0) throw contractError(`flag ${spec.cli_flag} requires a non-empty value`, usageFor(verb));
+  if (spec.enum_values !== undefined && !spec.enum_values.includes(raw))
+    throw contractError(
+      `invalid ${spec.cli_flag} value ${JSON.stringify(raw)}; valid values: ${spec.enum_values.join("|")}`,
+      usageFor(verb),
+    );
   assertValueRule(spec, raw, verb);
   if (spec.max !== undefined && raw.length > spec.max)
-    throw contractError(`${spec.cliFlag} must be at most ${spec.max} chars`, usageFor(verb));
+    throw contractError(`${spec.cli_flag} must be at most ${spec.max} chars`, usageFor(verb));
   return raw;
 }
 
@@ -749,7 +752,7 @@ export function validateCliFlagValueCore(
   opts?: { readonly strict?: boolean | undefined },
 ): JcsValue {
   const strict = opts?.strict === true;
-  if (raw === null) throw contractError(`flag ${spec.cliFlag} must not be null; omit it instead`, usageFor(verb));
+  if (raw === null) throw contractError(`flag ${spec.cli_flag} must not be null; omit it instead`, usageFor(verb));
   if (spec.kind === "boolean") return validateBoolean(spec, raw, verb, strict);
   if (spec.kind === "number") return validateNumber(spec, raw, verb, strict);
   if (spec.kind === "string_list") return validateList(spec, raw, verb, strict);
@@ -763,18 +766,18 @@ export const resolveCommandSpec = (verb: string | undefined): CliCommandSpec | u
   CLI_COMMAND_SPECS.find((spec) => spec.verb === verb);
 
 export const specAppliesToVerb = (spec: CliFlagSpec, verb: CapcliVerb): boolean =>
-  spec.verbs === "universal" ? spec.universalVerbs === undefined || spec.universalVerbs.includes(verb) : spec.verbs.includes(verb);
+  spec.verbs === "universal" ? spec.universal_verbs === undefined || spec.universal_verbs.includes(verb) : spec.verbs.includes(verb);
 
 export const findCliFlagSpec = (verb: CapcliVerb, flagName: string): CliFlagSpec | undefined =>
-  CLI_FLAG_SPECS.find((spec) => spec.wireOnly !== true && spec.cliFlag === flagName && specAppliesToVerb(spec, verb));
+  CLI_FLAG_SPECS.find((spec) => spec.wire_only !== true && spec.cli_flag === flagName && specAppliesToVerb(spec, verb));
 
 export const universalFlagAllowed = (flag: string, verb: CapcliVerb): boolean => {
-  const spec = CLI_FLAG_SPECS.find((candidate) => candidate.cliFlag === flag && candidate.verbs === "universal");
+  const spec = CLI_FLAG_SPECS.find((candidate) => candidate.cli_flag === flag && candidate.verbs === "universal");
   return spec === undefined || specAppliesToVerb(spec, verb);
 };
 
 export const acceptedFlagsForVerb = (verb: CapcliVerb): readonly string[] =>
-  CLI_FLAG_SPECS.filter((spec) => spec.wireOnly !== true && specAppliesToVerb(spec, verb)).map((spec) => spec.cliFlag);
+  CLI_FLAG_SPECS.filter((spec) => spec.wire_only !== true && specAppliesToVerb(spec, verb)).map((spec) => spec.cli_flag);
 
 export const coerceCliFlagValueCore = (spec: CliFlagSpec, raw: JcsValue | undefined): JcsValue | undefined =>
   raw === undefined ? undefined : validateCliFlagValueCore(spec, raw);

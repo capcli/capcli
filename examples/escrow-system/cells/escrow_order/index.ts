@@ -42,7 +42,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
   .doc("Durable multi-step escrow order saga with human high-value gate")
   .summary("Escrow saga: high-value gate")
   .partitioned("order_id")
-  .limits({ turnBudget: 14 })
+  .limits({ turn_budget_ceiling: 14 })
   .state(escrowStateSchema, (st) => st.index(["status", "buyer.account_id"]).upcast(1, escrowStateV1Schema, upcastV1State))
   .rights([
     "io:stripe.create_intent",
@@ -63,7 +63,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
       prefetch: {
         risk: ["buyer_risk_profile", { account_id: bind.payload("buyer_account_id") }],
       },
-      requireClean: true,
+      require_clean: true,
       transitions: [
         ["null", "awaiting_payment"],
         ["awaiting_payment", "awaiting_payment"],
@@ -73,7 +73,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
     },
     ledger_reserved: {
       schema: ledgerReservedSchema,
-      requireClean: true,
+      require_clean: true,
       transitions: pr("awaiting_payment", ["reserved", "failed"]),
     },
     stripe_intent_ready: {
@@ -82,40 +82,40 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
         risk: ["buyer_risk_profile", { account_id: bind.state("buyer.account_id", "") }],
         policy: ["risk_policy_current", {}],
       },
-      requireClean: false,
+      require_clean: false,
       transitions: tr("awaiting_approval", ["reserved"]).concat(tr("failed", ["reserved"])),
     },
     steward_approved: {
       schema: stewardApprovedSchema,
-      requireClean: true,
-      requireRight: "approve:escrow.high_value",
+      require_clean: true,
+      require_right: "approve:escrow.high_value",
       transitions: pr("awaiting_approval", ["reserved", "failed"]),
     },
     stripe_captured: {
       schema: stripeCapturedSchema,
-      requireClean: false,
+      require_clean: false,
       transitions: [...pr("reserved", ["captured", "failed"]), ["webhook_received", "webhook_received"]],
     },
     stripe_webhook_captured: {
       schema: stripeWebhookCapturedSchema,
-      requireClean: false,
+      require_clean: false,
       transitions: [["reserved", "webhook_received"]],
     },
     reconcile_webhook: {
       schema: reconcileWebhookSchema,
-      requireClean: true,
+      require_clean: true,
       transitions: pr("webhook_received", ["captured", "failed"]),
     },
-    stripe_terminal_reply: { schema: stripeTerminalReplySchema, requireClean: false, transitions: [] },
+    stripe_terminal_reply: { schema: stripeTerminalReplySchema, require_clean: false, transitions: [] },
     saga_timeout: {
       schema: sagaTimeoutSchema,
-      requireClean: true,
+      require_clean: true,
       transitions: tr("failed", ["awaiting_payment", "reserved", "awaiting_approval"]),
     },
     fraud_flagged: {
       schema: fraudFlaggedSchema,
-      requireClean: true,
-      requireRight: "approve:escrow.fraud",
+      require_clean: true,
+      require_right: "approve:escrow.fraud",
       transitions: tr("disputed", ["awaiting_payment", "reserved", "awaiting_approval", "webhook_received", "captured"]),
     },
   })
@@ -204,7 +204,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
   .subscribes({
     "topic.fraud_flagged": {
       schema: fraudFlaggedSchema,
-      requireClean: true,
+      require_clean: true,
       handle: ({ state, payload, ctx }) => fraudFlaggedEffects(ctx, state, payload.order_id),
     },
   })

@@ -4,16 +4,17 @@ import { type Server, type Socket, createConnection, createServer, isIP } from "
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
+  CapcliDomainError,
   DiagCode,
   FROZEN_LIMITS,
   SOCKET_PATH_MAX_BYTES,
   createCapcliError,
+  decodeFail,
   extractErrCode,
   ignoreEnoentCore,
   propertyValueCore,
   utf8Bytes,
 } from "@capcli/protocol";
-import type { AfterMsFn, TimerHandle } from "./runtime.types.js";
 
 const IS_WIN32 = process.platform === "win32";
 
@@ -24,7 +25,7 @@ export interface RuntimeSocket {
   readonly peerUid: () => number | null;
 }
 
-export interface RuntimeSocketHandlers {
+interface RuntimeSocketHandlers {
   readonly open?: ((socket: RuntimeSocket) => void) | undefined;
   readonly data?: ((socket: RuntimeSocket, chunk: Uint8Array) => void) | undefined;
   readonly drain?: ((socket: RuntimeSocket) => void) | undefined;
@@ -48,9 +49,7 @@ interface TcpSocketOptions {
   readonly socket: RuntimeSocketHandlers;
 }
 
-export type RuntimeConnectOptions = UnixSocketOptions | PipeSocketOptions | TcpSocketOptions;
-
-export type RuntimeListenOptions = UnixSocketOptions | PipeSocketOptions | TcpSocketOptions;
+type SocketEndpointOptions = UnixSocketOptions | PipeSocketOptions | TcpSocketOptions;
 
 export interface RuntimeListener {
   readonly hostname?: string | undefined;
@@ -59,7 +58,9 @@ export interface RuntimeListener {
   readonly stop: (closeActiveConnections?: boolean) => Promise<void>;
 }
 
-export { SOCKET_PATH_MAX_BYTES, isIP };
+export function ipVersion(address: string): number {
+  return isIP(address);
+}
 
 export async function awaitListenerReady(listener: RuntimeListener): Promise<void> {
   try {
@@ -168,7 +169,7 @@ function assertUnixPathFits(path: string): void {
 const pipeNameForUnixPath = (path: string): string =>
   `u-${new Bun.CryptoHasher("sha256").update(resolve(path).toLowerCase(), "utf8").digest("hex").slice(0, 48)}`;
 
-export async function connectSocket(options: RuntimeConnectOptions): Promise<RuntimeSocket> {
+export async function connectSocket(options: SocketEndpointOptions): Promise<RuntimeSocket> {
   if ("pipe" in options) return connectNamedPipe(options.pipe, options.socket);
   if ("unix" in options) {
     assertUnixPathFits(options.unix);
@@ -181,7 +182,7 @@ export async function connectSocket(options: RuntimeConnectOptions): Promise<Run
   );
 }
 
-export function listenSocket(options: RuntimeListenOptions): RuntimeListener {
+export function listenSocket(options: SocketEndpointOptions): RuntimeListener {
   if ("pipe" in options) return listenNamedPipe(options.pipe, options.socket);
   if ("hostname" in options) {
     const listener = Bun.listen({ hostname: options.hostname, port: options.port, socket: definedHandlers(options.socket, "tcp") });
@@ -231,14 +232,14 @@ const probeNotLiveCore = (err: unknown): boolean => {
   return err instanceof Error && err.message === "Failed to connect";
 };
 
-export async function probeUnixSocketWithDeps(afterMs: AfterMsFn, socketPath: string): Promise<boolean> {
-  let timer: TimerHandle | undefined;
+export async function probeUnixSocket(socketPath: string): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const connect = connectSocket({ unix: socketPath, socket: { data: () => undefined, error: () => undefined } });
     const socket = await Promise.race([
       connect,
       new Promise<never>((_, rej) => {
-        timer = afterMs(PROBE_TIMEOUT_MS, () => {
+        timer = setTimeout(() => {
           void connect.then(
             (s) => s.terminate(),
             () => undefined,
@@ -251,7 +252,7 @@ export async function probeUnixSocketWithDeps(afterMs: AfterMsFn, socketPath: st
               retryable: true,
             }),
           );
-        });
+        }, PROBE_TIMEOUT_MS);
       }),
     ]);
     socket.end();
@@ -261,7 +262,7 @@ export async function probeUnixSocketWithDeps(afterMs: AfterMsFn, socketPath: st
     if (err instanceof Error && err.name === "CapcliDomainError") throw err;
     throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: err instanceof Error ? err.message : String(err) });
   } finally {
-    if (timer !== undefined) timer.cancel();
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -446,13 +447,6 @@ const loadPipeSecurityLib = (): PipeSecurityLib => {
   return pipeSecurityLib;
 };
 
-const pipeDaclError = (pipePath: string, reason: string): Error =>
-  createCapcliError({
-    code: DiagCode.E_SANDBOX_UNAVAILABLE,
-    remedy: `named pipe owner-only DACL unavailable (${reason}); refusing to serve ${pipePath} under the default DACL`,
-    culprit: "engine",
-  });
-
 type PipeDaclFail = (reason: string) => never;
 
 const utf16z = (text: string): Buffer => Buffer.from(`${text}\0`, "utf16le");
@@ -502,10 +496,8 @@ const assertOwnerOnlyReadback = (lib: PipeSecurityLib, handle: bigint, fail: Pip
   }
 };
 
-export function applyOwnerOnlyPipeDaclWithDeps(lib: PipeSecurityLib, pipePath: string): void {
-  const fail: PipeDaclFail = (reason: string): never => {
-    throw pipeDaclError(pipePath, reason);
-  };
+export function applyOwnerOnlyPipeDacl(lib: PipeSecurityLib, pipePath: string): void {
+  const fail: PipeDaclFail = decodeFail(DiagCode.E_SANDBOX_UNAVAILABLE, "engine");
   let securityDescriptor = 0n;
   let handle = 0n;
   try {
@@ -524,8 +516,14 @@ export function applyOwnerOnlyPipeDaclWithDeps(lib: PipeSecurityLib, pipePath: s
     if (rc !== 0) fail(`SetSecurityInfo rc=${rc}`);
     assertOwnerOnlyReadback(lib, handle, fail);
   } catch (err) {
-    if (err instanceof Error && err.name === "CapcliDomainError") throw err;
-    fail(err instanceof Error ? err.message : String(err));
+    let reason = String(err);
+    if (err instanceof CapcliDomainError) reason = err.diagnostic.remedy;
+    else if (err instanceof Error) reason = err.message;
+    throw createCapcliError({
+      code: DiagCode.E_SANDBOX_UNAVAILABLE,
+      remedy: `named pipe owner-only DACL unavailable (${reason}); refusing to serve ${pipePath} under the default DACL`,
+      culprit: "engine",
+    });
   } finally {
     if (handle !== 0n && handle !== INVALID_HANDLE_VALUE) lib.closeHandle(handle);
     if (securityDescriptor !== 0n) lib.localFree(securityDescriptor);
@@ -575,7 +573,7 @@ function listenNamedPipe(name: string, handlers: RuntimeSocketHandlers): Runtime
         return;
       }
       try {
-        applyOwnerOnlyPipeDaclWithDeps(loadPipeSecurityLib(), pipePath);
+        applyOwnerOnlyPipeDacl(loadPipeSecurityLib(), pipePath);
         daclApplied = true;
         settled = true;
         resolvePromise();

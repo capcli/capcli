@@ -2,19 +2,11 @@ import type { RegistryJson } from "@capcli/protocol";
 import { type CellMode, type CellRepairResult, DiagCode, createCapcliError, parseCellRef, utf8Bytes } from "@capcli/protocol";
 import { zstdCompressBytes } from "@capcli/runtime";
 import { insertJournalInTxn, systemJournalInsert } from "./journal.wire.js";
+import { cachedRegistry } from "./registry.core.js";
 import { readAppliedBundle, readRuntimeMeta } from "./store-meta.wire.js";
 import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import { bumpMutationSeq, inImmediateTxn } from "./store-txn.wire.js";
-import type { EngineStore } from "./store.types.js";
-import { cachedRegistry } from "./store.wire.js";
-
-interface RepairCellRow {
-  readonly scope_key: string;
-  readonly schema_ver: number;
-  readonly state_epoch: number;
-  readonly taint: "clean" | "untrusted";
-  readonly json_state: string;
-}
+import type { CellRow, EngineStore } from "./store.types.js";
 
 export function repairQuarantinedCell(
   store: EngineStore,
@@ -33,7 +25,7 @@ export function repairQuarantinedCell(
   if (partitionKey === undefined)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `repair target missing partition key ${cellTarget}` });
   return inImmediateTxn(store, (db) => {
-    const cell = db.get<RepairCellRow>(
+    const cell = db.get<Pick<CellRow, "scope_key" | "schema_ver" | "state_epoch" | "taint" | "json_state">>(
       "SELECT scope_key, schema_ver, state_epoch, taint, json_state FROM cells WHERE cell_type = ? AND (? = '*' OR scope_key = ?) AND partition_key = ? AND status = 'quarantined' AND deleted_at IS NULL LIMIT 1",
       [parsed.cellId, scopeKey, scopeKey, partitionKey],
     );

@@ -2,7 +2,9 @@ import {
   type DispatchCycleResult,
   type IoExecutionResult,
   type IoReply,
+  type OutboxGeneration,
   type ReconcileIoInput,
+  contractError,
   deriveIoIdempotencyKey,
   deriveTurnUuid,
   outboxCompleteRequestCore,
@@ -10,16 +12,12 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import { type SqliteSession, hmacSha256Hex, zstdCompressBytes } from "@capcli/runtime";
+import { detachSignalBlobs } from "./blob.wire.js";
 import type { IoSettleStatus, TurnCellWritePlan, TurnCommitPlan, TurnFaultPlan } from "./driver.types.js";
 import { insertJournalInTxn } from "./journal.wire.js";
-import {
-  cancelAwaitTimeoutsInTxn,
-  createOutboxError,
-  insertIoOutboxRowInTxn,
-  readOutboxReplyTargetInTxn,
-  settleOutboxFromServer,
-} from "./outbox.wire.js";
-import { detachSignalBlobs, enqueueReplyInTxn, insertSignalInTxn } from "./signal-store.wire.js";
+import { settleOutboxFromServer } from "./outbox-ops.wire.js";
+import { insertIoOutboxRowInTxn, readOutboxReplyTargetInTxn } from "./outbox.wire.js";
+import { cancelAwaitTimeoutsInTxn, enqueueReplyInTxn, insertSignalInTxn } from "./signal-store.wire.js";
 import { assertMirrorNotFenced, assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import { bumpMutationSeq, inImmediateTxn } from "./store-txn.wire.js";
 import type { EngineStore, SignalRow } from "./store.types.js";
@@ -110,7 +108,7 @@ export function commitTurnFaultPlan(store: EngineStore, plan: TurnFaultPlan): Di
 export function stageIoProbeOutbox(store: EngineStore, signal: SignalRow, nowMs: number): DispatchCycleResult {
   return inImmediateTxn(store, (db) => {
     const parsed = parseSignalTarget(signal.target);
-    if (parsed.kind !== "io") throw createOutboxError(`invalid io probe target ${signal.target}`);
+    if (parsed.kind !== "io") throw contractError(`invalid io probe target ${signal.target}`);
     const staged = db.run("UPDATE signals SET status = 'committed', leased_until = NULL WHERE id = ? AND status = 'leased'", [signal.id]);
     if (staged.changes !== 1) return { claimed: 0, committed: 0, failed: 0 };
     db.run(
@@ -165,7 +163,7 @@ export function markIoOutboxResult(
   outboxId: string,
   result: IoExecutionResult,
   nowMs: number,
-  generation: { readonly attempts: number; readonly leased_until: number },
+  generation: OutboxGeneration,
 ): boolean {
   return settleOutboxFromServer(store, outboxCompleteRequestCore(outboxId, result, generation), nowMs);
 }
@@ -208,13 +206,12 @@ export function settleScenarioOutboxItem(
   assertMirrorSyncVerifiableSync(store);
   inImmediateTxn(store, (db) => {
     const raw = readOutboxReplyTargetInTxn(db, outboxId);
-    if (raw === null) throw createOutboxError(`io_outbox ${outboxId} not found`);
+    if (raw === null) throw contractError(`io_outbox ${outboxId} not found`);
     const updated = db.run(
       "UPDATE io_outbox SET status = ?, leased_until = NULL, http_status = NULL, error_code = NULL WHERE id = ? AND status = 'in_flight'",
       [status, outboxId],
     );
-    if (updated.changes !== 1)
-      throw createOutboxError(`io_outbox ${outboxId} is not in_flight; refusing to settle a terminal or pending row`);
+    if (updated.changes !== 1) throw contractError(`io_outbox ${outboxId} is not in_flight; refusing to settle a terminal or pending row`);
     if (status === "ambiguous") cancelAwaitTimeoutsInTxn(db, raw.signal_id);
     if (reply !== null && raw.reply_to.length > 0)
       enqueueReplyInTxn({

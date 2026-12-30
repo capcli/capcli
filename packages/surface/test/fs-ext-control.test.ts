@@ -2,15 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EngineStore } from "@capcli/engine";
-import { type ServerSupervisor, bumpMutationSeq, withEngineDb } from "@capcli/engine";
-import { openEngineStore } from "@capcli/engine";
-import type { JcsObject, QueryRouteResult } from "@capcli/protocol";
-import { utf8Bytes } from "@capcli/protocol";
+import { type EngineStore, type ServerSupervisor, bumpMutationSeq, openEngineStore, withEngineDb } from "@capcli/engine";
+import { type JcsObject, type QueryRouteResult, utf8Bytes } from "@capcli/protocol";
 import { zstdCompressBytes } from "@capcli/runtime";
 import { handleDaemonControlVerb } from "../src/daemon-control.wire.js";
+import { dispatchVerb } from "../src/dispatch.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
-import { dispatchVerb } from "../src/lifecycle.wire.js";
 
 import type { LocalSurfaceContext, SurfaceContext } from "../src/surface.types.js";
 
@@ -110,8 +107,8 @@ export default cell("doc").doc("Tenant document cell.").summary("Docs v1").parti
   tags: s.array(s.string()),
 }))
 .messages({
-  put: { schema: s.object({ id: s.string(), title: s.string(), secret_token: s.string().secret() }), requireClean: true, transitions: [["null","open"],["open","open"]] },
-  remove: { schema: s.object({ id: s.string() }), requireClean: true, requireRight: "emit:doc.remove", transitions: [["open","null"]] },
+  put: { schema: s.object({ id: s.string(), title: s.string(), secret_token: s.string().secret() }), require_clean: true, transitions: [["null","open"],["open","open"]] },
+  remove: { schema: s.object({ id: s.string() }), require_clean: true, require_right: "emit:doc.remove", transitions: [["open","null"]] },
 })
 .handlers({
   put: ({ctx,payload}) => [ctx.mutate({ id: payload.id, title: payload.title, secret_token: payload.secret_token, owner: "n1", profile: { bio: "", stamp: int(0), deep: { flag: true } }, tags: [] })],
@@ -124,16 +121,16 @@ const NOTE_CELL = `
 import { cell, s } from "@capcli/sdk";
 export default cell("note").doc("Tenant note cell.").summary("Notes").partitioned("id")
 .state(s.object({ id: s.string(), body: s.string() }))
-.messages({ put: { schema: s.object({ id: s.string() }), requireClean: true, transitions: [["null","open"],["open","open"]] } })
+.messages({ put: { schema: s.object({ id: s.string() }), require_clean: true, transitions: [["null","open"],["open","open"]] } })
 .handlers({ put: ({ctx,payload}) => [ctx.mutate({ id: payload.id, body: "note-body" })] })
 .fixtures((f)=>[f.turn({ name:"put_happy", golden:true, state:null, message:"put", payload:{id:"n0"}, expectEffects:[{kind:"Mutate"}] })])
 .build();
 `;
 const API_RESOURCE = `
 import { resource, s } from "@capcli/sdk";
-export default resource("api").http({ baseUrlRef: "endpoint://api_base", auth: { type: "bearer", vaultRef: "vault://api_sk" }, rateLimit: { callsPerMin: 60, callsPerMonth: 1000 } })
-.operations({ echo: { method: "POST", path: "/echo", delivery: "idempotent", idempotencyHeader: "Idempotency-Key", req: s.object({ id: s.string() }), res: s.object({ id: s.string() }), simMock: { id: "sim" } } })
-.webhook({ signatureHeader: "x-sig", scheme: "hmac_sha256", vaultRef: "vault://api_whsec", toleranceSeconds: 300, target: "note.put", scopeKeyFrom: "$.scope_key", partitionKeyFrom: "$.id", payloadMap: { id: "$.id" } })
+export default resource("api").http({ base_url_ref: "endpoint://api_base", auth: { type: "bearer", vault_ref: "vault://api_sk" }, rate_limit: { calls_per_min: 60, calls_per_month: 1000 } })
+.operations({ echo: { method: "POST", path: "/echo", delivery: "idempotent", idempotency_header: "Idempotency-Key", req: s.object({ id: s.string() }), res: s.object({ id: s.string() }), sim_mock: { id: "sim" } } })
+.webhook({ signature_header: "x-sig", scheme: "hmac_sha256", vault_ref: "vault://api_whsec", tolerance_seconds: 300, target: "note.put", scope_key_from: "$.scope_key", partition_key_from: "$.id", payload_map: { id: "$.id" } })
 .build();
 `;
 const DOCS_VIEW =
@@ -316,7 +313,7 @@ const grant = async (rights: readonly string[], scopeKey: string): Promise<strin
     {
       verb: "permit",
       positional: ["grant"],
-      options: { permit: rootToken, rights: [...rights], principal: "agent", turnBudget: 500, scopeKey },
+      options: { permit: rootToken, rights: [...rights], principal: "agent", turn_budget: 500, scope_key: scopeKey },
     },
     noRpc,
   );
@@ -326,8 +323,7 @@ const grant = async (rights: readonly string[], scopeKey: string): Promise<strin
   return token;
 };
 
-const openStore = (): EngineStore =>
-  openEngineStore({ dbPath: ctx.storePath, mustExist: true, policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir } });
+const openStore = (): EngineStore => openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir });
 
 beforeAll(async () => {
   setEnv("CAPCLI_SECRET_V2_6170695F736B", "testsecret");
@@ -573,11 +569,7 @@ describe("bundle.schema control verb", () => {
     const init = await runInitVerb(freshCtx, { seed: true }, [], noRpc);
     expect(init.ok).toBe(true);
     const freshRoot = readFileSync(join(freshWs, ".capcli", "private", "keys", "root.key"), "utf8").trim();
-    const freshStore = openEngineStore({
-      dbPath: freshCtx.storePath,
-      mustExist: true,
-      policy: { kind: "existing", workspaceDir: freshWs, stateDir: freshCtx.stateDir },
-    });
+    const freshStore = openEngineStore(freshCtx.storePath, { kind: "existing", workspaceDir: freshWs, stateDir: freshCtx.stateDir });
     try {
       const result = await handleDaemonControlVerb({
         verb: "bundle.schema",

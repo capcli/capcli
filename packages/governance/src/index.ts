@@ -1,5 +1,5 @@
 export { applyBundleCutover, assertBundleVaultSecretsResolvable, resolveQueuedApply } from "./apply.wire.js";
-export type { ApplyBundleSwapSeam, QueuedApplyAction, ResolveQueuedApplyInput, VaultCheckCallback } from "./apply.wire.js";
+
 export {
   buildBundleMetadata,
   bundleArtifactsWithSig,
@@ -11,17 +11,9 @@ export {
   verifyReproveAndSignBundle,
   verifyStagedBundleSignature,
 } from "./bundle.wire.js";
-export type { BundleMetadataInput } from "./bundle.wire.js";
+
 export type { BundleManifestFile, BundleManifestV2, BundleSigFile } from "@capcli/engine";
-export type {
-  BundleAnchorPolicy,
-  BundleTrustPolicy,
-  BundleTrustResolution,
-  LocalKeyPolicy,
-  TrustBundleFilesInput,
-  UnsignedBundleContext,
-  UnsignedBundlePolicy,
-} from "./bundle-trust.wire.js";
+export type { TrustBundleFilesInput } from "./bundle-trust.wire.js";
 export {
   assertUnsignedBundleAllowed,
   resolveBundlePublicKeyPin,
@@ -29,12 +21,8 @@ export {
   signBundleFiles,
   verifyBundleFiles,
 } from "./bundle-trust.wire.js";
-export { bundleSchemaHashCore, commitStagedBundleCutover } from "./cutover.wire.js";
-export type {
-  BundleSwapCallback,
-  BundleSwapSeamInput,
-  CommitStagedBundleCutoverInput,
-} from "./cutover.wire.js";
+export { commitStagedBundleCutover } from "./cutover.wire.js";
+export type { BundleSwapCallback } from "./cutover.wire.js";
 export { fetchAndSyncOpenApiResource, syncOpenApiResource } from "./openapi.wire.js";
 export {
   countPendingAppliesForRoot,
@@ -43,19 +31,15 @@ export {
   listPendingApplies,
   transitionPendingApply,
 } from "./pending-apply.wire.js";
-export type { PendingApplyTransition } from "./pending-apply.wire.js";
+
 export { createScenarioHarness } from "./scenario-run.wire.js";
 export { recordDenialAndCheckThrash } from "./thrash.wire.js";
-export { createVerifyGate, runWithVerifySlot } from "./verify-gate.wire.js";
-export type { VerifyGate } from "./verify-gate.wire.js";
 export type {
-  CellAstCheckResult,
   ExtractedBundleArtifacts,
   ScenarioHarnessArtifacts,
   ScenarioRunOutcome,
   SignedStagedBundle,
   StagedCellModuleEntry,
-  StagedExtractedView,
   ThrashCheckResult,
 } from "./verify.types.js";
-export { materializeContractsDtsFromArchive, verifySystemArchive } from "./verify-run.wire.js";
+export { verifySystemArchive } from "./verify-run.wire.js";

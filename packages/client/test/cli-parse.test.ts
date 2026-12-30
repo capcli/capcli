@@ -8,12 +8,15 @@ import {
   buildTransportCommands,
   decodeTransportResult,
   encodeTransportResult,
+  renderHelpTextCore,
   specAppliesToVerb,
 } from "@capcli/protocol";
-import type { TransportApp } from "@dyffr/contracts";
-import { buildCliHelpText } from "../src/cli-help.core.js";
-import { CliFlagError, parseMetaAction, parseShellInvocation, scanBinMeta } from "../src/cli-parse.core.js";
+import { parseMetaAction, parseShellInvocation, scanBinMeta } from "../src/cli-parse.core.js";
 import { serveTransportCli } from "../src/cli-serve.wire.js";
+import type { TransportApp } from "../src/client.types.js";
+import { HELP_ENV_LINES } from "../src/control-emit.wire.js";
+
+const buildCliHelpText = (verb?: CapcliVerb): string => renderHelpTextCore({ verb, envLines: HELP_ENV_LINES });
 
 const remedy = (fn: () => void): string => {
   try {
@@ -64,11 +67,10 @@ describe("parser parity corpus", () => {
     ["query", "ledger", "--", "--not-a-flag"],
   ];
 
-  test("valid argv corpus parses with verb and passthrough head", () => {
+  test("valid argv corpus parses with verb", () => {
     for (const argv of okCases) {
       const shell = parseShellInvocation(argv);
       expect(shell.verb).toBe(argv[0]);
-      expect(shell.passthroughArgv[0]).toBe(argv[0]);
     }
   });
 
@@ -161,7 +163,6 @@ describe("parser parity corpus", () => {
     expect(shell.headers["x-capcli-scope"]).toBe("tenant_a");
     expect(shell.headers["x-capcli-corr"]).toBe("corr_1");
     expect(shell.format).toBe("json");
-    expect(shell.passthroughArgv).toContain("--target=cell_a.msg");
   });
 });
 
@@ -169,14 +170,14 @@ describe("help drift vs flag specs", () => {
   test("every flag spec appears in each applicable verb help; no orphan help flags", () => {
     for (const cmd of CLI_COMMAND_SPECS) {
       const help = buildCliHelpText(cmd.verb);
-      const applicable = CLI_FLAG_SPECS.filter((spec) => spec.wireOnly !== true && specAppliesToVerb(spec, cmd.verb));
-      for (const spec of CLI_FLAG_SPECS.filter((entry) => entry.wireOnly === true)) expect(help).not.toContain(spec.cliFlag);
+      const applicable = CLI_FLAG_SPECS.filter((spec) => spec.wire_only !== true && specAppliesToVerb(spec, cmd.verb));
+      for (const spec of CLI_FLAG_SPECS.filter((entry) => entry.wire_only === true)) expect(help).not.toContain(spec.cli_flag);
       for (const spec of applicable) {
-        expect(help).toContain(spec.cliFlag);
+        expect(help).toContain(spec.cli_flag);
       }
       const helpFlags = new Set([...help.matchAll(/^ {2}(--[a-z0-9-]+)/gm)].map((m) => m[1]));
       for (const flag of helpFlags) {
-        expect(applicable.some((spec) => spec.cliFlag === flag)).toBe(true);
+        expect(applicable.some((spec) => spec.cli_flag === flag)).toBe(true);
       }
     }
     const global = buildCliHelpText();
@@ -187,29 +188,29 @@ describe("help drift vs flag specs", () => {
 describe("transport codec via protocol", () => {
   const frame = { kind: "snapshot", token: null, text: "ok", json: "{}" } as const;
 
-  test("round-trips with and without hint", () => {
+  test("round-trips with and without message", () => {
     const withHint = decodeTransportResult(
       JSON.stringify(
         encodeTransportResult({
           outcome: "ERROR",
           exitCode: 1,
-          error: { code: DiagCode.E_IO_UPSTREAM, retryable: true, trace_id: "t1", hint: "boom" },
+          error: { code: DiagCode.E_IO_UPSTREAM, retryable: true, trace_id: "t1", message: "boom" },
           frame,
         }),
       ),
     );
-    expect(withHint.result.error?.hint).toBe("boom");
+    expect(withHint.result.error?.message).toBe("boom");
     const noHint = decodeTransportResult(
       JSON.stringify(
         encodeTransportResult({
           outcome: "ERROR",
           exitCode: 1,
-          error: { code: DiagCode.E_IO_UPSTREAM, retryable: false, trace_id: "t2" },
+          error: { code: DiagCode.E_IO_UPSTREAM, retryable: false, trace_id: "t2", message: "" },
           frame,
         }),
       ),
     );
-    expect(noHint.result.error?.hint).toBeUndefined();
+    expect(noHint.result.error?.message).toBe("");
     expect(noHint.result.error?.code).toBe(DiagCode.E_IO_UPSTREAM);
     const ok = decodeTransportResult(JSON.stringify(encodeTransportResult({ outcome: "OK", exitCode: 0, frame }, { "a.txt": "aGk=" })));
     expect(ok.result.frame?.text).toBe("ok");
@@ -217,45 +218,25 @@ describe("transport codec via protocol", () => {
   });
 });
 
-describe("CliFlagError", () => {
-  test("extends CapcliDomainError with flag code and diagnostic", () => {
-    const err = new CliFlagError("UNKNOWN_FLAG", 'Unknown flag "--bogus"');
-    expect(err).toBeInstanceOf(CapcliDomainError);
-    expect(err).toBeInstanceOf(Error);
-    expect(err.name).toBe("CliFlagError");
-    expect(err.flagCode).toBe("UNKNOWN_FLAG");
-    expect(err.diagnostic.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    expect(err.diagnostic.remedy).toBe('Unknown flag "--bogus"');
-    expect(err.exitCode).toBe(1);
-  });
+describe("serveTransportCli one-parser contract", () => {
+  const app: TransportApp = {
+    name: "capcli",
+    version: 1,
+    capabilities: { baseline: true, merkle: true, wal: false, gate: false },
+    commands: buildTransportCommands(),
+    invoke: async (input) => ({
+      outcome: "OK",
+      exitCode: 0,
+      frame: { kind: "snapshot", token: null, text: input.command, json: "{}" },
+    }),
+  };
 
-  test("serveTransportCli surfaces CliFlagError as typed transport failure", async () => {
-    const app: TransportApp = {
-      name: "capcli",
-      version: 1,
-      capabilities: { baseline: true, merkle: true, wal: false, gate: false },
-      commands: buildTransportCommands(),
-      invoke: async () => ({ outcome: "OK", exitCode: 0, frame: { kind: "snapshot", token: null, text: "ok", json: "{}" } }),
-    };
-    expect(await serveTransportCli(app, { argv: ["status", "--caps=true"], isTty: false })).toBe(0);
-    expect(await serveTransportCli(app, { argv: ["status", "--bogus"], isTty: false })).toBe(1);
-    expect(await serveTransportCli(app, { argv: ["bogus"], isTty: false })).toBe(1);
-  });
-
-  test("dyffr TransportApp is the client contract directly", async () => {
-    const app: TransportApp = {
-      name: "capcli",
-      version: 1,
-      capabilities: { baseline: true, merkle: true, wal: false, gate: false },
-      commands: buildTransportCommands(),
-      invoke: async (input) => ({
-        outcome: "OK",
-        exitCode: 0,
-        frame: { kind: "snapshot", token: null, text: input.command, json: "{}" },
-      }),
-    };
+  test("shell invocation drives transport without a second argv parse", async () => {
+    expect(await serveTransportCli(app, parseShellInvocation(["status", "--caps=true"]), { isTty: false })).toBe(0);
+    expect(() => parseShellInvocation(["status", "--bogus"])).toThrow("unknown flag");
+    expect(() => parseShellInvocation(["bogus"])).toThrow("unknown verb");
     const result = await app.invoke({ command: "status", args: {}, sync: {}, traceId: "t" });
     expect(result.frame?.text).toBe("status");
-    expect(await serveTransportCli(app, { argv: ["status", "--caps"], isTty: false })).toBe(0);
+    expect(await serveTransportCli(app, parseShellInvocation(["status", "--caps"]), { isTty: false })).toBe(0);
   });
 });

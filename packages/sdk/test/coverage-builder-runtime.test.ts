@@ -92,9 +92,10 @@ describe("builder index/summary/stateless/prefetch order", () => {
 describe("normalize helpers error paths", () => {
   test("normalizeLimits", () => {
     expect(normalizeLimits({})).toEqual({});
-    expect(normalizeLimits({ turnBudget: 50 })).toEqual({ turn_budget_ceiling: 50 });
-    expect(() => normalizeLimits("nope")).toThrow("limits must be an object");
-    expect(() => normalizeLimits({ turnBudget: "50" })).toThrow("turnBudget must be a finite number");
+    expect(normalizeLimits({ turn_budget_ceiling: 50 })).toEqual({ turn_budget_ceiling: 50 });
+    expect(() => normalizeLimits("nope")).toThrow("limits must be a plain object");
+    expect(() => normalizeLimits({ turn_budget_ceiling: "50" })).toThrow("turn_budget_ceiling must be an integer");
+    expect(() => normalizeLimits({ turn_budget: 50 })).toThrow("unknown limits key");
   });
   test("normalizeIndex", () => {
     expect(normalizeIndex("status")).toBe("status");
@@ -102,16 +103,16 @@ describe("normalize helpers error paths", () => {
     expect(() => normalizeIndex([])).toThrow("compound index must be non-empty");
     expect(() => normalizeIndex("")).toThrow();
   });
-  test("transitions, requireRight, prefetch binding, subscribe spec via normalizeMessages/Subscribes", () => {
+  test("transitions, require_right, prefetch binding, subscribe spec via normalizeMessages/Subscribes", () => {
     const ok = normalizeMessages("c1", {
-      go: { schema: s.object({}), transitions: [["open", "done"]], requireRight: "approve:ops" },
+      go: { schema: s.object({}), transitions: [["open", "done"]], require_right: "approve:ops" },
     });
     expect(ok.messages["go"]?.transitions).toEqual([["open", "done"]]);
     expect(ok.messages["go"]?.require_right).toBe("approve:ops");
     expect(() => normalizeMessages("c1", { go: { schema: s.object({}), transitions: "nope" } })).toThrow("transitions must be array");
     expect(() => normalizeMessages("c1", { go: { schema: s.object({}), transitions: [["only"]] } })).toThrow("[from, to] pair");
     expect(() => normalizeMessages("c1", { go: { schema: s.object({}), transitions: [[1, "done"]] } })).toThrow("[from, to] pair");
-    expect(() => normalizeMessages("c1", { go: { schema: s.object({}), requireRight: "bogus" } })).toThrow("invalid requireRight");
+    expect(() => normalizeMessages("c1", { go: { schema: s.object({}), require_right: "bogus" } })).toThrow("invalid require_right");
     expect(() => normalizePrefetch({ slot: "notpair" }, "c1")).toThrow("invalid prefetch binding");
     expect(() => normalizePrefetch({ slot: [5, {}] }, "c1")).toThrow("invalid prefetch binding");
     expect(normalizePrefetch({ slot: ["view1", { tenant: bind.payload("tenant") }] }, "c1")["slot"]?.view_id).toBe("view1");
@@ -132,10 +133,10 @@ describe("normalize helpers error paths", () => {
     expect(() => normalizeMessages("c1", { go: { schema: s.object({}), upcast: () => ({ steps: "nope" }) } })).toThrow(
       "steps must be an array",
     );
-    expect(() => normalizeMessages("c1", { go: { schema: s.object({}), upcast: () => ({ fromVer: "x", upcast: () => ({}) }) } })).toThrow(
+    expect(() => normalizeMessages("c1", { go: { schema: s.object({}), upcast: () => ({ from_ver: "x", upcast: () => ({}) }) } })).toThrow(
       "must return u.from",
     );
-    expect(() => normalizeMessages("c1", { go: { schema: s.object({}), upcast: () => ({ steps: [{ fromVer: 1 }] }) } })).toThrow(
+    expect(() => normalizeMessages("c1", { go: { schema: s.object({}), upcast: () => ({ steps: [{ from_ver: 1 }] }) } })).toThrow(
       "must return u.from",
     );
   });
@@ -336,8 +337,8 @@ describe("schema composites, scenario, prefetch bind, resource webhook", () => {
     expect(() => call(loose(s)["array"], {})).toThrow("requires SchemaDef");
     expect(s.ref("other_cell").node.kind).toBe("primitive");
     expect(() => call(loose(s)["ref"], 5)).toThrow("ref requires cellId");
-    expect(s.ioReply("stripe", "capture").node.kind).toBe("io_reply");
-    expect(() => call(loose(s)["ioReply"], 5, undefined)).toThrow();
+    expect(s.io_reply("stripe", "capture").node.kind).toBe("io_reply");
+    expect(() => call(loose(s)["io_reply"], 5, undefined)).toThrow();
     expect(s.optional(s.string()).node.kind).toBe("optional");
     expect(s.optional(s.optional(s.string())).node.kind).toBe("optional");
     expect(s.nullable(s.string()).node.kind).toBe("nullable");
@@ -362,59 +363,59 @@ describe("schema composites, scenario, prefetch bind, resource webhook", () => {
     expect(() => normalizePrefetchParams({ a: { source: "payload", path: "" } }, "slot")).toThrow("path must be a non-empty string");
     expect(() => normalizePrefetchParams({ a: { source: "state" } }, "slot")).toThrow("path must be a non-empty string");
   });
-  test("resource webhook vaultRef and payloadMap omission", () => {
+  test("resource webhook vault_ref and payload_map omission", () => {
     const base = () =>
       resource("res1")
         .http({
-          baseUrlRef: "endpoint://api",
-          auth: { type: "bearer", vaultRef: "vault://tok" },
-          rateLimit: { callsPerMin: 10, callsPerMonth: 100 },
+          base_url_ref: "endpoint://api",
+          auth: { type: "bearer", vault_ref: "vault://tok" },
+          rate_limit: { calls_per_min: 10, calls_per_month: 100 },
         })
         .operations({ get: { method: "GET", path: "/x", delivery: "at_most_once", req: s.object({}), res: s.object({}) } });
     const spec = base()
       .webhook({
-        signatureHeader: "x-sig",
+        signature_header: "x-sig",
         scheme: "hmac_sha256",
-        vaultRef: "vault://hook",
-        toleranceSeconds: 60,
+        vault_ref: "vault://hook",
+        tolerance_seconds: 60,
         target: "cell1.hook",
-        scopeKey: "t1",
+        scope_key: "t1",
       })
       .build();
     expect(spec.webhook?.payload_map).toBeUndefined();
     expect(() =>
       call(loose(base())["webhook"], {
-        signatureHeader: "x-sig",
+        signature_header: "x-sig",
         scheme: "hmac_sha256",
-        vaultRef: [],
-        toleranceSeconds: 60,
+        vault_ref: [],
+        tolerance_seconds: 60,
         target: "cell1.hook",
-        scopeKey: "t1",
+        scope_key: "t1",
       }),
-    ).toThrow("vaultRef must be");
+    ).toThrow("vault_ref must be");
     expect(() =>
       call(loose(base())["webhook"], {
-        signatureHeader: "x-sig",
+        signature_header: "x-sig",
         scheme: "hmac_sha256",
-        vaultRef: 5,
-        toleranceSeconds: 60,
+        vault_ref: 5,
+        tolerance_seconds: 60,
         target: "cell1.hook",
-        scopeKey: "t1",
+        scope_key: "t1",
       }),
-    ).toThrow("vaultRef must be");
+    ).toThrow("vault_ref must be");
   });
 });
 
 describe("upcast chain core", () => {
   test("makeUpcastFrom chaining and runUpcastChain bounds", () => {
     const step = makeUpcastFrom([])(1, s.object({ v: s.int() }), (old) => ({ v: old.v + 1 }));
-    expect(step.fromVer).toBe(1);
+    expect(step.from_ver).toBe(1);
     expect(step.upcast({ v: 1 })).toEqual({ v: 2 });
     const chained = step.from(2, s.object({ v: s.int() }), (old) => ({ v: old.v * 10 }));
     expect(chained.steps?.length).toBe(2);
     expect(() => call(makeUpcastFrom([]), 1, {}, () => ({}))).toThrow("upcast requires SchemaDef");
-    expect(() => runUpcastChain([], 2, 5, { v: 1 })).toThrow("invalid upcast fromVer");
-    expect(() => runUpcastChain([], 2, 0, { v: 1 })).toThrow("invalid upcast fromVer");
+    expect(() => runUpcastChain([], 2, 5, { v: 1 })).toThrow("invalid upcast from_ver");
+    expect(() => runUpcastChain([], 2, 0, { v: 1 })).toThrow("invalid upcast from_ver");
     expect(runUpcastChain([], 2, 2, { v: 1 })).toEqual({ v: 1 });
   });
   test("executeWorkerUpcastCore signal and version mismatch", () => {

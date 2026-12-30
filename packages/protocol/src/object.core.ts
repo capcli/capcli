@@ -98,3 +98,17 @@ export function toJcsValue(value: unknown): JcsValue {
 }
 
 export const unknownArrayOf = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
+
+export function sortRecordEntries<T>(rec: Readonly<Record<string, T>>): readonly (readonly [string, T])[] {
+  return objectEntries(rec).sort(([a], [b]) => cmpLex(a, b));
+}
+
+export function sortRecord<T>(rec: Readonly<Record<string, T>>): Readonly<Record<string, T>> {
+  return fromEntries(sortRecordEntries(rec));
+}
+
+export const mapRecordValuesCore = <T>(
+  raw: JcsValue,
+  mapValue: (key: string, value: JcsValue) => T,
+): Readonly<Record<string, T>> | undefined =>
+  isJcsObject(raw) ? fromEntries(objectEntries(raw).map(([key, value]) => [key, mapValue(key, value)])) : undefined;

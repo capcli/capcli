@@ -1,15 +1,8 @@
-import {
-  type JcsObject,
-  assertClosedKeys,
-  canonicalizeJcs,
-  contractError,
-  isJcsObject,
-  optStr,
-  parseJcs,
-  reqNonNegInt,
-  reqStr,
-} from "@capcli/protocol";
+import { type JcsObject, type JcsValue, canonicalizeJcs, contractError, contractFail, decodeStruct, parseJcs } from "@capcli/protocol";
 import type { CursorState, QuarantineEntry } from "./wire.types.js";
+
+const nonNegIntOf = (value: JcsValue, label: string, fail: (message: string) => never): number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : fail(`${label} must be a non-negative integer`);
 
 export function encodeCursor(state: CursorState): string {
   if (!Number.isSafeInteger(state.after_seq) || state.after_seq < 0) throw contractError("cursor after_seq must be a non-negative integer");
@@ -18,20 +11,21 @@ export function encodeCursor(state: CursorState): string {
   return `${canonicalizeJcs({ after_seq: state.after_seq, bundle_sha: state.bundle_sha })}\n`;
 }
 
-const cursorBundleSha = (value: JcsObject): string | null => {
-  if (!Object.hasOwn(value, "bundle_sha")) throw contractError("cursor bundle_sha is required (string or null)");
-  const bundleSha = value["bundle_sha"];
-  if (bundleSha === null) return null;
-  if (typeof bundleSha !== "string" || bundleSha.length === 0) throw contractError("cursor bundle_sha must be a non-empty string or null");
-  return bundleSha;
-};
-
 export function parseCursor(text: string | null): CursorState | null {
   if (text === null || text.trim().length === 0) return null;
-  const value = parseJcs(text.trim());
-  if (!isJcsObject(value)) throw contractError("cursor must be a JSON object");
-  assertClosedKeys(value, ["after_seq", "bundle_sha"], "cursor");
-  return Object.freeze({ after_seq: reqNonNegInt(value, "after_seq"), bundle_sha: cursorBundleSha(value) });
+  return decodeStruct(
+    parseJcs(text.trim()),
+    {
+      after_seq: { kind: "custom", decode: nonNegIntOf },
+      bundle_sha: {
+        kind: "custom",
+        nullable: true,
+        decode: (value, label, fail) =>
+          typeof value === "string" && value.length > 0 ? value : fail(`${label} must be a non-empty string or null`),
+      },
+    },
+    { label: "cursor", fail: contractFail },
+  );
 }
 
 export function encodeQuarantineEntry(entry: QuarantineEntry): string {
@@ -48,21 +42,18 @@ export function encodeQuarantineEntry(entry: QuarantineEntry): string {
   return `${canonicalizeJcs(obj)}\n`;
 }
 
-const parseQuarantineLine = (line: string): QuarantineEntry => {
-  const value = parseJcs(line);
-  if (!isJcsObject(value)) throw contractError("quarantine entry must be a JSON object");
-  assertClosedKeys(value, ["commit_seq", "reason", "cell_type", "partition_key", "scope_key"], "quarantine entry");
-  const cellType = optStr(value, "cell_type");
-  const partitionKey = optStr(value, "partition_key");
-  const scopeKey = optStr(value, "scope_key");
-  return Object.freeze({
-    commit_seq: reqNonNegInt(value, "commit_seq"),
-    reason: reqStr(value, "reason"),
-    ...(cellType !== undefined ? { cell_type: cellType } : {}),
-    ...(partitionKey !== undefined ? { partition_key: partitionKey } : {}),
-    ...(scopeKey !== undefined ? { scope_key: scopeKey } : {}),
-  });
-};
+const parseQuarantineLine = (line: string): QuarantineEntry =>
+  decodeStruct(
+    parseJcs(line),
+    {
+      commit_seq: { kind: "custom", decode: nonNegIntOf },
+      reason: { kind: "string" },
+      cell_type: { kind: "string", optional: true },
+      partition_key: { kind: "string", optional: true },
+      scope_key: { kind: "string", optional: true },
+    },
+    { label: "quarantine entry", fail: contractFail },
+  );
 
 export function parseQuarantine(text: string): readonly QuarantineEntry[] {
   return Object.freeze(

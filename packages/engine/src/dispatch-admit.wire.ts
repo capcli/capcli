@@ -8,26 +8,31 @@ import {
   canonicalizeJcs,
   createCapcliError,
   deriveTurnUuid,
+  parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
 import { type SqliteSession, hmacSha256Hex, readFreeDiskPct } from "@capcli/runtime";
+import { attachSignalBlobRefsInTxn } from "./blob.wire.js";
 import {
+  type DeniedJournalInput,
   assertAdmissionFenceCore,
   buildAdmissionContextCore,
   buildDeniedJournalCore,
   validateAdmissionChecks,
 } from "./dispatch-admit.core.js";
-import type { EngineHandleOptions } from "./driver.types.js";
+import type { AdmittedSignalInput, DedupSignalInput, EngineHandleOptions, RawAdmissionRows } from "./driver.types.js";
 import { assertVaultScanClean, loadExecutionContext, redactVaultText } from "./execution-context.wire.js";
+import { insertJournalInTxn } from "./journal.wire.js";
 import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
+import { revokePermitRowInTxn } from "./permit-table.wire.js";
+import { decodePermitRow } from "./row-decode.core.js";
 import { redactSecrets, secretLeakConfidenceOfReasonCore } from "./schema-redact.core.js";
-import { insertAdmittedSignalInTxn, insertDeniedJournal, readAdmissionRowsInTxn, resolveDedupSignalInTxn } from "./signal-admit.wire.js";
+import { cancelQueuedSignalsForPermitInTxn, findDedupSignalInTxn, insertSignalInTxn, readLiveEpochInTxn } from "./signal-store.wire.js";
 import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import { assertDiskMarginCore } from "./store-policy.core.js";
-import { inImmediateTxn } from "./store-txn.wire.js";
-import type { EngineStore } from "./store.types.js";
+import type { EngineStore, JournalInsert, PermitSqlRow } from "./store.types.js";
 
-import { cachedRegistry } from "./store.wire.js";
+import { cachedRegistry } from "./registry.core.js";
 
 interface AdmitInTxnInput {
   readonly store: EngineStore;
@@ -43,7 +48,7 @@ interface AdmitInTxnInput {
 
 function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
   const { store, db, env, input, rawPayloadJson, cellType, partitionKey, preVaultSet, now } = admit;
-  const rawAdm = readAdmissionRowsInTxn({
+  const rawAdm = readAdmissionRowsInTxn(store, {
     db,
     cell: cellType,
     pk: partitionKey,
@@ -87,7 +92,7 @@ function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
   );
 }
 
-function admitSignalInner(
+function planAdmission(
   store: EngineStore,
   input: AdmissionEmitInput,
   auditPayloadJson: string,
@@ -104,7 +109,7 @@ function admitSignalInner(
   const cellType = parsed.kind === "cell" ? parsed.cellId : "";
   const partitionKey = parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "";
   const preVaultRefs = parsed.kind === "io" ? (exec.registry()?.resources[parsed.resourceId]?.vault_refs ?? []) : [];
-  return inImmediateTxn(store, (db) =>
+  return store.txn.inImmediate((db) =>
     admitInTxn({
       store,
       db,
@@ -131,14 +136,7 @@ const leakScanTextOf = (input: AdmissionEmitInput, rawPayloadJson: string): stri
     input.precondition !== undefined ? canonicalizeJcs(input.precondition) : "",
   ].join("\n");
 
-interface RedactedDenialFields {
-  readonly target: string;
-  readonly scopeKey: string;
-  readonly corrId: string;
-  readonly signalId: string;
-  readonly inputJson: string;
-  readonly auditMetaJson: string | null;
-}
+type RedactedDenialFields = Pick<DeniedJournalInput, "target" | "scopeKey" | "corrId" | "signalId" | "inputJson" | "auditMetaJson">;
 
 const denialFields = (input: AdmissionEmitInput, redact: (text: string) => string): RedactedDenialFields => ({
   target: redact(input.target),
@@ -193,12 +191,27 @@ export async function admitSignal(
   now: number,
   options: EngineHandleOptions = {},
 ): Promise<AdmissionEmitResult> {
+  if (options.vaultScan === null) {
+    assertMirrorSyncVerifiableSync(store);
+    const rawPayloadJson = canonicalizeJcs(input.payload);
+    try {
+      return planAdmission(store, input, rawPayloadJson, now, options);
+    } catch (err) {
+      return throwDeniedOrRethrow(
+        store,
+        input,
+        now,
+        err,
+        denialFields(input, (text) => text),
+      );
+    }
+  }
   const lease = await assertMirrorFreshForWrite(store, options.mirror, now);
   const rawPayloadJson = canonicalizeJcs(input.payload);
   const exec = loadExecutionContext(store, options);
   try {
     await assertVaultScanClean(exec, leakScanTextOf(input, rawPayloadJson));
-    const admitted = admitSignalInner(store, input, rawPayloadJson, now, options);
+    const admitted = planAdmission(store, input, rawPayloadJson, now, options);
     if (admitted.state_modified) await shipMirrorForWrite(store, options.mirror, now, lease);
     return admitted;
   } catch (err) {
@@ -230,23 +243,89 @@ export async function admitSignal(
   }
 }
 
-export function admitSignalWithoutVaultScanSync(
+const BLOB_REF_RE = /"blob:\/\/([0-9a-f]{64})"/g;
+const extractBlobShas = (jsonText: string): readonly string[] => {
+  const shas: string[] = [];
+  for (const m of jsonText.matchAll(BLOB_REF_RE)) if (m[1] !== undefined) shas.push(m[1]);
+  return [...new Set(shas)];
+};
+
+function resolveDedupSignalInTxn(db: SqliteSession, input: DedupSignalInput): AdmissionEmitResult | null {
+  const dup = findDedupSignalInTxn(db, {
+    scopeKey: input.scopeKey,
+    target: input.resolvedTarget,
+    idempotencyKey: input.idempotencyKey,
+    dedupGlobal: input.dedupGlobal === true,
+  });
+  if (dup === null) return null;
+  if (input.dedupGlobal !== true && canonicalizeJcs(parseJcs(dup.payload_ref)) !== canonicalizeJcs(parseJcs(input.auditPayloadJson)))
+    throw createCapcliError({
+      code: DiagCode.E_CAS_DRIFT,
+      remedy: `dedup key reused with a different payload for ${input.resolvedTarget}; original signal ${dup.id} stands, use a new --dedup-key for changed terms`,
+      culprit: "caller",
+    });
+  return { signal_id: dup.id, corr_id: dup.corr_id, state_modified: false, deduplicated: true };
+}
+
+function insertAdmittedSignalInTxn(store: EngineStore, db: SqliteSession, input: AdmittedSignalInput, nowMs: number): AdmissionEmitResult {
+  const dup = resolveDedupSignalInTxn(db, input);
+  if (dup !== null) return dup;
+  insertSignalInTxn(store, db, {
+    id: input.signalId,
+    target: input.resolvedTarget,
+    target_cell: null,
+    partition_key: null,
+    payload_ref: input.auditPayloadJson,
+    permit_id: input.permitId,
+    root_id: input.rootId,
+    scope_key: input.scopeKey,
+    corr_id: input.corrId,
+    causation_id: null,
+    cancel_key: null,
+    deliver_at: nowMs,
+    idempotency_key: input.idempotencyKey,
+    priority: input.priority,
+    schema_ver: input.schemaVer,
+    precondition_json: input.preconditionJson,
+    taint: input.taint,
+    status: "queued",
+    audit_meta_json: input.auditMetaJson,
+  });
+  attachSignalBlobRefsInTxn(db, extractBlobShas(input.auditPayloadJson), input.scopeKey, input.signalId);
+  store.txn.bumpSeq(db, "meta");
+  return { signal_id: input.signalId, corr_id: input.corrId, state_modified: true, deduplicated: false };
+}
+
+export function insertDeniedJournal(store: EngineStore, row: JournalInsert, revokePermitId: string | null, nowMs: number): void {
+  store.txn.inImmediate((db) => {
+    insertJournalInTxn(db, row);
+    if (revokePermitId !== null && revokePermitRowInTxn(db, revokePermitId, nowMs)) cancelQueuedSignalsForPermitInTxn(db, revokePermitId);
+    store.txn.bumpSeq(db, "meta");
+  });
+}
+
+function readAdmissionRowsInTxn(
   store: EngineStore,
-  input: AdmissionEmitInput,
-  now: number,
-  options: EngineHandleOptions = {},
-): AdmissionEmitResult {
-  assertMirrorSyncVerifiableSync(store);
-  const rawPayloadJson = canonicalizeJcs(input.payload);
-  try {
-    return admitSignalInner(store, input, rawPayloadJson, now, options);
-  } catch (err) {
-    return throwDeniedOrRethrow(
-      store,
-      input,
-      now,
-      err,
-      denialFields(input, (text) => text),
-    );
-  }
+  input: {
+    readonly db: SqliteSession;
+    readonly cell: string;
+    readonly pk: string;
+    readonly scope: string;
+    readonly permit: string;
+    readonly corrId?: string | undefined;
+  },
+): RawAdmissionRows {
+  const { db, cell, pk, scope, permit, corrId } = input;
+  const pRow = db.get<PermitSqlRow>("SELECT * FROM permits WHERE id = ? LIMIT 1", [permit]);
+  return {
+    permit: pRow === null ? null : decodePermitRow(pRow),
+    liveEpoch: readLiveEpochInTxn(db, cell, scope, pk),
+    corrTurnCount: corrId !== undefined ? store.txn.countRows(db, "SELECT COUNT(*) AS cnt FROM journal WHERE corr_id = ?", [corrId]) : 0,
+    queueFull: store.txn.countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status IN ('queued','leased')") >= 10_000,
+    registryJson: store.txn.activeRegistryJson(db),
+  };
+}
+
+export function readAdmissionRowsStore(store: EngineStore, cell: string, pk: string, scope: string, permit: string): RawAdmissionRows {
+  return store.txn.withDb("ro", (db) => readAdmissionRowsInTxn(store, { db, cell, pk, scope, permit }));
 }

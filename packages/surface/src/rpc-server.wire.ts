@@ -1,9 +1,11 @@
-import type { CaughtFailure } from "@capcli/protocol";
 import {
+  type CaughtFailure,
   DiagCode,
   type JcsObject,
+  type RpcErrorPayload,
   type RpcRemoteResult,
   type SourceArchive,
+  type TransportInvocationResult,
   assertClosedKeys,
   assertJcsObject,
   canonicalizeJcs,
@@ -16,29 +18,28 @@ import {
   parseJcs,
   toRpcErrorLine,
 } from "@capcli/protocol";
-import { decodeTransportArchive, join, newTraceId } from "@capcli/runtime";
-import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { createRpcGate, drainActive } from "./rpc-gate.wire.js";
+import { decodeTransportArchive, joinPath, newTraceId } from "@capcli/runtime";
+import type { TransportInvocationInput } from "@dyffr/contracts";
 import { startRpcHttpServer } from "./rpc-http.wire.js";
 import { startRpcSocketServer } from "./rpc-socket.wire.js";
 import type { RpcHttpOptions, RpcLineHandler, RpcServerHandle } from "./surface.types.js";
-import { decodeTransportInput } from "./sync-options.core.js";
+import { decodeTransportInput } from "./sync.core.js";
 
-const formatRpcLineError = (msg: string, code?: string): string => {
-  const diagCode = code !== undefined ? findDiagnosticCode(code) : undefined;
+const formatRpcLineError = (error: RpcErrorPayload): string => {
+  const diagCode = findDiagnosticCode(error.code);
   const failure: CaughtFailure =
     diagCode === undefined
-      ? { kind: "other", message: msg }
+      ? { kind: "other", message: error.message }
       : {
           kind: "capcli",
-          diagnostic: createDiagnostic({ code: diagCode, remedy: msg, culprit: "engine" }),
+          diagnostic: createDiagnostic({ code: diagCode, remedy: error.message, culprit: "engine", retryable: error.retryable }),
           exitCode: getDiagnosticExitCode(diagCode),
         };
-  return canonicalizeJcs(toRpcErrorLine(mapTransportFailure(failure, newTraceId())));
+  return canonicalizeJcs(toRpcErrorLine(mapTransportFailure(failure, error.trace_id ?? newTraceId())));
 };
 
 export function resolveDaemonBindSocket(stateDir: string, rpcAddr?: string): string {
-  return rpcAddr ?? join(stateDir, "public", "capcli.sock");
+  return rpcAddr ?? joinPath(stateDir, "public", "capcli.sock");
 }
 
 export type RpcTransportHandler<Bound extends readonly unknown[] = readonly []> = (
@@ -106,10 +107,7 @@ export function startDaemonRpcListener(
   onTransport?: RpcTransportHandler,
   onControl?: RpcControlHandler,
 ): Promise<RpcServerHandle> {
-  return startRpcSocketServer(socketPath, createDaemonRpcLineHandler(onTransport, onControl), formatRpcLineError, {
-    createGate: createRpcGate,
-    drainActive,
-  });
+  return startRpcSocketServer(socketPath, createDaemonRpcLineHandler(onTransport, onControl), formatRpcLineError);
 }
 
 export function startDaemonRpcHttpListener(addr: string, onLine: RpcLineHandler, opts?: RpcHttpOptions): Promise<RpcServerHandle> {

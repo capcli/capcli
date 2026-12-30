@@ -16,13 +16,19 @@ import {
   deriveTurnUuid,
   objectValues,
   parseSignalTarget,
-  resolveAdmissionPartition,
+  resolvePartition,
   safeTargetCellParts,
   validateSchemaNode,
 } from "@capcli/protocol";
 import { ioResResolverOf, resourceVaultRefsOf } from "./dispatch-shared.core.js";
 import type { AdmissionContext, PreTurnDenial, PreTurnPolicyInput, PreTurnPolicyStage, RawAdmissionRows } from "./driver.types.js";
-import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKey, parseRightsJsonCore } from "./permit.core.js";
+import {
+  canSatisfyTaintCore,
+  matchPermitRightCore,
+  narrowScopeKey,
+  parseRightsJsonCore,
+  permitLivenessDenialsCore,
+} from "./permit.core.js";
 import { resolveRegistry } from "./registry.core.js";
 import type { JournalInsert } from "./store.types.js";
 
@@ -92,7 +98,7 @@ export function buildAdmissionContextCore(
   const parsed = parseSignalTarget(target);
   const cell = parsed.kind === "cell" ? reg?.cells[parsed.cellId] : undefined;
   const msgSpec = parsed.kind === "cell" ? cell?.messages[parsed.msgName] : undefined;
-  const partitionKey = resolveAdmissionPartition({ parsed, concurrency: cell?.concurrency, payload }).partitionKey ?? "";
+  const partitionKey = resolvePartition({ parsed, concurrency: cell?.concurrency, payload }, "admission").partition_key ?? "";
   if (parsed.kind === "cell" && cell?.concurrency.mode === "partitioned" && partitionKey.length === 0) {
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
@@ -120,7 +126,7 @@ export function buildAdmissionContextCore(
   };
 }
 
-interface DeniedJournalInput {
+export interface DeniedJournalInput {
   readonly target: string;
   readonly scopeKey: string;
   readonly permitId: string;
@@ -135,7 +141,7 @@ interface DeniedJournalInput {
 
 export function buildDeniedJournalCore(input: DeniedJournalInput): JournalInsert {
   const { target, scopeKey, permitId, corrId, signalId, errorCode, inputJson, auditMetaJson, nowMs, hmac } = input;
-  const { cellType, partitionKey } = safeTargetCellParts(target);
+  const { cell_type: cellType, partition_key: partitionKey } = safeTargetCellParts(target);
   return {
     turn_id: deriveTurnUuid(permitId, signalId, 0, hmac),
     signal_id: signalId,
@@ -203,17 +209,29 @@ const scopeDenial = (input: PreTurnPolicyInput): PreTurnDenial | null => {
   }
 };
 
-const permitStateDenials = (input: PreTurnPolicyInput): readonly (PreTurnDenial | null)[] => [
-  input.permitRevoked || input.rootRevoked ? denial(DiagCode.E_PERMIT_REVOKED, "permit revoked") : null,
-  !input.continuation && input.permitExpiresAt !== null && input.permitExpiresAt <= input.nowMs
-    ? denial(DiagCode.E_PERMIT_INVALID, "permit expired")
-    : null,
-  input.permitPausedUntil !== null && input.permitPausedUntil > input.nowMs ? denial(DiagCode.E_THRASH_COOLDOWN, "permit paused") : null,
-  (!input.continuation && input.permitBudget <= 0) || input.rootBudget <= 0
-    ? denial(DiagCode.E_BUDGET_EXHAUSTED, "permit budget exhausted")
-    : null,
-  scopeDenial(input),
-];
+const permitStateDenials = (input: PreTurnPolicyInput): readonly (PreTurnDenial | null)[] => {
+  const leaf = permitLivenessDenialsCore({
+    revoked: input.permitRevoked,
+    expiresAt: input.permitExpiresAt,
+    pausedUntil: input.permitPausedUntil,
+    budget: input.permitBudget,
+    continuation: input.continuation,
+    nowMs: input.nowMs,
+  });
+  const root = permitLivenessDenialsCore({
+    revoked: input.rootRevoked,
+    expiresAt: null,
+    pausedUntil: null,
+    budget: input.rootBudget,
+    nowMs: input.nowMs,
+  });
+  const byCode = new Map([...root, ...leaf].map((d) => [d.code, d]));
+  const ordered = [DiagCode.E_PERMIT_REVOKED, DiagCode.E_PERMIT_INVALID, DiagCode.E_THRASH_COOLDOWN, DiagCode.E_BUDGET_EXHAUSTED]
+    .map((code) => byCode.get(code))
+    .filter((d) => d !== undefined)
+    .map((d) => denial(d.code, d.remedy));
+  return [...ordered, scopeDenial(input)];
+};
 
 const contextDenials = (input: PreTurnPolicyInput): readonly (PreTurnDenial | null)[] => [
   input.requiredRight !== undefined && !matchPermitRightCore(input.permitRights, input.requiredRight)

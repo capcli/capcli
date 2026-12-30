@@ -11,7 +11,7 @@ transitions + upcast + golden fixtures), verified in CI.
 - Handlers never touch FS, network, env, `Date.now`, or `Math.random`.
 - Reads go through SQL `views/*.sql`; writes go through `emit` signals.
 - `Permit` bounds `scope_key`, `rights`, `taint`, and `turn_budget`.
-- Webhook and external-peer input is `untrusted`; `requireClean: true`
+- Webhook and external-peer input is `untrusted`; `require_clean: true`
   messages reject it.
 
 ## Authoring a cell
@@ -29,7 +29,7 @@ export const { manifest, handle, fixtures } = cell("order")
     open: {
       schema: s.object({ order_id: s.string() }),
       prefetch: { peers: ["order_peers", { order_id: bind.payload("order_id") }] },
-      requireClean: true,
+      require_clean: true,
       transitions: [["null", "open"]],
     },
   })
@@ -62,7 +62,7 @@ export const { manifest, handle, fixtures } = cell("order")
 `s.array(t) s.object({...}) s.ref("cell") s.ioReply(...) s.opaque()`,
 modifiers `.optional() .nullable() .index() .pii() .secret() .volatile()`
 `.noise() .doc(text) .meta(key, value)`. Objects are closed
-(`additionalProperties: false`) except bounded `s.opaque()` blobs, which
+(`additional_properties: false`) except bounded `s.opaque()` blobs, which
 are banned from SQL projection and `view_fence`; validate opaque payloads
 in the handler against a data-defined schema cell. `.meta(k, v)` is static
 passthrough into `registry.json` with zero kernel semantics. Cell-level

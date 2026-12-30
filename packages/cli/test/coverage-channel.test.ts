@@ -211,7 +211,7 @@ describe("lock-held channel fail-closed", () => {
 
 describe("svc dispatch + argv + bin imports", () => {
   test("unknown and surface svc rejected; readSvcEnv reflects env", async () => {
-    expect(SVC_NAMES).toEqual(["io", "view", "surface"]);
+    expect(SVC_NAMES).toEqual(["io", "view"]);
     const unknown = await capture(() => runSvcMain(["__svc", "bogus"], ctxFor(ws)));
     expect(unknown.code).not.toBe(0);
     expect(unknown.stderr).toContain("unknown __svc");

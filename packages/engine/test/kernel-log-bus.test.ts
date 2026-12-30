@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type JcsObject, type ServerConfig, utf8Bytes } from "@capcli/protocol";
 import { zstdCompressBytes } from "@capcli/runtime";
-import { createKernelBus } from "../src/bus.wire.js";
+import { createKernelBus } from "../src/bus-router.wire.js";
 import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
 import { insertJournalInTxn } from "../src/journal.wire.js";
 import { handleLogSnapshot, handleLogTail } from "../src/log.wire.js";
-import { claimOutboxLeases, settleOutboxFromServer } from "../src/outbox.wire.js";
+import { claimOutboxLeases, settleOutboxFromServer } from "../src/outbox-ops.wire.js";
 import { isKernelRightCore, matchPermitRightCore } from "../src/permit.core.js";
 import { grantPermit } from "../src/permit.wire.js";
-import { assertServerDataDirCore } from "../src/server-policy.core.js";
+import { assertServerDataDirCore } from "../src/server-launch.core.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { bumpMutationSeq, inImmediateTxn, withEngineDb } from "../src/store-txn.wire.js";
 import type { EngineStore, JournalInsert } from "../src/store.types.js";
@@ -40,7 +40,7 @@ const CONFIG = JSON.stringify({
   servers: [],
 });
 const openStore = (dir: string): EngineStore => {
-  const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_kernel", CONFIG);
   return store;
 };

@@ -246,18 +246,10 @@ export interface SnapshotFrame extends SyncFrameShape {
 
 export type TransportOutcome = "OK" | "ERROR" | "CONFLICT" | "GATE_TIMEOUT" | "AMBIGUOUS_COMMIT";
 
-export interface ErrorDetailFields {
-  readonly retry_after_ms?: number | undefined;
-  readonly expected?: string | undefined;
-  readonly actual?: string | undefined;
-  readonly op_id?: string | undefined;
-}
-
-export interface TransportErrorPayload extends ErrorDetailFields {
+export interface RpcErrorPayload extends Pick<Diagnostic, "trace_id" | "retry_after_ms" | "expected" | "actual" | "op_id"> {
   readonly code: DiagnosticCode | (string & {});
+  readonly message: string;
   readonly retryable: boolean;
-  readonly trace_id: string;
-  readonly hint?: string | undefined;
 }
 
 export interface TransportInvocationResult<Frame extends SyncFrameShape = SyncFrameShape> {
@@ -265,7 +257,7 @@ export interface TransportInvocationResult<Frame extends SyncFrameShape = SyncFr
   readonly exitCode: ExitCode;
   readonly frame?: Frame | undefined;
   readonly renderEntities?: readonly JcsObject[] | undefined;
-  readonly error?: TransportErrorPayload | undefined;
+  readonly error?: RpcErrorPayload | undefined;
 }
 
 export type CaughtFailure =
@@ -275,4 +267,12 @@ export type CaughtFailure =
 export interface RpcRemoteResult {
   readonly state_modified: boolean;
   readonly data: JcsValue;
+}
+
+export interface Semaphore {
+  readonly max: number;
+  readonly active: number;
+  readonly waiting: number;
+  readonly run: <T>(fn: () => Promise<T>) => Promise<T>;
+  readonly tryAcquire: () => (() => void) | null;
 }

@@ -6,7 +6,7 @@ import { acquireDbReplacementLocks, readDbInstanceId, stageVerifiedSnapshotCopy,
 import { openEngineStore } from "./store-boot.wire.js";
 import type { EngineStore } from "./store.types.js";
 
-export function vacuumBackup(store: EngineStore, destDir: string, snapshotId: string): SnapshotBackupResult {
+function vacuumBackup(store: EngineStore, destDir: string, snapshotId: string): SnapshotBackupResult {
   if (destDir.includes("\0") || destDir.includes("'") || destDir.trim() !== destDir || destDir.length === 0) {
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unsafe backup destDir ${destDir}`, culprit: "caller" });
   }
@@ -51,9 +51,7 @@ export function createBackupSnapshot(store: EngineStore, destDir: string, nowMs:
 }
 
 export async function restoreFromSnapshot(dbPath: string, snapshotPath: string, nowMs: number, mirror?: MirrorTarget): Promise<void> {
-  const replace = beginSnapshotReplace(dbPath, snapshotPath, (tmp) =>
-    openEngineStore({ dbPath: tmp, policy: { kind: "bootstrap" } }).close(),
-  );
+  const replace = beginSnapshotReplace(dbPath, snapshotPath, (tmp) => openEngineStore(tmp, { kind: "bootstrap" }).close());
   try {
     if (mirror !== undefined) {
       await pushRestoredMirrorSnapshot(mirror.config, dbPath, readDbInstanceId(dbPath), nowMs, mirror.s3);

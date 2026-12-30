@@ -1,5 +1,5 @@
 import { invokeRpcControlVerb, invokeRpcSocket } from "@capcli/client";
-import { DiagCode, buildWireEnvelopeCore, canonicalizeJcs, decodeTransportErrorPayloadCore, isJcsObject, parseJcs } from "@capcli/protocol";
+import { DiagCode, buildWireEnvelopeCore, canonicalizeJcs, decodeRpcErrorPayload, isJcsObject, parseJcs } from "@capcli/protocol";
 import type { JcsObject, JcsValue } from "@capcli/protocol";
 import { newTraceId, readEnvMap } from "@capcli/runtime";
 import { FsTransportError, asTransportError } from "./transport.core.js";
@@ -52,9 +52,9 @@ async function transportCall(
   const frame = isJcsObject(record["frame"]) ? record["frame"] : undefined;
   const frameJson = frame !== undefined && typeof frame["json"] === "string" ? parseJcs(frame["json"]) : undefined;
   if (record["outcome"] !== "OK") {
-    const error = decodeTransportErrorPayloadCore(record["error"]);
-    const hint = error.hint ?? `${command} failed`;
-    throw new FsTransportError(error.code, hint, hint, {
+    const error = decodeRpcErrorPayload(record["error"]);
+    const message = error.message.length > 0 ? error.message : `${command} failed`;
+    throw new FsTransportError(error.code, message, message, {
       exitCode: typeof record["exitCode"] === "number" ? record["exitCode"] : undefined,
       expected: error.expected,
       actual: error.actual,

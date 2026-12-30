@@ -16,26 +16,35 @@ import {
   type VaultReloadResponse,
   type VaultScanResponse,
   type VaultSecretSetResponse,
+  type WebhookEntry,
   type WebhookServerHandle,
   type WireServerHandle,
   type WireTransport,
+  contractError,
   createCapcliError,
+  decodeStruct,
   isVaultRef,
   outboxCompleteRequestCore,
   quotaRecordOfLeaseCore,
   stripUndefined,
-  unknownArrayOf,
 } from "@capcli/protocol";
-import { nowMs, sleepMs, stderrLog } from "@capcli/runtime";
+import { encodeBase64, nowMs, sleepMs, writeStderrJsonLog } from "@capcli/runtime";
 import { type WireClient, handleIpcFrame } from "@capcli/wire";
 import type { IoHost, VaultCache, WebhookHost } from "./driver.types.js";
 import { runIoOutboxTick } from "./io.wire.js";
-import { findVaultScanLeakCore, redactVaultLiteralsCore } from "./secret-leak.core.js";
+import { findVaultLeak, redactVaultLiteralsCore } from "./secret-leak.core.js";
 import { createVaultCacheCore } from "./vault-policy.core.js";
 import { assertVaultBackendReady, reloadVaultCache, resolveAllVaultLiterals, resolveVaultSecrets, writeVaultSecret } from "./vault.wire.js";
-import { type StartWebhookServerOptions, type WebhookServerEntry, startWebhookServer } from "./webhook.wire.js";
+import { type StartWebhookServerOptions, startWebhookServer } from "./webhook.wire.js";
 
-export interface IoVaultContext {
+const decodeVaultRefs = (params: JcsObject, method: string): readonly VaultRef[] => {
+  const { vault_refs } = decodeStruct(params, { vault_refs: { kind: "array", items: { kind: "string" } } }, { label: `${method} params` });
+  const refs = vault_refs.filter(isVaultRef);
+  if (refs.length !== vault_refs.length) throw contractError(`${method} vault_refs must be vault:// refs`);
+  return refs;
+};
+
+interface IoVaultContext {
   readonly stateDir: string;
   readonly backend: () => VaultBackend;
   readonly cache: VaultCache;
@@ -59,25 +68,34 @@ export function createIoVaultContext(input: {
 
 export function vaultScanText(ctx: IoVaultContext, text: string): VaultScanResponse {
   const literals = resolveAllVaultLiterals(ctx.stateDir, ctx.vaultRefs(), { backend: ctx.backend() }, ctx.cache);
-  const match = findVaultScanLeakCore(text, literals);
+  const match = findVaultLeak(text, literals, { encodeBase64, shortSecrets: "contextual" });
   if (match === null) return { leaked: false };
-  return { leaked: true, redacted: redactVaultLiteralsCore(text, literals).text, confidence: match.confidence, kind: match.kind };
+  return {
+    leaked: true,
+    redacted: redactVaultLiteralsCore(text, literals, encodeBase64).text,
+    confidence: match.confidence,
+    kind: match.kind,
+  };
 }
 
 export async function handleVaultMethod(ctx: IoVaultContext, method: IpcMethod, params: JcsObject): Promise<JcsValue> {
   switch (method) {
     case "health": {
+      decodeStruct(params, { server_id: { kind: "string", optional: true } }, { label: "health params" });
       return { ok: true, high_water_commit_seq: 0 };
     }
     case "vault.scan": {
-      const text = typeof params["text"] === "string" ? params["text"] : "";
+      const { text } = decodeStruct(params, { text: { kind: "string" } }, { label: "vault.scan params" });
       return stripUndefined({ ...vaultScanText(ctx, text) });
     }
     case "vault.secret_set": {
-      const ref = typeof params["vault_ref"] === "string" ? params["vault_ref"] : "";
+      const { vault_ref: ref, secret } = decodeStruct(
+        params,
+        { vault_ref: { kind: "string" }, secret: { kind: "string" } },
+        { label: "vault.secret_set params" },
+      );
       if (!isVaultRef(ref))
         throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "vault_ref must be vault:// ref", culprit: "caller" });
-      const secret = typeof params["secret"] === "string" ? params["secret"] : "";
       writeVaultSecret(ctx.stateDir, ref, secret, { backend: ctx.backend() }, ctx.cache);
       const res: VaultSecretSetResponse = {
         vault_ref: ref,
@@ -88,7 +106,7 @@ export async function handleVaultMethod(ctx: IoVaultContext, method: IpcMethod, 
       return stripUndefined({ ...res });
     }
     case "vault.reload": {
-      const refs = unknownArrayOf(params["vault_refs"]).filter((v): v is VaultRef => typeof v === "string" && isVaultRef(v));
+      const refs = decodeVaultRefs(params, "vault.reload");
       const reloaded = reloadVaultCache(refs, ctx.stateDir, { backend: ctx.backend() }, ctx.cache);
       const res: VaultReloadResponse = {
         reloaded_count: reloaded.reloadedCount,
@@ -98,14 +116,7 @@ export async function handleVaultMethod(ctx: IoVaultContext, method: IpcMethod, 
       return stripUndefined({ ...res });
     }
     case "vault.check": {
-      const rawRefs = params["vault_refs"];
-      const refs = unknownArrayOf(rawRefs);
-      if (!Array.isArray(rawRefs) || !refs.every((v): v is VaultRef => typeof v === "string" && isVaultRef(v)))
-        throw createCapcliError({
-          code: DiagCode.E_CONTRACT_VIOLATION,
-          remedy: "vault.check vault_refs must be vault:// refs",
-          culprit: "caller",
-        });
+      const refs = decodeVaultRefs(params, "vault.check");
       resolveVaultSecrets(refs, ctx.stateDir, { backend: ctx.backend() }, ctx.cache);
       const res: VaultCheckResponse = { ok: true, checked_count: refs.length };
       return stripUndefined({ ...res });
@@ -119,7 +130,7 @@ export async function handleVaultMethod(ctx: IoVaultContext, method: IpcMethod, 
   }
 }
 
-export interface StartIoServerOptions {
+interface StartIoServerOptions {
   readonly vault: IoVaultContext;
   readonly resourcesOf: () => Readonly<Record<string, ResourceSpec>>;
   readonly endpointsOf: () => Readonly<Record<string, EndpointBinding>>;
@@ -133,7 +144,7 @@ export interface StartIoServerOptions {
   readonly webhook?:
     | {
         readonly addr: string;
-        readonly entries: () => readonly WebhookServerEntry[];
+        readonly entries: () => readonly WebhookEntry[];
         readonly host: WebhookHost;
         readonly options: StartWebhookServerOptions;
       }
@@ -143,7 +154,7 @@ export interface StartIoServerOptions {
   readonly nowMsOf?: (() => number) | undefined;
 }
 
-export interface IoServerHandle extends WireServerHandle {
+interface IoServerHandle extends WireServerHandle {
   readonly host: IoHost;
   readonly tick: () => Promise<{ readonly processed: number }>;
   readonly vaultScan: (text: string) => VaultScanResponse;
@@ -240,7 +251,7 @@ export async function startIoServer(options: StartIoServerOptions): Promise<IoSe
       try {
         await tick();
       } catch (err) {
-        stderrLog("io_tick_failed", { error: err instanceof Error ? err.message : String(err) });
+        writeStderrJsonLog("io_tick_failed", { error: err instanceof Error ? err.message : String(err) });
       }
       await sleepMs(pollMs);
     }

@@ -65,7 +65,7 @@ const REQUIRED_RIGHT_BY_METHOD: Readonly<Record<IpcMethod, RightResolver>> = {
 export const hasOutboxClaimRightCore = (grantedRights: readonly string[], resourceId: string): boolean =>
   matchPermitRightCore(grantedRights, `outbox:claim:${resourceId}`);
 
-export const requiredRightForMethodCore = (method: IpcMethod, params: Readonly<Record<string, unknown>>): string | null =>
+const requiredRightForMethodCore = (method: IpcMethod, params: Readonly<Record<string, unknown>>): string | null =>
   REQUIRED_RIGHT_BY_METHOD[method](params);
 
 export const assertBusRightCore = (

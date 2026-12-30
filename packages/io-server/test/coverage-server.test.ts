@@ -72,17 +72,19 @@ describe("io vault context and methods", () => {
     expect(leaked.leaked).toBe(true);
     expect(leaked.redacted).toBe("echo [REDACTED] done");
     expect(await handleVaultMethod(ctx, "vault.scan", { text: `x ${secret}` })).toMatchObject({ leaked: true });
-    expect(await handleVaultMethod(ctx, "vault.scan", {})).toEqual({ leaked: false });
+    await expect(handleVaultMethod(ctx, "vault.scan", {})).rejects.toThrow("vault.scan params text");
     expect(
       await handleVaultMethod(ctx, "vault.secret_set", { vault_ref: "vault://probe/other", secret: "second-secret-value-1" }),
     ).toMatchObject({
       set: true,
     });
     await expect(handleVaultMethod(ctx, "vault.secret_set", { vault_ref: "not-a-ref", secret: "x" })).rejects.toThrow("vault://");
-    expect(await handleVaultMethod(ctx, "vault.reload", { vault_refs: ["vault://probe/key", "junk", 5] })).toMatchObject({
+    await expect(handleVaultMethod(ctx, "vault.reload", { vault_refs: ["vault://probe/key", "junk"] })).rejects.toThrow("vault:// refs");
+    await expect(handleVaultMethod(ctx, "vault.reload", { vault_refs: ["vault://probe/key", 5] })).rejects.toThrow("vault.reload params");
+    await expect(handleVaultMethod(ctx, "vault.reload", {})).rejects.toThrow("vault.reload params vault_refs");
+    expect(await handleVaultMethod(ctx, "vault.reload", { vault_refs: ["vault://probe/key"] })).toMatchObject({
       reloaded_count: 1,
     });
-    expect(await handleVaultMethod(ctx, "vault.reload", {})).toMatchObject({ reloaded_count: 0 });
     await expect(handleVaultMethod(ctx, "health", {})).resolves.toMatchObject({ ok: true, high_water_commit_seq: 0 });
   });
 });
@@ -116,7 +118,7 @@ describe("startIoServer embedded and isolated seams", () => {
       },
       webhook: {
         addr: "127.0.0.1:0",
-        entries: () => [{ resource, targetSchema: idSchema, requireClean: false }],
+        entries: () => [{ resource, target_schema: idSchema, require_clean: false }],
         host: {
           resolveWebhookPermit: async () => "permit1",
           admit: async () => ({ signal_id: "sig_wh", corr_id: "corr1", state_modified: true, deduplicated: false }),

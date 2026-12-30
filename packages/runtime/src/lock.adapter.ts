@@ -1,7 +1,14 @@
 import { FFIType, dlopen, ptr, read } from "bun:ffi";
 import { constants, closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
-import { DiagCode, createCapcliError, ioUpstreamError, propertyValueCore } from "@capcli/protocol";
+import {
+  DiagCode,
+  createCapcliError,
+  errorMessageOfCore,
+  ioUpstreamError,
+  propertyValueCore,
+  sandboxUnavailableError,
+} from "@capcli/protocol";
 
 export interface FileLockHandle {
   readonly release: () => void;
@@ -21,7 +28,7 @@ export interface WindowsLockLib {
   readonly closeHandle: (handle: bigint) => number;
 }
 
-export interface ExclusiveFileLockOptions {
+interface ExclusiveFileLockOptions {
   readonly platform?: string | undefined;
   readonly posixLib?: PosixLockLib | undefined;
   readonly windowsLib?: WindowsLockLib | undefined;
@@ -33,20 +40,6 @@ export interface ExclusiveFileLockOptions {
 const LOCK_EX = 2;
 const LOCK_NB = 4;
 const LOCK_UN = 8;
-
-const heldError = (lockPath: string): Error =>
-  createCapcliError({
-    code: DiagCode.E_TXN_TIMEOUT,
-    remedy: `exclusive lock ${lockPath} is already held by another capcli process; stop that process before retrying`,
-    culprit: "caller",
-  });
-
-const unavailableError = (lockPath: string, platform: string, reason: string): Error =>
-  createCapcliError({
-    code: DiagCode.E_SANDBOX_UNAVAILABLE,
-    remedy: `exclusive file lock unavailable on ${platform} (${reason}); refusing to run unlocked against ${lockPath}`,
-    culprit: "engine",
-  });
 
 function ensureLockDir(lockPath: string): void {
   const dir = dirname(lockPath);
@@ -86,7 +79,12 @@ function loadPosixLockLib(lockPath: string, platform: string): PosixLockLib {
   const cachedLib = posixLockLibs.get(platform);
   if (cachedLib !== undefined) return cachedLib;
   const spec = POSIX_LOCK_SPECS[platform];
-  if (spec === undefined) throw unavailableError(lockPath, platform, `unsupported platform ${platform}`);
+  if (spec === undefined)
+    throw createCapcliError({
+      code: DiagCode.E_SANDBOX_UNAVAILABLE,
+      remedy: `exclusive file lock unavailable on ${platform} (unsupported platform ${platform}); refusing to run unlocked against ${lockPath}`,
+      culprit: "engine",
+    });
   let lib: ReturnType<typeof dlopen<{ flock: { args: [typeof FFIType.i32, typeof FFIType.i32]; returns: typeof FFIType.i32 } }>>;
   try {
     lib = dlopen(spec.lib, {
@@ -94,11 +92,18 @@ function loadPosixLockLib(lockPath: string, platform: string): PosixLockLib {
       [spec.errnoSymbol]: { args: [], returns: FFIType.ptr },
     });
   } catch (err) {
-    throw unavailableError(lockPath, platform, err instanceof Error ? err.message : String(err));
+    throw sandboxUnavailableError(
+      `exclusive file lock unavailable on ${platform} (${errorMessageOfCore(err)}); refusing to run unlocked against ${lockPath}`,
+    );
   }
   const errnoValue = propertyValueCore(lib.symbols, spec.errnoSymbol);
   const isErrnoFn = (value: unknown): value is () => unknown => typeof value === "function";
-  if (!isErrnoFn(errnoValue)) throw unavailableError(lockPath, platform, `missing ${spec.errnoSymbol} in ${spec.lib}`);
+  if (!isErrnoFn(errnoValue))
+    throw createCapcliError({
+      code: DiagCode.E_SANDBOX_UNAVAILABLE,
+      remedy: `exclusive file lock unavailable on ${platform} (missing ${spec.errnoSymbol} in ${spec.lib}); refusing to run unlocked against ${lockPath}`,
+      culprit: "engine",
+    });
   const errnoFn = errnoValue;
   cachePosixLockLib(
     platform,
@@ -107,7 +112,12 @@ function loadPosixLockLib(lockPath: string, platform: string): PosixLockLib {
     spec.wouldBlock,
   );
   const cached = posixLockLibs.get(platform);
-  if (cached === undefined) throw unavailableError(lockPath, platform, "flock library not loaded");
+  if (cached === undefined)
+    throw createCapcliError({
+      code: DiagCode.E_SANDBOX_UNAVAILABLE,
+      remedy: `exclusive file lock unavailable on ${platform} (flock library not loaded); refusing to run unlocked against ${lockPath}`,
+      culprit: "engine",
+    });
   return cached;
 }
 
@@ -150,7 +160,12 @@ function acquirePosixLock(lockPath: string, platform: string, opts: ExclusiveFil
   if (flockRc !== 0) {
     const errno = lib.errno();
     bestEffort(() => closeSync(fd));
-    if (errno === lib.wouldBlock) throw heldError(lockPath);
+    if (errno === lib.wouldBlock)
+      throw createCapcliError({
+        code: DiagCode.E_TXN_TIMEOUT,
+        remedy: `exclusive lock ${lockPath} is already held by another capcli process; stop that process before retrying`,
+        culprit: "caller",
+      });
     throw createCapcliError({
       code: DiagCode.E_IO_UPSTREAM,
       remedy: `flock ${lockPath} failed (errno ${errno}); refusing to run unlocked`,
@@ -217,7 +232,9 @@ function loadWindowsLockLib(lockPath: string): WindowsLockLib {
       closeHandle: (handle) => kernel32.symbols.CloseHandle(handle),
     };
   } catch (err) {
-    throw unavailableError(lockPath, "win32", err instanceof Error ? err.message : String(err));
+    throw sandboxUnavailableError(
+      `exclusive file lock unavailable on win32 (${errorMessageOfCore(err)}); refusing to run unlocked against ${lockPath}`,
+    );
   }
   return windowsLockLib;
 }
@@ -232,7 +249,11 @@ const windowsLockPath = (lockPath: string): string => {
 
 const windowsFailure = (lockPath: string, operation: string, error: number): Error =>
   error === ERROR_SHARING_VIOLATION || error === ERROR_LOCK_VIOLATION
-    ? heldError(lockPath)
+    ? createCapcliError({
+        code: DiagCode.E_TXN_TIMEOUT,
+        remedy: `exclusive lock ${lockPath} is already held by another capcli process; stop that process before retrying`,
+        culprit: "caller",
+      })
     : createCapcliError({
         code: DiagCode.E_IO_UPSTREAM,
         remedy: `${operation} ${lockPath} failed (error ${error}); refusing to run unlocked`,
@@ -275,5 +296,9 @@ export function acquireExclusiveFileLock(lockPath: string, opts?: ExclusiveFileL
   const platform = opts?.platform ?? process.platform;
   if (platform === "win32") return acquireWindowsLock(lockPath, opts);
   if (platform === "linux" || platform === "darwin") return acquirePosixLock(lockPath, platform, opts);
-  throw unavailableError(lockPath, platform, "no flock or LockFileEx implementation");
+  throw createCapcliError({
+    code: DiagCode.E_SANDBOX_UNAVAILABLE,
+    remedy: `exclusive file lock unavailable on ${platform} (no flock or LockFileEx implementation); refusing to run unlocked against ${lockPath}`,
+    culprit: "engine",
+  });
 }

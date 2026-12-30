@@ -14,8 +14,9 @@ import {
   cmpLex,
   fromEntries,
   objectValues,
+  sortRecord,
+  sortRecordEntries,
 } from "@capcli/protocol";
-import { sortRecordCore, sortedEntriesCore } from "./sorted-entries.core.js";
 
 const NON_RUNTIME_FILE_RE = /(?:^|\/)SKILL\.md$/;
 const NON_RUNTIME_DIR_RE = /(?:^|\/)scenarios\//;
@@ -38,10 +39,10 @@ type RegistrySeedFields = Pick<BundleSeedInput, "cells" | "views" | "resources" 
 const registrySeedFields = (input: RegistrySeedFields) => ({
   limits: input.systemManifest.limits,
   blobs: input.systemManifest.blobs,
-  cells: sortRecordCore(input.cells),
+  cells: sortRecord(input.cells),
   views: registryViewsCore(input.views),
-  resources: sortRecordCore(input.resources),
-  ...(Object.keys(input.externalViews).length > 0 ? { external_views: sortRecordCore(input.externalViews) } : {}),
+  resources: sortRecord(input.resources),
+  ...(Object.keys(input.externalViews).length > 0 ? { external_views: sortRecord(input.externalViews) } : {}),
 });
 
 export const buildManifestSeedJsonCore = (input: BundleSeedInput): string => {
@@ -68,7 +69,7 @@ const registryViewEntry = (
   );
 };
 const registryViewsCore = (views: Readonly<Record<string, ViewSpec>>): Readonly<Record<string, ViewSpec>> =>
-  fromEntries(sortedEntriesCore(views).map(([id, entry]) => [id, registryViewEntry(entry)]));
+  fromEntries(sortRecordEntries(views).map(([id, entry]) => [id, registryViewEntry(entry)]));
 export const collectVaultRefsCore = (resources: Readonly<Record<string, ResourceSpec>>): readonly VaultRef[] =>
   [...new Set(objectValues(resources).flatMap((r) => r.vault_refs))].sort(cmpLex);
 export const emitRegistryJsonCore = (
@@ -97,7 +98,7 @@ export const assembleStagedBundleCore = (input: {
     bundle_dir: bundleDir,
     registry,
     contracts_dts: contractsDts,
-    cell_js_files: sortRecordCore(cellJsFiles),
+    cell_js_files: sortRecord(cellJsFiles),
     vault_refs: [...new Set(vaultRefs)].sort(cmpLex),
   };
 };

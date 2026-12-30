@@ -10,7 +10,7 @@ const asJcsObject = (value: JcsValue | undefined): JcsObject => {
 };
 
 const frame = { kind: "snapshot", token: null, text: "hi", json: "{}" };
-const err = { code: "E_IO_UPSTREAM", retryable: false, trace_id: "t1" };
+const err = { code: "E_IO_UPSTREAM", message: "upstream", retryable: false, trace_id: "t1" };
 const enc = (obj: unknown) => JSON.stringify(obj);
 
 describe("buildWireEnvelopeCore and receiptOutFrame", () => {

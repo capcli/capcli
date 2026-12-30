@@ -1,16 +1,15 @@
 import type { VerbResult } from "./cli-view.types.js";
-import { assertClosedKeys, optField, optNum, optStr, reqBool, reqNonEmptyStr, reqStr } from "./decode.core.js";
+import { type DecodeStructOpts, decodeStruct, optField } from "./decode.core.js";
 import { CapcliDomainError, DIAGNOSTIC_CODES, DIAGNOSTIC_META, DiagCode, EXIT_CODES, createCapcliError } from "./diagnostics.core.js";
-import { isJcsObject } from "./object.core.js";
 import type { WaitOutcome } from "./system.types.js";
 import type {
   CaughtFailure,
   Diagnostic,
   DiagnosticCode,
   ExitCode,
+  RpcErrorPayload,
   SnapshotFrame,
   SyncFrameShape,
-  TransportErrorPayload,
   TransportInvocationResult,
   TransportOutcome,
 } from "./wire.types.js";
@@ -20,13 +19,6 @@ export const getDiagnosticExitCode = (code: DiagnosticCode): ExitCode => DIAGNOS
 export const findDiagnosticCode = (raw: string): DiagnosticCode | undefined => DIAGNOSTIC_CODES.find((code) => code === raw);
 
 export const isDiagnosticCode = (raw: string): raw is DiagnosticCode => DIAGNOSTIC_CODES.some((code) => code === raw);
-
-export const createNoActiveBundleError = (context: string): CapcliDomainError =>
-  createCapcliError({
-    code: "E_NEEDS_INPUT",
-    remedy: `no active bundle for ${context}; run capcli verify && capcli apply`,
-    culprit: "caller",
-  });
 
 const RETRYABLE_DIAGNOSTICS: readonly DiagnosticCode[] = [
   DiagCode.E_STALE_FENCE,
@@ -43,81 +35,73 @@ const EXIT_OUTCOME_MAP: Readonly<Record<ExitCode, (code: DiagnosticCode) => Tran
   [EXIT_CODES.PARKED]: (c) => (c === DiagCode.E_IO_AMBIGUOUS ? "AMBIGUOUS_COMMIT" : "ERROR"),
 };
 
-interface FailureDetails {
-  readonly retryAfterMs?: number | undefined;
-  readonly expected?: string | undefined;
-  readonly actual?: string | undefined;
-  readonly opId?: string | undefined;
+export function decodeRpcErrorPayload(raw: unknown, opts: DecodeStructOpts = {}): RpcErrorPayload {
+  const payload = decodeStruct(
+    raw,
+    {
+      code: { kind: "string", non_empty: true },
+      message: { kind: "string" },
+      retryable: { kind: "boolean" },
+      trace_id: { kind: "string", optional: true },
+      retry_after_ms: { kind: "number", optional: true },
+      expected: { kind: "string", optional: true },
+      actual: { kind: "string", optional: true },
+      op_id: { kind: "string", optional: true },
+    },
+    { label: "rpc error", code: DiagCode.E_IO_UPSTREAM, culprit: "engine", ...opts },
+  );
+  if (payload.retry_after_ms !== undefined && payload.retry_after_ms < 0)
+    throw createCapcliError({
+      code: opts.code ?? DiagCode.E_IO_UPSTREAM,
+      remedy: "rpc error retry_after_ms must be non-negative",
+      culprit: opts.culprit ?? "engine",
+    });
+  return payload;
 }
 
-export function decodeTransportErrorPayloadCore(raw: unknown): TransportErrorPayload {
-  if (!isJcsObject(raw))
-    throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: "rpc error payload must be an object", culprit: "engine" });
-  assertClosedKeys(raw, ["code", "retryable", "trace_id", "hint", "retry_after_ms", "expected", "actual", "op_id"], "rpc error", {
-    code: DiagCode.E_IO_UPSTREAM,
-  });
-  const retryAfterMs = optNum(raw, "retry_after_ms", { label: "rpc error retry_after_ms", code: DiagCode.E_IO_UPSTREAM });
-  if (retryAfterMs !== undefined && retryAfterMs < 0)
-    throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: "rpc error retry_after_ms must be non-negative", culprit: "engine" });
-  const hint = optStr(raw, "hint", { label: "rpc error hint", code: DiagCode.E_IO_UPSTREAM });
-  const expected = optStr(raw, "expected", { label: "rpc error expected", code: DiagCode.E_IO_UPSTREAM });
-  const actual = optStr(raw, "actual", { label: "rpc error actual", code: DiagCode.E_IO_UPSTREAM });
-  const opId = optStr(raw, "op_id", { label: "rpc error op_id", code: DiagCode.E_IO_UPSTREAM });
-  return {
-    code: reqNonEmptyStr(raw, "code", { label: "rpc error code", code: DiagCode.E_IO_UPSTREAM }),
-    retryable: reqBool(raw, "retryable", { label: "rpc error retryable", code: DiagCode.E_IO_UPSTREAM }),
-    trace_id: reqStr(raw, "trace_id", { label: "rpc error trace_id", code: DiagCode.E_IO_UPSTREAM }),
-    ...(hint !== undefined ? { hint } : {}),
-    ...(retryAfterMs !== undefined ? { retry_after_ms: retryAfterMs } : {}),
-    ...(expected !== undefined ? { expected } : {}),
-    ...(actual !== undefined ? { actual } : {}),
-    ...(opId !== undefined ? { op_id: opId } : {}),
-  };
-}
-
-const transportErrorOptionals = (payload: TransportErrorPayload) => ({
-  ...optField("retryAfterMs", payload.retry_after_ms),
-  ...optField("expected", payload.expected),
-  ...optField("actual", payload.actual),
-  ...optField("opId", payload.op_id),
-});
-
-export function rpcErrorOfTransportPayloadCore(raw: unknown): CapcliDomainError {
-  const payload = decodeTransportErrorPayloadCore(raw);
+export function errorOfRpcPayload(raw: unknown): CapcliDomainError {
+  const payload = decodeRpcErrorPayload(raw);
   const code = findDiagnosticCode(payload.code);
   return createCapcliError({
     code: code ?? DiagCode.E_IO_UPSTREAM,
-    remedy: code === undefined ? `rpc error code ${payload.code} is not a diagnostic code` : (payload.hint ?? `rpc failed with ${code}`),
+    remedy: code === undefined ? `rpc error code ${payload.code} is not a diagnostic code` : payload.message,
     culprit: "engine",
     retryable: payload.retryable,
-    traceId: payload.trace_id,
-    ...transportErrorOptionals(payload),
+    ...(payload.trace_id !== undefined ? { traceId: payload.trace_id } : {}),
+    ...(payload.retry_after_ms !== undefined ? { retryAfterMs: payload.retry_after_ms } : {}),
+    ...optField("expected", payload.expected),
+    ...optField("actual", payload.actual),
+    ...(payload.op_id !== undefined ? { opId: payload.op_id } : {}),
   });
 }
 
-export function capcliErrorPayloadCore(
-  err: CapcliDomainError,
-  retryable: boolean,
-): {
-  readonly code: DiagnosticCode;
-  readonly message: string;
-  readonly retryable: boolean;
-  readonly trace_id?: string;
-  readonly retry_after_ms?: number;
-  readonly expected?: string;
-  readonly actual?: string;
-  readonly op_id?: string;
-} {
+export interface ToErrorPayloadOpts extends Pick<RpcErrorPayload, "trace_id" | "retry_after_ms" | "expected" | "actual" | "op_id"> {
+  readonly retryable?: boolean | undefined;
+  readonly message?: string | undefined;
+}
+
+export function toErrorPayload(err: unknown, opts: ToErrorPayloadOpts = {}): RpcErrorPayload {
+  if (!(err instanceof CapcliDomainError))
+    return {
+      code: DiagCode.E_IO_UPSTREAM,
+      message: opts.message ?? (err instanceof Error ? err.message : String(err)),
+      retryable: opts.retryable ?? false,
+      ...optField("trace_id", opts.trace_id),
+      ...optField("retry_after_ms", opts.retry_after_ms),
+      ...optField("expected", opts.expected),
+      ...optField("actual", opts.actual),
+      ...optField("op_id", opts.op_id),
+    };
   const diagnostic = err.diagnostic;
   return {
     code: diagnostic.code,
-    message: diagnostic.remedy,
-    retryable,
-    ...optField("trace_id", diagnostic.trace_id),
-    ...optField("retry_after_ms", diagnostic.retry_after_ms),
-    ...optField("expected", diagnostic.expected),
-    ...optField("actual", diagnostic.actual),
-    ...optField("op_id", diagnostic.op_id),
+    message: opts.message ?? diagnostic.remedy,
+    retryable: opts.retryable ?? diagnostic.retryable ?? RETRYABLE_DIAGNOSTICS.includes(diagnostic.code),
+    ...optField("trace_id", diagnostic.trace_id ?? opts.trace_id),
+    ...optField("retry_after_ms", opts.retry_after_ms ?? diagnostic.retry_after_ms),
+    ...optField("expected", opts.expected ?? diagnostic.expected),
+    ...optField("actual", opts.actual ?? diagnostic.actual),
+    ...optField("op_id", opts.op_id ?? diagnostic.op_id),
   };
 }
 
@@ -128,19 +112,19 @@ export function classifyErrorInstance(err: Error | null, fallbackMessage: string
 
 const buildErr = (
   code: DiagnosticCode,
-  hint: string | undefined,
+  message: string,
   traceId: string,
   retryable: boolean,
-  details?: FailureDetails,
-): TransportErrorPayload => ({
+  details?: Pick<RpcErrorPayload, "retry_after_ms" | "expected" | "actual" | "op_id">,
+): RpcErrorPayload => ({
   code,
+  message,
   retryable,
   trace_id: traceId,
-  ...(hint !== undefined ? { hint } : {}),
-  ...(details?.retryAfterMs !== undefined ? { retry_after_ms: details.retryAfterMs } : {}),
-  ...(details?.expected !== undefined ? { expected: details.expected } : {}),
-  ...(details?.actual !== undefined ? { actual: details.actual } : {}),
-  ...(details?.opId !== undefined ? { op_id: details.opId } : {}),
+  ...optField("retry_after_ms", details?.retry_after_ms),
+  ...optField("expected", details?.expected),
+  ...optField("actual", details?.actual),
+  ...optField("op_id", details?.op_id),
 });
 
 const formatErrLine = (
@@ -154,7 +138,7 @@ const formatErrLine = (
   return `! err=${code}${path} remedy=${JSON.stringify(fullRemedy)}`;
 };
 
-const failFrame = (text: string, err: TransportErrorPayload): SnapshotFrame => ({
+const failFrame = (text: string, err: RpcErrorPayload): SnapshotFrame => ({
   kind: "snapshot",
   token: null,
   text,
@@ -185,16 +169,20 @@ function mapOtherFailure(message: string, traceId: string): TransportInvocationR
   };
 }
 
-const expectedDetail = (diagnostic: Diagnostic): Pick<FailureDetails, "expected"> => {
-  if (diagnostic.expected !== undefined) return { expected: diagnostic.expected };
-  if (diagnostic.ceiling !== undefined) return { expected: String(diagnostic.ceiling) };
-  return {};
+const detailValue = (diagnostic: Diagnostic, key: "expected" | "actual", numericKey: "ceiling" | "measured"): string | undefined => {
+  const text = diagnostic[key];
+  if (text !== undefined) return text;
+  const numeric = diagnostic[numericKey];
+  return numeric !== undefined ? String(numeric) : undefined;
 };
 
-const actualDetail = (diagnostic: Diagnostic): Pick<FailureDetails, "actual"> => {
-  if (diagnostic.actual !== undefined) return { actual: diagnostic.actual };
-  if (diagnostic.measured !== undefined) return { actual: String(diagnostic.measured) };
-  return {};
+const expectedDetail = (diagnostic: Diagnostic): Pick<RpcErrorPayload, "expected"> => {
+  const value = detailValue(diagnostic, "expected", "ceiling");
+  return value !== undefined ? { expected: value } : {};
+};
+const actualDetail = (diagnostic: Diagnostic): Pick<RpcErrorPayload, "actual"> => {
+  const value = detailValue(diagnostic, "actual", "measured");
+  return value !== undefined ? { actual: value } : {};
 };
 
 function mapCapcliFailure(
@@ -204,11 +192,11 @@ function mapCapcliFailure(
   const nextCmd = failure.diagnostic.next_command;
   const isInspectNext = nextCmd !== undefined && (nextCmd.startsWith("capcli inspect ") || nextCmd.startsWith("inspect "));
   const hint = isInspectNext ? `${failure.diagnostic.remedy} (${nextCmd} for full trace)` : failure.diagnostic.remedy;
-  const details: FailureDetails = {
-    ...(failure.diagnostic.retry_after_ms !== undefined ? { retryAfterMs: failure.diagnostic.retry_after_ms } : {}),
+  const details: Pick<RpcErrorPayload, "retry_after_ms" | "expected" | "actual" | "op_id"> = {
+    ...(failure.diagnostic.retry_after_ms !== undefined ? { retry_after_ms: failure.diagnostic.retry_after_ms } : {}),
     ...expectedDetail(failure.diagnostic),
     ...actualDetail(failure.diagnostic),
-    ...(failure.diagnostic.op_id !== undefined ? { opId: failure.diagnostic.op_id } : {}),
+    ...(failure.diagnostic.op_id !== undefined ? { op_id: failure.diagnostic.op_id } : {}),
   };
   const err = buildErr(
     failure.diagnostic.code,

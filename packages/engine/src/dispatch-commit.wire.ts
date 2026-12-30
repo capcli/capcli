@@ -12,7 +12,7 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 import type { SecretLeakConfidence } from "@capcli/protocol";
-import { hmacSha256Hex, nowMs, stderrLog } from "@capcli/runtime";
+import { hmacSha256Hex, nowMs, writeStderrJsonLog } from "@capcli/runtime";
 import { redactPrefetchedViews } from "./dispatch-claim.wire.js";
 import { planTurnCommitCore, planTurnFaultCore } from "./dispatch-commit.core.js";
 import { validateTurnOutputEffects } from "./dispatch-exec.core.js";
@@ -55,7 +55,7 @@ export function finalizeTurnExecution(input: FinalizeTurnInput): DispatchCycleRe
   const committed = commitTurnPlan(store, plan);
   const elapsed = nowMs() - txnStart;
   if (elapsed > FROZEN_LIMITS.TXN_CEILING_MS) {
-    stderrLog("txn_budget_exceeded", {
+    writeStderrJsonLog("txn_budget_exceeded", {
       op: "turn_commit",
       signal_id: sig.id,
       elapsed_ms: elapsed,

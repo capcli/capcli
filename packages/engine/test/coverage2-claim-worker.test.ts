@@ -233,7 +233,7 @@ describe("fence view resolution", () => {
 describe("claimDispatchBatch", () => {
   test("claims queued signals under lease", () => {
     const dir = makeDir();
-    const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+    const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
     try {
       initRuntimeMeta(
         store,

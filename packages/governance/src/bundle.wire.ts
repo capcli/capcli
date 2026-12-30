@@ -19,8 +19,15 @@ import {
   parseJcs,
   utf8Bytes,
 } from "@capcli/protocol";
-import { join, normPosix, relativizeWorkspacePath, sha256Bytes, sha256Hex } from "@capcli/runtime";
-import { materializeBundleDir, readBundleDirFiles, readStagedBundleDir, stateDirFromBundlesDir } from "./bundle-fs.wire.js";
+import { joinPath, normPosix, relativizeWorkspacePath, sha256Bytes, sha256Hex } from "@capcli/runtime";
+import {
+  materializeBundleDir,
+  readBundleDirFiles,
+  readBundleSigText,
+  readStagedBundleDir,
+  stateDirFromBundlesDir,
+  writeBundleSig,
+} from "./bundle-fs.wire.js";
 import {
   type BundleSeedInput,
   assembleStagedBundleCore,
@@ -28,7 +35,6 @@ import {
   collectVaultRefsCore,
   emitRegistryJsonCore,
 } from "./bundle-seed.core.js";
-import { readBundleSigText, writeBundleSig } from "./bundle-sig-fs.wire.js";
 import { assertUnsignedBundleAllowedFromEnv, resolveBundleTrust, signBundleFiles, verifyBundleFiles } from "./bundle-trust.wire.js";
 import { reproveBundleViewsCore } from "./bundle-views-reprove.core.js";
 import { bundleCellWorkers, loadStagedExports } from "./bundler.wire.js";
@@ -83,7 +89,7 @@ export function verifyHydratedBundleDir(
   vaultRefs: readonly VaultRef[],
   runtimeEnv: RuntimeEnv,
 ): void {
-  const dir = join(bundlesDir, bundleSha);
+  const dir = joinPath(bundlesDir, bundleSha);
   const files = {
     ...readBundleDirFiles(dir),
     "registry.json": utf8Bytes(registryText),
@@ -143,7 +149,7 @@ export function materializeStagedBundle(bundlesDir: string, staged: SignedStaged
     assertUnsignedBundleAllowedFromEnv(runtimeEnv, "apply");
   materializeBundleDir(bundlesDir, staged);
   const stateDir = stateDirFromBundlesDir(bundlesDir);
-  const bundleDir = join(bundlesDir, staged.bundle_sha256);
+  const bundleDir = joinPath(bundlesDir, staged.bundle_sha256);
   let signed: SignedStagedBundle;
   if (typeof staged.bundle_sig_json === "string") {
     verifyStagedBundleSignature(staged, stateDir, runtimeEnv);
@@ -198,7 +204,7 @@ export async function loadAndBundleArtifacts(
   };
 }
 
-export type BundleMetadataInput = Omit<BundleSeedInput, "sha256Bytes"> & {
+type BundleMetadataInput = Omit<BundleSeedInput, "sha256Bytes"> & {
   readonly bundleDir: string;
   readonly cellJsFiles: Readonly<Record<string, Uint8Array>>;
   readonly vaultRefs: readonly VaultRef[];

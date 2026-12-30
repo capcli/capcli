@@ -26,15 +26,15 @@ const kvIndex: ViewExtensionSpec<"kv_index", KvStore> = viewExtension("kv_index"
     outcomes: ["committed"],
     cells: ["note"],
     meta: { indexed: true },
-    batchSize: 128,
-    pollMs: 25,
+    batch_size: 128,
+    poll_ms: 25,
     poison: "quarantine",
   })
   .limits({
-    maxQueryMs: 250,
-    maxViewRows: 200,
-    checkpointEveryOps: 1_000,
-    checkpointEveryMs: 30_000,
+    max_query_ms: 250,
+    max_view_rows: 200,
+    checkpoint_every_ops: 1_000,
+    checkpoint_every_ms: 30_000,
   })
   .lifecycle({
     open: createKvStore,
@@ -63,7 +63,7 @@ const kvIndex: ViewExtensionSpec<"kv_index", KvStore> = viewExtension("kv_index"
   .views({
     search: {
       doc: "Prefix title search",
-      taintPolicy: "aggregate",
+      taint_policy: "aggregate",
       key: "id",
       params: s.object({ prefix: s.string() }),
       row: s.object({ id: s.string(), title: s.string() }),
@@ -71,7 +71,7 @@ const kvIndex: ViewExtensionSpec<"kv_index", KvStore> = viewExtension("kv_index"
         const matched = [...handle.rows.values()]
           .filter((r) => r.title.startsWith(params.prefix) && (ctx.cursor === undefined || r.id > ctx.cursor))
           .sort(compareKvRows)
-          .slice(0, ctx.fetchLimit);
+          .slice(0, ctx.fetch_limit);
         const taint = matched.some((r) => r.taint === "untrusted") ? "untrusted" : "clean";
         return {
           items: matched.map((r) => ({ id: r.id, title: r.title })),

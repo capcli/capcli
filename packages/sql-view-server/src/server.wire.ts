@@ -6,26 +6,26 @@ import {
   type QueryRouteResult,
   type RepairResponse,
   type ResolvedViewSpec,
+  STRING_ARRAY_SPEC,
   type ServerHealth,
+  VIEW_DEF_SPEC_BASE,
   type ViewEnvelope,
   type ViewQueryInput,
   type WireServerHandle,
   type WireTransport,
-  assertClosedKeys,
   canonicalizeJcs,
   contractError,
+  decodeStruct,
   isJcsObject,
   queryRouteRequestOfParamsCore,
-  resolvedViewSpecOfJcsCore,
   stripUndefined,
-  unknownArrayOf,
 } from "@capcli/protocol";
 import { type SqliteDatabase, type SqliteSession, nowMs, openSqliteDatabase, sleepMs } from "@capcli/runtime";
 import { type WireClient, handleIpcFrame } from "@capcli/wire";
 
 import { executeViewQuery } from "./view.wire.js";
 
-export interface SqlViewHandle {
+interface SqlViewHandle {
   readonly db: SqliteSession;
   readonly execute: (def: ResolvedViewSpec, input: ViewQueryInput) => ViewEnvelope;
   readonly prefetch: (input: {
@@ -42,9 +42,6 @@ export interface SqlViewHandle {
 const commitSeqOf = (db: SqliteSession): number =>
   db.get<{ commit_seq: number }>("SELECT commit_seq FROM runtime_meta WHERE id = 1")?.commit_seq ?? 0;
 
-const openReadonlyDb = (dbPath: string): SqliteDatabase =>
-  openSqliteDatabase(dbPath, { readonly: true, pragmas: { queryOnly: true, busyTimeoutMs: 500 } });
-
 export function openSqlViewHandle(input: {
   readonly dbPath?: string | undefined;
   readonly db?: SqliteSession | undefined;
@@ -54,7 +51,7 @@ export function openSqlViewHandle(input: {
   if (input.db !== undefined) {
     db = input.db;
   } else if (input.dbPath !== undefined) {
-    owned = openReadonlyDb(input.dbPath);
+    owned = openSqliteDatabase(input.dbPath, { readonly: true, pragmas: { queryOnly: true, busyTimeoutMs: 500 } });
     db = owned.session;
   } else {
     throw contractError("sql-view-server requires dbPath or an injected readonly session");
@@ -75,7 +72,7 @@ export function openSqlViewHandle(input: {
     repair: () => {
       if (owned !== null && input.dbPath !== undefined) {
         owned.close();
-        owned = openReadonlyDb(input.dbPath);
+        owned = openSqliteDatabase(input.dbPath, { readonly: true, pragmas: { queryOnly: true, busyTimeoutMs: 500 } });
         db = owned.session;
         return { rebuilt: true, high_water_commit_seq: commitSeqOf(db), quarantined_count: 0 };
       }
@@ -88,7 +85,7 @@ export function openSqlViewHandle(input: {
   };
 }
 
-export interface StartSqlViewServerOptions {
+interface StartSqlViewServerOptions {
   readonly dbPath?: string | undefined;
   readonly db?: SqliteSession | undefined;
   readonly defs: () => Readonly<Record<string, ResolvedViewSpec>>;
@@ -98,7 +95,7 @@ export interface StartSqlViewServerOptions {
   readonly chan?: Pick<WireTransport, "serve" | "token" | "compareToken"> | undefined;
 }
 
-export interface SqlViewServerHandle extends WireServerHandle {
+interface SqlViewServerHandle extends WireServerHandle {
   readonly view: SqlViewHandle;
   readonly query: (req: QueryRouteRequest) => Promise<QueryRouteResult>;
   readonly handleMethod: (method: IpcMethod, params: JcsObject) => Promise<JcsValue>;
@@ -109,57 +106,25 @@ const waitForCommitSeq = async (view: SqlViewHandle, minCommitSeq: number, waitM
   while (view.commitSeq() < minCommitSeq && nowMs() < deadline) await sleepMs(10);
 };
 
-const DEF_KEYS: readonly string[] = [
-  "id",
-  "sql",
-  "key_col",
-  "key_cell",
-  "priority_col",
-  "optional_params",
-  "params",
-  "columns",
-  "fence_cols",
-  "volatile_cols",
-  "secret_cols",
-  "root_only",
-];
-
-const COLUMN_KEYS: readonly string[] = ["name", "type", "field_class", "nullable", "values"];
-
-const PARAM_KEYS: readonly string[] = ["name", "type", "optional"];
-
-const assertClosedEntryKeys = (entries: JcsValue | undefined, allowed: readonly string[], label: string): void => {
-  for (const entry of unknownArrayOf(entries)) {
-    if (isJcsObject(entry)) assertClosedKeys(entry, allowed, `query.route def ${label}`);
-  }
-};
-
 export function validateViewDefParam(raw: JcsValue | undefined): ResolvedViewSpec | undefined {
   if (raw === undefined) return undefined;
   if (!isJcsObject(raw)) throw contractError("query.route def must be an object");
-  assertClosedKeys(raw, DEF_KEYS, "query.route def");
-  assertClosedEntryKeys(raw["columns"], COLUMN_KEYS, "columns entry");
-  assertClosedEntryKeys(raw["params"], PARAM_KEYS, "params entry");
-  const def = resolvedViewSpecOfJcsCore(raw);
-  if (def === undefined)
-    throw contractError("query.route def must carry id, sql, key_col, string-array cols, column records, and root_only");
-  return def;
+  return decodeStruct(
+    raw,
+    {
+      id: { kind: "string", non_empty: true },
+      sql: { kind: "string", non_empty: true },
+      key_col: { kind: "string", non_empty: true },
+      key_cell: { kind: "string", optional: true, non_empty: true },
+      priority_col: { kind: "string", optional: true, non_empty: true },
+      ...VIEW_DEF_SPEC_BASE,
+      volatile_cols: STRING_ARRAY_SPEC,
+      secret_cols: STRING_ARRAY_SPEC,
+      root_only: { kind: "boolean" },
+    },
+    { label: "query.route def" },
+  );
 }
-
-const queryResultOf = (envelope: ViewEnvelope, readEpoch: number, minCommitSeq: number | undefined): QueryRouteResult => {
-  const belowMin = minCommitSeq !== undefined && readEpoch < minCommitSeq;
-  return {
-    items: envelope.items,
-    pagination: envelope.pagination,
-    view_sha256: envelope.view_sha256,
-    result_sha256: envelope.result_sha256,
-    read_epoch: readEpoch,
-    ...(envelope.stale_snapshot === true || belowMin ? { stale_snapshot: true } : {}),
-    ...(envelope.degraded === true || belowMin ? { degraded: true } : {}),
-    ...(envelope.quarantined_count !== undefined ? { quarantined_count: envelope.quarantined_count } : {}),
-    taint: envelope.taint ?? (envelope.items.some((item) => item["taint"] === "untrusted") ? "untrusted" : "clean"),
-  };
-};
 
 export async function startSqlViewServer(options: StartSqlViewServerOptions): Promise<SqlViewServerHandle> {
   const view = openSqlViewHandle({
@@ -192,7 +157,18 @@ export async function startSqlViewServer(options: StartSqlViewServerOptions): Pr
       ...(afterKey !== undefined ? { after_key: afterKey } : {}),
       ...(req.cut_key !== undefined ? { cut_key: req.cut_key } : {}),
     });
-    return queryResultOf(envelope, envelope.read_epoch, req.min_commit_seq);
+    const belowMin = req.min_commit_seq !== undefined && envelope.read_epoch < req.min_commit_seq;
+    return {
+      items: envelope.items,
+      pagination: envelope.pagination,
+      view_sha256: envelope.view_sha256,
+      result_sha256: envelope.result_sha256,
+      read_epoch: envelope.read_epoch,
+      ...(envelope.stale_snapshot === true || belowMin ? { stale_snapshot: true } : {}),
+      ...(envelope.degraded === true || belowMin ? { degraded: true } : {}),
+      ...(envelope.quarantined_count !== undefined ? { quarantined_count: envelope.quarantined_count } : {}),
+      taint: envelope.taint ?? (envelope.items.some((item) => item["taint"] === "untrusted") ? "untrusted" : "clean"),
+    };
   };
 
   const queryMethod = async (params: JcsObject): Promise<JcsValue> => {

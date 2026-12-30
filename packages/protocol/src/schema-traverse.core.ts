@@ -1,5 +1,6 @@
 import { fromEntries, isArrayOf, isJcsObject, objectEntries } from "./object.core.js";
-import type { SchemaNode } from "./schema.types.js";
+import type { SchemaMeta, SchemaMetaMap, SchemaNode } from "./schema.types.js";
+import type { RegistryColumnType, RegistryFieldClass } from "./system.types.js";
 import type { JcsValue } from "./wire.types.js";
 
 export function unwrapSchema(node: SchemaNode): SchemaNode {
@@ -90,3 +91,93 @@ export function mapValueWithSchemaCore(value: JcsValue, schema: SchemaNode | nul
   }
   return value;
 }
+
+export interface UnwrappedSchemaMeta {
+  readonly node: SchemaNode;
+  readonly meta: SchemaMeta;
+  readonly optional: boolean;
+  readonly nullable: boolean;
+  readonly wrapped: boolean;
+}
+
+const META_BOOL_KEYS: readonly ("pii" | "secret" | "volatile" | "noise" | "indexed")[] = ["pii", "secret", "volatile", "noise", "indexed"];
+
+export function unwrapSchemaMeta(node: SchemaNode): UnwrappedSchemaMeta {
+  const layers: SchemaNode[] = [];
+  let cur: SchemaNode = node;
+  let optional = false;
+  let nullable = false;
+  for (;;) {
+    layers.push(cur);
+    if (cur.kind === "optional") optional = true;
+    else if (cur.kind === "nullable") nullable = true;
+    else break;
+    cur = cur.inner;
+  }
+  const meta: { -readonly [K in keyof SchemaMeta]: SchemaMeta[K] } = {};
+  for (const layer of layers) {
+    for (const key of META_BOOL_KEYS) if (layer.meta[key] === true) meta[key] = true;
+    if (meta.ref_cell === undefined && layer.meta.ref_cell !== undefined) meta.ref_cell = layer.meta.ref_cell;
+    if (meta.doc === undefined && layer.meta.doc !== undefined) meta.doc = layer.meta.doc;
+    if (meta.tags === undefined && layer.meta.tags !== undefined) meta.tags = layer.meta.tags;
+  }
+  return { node: cur, meta, optional, nullable, wrapped: optional || nullable };
+}
+
+export interface ClassifySchemaFieldOpts {
+  readonly is_key?: boolean | undefined;
+  readonly ancestor_secret?: boolean | undefined;
+  readonly identity_on_indexed?: boolean | undefined;
+}
+
+export function classifySchemaField(node: SchemaNode, opts: ClassifySchemaFieldOpts = {}): RegistryFieldClass {
+  const { meta } = unwrapSchemaMeta(node);
+  if (opts.ancestor_secret === true || meta.secret === true) return "secret";
+  if (meta.noise === true) return "noise";
+  if (meta.volatile === true) return "volatile";
+  if (opts.is_key === true) return "key";
+  if (meta.ref_cell !== undefined || (opts.identity_on_indexed === true && meta.indexed === true)) return "identity";
+  return "semantic";
+}
+
+const literalColumnType = (value: string | number | boolean): RegistryColumnType => {
+  if (typeof value === "boolean") return "boolean";
+  return typeof value === "number" ? (Number.isSafeInteger(value) ? "int" : "number") : "string";
+};
+
+export function schemaColumnType(node: SchemaNode): RegistryColumnType {
+  const unwrapped = unwrapSchema(node);
+  if (unwrapped.kind === "primitive") return unwrapped.primitive;
+  if (unwrapped.kind === "literal") return literalColumnType(unwrapped.value);
+  if (unwrapped.kind === "enum" && unwrapped.values[0] !== undefined) return literalColumnType(unwrapped.values[0]);
+  return "json";
+}
+
+export function schemaLookupAtPath(root: SchemaNode, path: string): UnwrappedSchemaMeta | null {
+  let cur: SchemaNode = root;
+  let optional = false;
+  let nullable = false;
+  for (const seg of path.replace(/^\$\./, "").split(".")) {
+    const unwrapped = unwrapSchemaMeta(cur);
+    optional = optional || unwrapped.optional;
+    nullable = nullable || unwrapped.nullable;
+    if (unwrapped.node.kind !== "object") return null;
+    const next = unwrapped.node.properties[seg];
+    if (next === undefined) return null;
+    cur = next;
+  }
+  const tail = unwrapSchemaMeta(cur);
+  return {
+    node: tail.node,
+    meta: tail.meta,
+    optional: optional || tail.optional,
+    nullable: nullable || tail.nullable,
+    wrapped: optional || nullable || tail.wrapped,
+  };
+}
+
+export const matchesMetaTagsCore = (meta: SchemaMetaMap | undefined, tags: SchemaMetaMap | undefined): boolean => {
+  if (tags === undefined) return true;
+  if (meta === undefined) return false;
+  return Object.entries(tags).every(([key, value]) => meta[key] === value);
+};

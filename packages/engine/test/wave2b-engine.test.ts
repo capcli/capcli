@@ -135,7 +135,7 @@ describe("store open integrity", () => {
   test("eager must-exist open creates no files and throws typed uninitialized at open", () => {
     const dir = makeDir("lazy");
     const dbPath = join(dir, "private", "capcli.db");
-    expect(codeOf(() => openEngineStore({ dbPath, mustExist: true, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_NEEDS_INPUT);
+    expect(codeOf(() => openEngineStore(dbPath, { kind: "bootstrap", mustExist: true }))).toBe(DiagCode.E_NEEDS_INPUT);
     expect(existsSync(dbPath)).toBe(false);
     expect(existsSync(join(dir, "private"))).toBe(false);
   });
@@ -143,14 +143,14 @@ describe("store open integrity", () => {
     const dir = makeDir("corrupt");
     const dbPath = join(dir, "capcli.db");
     writeFileSync(dbPath, "garbage-not-sqlite-at-all........");
-    expect(codeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(codeOf(() => openEngineStore(dbPath, { kind: "bootstrap" }))).toBe(DiagCode.E_SCHEMA_DRIFT);
     expect(existsSync(dbPath)).toBe(true);
   });
   test("orphan WAL is quarantined and typed, no fresh db created over it", () => {
     const dir = makeDir("orphan");
     const dbPath = join(dir, "capcli.db");
     writeFileSync(`${dbPath}-wal`, "wal-bytes");
-    expect(codeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(codeOf(() => openEngineStore(dbPath, { kind: "bootstrap" }))).toBe(DiagCode.E_SCHEMA_DRIFT);
     expect(existsSync(dbPath)).toBe(false);
     expect(existsSync(`${dbPath}-wal`)).toBe(false);
     expect(readdirSync(dir).some((n) => n.includes(".corrupt-") && n.endsWith("-wal"))).toBe(true);
@@ -158,21 +158,21 @@ describe("store open integrity", () => {
   test("v1 db fails typed and writes no backup", () => {
     const dir = makeDir("migshape");
     const dbPath = join(dir, "private", "capcli.db");
-    const seed = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
+    const seed = openEngineStore(dbPath, { kind: "bootstrap" });
     initRuntimeMeta(seed, "inst", JSON.stringify(CONFIG));
     seed.close();
     const raw = new Database(dbPath);
     raw.exec("PRAGMA user_version = 1;");
     raw.close();
-    expect(codeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
-    expect(codeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(codeOf(() => openEngineStore(dbPath, { kind: "bootstrap" }))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(codeOf(() => openEngineStore(dbPath, { kind: "bootstrap" }))).toBe(DiagCode.E_SCHEMA_DRIFT);
     const priv = join(dir, "private");
     expect(readdirSync(priv).filter((n) => n.startsWith("pre-migration"))).toEqual([]);
   });
   test("v1-shaped db rejects typed and writes no backup", () => {
     const dir = makeDir("v1shape");
     const dbPath = join(dir, "private", "capcli.db");
-    const seed = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
+    const seed = openEngineStore(dbPath, { kind: "bootstrap" });
     initRuntimeMeta(seed, "inst", JSON.stringify(CONFIG));
     seed.close();
     const raw = new Database(dbPath);
@@ -180,7 +180,7 @@ describe("store open integrity", () => {
       "DROP INDEX IF EXISTS idx_signals_partition; DROP INDEX IF EXISTS idx_journal_commit_seq; ALTER TABLE signals DROP COLUMN partition_key; ALTER TABLE runtime_meta DROP COLUMN commit_seq; ALTER TABLE journal DROP COLUMN commit_seq; ALTER TABLE journal DROP COLUMN state_epoch; ALTER TABLE journal DROP COLUMN schema_ver; ALTER TABLE journal DROP COLUMN taint; ALTER TABLE journal DROP COLUMN deleted_at; ALTER TABLE journal DROP COLUMN post_state_zst; PRAGMA user_version = 1;",
     );
     raw.close();
-    expect(codeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(codeOf(() => openEngineStore(dbPath, { kind: "bootstrap" }))).toBe(DiagCode.E_SCHEMA_DRIFT);
     expect(existsSync(join(dir, "private", "pre-migration-v1-to-v3.db"))).toBe(false);
   });
 });

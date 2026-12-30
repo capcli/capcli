@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { constants, accessSync, existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { constants, accessSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { IS_WINDOWS, ROOT_DIR, makeTempDir, runSync, walkRelativeFiles } from "./shared.wire.js";
+import { IS_WINDOWS, ROOT_DIR, makeTempDir, removeTree, runSync, walkRelativeFiles } from "./shared.wire.js";
 
 const rootDir = ROOT_DIR;
 const binRel = IS_WINDOWS ? "dist/capcli.exe" : "dist/capcli";
@@ -108,7 +108,7 @@ async function main(): Promise<void> {
     if (init.code !== 0) fail("seed init", `${init.stdout}${init.stderr}`);
     if (!existsSync(join(seedDir, ".capcli"))) fail("seed init state dir", join(seedDir, ".capcli"));
   } finally {
-    rmSync(seedDir, { recursive: true, force: true });
+    removeTree(seedDir);
   }
 
   for (const verb of ["verify", "status"]) {
@@ -116,7 +116,7 @@ async function main(): Promise<void> {
     try {
       checkTypedFailure(verb, run([binPath, verb], workDir, restrictedPathEnv()), true);
     } finally {
-      rmSync(workDir, { recursive: true, force: true });
+      removeTree(workDir);
     }
   }
   console.log("compile-smoke: ok");

@@ -5,10 +5,9 @@ import { join } from "node:path";
 import { type ServerSupervisor, openEngineStore } from "@capcli/engine";
 import { CapcliDomainError, DiagCode, type ServerConfig } from "@capcli/protocol";
 import { restartBundlePeers } from "../src/daemon-loop.wire.js";
-import { executeTransportCommand } from "../src/dispatch.wire.js";
+import { dispatchControlVerb, executeTransportCommand } from "../src/dispatch.wire.js";
 import { runPermitSecretReloadVerb } from "../src/permit-secret.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
-import { dispatchControlVerb } from "../src/verb-dispatch.wire.js";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -68,7 +67,7 @@ describe("dedup-4 surface", () => {
 
   test("vault.reload without daemon refuses typed naming capcli up", async () => {
     const root = tempRoot();
-    const store = openEngineStore({ dbPath: join(root, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+    const store = openEngineStore(join(root, "private", "capcli.db"), { kind: "bootstrap" });
     try {
       const ctx: SurfaceContext = {
         mode: "local",
@@ -108,19 +107,19 @@ describe("dedup-4 surface", () => {
     for (const name of ["transport-dispatch.wire.ts", "verb-route.wire.ts", "verbs.wire.ts", "emit-admit.wire.ts"])
       expect(existsSync(join(import.meta.dir, "..", "src", name))).toBe(false);
     expect(existsSync(join(import.meta.dir, "..", "src", "dispatch.wire.ts"))).toBe(true);
-    expect(existsSync(join(import.meta.dir, "..", "src", "admit-signal.wire.ts"))).toBe(true);
+    expect(existsSync(join(import.meta.dir, "..", "src", "admit-signal.wire.ts"))).toBe(false);
   });
 
   test("engine store OS lock excludes a second opener until close", () => {
     const root = tempRoot();
     const dbPath = join(root, "private", "capcli.db");
-    const first = openEngineStore({ dbPath, policy: { kind: "bootstrap" } });
+    const first = openEngineStore(dbPath, { kind: "bootstrap" });
     try {
-      expect(() => openEngineStore({ dbPath, policy: { kind: "bootstrap" } })).toThrow();
+      expect(() => openEngineStore(dbPath, { kind: "bootstrap" })).toThrow();
     } finally {
       first.close();
     }
-    const second = openEngineStore({ dbPath, policy: { kind: "bootstrap" } });
+    const second = openEngineStore(dbPath, { kind: "bootstrap" });
     second.close();
   });
 });

@@ -19,8 +19,8 @@ import {
   statusOfJson,
 } from "../src/dispatch-shared.core.js";
 import { assertRuntimeEnvConfig, resolveWorkerSandboxMode } from "../src/env-policy.wire.js";
-import { synthesizePii } from "../src/pii-synth.core.js";
 import { resolveRegistry } from "../src/registry.core.js";
+import { synthesizePii } from "../src/schema-redact.core.js";
 import {
   assertBootPragmaCore,
   assertDiskMarginCore,

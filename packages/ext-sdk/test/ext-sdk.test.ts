@@ -56,7 +56,7 @@ const titleOf = (postState: unknown): string => {
 
 const makeViewSpec = (
   opts: {
-    readonly taintPolicy?: "aggregate" | "clean_only";
+    readonly taint_policy?: "aggregate" | "clean_only";
     readonly scopes?: readonly string[];
     readonly onBundleChange?: () => "rebuild" | "noop";
     readonly store?: RowStore;
@@ -68,11 +68,11 @@ const makeViewSpec = (
     .source({
       cells: ["note"],
       ...(opts.scopes !== undefined ? { scopes: opts.scopes } : {}),
-      batchSize: 2,
-      pollMs: 5,
+      batch_size: 2,
+      poll_ms: 5,
       poison: "quarantine",
     })
-    .limits({ maxQueryMs: 50, maxViewRows: 3, checkpointEveryOps: 2 })
+    .limits({ max_query_ms: 50, max_view_rows: 3, checkpoint_every_ops: 2 })
     .lifecycle({
       open: () => opts.store ?? createRowStore(),
       onBatch: ({ handle, entries }) => {
@@ -110,7 +110,7 @@ const makeViewSpec = (
     .views({
       search: {
         doc: "search titles",
-        taintPolicy: opts.taintPolicy ?? "aggregate",
+        taint_policy: opts.taint_policy ?? "aggregate",
         key: "id",
         params: s.object({ prefix: s.string() }),
         row: s.object({ id: s.string(), title: s.string() }),
@@ -118,7 +118,7 @@ const makeViewSpec = (
           const matched = [...handle.rows.values()]
             .filter((row) => row.title.startsWith(params.prefix) && (ctx.cursor === undefined || row.id > ctx.cursor))
             .sort((a, b) => (a.id < b.id ? -1 : 1))
-            .slice(0, ctx.fetchLimit);
+            .slice(0, ctx.fetch_limit);
           return {
             items: matched.map((row) => ({ id: row.id, title: row.title })),
             taint: matched.some((row) => row.taint === "untrusted") ? "untrusted" : "clean",
@@ -191,7 +191,7 @@ describe("bootstrap and cursor", () => {
     await harness.stop();
   });
 
-  test("view bootstrap always snapshots; startFrom is sink-only at runtime too", async () => {
+  test("view bootstrap always snapshots; start_from is sink-only at runtime too", async () => {
     const transport = createMemoryWireTransport();
     transport.pushRows([noteRow("a", "Alpha")]);
     const harness = await testExtension(makeViewSpec(), { transport });
@@ -202,7 +202,7 @@ describe("bootstrap and cursor", () => {
       viewExtension("latest_view")
         .doc("latest")
         .mode("state")
-        .source({ cells: ["note"], ...{ startFrom: "latest" } })
+        .source({ cells: ["note"], ...{ start_from: "latest" } })
         .lifecycle({ open: createRowStore, onBatch: () => undefined })
         .views({
           search: {
@@ -214,7 +214,7 @@ describe("bootstrap and cursor", () => {
           },
         })
         .build(),
-    ).toThrow("startFrom is sink-only");
+    ).toThrow("start_from is sink-only");
   });
 
   test("history mode snapshot replays every row version", async () => {
@@ -267,7 +267,7 @@ describe("bootstrap and cursor", () => {
         throw createCapcliError({ code: DiagCode.E_CURSOR_EXPIRED, remedy: "expired", culprit: "engine" });
       },
     };
-    const runner = await runExtension(makeViewSpec(), { transport: wrapped, autoPoll: false, now: Date.now });
+    const runner = await runExtension(makeViewSpec(), { transport: wrapped, auto_poll: false, now: Date.now });
     expect(runner.cursor().after_seq).toBe(1);
     expect(transport.snapshotCalls()).toBe(1);
     await runner.stop();
@@ -314,8 +314,15 @@ describe("sink runtime", () => {
   const makeSinkSpec = (exported: { keys: string[]; seqs: number[]; checkpoints: number[] }) =>
     sinkExtension("otel")
       .doc("forward sink")
-      .source({ startFrom: "latest", outcomes: ["committed", "dlq", "denied"], batchSize: 2, pollMs: 5, poison: "retry", maxRetries: 2 })
-      .limits({ checkpointEveryOps: 2 })
+      .source({
+        start_from: "latest",
+        outcomes: ["committed", "dlq", "denied"],
+        batch_size: 2,
+        poll_ms: 5,
+        poison: "retry",
+        max_retries: 2,
+      })
+      .limits({ checkpoint_every_ops: 2 })
       .lifecycle({
         open: () => exported,
         onBatch: ({ handle, entries, idempotency_key }) => {
@@ -332,7 +339,7 @@ describe("sink runtime", () => {
     const transport = createMemoryWireTransport();
     transport.pushRows([noteRow("a", "Alpha"), noteRow("b", "Beta"), noteRow("c", "Gamma")]);
     const exported = { keys: new Array<string>(), seqs: new Array<number>(), checkpoints: new Array<number>() };
-    const harness = await testExtension(makeSinkSpec(exported), { transport, heartbeatEveryPolls: 2 });
+    const harness = await testExtension(makeSinkSpec(exported), { transport, heartbeat_every_polls: 2 });
     expect(transport.serveCount()).toBe(0);
     expect(transport.registrations()[0]?.views).toBeUndefined();
     expect(harness.cursor()).toEqual({ after_seq: 3, bundle_sha: null });
@@ -362,7 +369,7 @@ describe("sink runtime", () => {
     const exported: number[] = [];
     const spec = sinkExtension("audit")
       .doc("audit")
-      .source({ startFrom: "beginning", poison: "quarantine" })
+      .source({ start_from: "beginning", poison: "quarantine" })
       .lifecycle({
         open: () => exported,
         onBatch: ({ handle, entries }) => {
@@ -431,7 +438,7 @@ describe("poison modes", () => {
     const exported: number[] = [];
     const spec = sinkExtension("retry_sink")
       .doc("retry")
-      .source({ startFrom: "beginning", poison: "retry", maxRetries: 3 })
+      .source({ start_from: "beginning", poison: "retry", max_retries: 3 })
       .lifecycle({
         open: () => exported,
         onBatch: ({ handle, entries }) => {
@@ -456,7 +463,7 @@ describe("poison modes", () => {
     const exported: number[] = [];
     const spec = sinkExtension("retry_sink")
       .doc("retry")
-      .source({ startFrom: "beginning", poison: "retry", maxRetries: 2 })
+      .source({ start_from: "beginning", poison: "retry", max_retries: 2 })
       .lifecycle({
         open: () => exported,
         onBatch: ({ handle, entries }) => {
@@ -482,7 +489,7 @@ describe("poison modes", () => {
   test("halt stops loop without advancing cursor", async () => {
     const spec = sinkExtension("halt_sink")
       .doc("halt")
-      .source({ startFrom: "beginning", poison: "halt" })
+      .source({ start_from: "beginning", poison: "halt" })
       .lifecycle({
         open: () => undefined,
         onBatch: () => {
@@ -506,7 +513,7 @@ describe("poison modes", () => {
     const seen: string[] = [];
     const spec = sinkExtension("marker_sink")
       .doc("marker")
-      .source({ startFrom: "beginning", poison: "quarantine" })
+      .source({ start_from: "beginning", poison: "quarantine" })
       .lifecycle({
         open: () => seen,
         onBatch: ({ handle, entries }) => {
@@ -536,12 +543,12 @@ describe("poison modes", () => {
 
 describe("taint laws", () => {
   test("clean_only synthetic tombstone evicts on clean to untrusted flip", async () => {
-    const harness = await testExtension(makeViewSpec({ taintPolicy: "clean_only" }));
+    const harness = await testExtension(makeViewSpec({ taint_policy: "clean_only" }));
     await harness.assertCleanOnlyEvictsOnTaintFlip({
       view: "search",
       params: { prefix: "Al" },
       row: noteRow("a", "Alpha"),
-      untrustedState: { title: "Alpha" },
+      untrusted_state: { title: "Alpha" },
     });
     expect(harness.health().ok).toBe(true);
     await harness.stop();
@@ -566,7 +573,7 @@ describe("taint laws", () => {
       .views({
         search: {
           doc: "search",
-          taintPolicy: "clean_only",
+          taint_policy: "clean_only",
           key: "id",
           params: s.object({ prefix: s.string() }),
           row: s.object({ id: s.string() }),
@@ -590,7 +597,7 @@ describe("taint laws", () => {
     expect((await aggregate.query("search", { prefix: "Al" })).taint).toBe("untrusted");
     await rejectsWithCode(aggregate.query("search", { prefix: "Al" }, { max_taint: "clean" }), DiagCode.E_TAINT_REJECTED);
     await aggregate.stop();
-    const cleanOnly = await testExtension(makeViewSpec({ taintPolicy: "clean_only" }));
+    const cleanOnly = await testExtension(makeViewSpec({ taint_policy: "clean_only" }));
     cleanOnly.pushRows([noteRow("a", "Alpha", { taint: "untrusted" })]);
     await cleanOnly.catchUp();
     const cleanResult = await cleanOnly.query("search", { prefix: "Al" });
@@ -627,8 +634,8 @@ describe("taint laws", () => {
           row: s.object({ id: s.string(), title: s.string() }),
           query: ({ handle, params, ctx }) => ({
             items: [...handle.rows.values()]
-              .filter((row) => row.scope === ctx.scopeKey && row.title.startsWith(params.prefix))
-              .slice(0, ctx.fetchLimit)
+              .filter((row) => row.scope === ctx.scope_key && row.title.startsWith(params.prefix))
+              .slice(0, ctx.fetch_limit)
               .map((row) => ({ id: row.id, title: row.title })),
           }),
         },
@@ -689,14 +696,14 @@ describe("query guardrails", () => {
           cursorOf: (row) => `cur-${row.id}`,
           params: s.object({ prefix: s.string() }),
           row: s.object({ id: s.string() }),
-          query: ({ ctx }) => ({ items: [{ id: "a" }, { id: "b" }].slice(0, ctx.fetchLimit) }),
+          query: ({ ctx }) => ({ items: [{ id: "a" }, { id: "b" }].slice(0, ctx.fetch_limit) }),
         }),
         byNextCursor: define({
           doc: "by nextCursor",
           key: "id",
           params: s.object({ prefix: s.string() }),
           row: s.object({ id: s.string() }),
-          query: ({ ctx }) => ({ items: [{ id: "a" }, { id: "b" }].slice(0, ctx.fetchLimit), nextCursor: "handler-cursor" }),
+          query: ({ ctx }) => ({ items: [{ id: "a" }, { id: "b" }].slice(0, ctx.fetch_limit), next_cursor: "handler-cursor" }),
         }),
       }))
       .build();
@@ -728,7 +735,7 @@ describe("query guardrails", () => {
           cursorOf: () => "",
           params: s.object({ prefix: s.string() }),
           row: s.object({ id: s.string() }),
-          query: ({ ctx }) => ({ items: [{ id: "a" }, { id: "b" }].slice(0, ctx.fetchLimit) }),
+          query: ({ ctx }) => ({ items: [{ id: "a" }, { id: "b" }].slice(0, ctx.fetch_limit) }),
         }),
       }))
       .build();
@@ -746,7 +753,7 @@ describe("query guardrails", () => {
     expect(stale.degraded).toBe(true);
     await staleHarness.stop();
 
-    const transport = createMemoryWireTransport({ manualSleep: true });
+    const transport = createMemoryWireTransport({ manual_sleep: true });
     const harness = await testExtension(makeViewSpec(), { transport });
     const pending = harness.query("search", { prefix: "Al" }, { min_commit_seq: 1 });
     await tick();
@@ -833,8 +840,8 @@ describe("checkpoint, repair, stop, polling", () => {
     const checkpoints: number[] = [];
     const spec = sinkExtension("ms_sink")
       .doc("ms")
-      .source({ startFrom: "beginning" })
-      .limits({ checkpointEveryMs: 500 })
+      .source({ start_from: "beginning" })
+      .limits({ checkpoint_every_ms: 500 })
       .lifecycle({
         open: () => checkpoints,
         onBatch: () => undefined,
@@ -858,8 +865,8 @@ describe("checkpoint, repair, stop, polling", () => {
     const events: string[] = [];
     const spec = sinkExtension("stop_sink")
       .doc("stop")
-      .source({ startFrom: "beginning" })
-      .limits({ checkpointEveryOps: 100 })
+      .source({ start_from: "beginning" })
+      .limits({ checkpoint_every_ops: 100 })
       .lifecycle({
         open: () => events,
         onBatch: ({ handle }) => {
@@ -883,7 +890,7 @@ describe("checkpoint, repair, stop, polling", () => {
   });
 
   test("stop wakes parked min_commit_seq waiters cleanly", async () => {
-    const transport = createMemoryWireTransport({ manualSleep: true });
+    const transport = createMemoryWireTransport({ manual_sleep: true });
     const harness = await testExtension(makeViewSpec(), { transport });
     const pending = harness.query("search", { prefix: "Al" }, { min_commit_seq: 99 });
     await tick();
@@ -935,10 +942,10 @@ describe("checkpoint, repair, stop, polling", () => {
     };
     const spec = sinkExtension("heartbeat_sink")
       .doc("heartbeat")
-      .source({ startFrom: "latest" })
+      .source({ start_from: "latest" })
       .lifecycle({ open: () => undefined, onBatch: () => undefined })
       .build();
-    const runner = await runExtension(spec, { transport, client, autoPoll: false, heartbeatEveryPolls: 1, now: Date.now });
+    const runner = await runExtension(spec, { transport, client, auto_poll: false, heartbeat_every_polls: 1, now: Date.now });
     await runner.step();
     expect(runner.health().degraded).toBe(true);
     expect(runner.health().ok).toBe(true);
@@ -985,7 +992,7 @@ describe("runtime build locks", () => {
       expect(() =>
         sinkExtension("lock_sink")
           .doc("x")
-          .source({ batchSize })
+          .source({ batch_size: batchSize })
           .lifecycle({ open: () => undefined, onBatch: () => undefined })
           .build(),
       ).toThrow("positive integer");
@@ -993,14 +1000,14 @@ describe("runtime build locks", () => {
     expect(() =>
       sinkExtension("lock_sink")
         .doc("x")
-        .source({ pollMs: 0 })
+        .source({ poll_ms: 0 })
         .lifecycle({ open: () => undefined, onBatch: () => undefined })
         .build(),
     ).toThrow("positive integer");
     expect(() =>
       sinkExtension("lock_sink")
         .doc("x")
-        .source({ poison: "retry", maxRetries: 0 })
+        .source({ poison: "retry", max_retries: 0 })
         .lifecycle({ open: () => undefined, onBatch: () => undefined })
         .build(),
     ).toThrow("positive integer");
@@ -1098,7 +1105,7 @@ describe("runtime build locks", () => {
   });
 
   test("sink isolation and checkpoint lock enforced at runtime", () => {
-    const sinkLimits = { checkpointEveryOps: 1, maxQueryMs: 10 };
+    const sinkLimits = { checkpoint_every_ops: 1, max_query_ms: 10 };
     expect(() =>
       sinkExtension("lock_sink")
         .doc("x")
@@ -1106,11 +1113,11 @@ describe("runtime build locks", () => {
         .limits(sinkLimits)
         .lifecycle({ open: () => undefined, onBatch: () => undefined, onCheckpoint: () => undefined })
         .build(),
-    ).toThrow("must not set maxQueryMs");
+    ).toThrow("must not set max_query_ms");
     const sinkLifecycle = { open: () => undefined, onBatch: () => undefined, onRebuild: () => undefined };
     expect(() => sinkExtension("lock_sink").doc("x").source({}).lifecycle(sinkLifecycle).build()).toThrow("must not set onRebuild");
     const noCheckpoint = { open: () => undefined, onBatch: () => undefined, onCheckpoint: undefined };
-    const checkpointBuilder = sinkExtension("lock_sink").doc("x").source({}).limits({ checkpointEveryOps: 1 });
+    const checkpointBuilder = sinkExtension("lock_sink").doc("x").source({}).limits({ checkpoint_every_ops: 1 });
     const lifecycleFn: unknown = Reflect.get(Object(checkpointBuilder), "lifecycle");
     if (typeof lifecycleFn === "function") {
       const withLifecycle: unknown = Reflect.apply(lifecycleFn, checkpointBuilder, [noCheckpoint]);
@@ -1152,12 +1159,12 @@ describe("runtime build locks", () => {
     const badTaintDef: ViewDefInput<RowStore, { readonly prefix: string }, { readonly id: string }> = {
       doc: "search",
       key: "id",
-      taintPolicy: "aggregate",
+      taint_policy: "aggregate",
       params: s.object({ prefix: s.string() }),
       row: s.object({ id: s.string() }),
       query: () => ({ items: [] }),
     };
-    Reflect.set(badTaintDef, "taintPolicy", "bogus");
+    Reflect.set(badTaintDef, "taint_policy", "bogus");
     expect(() =>
       viewExtension("lock_view")
         .doc("x")
@@ -1166,7 +1173,7 @@ describe("runtime build locks", () => {
         .lifecycle({ open: createRowStore, onBatch: () => undefined })
         .views({ search: badTaintDef })
         .build(),
-    ).toThrow("taintPolicy");
+    ).toThrow("taint_policy");
   });
 });
 
@@ -1174,10 +1181,10 @@ describe("fromContract", () => {
   test("reuses ExternalViewSpec as single source of truth", async () => {
     const contract = externalView("rows_view", "search")
       .doc("contract search")
-      .taintPolicy("clean_only")
+      .taint_policy("clean_only")
       .params(s.object({ prefix: s.string() }))
       .row(s.object({ id: s.string(), title: s.string() }))
-      .simMock([{ id: "a", title: "Alpha" }])
+      .sim_mock([{ id: "a", title: "Alpha" }])
       .build();
     const spec = viewExtension("rows_view")
       .doc("rows")
@@ -1203,14 +1210,14 @@ describe("fromContract", () => {
           query: ({ handle, params, ctx }) => ({
             items: [...handle.rows.values()]
               .filter((row) => row.title.startsWith(String(params["prefix"] ?? "")))
-              .slice(0, ctx.fetchLimit)
+              .slice(0, ctx.fetch_limit)
               .map((row) => ({ id: row.id, title: row.title })),
           }),
         }),
       })
       .build();
     expect(spec.views["search"]?.contract?.provider).toBe("rows_view");
-    expect(spec.views["search"]?.taintPolicy).toBe("clean_only");
+    expect(spec.views["search"]?.taint_policy).toBe("clean_only");
     const harness = await testExtension(spec);
     harness.pushRows([noteRow("a", "Alpha")]);
     await harness.catchUp();
@@ -1223,7 +1230,7 @@ describe("fromContract", () => {
       .doc("contract search")
       .params(s.object({ token: s.string().secret() }))
       .row(s.object({ id: s.string() }))
-      .simMock([{ id: "a" }])
+      .sim_mock([{ id: "a" }])
       .build();
     expect(() =>
       viewExtension("rows_view")
@@ -1238,7 +1245,7 @@ describe("fromContract", () => {
       .doc("contract search")
       .params(s.object({ prefix: s.string() }))
       .row(s.object({ id: s.string() }))
-      .simMock([{ id: "a" }])
+      .sim_mock([{ id: "a" }])
       .build();
     expect(() =>
       viewExtension("rows_view")
@@ -1287,7 +1294,7 @@ describe("memory transport and harness surface", () => {
         return transport.serve(fn);
       },
     };
-    const runner = await runExtension(makeViewSpec(), { transport: capturing, autoPoll: false, now: Date.now });
+    const runner = await runExtension(makeViewSpec(), { transport: capturing, auto_poll: false, now: Date.now });
     transport.pushRows([noteRow("a", "Alpha")]);
     await runner.catchUp();
     expect(handler).not.toBeNull();
@@ -1326,7 +1333,7 @@ describe("memory transport and harness surface", () => {
     const batchSizes: number[] = [];
     const spec = sinkExtension("batch_sink")
       .doc("batch")
-      .source({ startFrom: "beginning", batchSize: 2 })
+      .source({ start_from: "beginning", batch_size: 2 })
       .lifecycle({
         open: () => batchSizes,
         onBatch: ({ handle, entries }) => {
@@ -1379,7 +1386,7 @@ describe("failure paths", () => {
     const exported: number[] = [];
     const spec = sinkExtension("expiry_sink")
       .doc("expiry")
-      .source({ startFrom: "latest" })
+      .source({ start_from: "latest" })
       .lifecycle({
         open: () => exported,
         onBatch: ({ handle, entries }) => {
@@ -1466,7 +1473,7 @@ describe("failure paths", () => {
         },
       })
       .build();
-    const runner = await runExtension(spec, { transport: wrapped, autoPoll: false, now: Date.now });
+    const runner = await runExtension(spec, { transport: wrapped, auto_poll: false, now: Date.now });
     expect(runner.rebuilding()).toBe(true);
     expect(serveStopped).toBe(false);
     await runner.stop();
@@ -1515,7 +1522,7 @@ describe("failure paths", () => {
           key: "id",
           params: s.object({ prefix: s.string() }),
           row: s.object({ id: s.int() }),
-          query: ({ ctx }) => ({ items: [{ id: int(1) }, { id: int(2) }].slice(0, ctx.fetchLimit) }),
+          query: ({ ctx }) => ({ items: [{ id: int(1) }, { id: int(2) }].slice(0, ctx.fetch_limit) }),
         }),
         broken: define({
           doc: "broken",
@@ -1531,7 +1538,7 @@ describe("failure paths", () => {
     await harness.stop();
   });
 
-  test("define rejects invalid poison, startFrom, lifecycle functions, contract shapes", () => {
+  test("define rejects invalid poison, start_from, lifecycle functions, contract shapes", () => {
     const badPoison: { poison: "quarantine" } = { poison: "quarantine" };
     Reflect.set(badPoison, "poison", "bogus");
     expect(() =>
@@ -1541,15 +1548,15 @@ describe("failure paths", () => {
         .lifecycle({ open: () => undefined, onBatch: () => undefined })
         .build(),
     ).toThrow("poison must be");
-    const badStart: { startFrom: "latest" } = { startFrom: "latest" };
-    Reflect.set(badStart, "startFrom", "middle");
+    const badStart: { start_from: "latest" } = { start_from: "latest" };
+    Reflect.set(badStart, "start_from", "middle");
     expect(() =>
       sinkExtension("lock_sink")
         .doc("x")
         .source(badStart)
         .lifecycle({ open: () => undefined, onBatch: () => undefined })
         .build(),
-    ).toThrow("startFrom must be");
+    ).toThrow("start_from must be");
     const badLifecycle = { open: () => undefined, onBatch: () => undefined, onRebuild: () => undefined };
     Reflect.set(badLifecycle, "onRebuild", "nope");
     expect(() =>
@@ -1573,7 +1580,7 @@ describe("failure paths", () => {
       .doc("contract")
       .params(s.object({ prefix: s.string() }))
       .row(s.object({ id: s.string() }))
-      .simMock([{ id: "a" }])
+      .sim_mock([{ id: "a" }])
       .build();
     const badContract = { ...contract };
     Reflect.set(badContract, "provider", 3);
@@ -1594,7 +1601,7 @@ describe("failure paths", () => {
   });
 
   test("harness taint assertions surface non-taint failures", async () => {
-    const harness = await testExtension(makeViewSpec({ taintPolicy: "clean_only" }));
+    const harness = await testExtension(makeViewSpec({ taint_policy: "clean_only" }));
     await harness.assertCleanOnlyEvictsOnTaintFlip({
       view: "search",
       params: { prefix: "Al" },
@@ -1624,7 +1631,7 @@ describe("bootstrap failure cleanup", () => {
         throw new Error("cursor io down");
       },
     };
-    await expect(runExtension(makeViewSpec(), { transport: wrapped, autoPoll: false, now: Date.now })).rejects.toThrow("cursor io down");
+    await expect(runExtension(makeViewSpec(), { transport: wrapped, auto_poll: false, now: Date.now })).rejects.toThrow("cursor io down");
     expect(serveStopped).toBe(true);
   });
 });
@@ -1635,7 +1642,7 @@ describe("dedup-4 runner laws", () => {
     const exported: number[] = [];
     const spec = sinkExtension("batch_cursor_sink")
       .doc("batch cursor")
-      .source({ startFrom: "beginning", batchSize: 2, poison: "quarantine" })
+      .source({ start_from: "beginning", batch_size: 2, poison: "quarantine" })
       .lifecycle({
         open: () => exported,
         onBatch: ({ handle, entries }) => {
@@ -1643,13 +1650,13 @@ describe("dedup-4 runner laws", () => {
         },
       })
       .build();
-    const first = await runExtension(spec, { transport, autoPoll: false, now: () => 0 });
+    const first = await runExtension(spec, { transport, auto_poll: false, now: () => 0 });
     transport.pushRows([noteRow("a", "Alpha"), noteRow("b", "Alpine")]);
     await first.step();
     expect(exported).toEqual([1, 2]);
     expect(transport.cursorText()).toContain('"after_seq":2');
     transport.pushRows([noteRow("c", "Alps"), noteRow("d", "Alto")]);
-    const second = await runExtension(spec, { transport, autoPoll: false, now: () => 0 });
+    const second = await runExtension(spec, { transport, auto_poll: false, now: () => 0 });
     await second.step();
     expect(exported).toEqual([1, 2, 3, 4]);
     expect(transport.cursorText()).toContain('"after_seq":4');
@@ -1679,8 +1686,8 @@ describe("dedup-4 runner laws", () => {
     const cursors: unknown[] = [];
     const spec = sinkExtension("cursor_shape_sink")
       .doc("cursor shape")
-      .source({ startFrom: "beginning" })
-      .limits({ checkpointEveryOps: 1 })
+      .source({ start_from: "beginning" })
+      .limits({ checkpoint_every_ops: 1 })
       .lifecycle({
         open: () => cursors,
         onBatch: () => undefined,
@@ -1699,14 +1706,14 @@ describe("dedup-4 runner laws", () => {
   test("clean_only restart rebuilds from snapshot and taint flip still evicts", async () => {
     const transport = createMemoryWireTransport();
     const store = createRowStore();
-    const spec = makeViewSpec({ taintPolicy: "clean_only", store });
-    const first = await runExtension(spec, { transport, autoPoll: false, now: () => 0 });
+    const spec = makeViewSpec({ taint_policy: "clean_only", store });
+    const first = await runExtension(spec, { transport, auto_poll: false, now: () => 0 });
     transport.pushRows([noteRow("a", "Alpha")]);
     await first.catchUp();
     expect(store.rows.get("a")?.taint).toBe("clean");
     const snapshotsBefore = transport.snapshotCalls();
     await first.stop();
-    const second = await runExtension(spec, { transport, autoPoll: false, now: () => 0 });
+    const second = await runExtension(spec, { transport, auto_poll: false, now: () => 0 });
     expect(transport.snapshotCalls()).toBe(snapshotsBefore + 1);
     expect(store.rebuilds).toBeGreaterThan(1);
     expect(store.rows.get("a")?.taint).toBe("clean");
@@ -1723,12 +1730,12 @@ describe("dedup-4 runner laws", () => {
     const transport = createMemoryWireTransport();
     const store = createRowStore();
     const spec = makeViewSpec({ store });
-    const first = await runExtension(spec, { transport, autoPoll: false, now: () => 0 });
+    const first = await runExtension(spec, { transport, auto_poll: false, now: () => 0 });
     transport.pushRows([noteRow("a", "Alpha")]);
     await first.catchUp();
     const snapshotsBefore = transport.snapshotCalls();
     await first.stop();
-    const second = await runExtension(spec, { transport, autoPoll: false, now: () => 0 });
+    const second = await runExtension(spec, { transport, auto_poll: false, now: () => 0 });
     expect(transport.snapshotCalls()).toBe(snapshotsBefore);
     expect(second.cursor().after_seq).toBe(1);
     await second.stop();

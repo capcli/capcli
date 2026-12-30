@@ -126,7 +126,7 @@ describe("rpc tls flags", () => {
       cert: "cert.pem",
       key: "key.pem",
       ca: "ca.pem",
-      allowPlaintextNonLoopback: true,
+      allow_plaintext_nonloopback: true,
     });
   });
 

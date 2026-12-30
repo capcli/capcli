@@ -77,7 +77,7 @@ describe("partitioned key subscribes parity", () => {
       .subscribes({
         "topic.order_event": {
           schema: s.object({ order_id: s.string() }),
-          requireClean: true,
+          require_clean: true,
           handle: () => [],
         },
       })

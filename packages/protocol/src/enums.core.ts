@@ -1,10 +1,11 @@
 import type { CellStatus } from "./cell.types.js";
+import { DiagCode, createCapcliError } from "./diagnostics.core.js";
 import type { IoOutboxStatus } from "./engine-lifecycle.types.js";
 import type { QueuedApplyStatus } from "./protocol.types.js";
 import type { HttpAuthType, HttpMethod, IoDeliveryMode, WebhookScheme } from "./resource.types.js";
 import type { ChangeClass, JournalArchiveMode, OutputFormat, RuntimeEnv, SimMode, TopologyMode } from "./system.types.js";
 import type { InitProfileName } from "./template.types.js";
-import type { Effect, JournalOutcome, Principal, SignalPriority, SignalStatus, Taint } from "./wire.types.js";
+import type { JournalOutcome, Principal, SignalPriority, SignalStatus } from "./wire.types.js";
 
 export const TRANSPORT_HEADERS: Readonly<{
   readonly TTY: "x-capcli-tty";
@@ -57,11 +58,17 @@ export const CHANGE_CLASSES: readonly ChangeClass[] = Object.freeze([
 
 export const PENDING_APPLY_STATUSES: readonly QueuedApplyStatus[] = Object.freeze(["pending", "approved", "rejected", "expired"]);
 
-export const TAINT_VALUES: readonly Taint[] = Object.freeze(["clean", "untrusted"]);
+export const TAINT_VALUES: readonly ["clean", "untrusted"] = Object.freeze(["clean", "untrusted"] as const);
 
 export const PRINCIPALS: readonly Principal[] = Object.freeze(["human", "agent", "service"]);
 
-export const EFFECT_KINDS: readonly Effect["kind"][] = Object.freeze(["Mutate", "Send", "Cancel", "Io", "Fail"]);
+export const EFFECT_KINDS: readonly ["Mutate", "Send", "Cancel", "Io", "Fail"] = Object.freeze([
+  "Mutate",
+  "Send",
+  "Cancel",
+  "Io",
+  "Fail",
+] as const);
 
 export const HTTP_METHODS: readonly HttpMethod[] = Object.freeze(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 
@@ -105,3 +112,20 @@ export const INIT_PROFILES: readonly ["minimal", "knowledge-graph", "observabili
   "knowledge-graph",
   "observability",
 ] as const satisfies readonly InitProfileName[]);
+
+export function assertRuntimeEnvConfigCore(env: Readonly<Record<string, string | undefined>>): void {
+  const envOverride = env["CAPCLI_ENV"];
+  if (envOverride !== undefined && !RUNTIME_ENVS.some((env) => env === envOverride))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `invalid CAPCLI_ENV ${JSON.stringify(envOverride)}; valid values: dev|sim|prod`,
+      culprit: "caller",
+    });
+  const override = env["CAPCLI_WORKER_SANDBOX"];
+  if (override !== undefined && override !== "required" && override !== "cooperative")
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `invalid CAPCLI_WORKER_SANDBOX ${JSON.stringify(override)}; valid values: required|cooperative`,
+      culprit: "caller",
+    });
+}

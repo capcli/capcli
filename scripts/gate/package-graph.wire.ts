@@ -1,10 +1,9 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join } from "node:path";
 import ts from "typescript";
-import { PACKAGE_BUILD_ORDER } from "../shared.wire.js";
+import { ROOT_DIR, packageBuildOrder } from "../shared.wire.js";
 import { listFilesByExtension } from "./types.core.js";
 
-const DAG_ORDER: readonly string[] = PACKAGE_BUILD_ORDER;
 const ROLES: readonly string[] = ["types", "core", "adapter", "wire", "index", "other"];
 
 interface PkgInfo {
@@ -45,10 +44,11 @@ function specifierOf(node: ts.Node): string | null {
   return null;
 }
 
-function importEdgesOf(files: readonly string[]): Map<string, number> {
+function importEdgesOf(rootDir: string, files: readonly string[], programSfs?: ReadonlyMap<string, ts.SourceFile>): Map<string, number> {
   const edges = new Map<string, number>();
   for (const file of files) {
-    const sf = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext, true);
+    const rel = file.startsWith(rootDir) ? file.slice(rootDir.length + 1).replaceAll("\\", "/") : file;
+    const sf = programSfs?.get(rel) ?? ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext, true);
     const visit = (node: ts.Node): void => {
       const spec = specifierOf(node);
       if (spec !== null && !spec.startsWith(".") && !spec.startsWith("node:") && !spec.startsWith("bun:")) {
@@ -62,7 +62,7 @@ function importEdgesOf(files: readonly string[]): Map<string, number> {
   return edges;
 }
 
-function readPkg(rootDir: string, dir: string): PkgInfo {
+function readPkg(rootDir: string, dir: string, programSfs?: ReadonlyMap<string, ts.SourceFile>): PkgInfo {
   const pkgJson: { name: string; dependencies?: Record<string, string> } = JSON.parse(
     readFileSync(join(rootDir, "packages", dir, "package.json"), "utf8"),
   );
@@ -81,7 +81,7 @@ function readPkg(rootDir: string, dir: string): PkgInfo {
     srcFiles: srcFiles.length,
     srcLines,
     testFiles: listTsFiles(join(rootDir, "packages", dir, "test")).filter((f) => f.endsWith(".test.ts")).length,
-    importEdges: importEdgesOf(srcFiles),
+    importEdges: importEdgesOf(rootDir, srcFiles, programSfs),
   };
 }
 
@@ -147,9 +147,11 @@ function collectDiagDeclaration(node: ts.Node, tables: DiagTables): void {
   else if (node.name.text === "DIAGNOSTIC_EXIT_OVERRIDES") collectExitOverrides(node.initializer, tables.overrideByCode);
 }
 
-function parseDiagnostics(rootDir: string): DiagRow[] {
+function parseDiagnostics(rootDir: string, programSfs?: ReadonlyMap<string, ts.SourceFile>): DiagRow[] {
   const file = join(rootDir, "packages", "protocol", "src", "diagnostics.core.ts");
-  const sf = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext, true);
+  const sf =
+    programSfs?.get("packages/protocol/src/diagnostics.core.ts") ??
+    ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext, true);
   const tables: DiagTables = { codes: [], ranges: [], exitByName: new Map(), overrideByCode: new Map() };
   const visit = (node: ts.Node): void => {
     collectDiagDeclaration(node, tables);
@@ -165,17 +167,18 @@ function parseDiagnostics(rootDir: string): DiagRow[] {
   });
 }
 
-function render(rootDir: string): string {
+export function renderPackageGraph(rootDir: string, programSfs?: ReadonlyMap<string, ts.SourceFile>): string {
+  const order = packageBuildOrder(rootDir);
   const dirs = readdirSync(join(rootDir, "packages"), { withFileTypes: true })
     .filter((e) => e.isDirectory() && existsSync(join(rootDir, "packages", e.name, "package.json")))
     .map((e) => e.name)
     .toSorted((a, b) => {
-      const ia = DAG_ORDER.indexOf(a);
-      const ib = DAG_ORDER.indexOf(b);
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
     });
-  const pkgs = dirs.map((dir) => readPkg(rootDir, dir));
-  const diags = parseDiagnostics(rootDir);
+  const pkgs = dirs.map((dir) => readPkg(rootDir, dir, programSfs));
+  const diags = parseDiagnostics(rootDir, programSfs);
   const lines: string[] = [
     "# Package Graph (generated)",
     "",
@@ -213,17 +216,19 @@ function render(rootDir: string): string {
   return lines.join("\n");
 }
 
-const rootDir = resolve(import.meta.dir, "..", "..");
-const outPath = join(rootDir, "docs", "package-graph.md");
-const rendered = render(rootDir);
-if (process.argv.includes("--check")) {
-  const current = existsSync(outPath) ? readFileSync(outPath, "utf8") : "";
-  if (current !== rendered) {
-    console.error("docs/package-graph.md is stale; run bun run scripts/gate/package-graph.wire.ts");
-    process.exit(1);
+if (import.meta.main) {
+  const rootDir = ROOT_DIR;
+  const outPath = join(rootDir, "docs", "package-graph.md");
+  const rendered = renderPackageGraph(rootDir);
+  if (process.argv.includes("--check")) {
+    const current = existsSync(outPath) ? readFileSync(outPath, "utf8") : "";
+    if (current !== rendered) {
+      console.error("docs/package-graph.md is stale; run bun run scripts/gate/package-graph.wire.ts");
+      process.exit(1);
+    }
+    console.log("docs/package-graph.md up to date");
+  } else {
+    writeFileSync(outPath, rendered);
+    console.log(`wrote docs/package-graph.md (${rendered.split("\n").length} lines)`);
   }
-  console.log("docs/package-graph.md up to date");
-} else {
-  writeFileSync(outPath, rendered);
-  console.log(`wrote docs/package-graph.md (${rendered.split("\n").length} lines)`);
 }

@@ -9,11 +9,8 @@ import {
   type CellTurnHandlerArgs,
   type CellViewSlot,
   type Effect,
-  type JcsObject,
   type JcsValue,
   TAINT_VALUES,
-  type Taint,
-  type TurnContextWire,
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
   type TurnViewData,
@@ -21,6 +18,7 @@ import {
   assertStrictJcs,
   contractFail,
   decodePrecondition,
+  decodeStruct,
   decodeViewFenceWindow,
   deriveTurnUuid,
   fromEntries,
@@ -28,12 +26,6 @@ import {
   isArrayOf,
   objectEntries,
   parseSignalTarget,
-  reqEnum,
-  reqNum,
-  reqObj,
-  reqObjArr,
-  reqObjValue,
-  reqStr,
 } from "@capcli/protocol";
 import { flattenEffects } from "./effects.core.js";
 import { assertNonEmptyCore, assertSafeEntityIdCore } from "./fail.core.js";
@@ -67,47 +59,51 @@ class TurnSink implements TurnRuntimeSink {
 
 const createTurnSink = (): TurnRuntimeSink => new TurnSink();
 
-const parseTurnContext = (c: JcsObject): TurnContextWire => {
-  const taint: Taint = reqEnum(c, "taint", TAINT_VALUES, { fail: () => contractFail("ctx.taint must be clean or untrusted") });
-  return {
-    ts: reqNum(c, "ts"),
-    scope_key: reqStr(c, "scope_key"),
-    taint,
-    corr_id: reqStr(c, "corr_id"),
-    epoch: reqNum(c, "epoch"),
-    partition_key: reqStr(c, "partition_key"),
-    permit_id: reqStr(c, "permit_id"),
-    signal_id: reqStr(c, "signal_id"),
-  };
-};
-
-const parseTurnInput = (raw: JcsValue): TurnInputEnvelope => {
-  const obj = reqObjValue(raw, "turn input");
-  if (obj["state"] === undefined || obj["payload"] === undefined) return contractFail("turn input missing state or payload");
-  const prefetched_views = fromEntries(
-    objectEntries(reqObj(obj, "prefetched_views", { label: "prefetched_views" })).map(([slot, v]): readonly [string, TurnViewData] => {
-      const entry = reqObjValue(v, `prefetched_views.${slot}`);
-      const window = entry["window"] !== undefined ? decodeViewFenceWindow(entry["window"], `prefetched_views.${slot}.window`) : undefined;
-      return [
-        slot,
-        {
-          items: reqObjArr(entry, "items", { label: `prefetched_views.${slot}.items` }),
-          result_sha256: reqStr(entry, "result_sha256"),
-          view_id: reqStr(entry, "view_id"),
-          params: reqObj(entry, "params", { label: `${slot}.params` }),
-          ...(window !== undefined ? { window } : {}),
+const parseTurnInput = (raw: JcsValue): TurnInputEnvelope =>
+  decodeStruct(
+    raw,
+    {
+      state: { kind: "jcs" },
+      message: { kind: "string" },
+      payload: { kind: "jcs" },
+      prefetched_views: {
+        kind: "record",
+        values: {
+          kind: "custom",
+          decode: (value, label): TurnViewData =>
+            decodeStruct(
+              value,
+              {
+                items: { kind: "array", items: { kind: "object" } },
+                result_sha256: { kind: "string" },
+                view_id: { kind: "string" },
+                params: { kind: "object" },
+                window: {
+                  kind: "custom",
+                  optional: true,
+                  decode: (window, windowLabel) => decodeViewFenceWindow(window, windowLabel),
+                },
+              },
+              { label },
+            ),
         },
-      ];
-    }),
+      },
+      ctx: {
+        kind: "struct",
+        fields: {
+          ts: { kind: "number" },
+          scope_key: { kind: "string" },
+          taint: { kind: "enum", values: TAINT_VALUES },
+          corr_id: { kind: "string" },
+          epoch: { kind: "number" },
+          partition_key: { kind: "string" },
+          permit_id: { kind: "string" },
+          signal_id: { kind: "string" },
+        },
+      },
+    },
+    { label: "turn input" },
   );
-  return {
-    state: obj["state"] ?? null,
-    message: reqStr(obj, "message"),
-    payload: obj["payload"] ?? null,
-    prefetched_views,
-    ctx: parseTurnContext(reqObj(obj, "ctx", { label: "ctx" })),
-  };
-};
 
 export const buildHandle =
   (manifest: CellManifest, dispatchMap: ReadonlyMap<string, TurnHandlerFn>) =>

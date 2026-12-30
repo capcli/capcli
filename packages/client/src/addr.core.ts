@@ -1,45 +1,34 @@
-import { DiagCode, createCapcliError, normalizeRpcAddrCore, parseBindAddr } from "@capcli/protocol";
+import { type JcsValue, contractError, parseBindAddr, wireStr } from "@capcli/protocol";
+import type { McpHttpAddr } from "./mcp.types.js";
+import type { RpcTlsFlagOptions } from "./shell.types.js";
 
-const bindAddrHint = (flag: "--webhook-addr" | "--mcp-addr"): string =>
-  `expected host:port with port 0..65535 (0 = ephemeral) for ${flag}; no scheme, path, query, fragment, or credentials`;
-
-const invalidBindAddr = (flag: string, raw: string, hint: string): Error =>
-  createCapcliError({
-    code: DiagCode.E_CONTRACT_VIOLATION,
-    remedy: `invalid ${flag} ${JSON.stringify(raw)}; ${hint}`,
-    culprit: "caller",
-  });
-
-const parseBindAddrOrThrow = (
-  flag: string,
-  raw: string,
-  allowZeroPort: boolean,
-  hint: string,
-): { readonly hostname: string; readonly port: number; readonly path: string } => {
+function parseBind(flag: "--webhook-addr" | "--mcp-addr", raw: string): { readonly hostname: string; readonly port: number } {
+  const hint = `expected host:port with port 0..65535 (0 = ephemeral) for ${flag}; no scheme, path, query, fragment, or credentials`;
+  if (!/^([^/:\s?#]+:\d+|:\d+|\[[^\]]+\]:\d+)$/.test(raw)) throw contractError(`invalid ${flag} ${JSON.stringify(raw)}; ${hint}`);
+  let parsed: ReturnType<typeof parseBindAddr>;
   try {
-    return parseBindAddr(raw, { allowZeroPort });
+    parsed = parseBindAddr(raw, { allowZeroPort: true });
   } catch {
-    throw invalidBindAddr(flag, raw, hint);
+    throw contractError(`invalid ${flag} ${JSON.stringify(raw)}; ${hint}`);
   }
-};
-
-const formatHost = (hostname: string): string => (hostname.includes(":") ? `[${hostname}]` : hostname);
-
-export function normalizeRpcAddr(raw: string, verb: "init" | "up"): string {
-  if (verb === "up" && raw.startsWith("https://"))
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: "invalid --rpc-addr https://... for up without --rpc-tls-cert/--rpc-tls-key; supply TLS material or bind http/unix",
-      culprit: "caller",
-    });
-  return normalizeRpcAddrCore(raw, { allowHttps: verb === "init" });
+  if (parsed.path !== "/") throw contractError(`invalid ${flag} ${JSON.stringify(raw)}; ${hint}`);
+  return { hostname: parsed.hostname, port: parsed.port };
 }
 
 export function normalizeBindAddr(flag: "--webhook-addr" | "--mcp-addr", raw: string): string {
-  const hint = bindAddrHint(flag);
-  const invalid = (): Error => invalidBindAddr(flag, raw, hint);
-  if (!/^([^/:\s?#]+:\d+|:\d+|\[[^\]]+\]:\d+)$/.test(raw)) throw invalid();
-  const parsed = parseBindAddrOrThrow(flag, raw, true, hint);
-  if (parsed.path !== "/") throw invalid();
-  return `${formatHost(parsed.hostname)}:${parsed.port}`;
+  const parsed = parseBind(flag, raw);
+  return `${parsed.hostname.includes(":") ? `[${parsed.hostname}]` : parsed.hostname}:${parsed.port}`;
+}
+
+export function parseMcpHttpAddr(rawAddr: string): McpHttpAddr {
+  return parseBind("--mcp-addr", rawAddr);
+}
+
+export function rpcTlsOptionsFromWire(wire: Readonly<Record<string, JcsValue>>): RpcTlsFlagOptions | undefined {
+  const cert = wireStr(wire, "rpc_tls_cert");
+  const key = wireStr(wire, "rpc_tls_key");
+  const ca = wireStr(wire, "rpc_tls_ca");
+  const allow_plaintext_nonloopback = wire["rpc_allow_plaintext_nonloopback"] === true ? true : undefined;
+  if (cert === undefined && key === undefined && ca === undefined && allow_plaintext_nonloopback === undefined) return undefined;
+  return { cert, key, ca, allow_plaintext_nonloopback };
 }

@@ -9,8 +9,7 @@ import {
   httpRequireBearer,
   parseBindAddr,
 } from "@capcli/protocol";
-import { formatJsonHttpResponse, startPolicyHttpServer, timingSafeTokenEq } from "@capcli/runtime";
-import { createRpcGate } from "./rpc-gate.wire.js";
+import { createSemaphore, formatJsonHttpResponse, startPolicyHttpServer, timingSafeTokenEq } from "@capcli/runtime";
 import type { LineErrorFormatter, RpcHttpOptions, RpcLineHandler, RpcServerHandle } from "./surface.types.js";
 
 const MAX_CONCURRENT_RPCS = 16;
@@ -56,11 +55,26 @@ interface RpcReqPolicy {
 }
 
 function validateHttpRpcReq(req: RawHttpRequest, policy: RpcReqPolicy, formatLineError: LineErrorFormatter): RawHttpResponse | null {
-  if (req.path !== policy.path) return formatJsonHttpResponse(formatLineError("unknown rpc path"), 404);
-  if (req.method !== "POST") return formatJsonHttpResponse(formatLineError("rpc requires POST"), 405);
-  if (req.headers["origin"] !== undefined) return formatJsonHttpResponse(formatLineError("browser origin rejected"), 403);
+  if (req.path !== policy.path)
+    return formatJsonHttpResponse(
+      formatLineError({ code: DiagCode.E_CONTRACT_VIOLATION, message: "unknown rpc path", retryable: false }),
+      404,
+    );
+  if (req.method !== "POST")
+    return formatJsonHttpResponse(
+      formatLineError({ code: DiagCode.E_CONTRACT_VIOLATION, message: "rpc requires POST", retryable: false }),
+      405,
+    );
+  if (req.headers["origin"] !== undefined)
+    return formatJsonHttpResponse(
+      formatLineError({ code: DiagCode.E_CONTRACT_VIOLATION, message: "browser origin rejected", retryable: false }),
+      403,
+    );
   if (req.headers["content-type"]?.toLowerCase().split(";", 1)[0]?.trim() !== "application/json") {
-    return formatJsonHttpResponse(formatLineError("rpc requires application/json"), 415);
+    return formatJsonHttpResponse(
+      formatLineError({ code: DiagCode.E_CONTRACT_VIOLATION, message: "rpc requires application/json", retryable: false }),
+      415,
+    );
   }
   return null;
 }
@@ -68,13 +82,21 @@ function validateHttpRpcReq(req: RawHttpRequest, policy: RpcReqPolicy, formatLin
 function mapRpcError(err: Error, formatLineError: LineErrorFormatter): RawHttpResponse {
   if (err instanceof CapcliDomainError) {
     return formatJsonHttpResponse(
-      formatLineError(err.diagnostic.remedy, err.diagnostic.code),
+      formatLineError({ code: err.diagnostic.code, message: err.diagnostic.remedy, retryable: err.diagnostic.retryable ?? false }),
       DOMAIN_HTTP_STATUS[err.diagnostic.code] ?? 500,
     );
   }
-  if (err instanceof RangeError) return formatJsonHttpResponse(formatLineError(err.message, DiagCode.E_EGRESS_OVERFLOW), 413);
-  if (err instanceof TypeError) return formatJsonHttpResponse(formatLineError("invalid UTF-8 rpc body"), 400);
-  return formatJsonHttpResponse(formatLineError(err instanceof Error ? err.message : String(err)), 500);
+  if (err instanceof RangeError)
+    return formatJsonHttpResponse(formatLineError({ code: DiagCode.E_EGRESS_OVERFLOW, message: err.message, retryable: false }), 413);
+  if (err instanceof TypeError)
+    return formatJsonHttpResponse(
+      formatLineError({ code: DiagCode.E_CONTRACT_VIOLATION, message: "invalid UTF-8 rpc body", retryable: false }),
+      400,
+    );
+  return formatJsonHttpResponse(
+    formatLineError({ code: DiagCode.E_IO_UPSTREAM, message: err instanceof Error ? err.message : String(err), retryable: false }),
+    500,
+  );
 }
 
 function httpErrorCode(status: number): string | undefined {
@@ -91,7 +113,7 @@ export function startRpcHttpServer(
 ): Promise<RpcServerHandle> {
   const https = addr.startsWith("https://");
   const { hostname, port, path } = parseBindAddr(https ? `http://${addr.slice("https://".length)}` : addr, { allowZeroPort: true });
-  const gate = createRpcGate(MAX_CONCURRENT_RPCS);
+  const gate = createSemaphore(MAX_CONCURRENT_RPCS);
   const requireBearer = httpRequireBearer(hostname, opts?.tls !== undefined);
   const server = startPolicyHttpServer(
     {
@@ -99,9 +121,9 @@ export function startRpcHttpServer(
       port,
       https,
       maxBodyBytes: FROZEN_LIMITS.MAX_RPC_BYTES,
-      ...(opts?.tls !== undefined ? { tls: opts.tls, requestCertWhenCa: true } : {}),
+      ...(opts?.tls !== undefined ? { tls: { ...opts.tls, request_cert: true } } : {}),
       requireBearer: false,
-      allowPlaintextNonLoopback: opts?.allowPlaintextNonLoopback,
+      allow_plaintext_non_loopback: opts?.allow_plaintext_non_loopback,
       httpsMessage: "https rpc bind requires TLS cert/key options",
       plaintextMessage: `refusing plaintext non-loopback rpc bind ${hostname}; configure TLS or explicit allow-plaintext`,
     },
@@ -109,16 +131,27 @@ export function startRpcHttpServer(
       const rejected = validateHttpRpcReq(ctx.req, { path, requireBearer }, formatLineError);
       if (rejected !== null) return rejected;
       if (requireBearer && ctx.bearerToken === null) {
-        return formatJsonHttpResponse(formatLineError("Authorization Bearer permit token required", DiagCode.E_PERMIT_INVALID), 401);
+        return formatJsonHttpResponse(
+          formatLineError({ code: DiagCode.E_PERMIT_INVALID, message: "Authorization Bearer permit token required", retryable: false }),
+          401,
+        );
       }
       const release = gate.tryAcquire();
-      if (release === null) return formatJsonHttpResponse(formatLineError("rpc server saturated", DiagCode.E_IO_RATE_LIMIT, true), 503);
+      if (release === null)
+        return formatJsonHttpResponse(
+          formatLineError({ code: DiagCode.E_IO_RATE_LIMIT, message: "rpc server saturated", retryable: true }),
+          503,
+        );
       try {
         const body = decodeUtf8(ctx.req.body);
         const bound = bindBearerToFrame(body, ctx.bearerToken, timingSafeTokenEq);
         if (bound === null) {
           return formatJsonHttpResponse(
-            formatLineError("Authorization Bearer token does not match frame permit token", DiagCode.E_PERMIT_INVALID),
+            formatLineError({
+              code: DiagCode.E_PERMIT_INVALID,
+              message: "Authorization Bearer token does not match frame permit token",
+              retryable: false,
+            }),
             401,
           );
         }
@@ -129,7 +162,8 @@ export function startRpcHttpServer(
         release();
       }
     },
-    (status, message) => formatJsonHttpResponse(formatLineError(message, httpErrorCode(status)), status),
+    (status, message) =>
+      formatJsonHttpResponse(formatLineError({ code: httpErrorCode(status) ?? DiagCode.E_IO_UPSTREAM, message, retryable: false }), status),
   );
   const hostFmt = hostname.includes(":") ? `[${hostname}]` : hostname;
   return Promise.resolve({

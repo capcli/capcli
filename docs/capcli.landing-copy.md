@@ -56,7 +56,7 @@ Every wallet has a `$500` auto-limit, a sealed Stripe key, and one ledger. Try t
   ───────────────       ────────────────       ───────────────────     ──────────────────
   exit 0                exit 6                 exit 6                  exit 1
   committed             waiting for human      ambiguous — frozen      taint rejected
-  balance: $1,150       balance: $1,200        no blind retry          requireClean block
+  balance: $1,150       balance: $1,200        no blind retry          require_clean block
   key never exposed     gate g_91 parked       timer paused            zero state change
 ```
 
@@ -65,6 +65,8 @@ Every wallet has a `$500` auto-limit, a sealed Stripe key, and one ledger. Try t
 ---
 
 ## Start in ten lines.
+
+> **Launch gate (unshipped, strip before publishing):** `--profile gateway`, `--approve-over`, and `--token-only` in the block below are not shipped flags; the block publishes verbatim only after they ship.
 
 No rewrite, no migration, no `Cell` boilerplate on day one.
 
@@ -109,7 +111,7 @@ export const { manifest, handle, fixtures } = cell("wallet")
   .partitioned("wallet_id")
   .state(s.object({ wallet_id: s.string(), status: s.enum(["active"]), balance: s.int() }))
   .messages({
-    spend: { schema: s.object({ wallet_id: s.string(), amount: s.int() }), requireClean: true, transitions: [["active", "active"]] },
+    spend: { schema: s.object({ wallet_id: s.string(), amount: s.int() }), require_clean: true, transitions: [["active", "active"]] },
   })
   .handlers({
     spend: ({ state, payload, ctx }) =>
@@ -176,7 +178,7 @@ Keep the core tiny; plug everything else over pinned, pull-only capability IPC.
 |---|---|
 | **Payments & refunds** | `at_most_once` flush before egress, `E_IO_AMBIGUOUS` freeze, human approval caps |
 | **Autonomous ops & deploys** | 9 offline `verify` gates, Semantic Risk Cards, `pending_applies` cutover hold |
-| **Webhook & inbox agents** | `taint: untrusted`, `requireClean` transitions, signature & replay verification |
+| **Webhook & inbox agents** | `taint: untrusted`, `require_clean` transitions, signature & replay verification |
 | **Multi-tenant SaaS** | `:scope_key` SQL views proven isolated offline against A/B fixtures |
 | **Multi-agent swarms** | Shared `turn_budget`, flat `root → leaf` revoke, `E_THRASH_COOLDOWN` circuit breaker |
 | **Custom indexes & sinks** | Built-in `knowledge-graph`, `observability`, and `minimal` profiles ready on `init` |
@@ -187,7 +189,7 @@ Keep the core tiny; plug everything else over pinned, pull-only capability IPC.
 
 **Local / Dev** — One command, `embedded` profile, deterministic fake-clock scenarios with simulated `429`s and post-egress timeouts. Zero cloud needed.
 
-**Self-hosted / Prod** — Single binary with `isolated` OS sandboxing (`bwrap` / `sandbox-exec`), `0600` key checks, Ed25519-signed bundles, and optional S3 `WalMirror` failover.
+**Self-hosted / Prod** — Single binary with `isolated` OS sandboxing (`bwrap` / `sandbox-exec`), `0600` key checks on POSIX (on Windows the operator owns the NTFS ACLs on `<state>/private/`; capcli sets and verifies no ACL), Ed25519-signed bundles, and optional S3 `WalMirror` failover over pinned HTTPS with SigV4.
 
 **Remote control** — Thin `capcli-remote` client over authenticated RPC for operators and CI—zero local DB state, full token cages.
 
@@ -248,7 +250,7 @@ No `--force`. No `--override-budget`. No `--force-prod`. The parser rejects them
 <details>
 <summary><strong>How is <code>capcli</code> different from Restate, Temporal, or Terse?</strong></summary>
 
-They host and replay execution—keeping agent loops, containers, and workflows alive across crashes. `capcli` owns the commitment layer underneath: monotonic `taint` walls, `requireClean` transitions, `--if-state` / `ESTALE` fencing, explicit `E_IO_AMBIGUOUS` halts, offline AST + SQL tenant-isolation proofs, signed cutovers, and pluggable read/sink/POSIX extensions. Use them to think; use `capcli` to commit.
+They host and replay execution—keeping agent loops, containers, and workflows alive across crashes. `capcli` owns the commitment layer underneath: monotonic `taint` walls, `require_clean` transitions, `--if-state` / `ESTALE` fencing, explicit `E_IO_AMBIGUOUS` halts, offline AST + SQL tenant-isolation proofs, signed cutovers, and pluggable read/sink/POSIX extensions. Use them to think; use `capcli` to commit.
 
 </details>
 
@@ -293,7 +295,7 @@ Single-node standalone. Configuring `topology_mode: "sharded"` fails loudly. Opt
 - `embedded` profile and `cooperative` workers are dev/sim hygiene only—use `isolated` (`bwrap` / `sandbox-exec`) in prod.
 - On Windows, `isolated` fails closed (`E_SANDBOX_UNAVAILABLE`) with no silent downgrade.
 - AST purity checks are static hygiene; real authority lives solely in server-side `Permit`s.
-- JavaScript cannot zeroize immutable strings in RAM—secrets stay out of `capcli.db` and worker `stdin`, encrypted at rest via `vault.key` (`0600`), with no fake zeroization claim.
+- JavaScript cannot zeroize immutable strings in RAM—secrets stay out of `capcli.db` and worker `stdin`, encrypted at rest via `vault.key` (POSIX `0600`; operator-owned NTFS ACLs on Windows), with no fake zeroization claim.
 - Cold worker per turn bounds throughput by `workers / (spawn + turn)`. Measure on target hardware.
 
 </details>

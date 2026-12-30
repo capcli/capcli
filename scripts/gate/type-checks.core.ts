@@ -178,5 +178,6 @@ function safeCheck<T extends ts.Node>(ctx: TypeCheckCtx, node: T, check: (ctx: T
     check(ctx, node);
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
+    addNodeIssue(ctx.sf, ctx.relPath, node, "type-check-range", `type check exceeded recursion limit: ${error.message}`, ctx.issues);
   }
 }

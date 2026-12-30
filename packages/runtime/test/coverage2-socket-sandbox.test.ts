@@ -15,18 +15,18 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SOCKET_PATH_MAX_BYTES } from "@capcli/protocol";
 import { detectStoreIsolation, prepareServerSpawn, prepareWorkerSpawn, probeUnixSocket, probeWorkerSandbox } from "../src/index.js";
-import { type StoreIsolationDeps, detectStoreIsolationWithDeps } from "../src/sandbox.adapter.js";
 import {
   type PipeSecurityLib,
   type RuntimeSocket,
-  SOCKET_PATH_MAX_BYTES,
-  applyOwnerOnlyPipeDaclWithDeps,
+  applyOwnerOnlyPipeDacl,
   connectSocket,
   ensurePrivateSocketDir,
   listenSocket,
   namedPipePath,
 } from "../src/socket.adapter.js";
+import type { StoreIsolationDeps } from "../src/store-isolation.adapter.js";
 import { fdIsOpen, readCappedStream, readFdText, writeFdText } from "../src/stream.adapter.js";
 
 const makeDir = (): string => mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-rt2-"));
@@ -549,7 +549,7 @@ describe("windows named pipe owner-only DACL FFI", () => {
 
   test("DACL applied by handle on the live pipe and read back owner-only, exact FFI args", () => {
     const { lib, calls } = fakeLib();
-    applyOwnerOnlyPipeDaclWithDeps(lib, "\\\\.\\pipe\\capcli-test");
+    applyOwnerOnlyPipeDacl(lib, "\\\\.\\pipe\\capcli-test");
     expect(calls).toEqual([
       ["convert", "D:P(A;;GA;;;OW)(A;;GA;;;SY)\0", 1],
       ["getDacl", 0x1234n],
@@ -572,14 +572,14 @@ describe("windows named pipe owner-only DACL FFI", () => {
       },
       getLastError: () => 231,
     });
-    applyOwnerOnlyPipeDaclWithDeps(lib, "\\\\.\\pipe\\capcli-test");
+    applyOwnerOnlyPipeDacl(lib, "\\\\.\\pipe\\capcli-test");
     expect(opens).toBe(2);
     expect(calls.some((call) => call[0] === "waitNamedPipe")).toBe(true);
   });
 
   test("pipe open failure fails closed typed and frees the descriptor", () => {
     const { lib, calls } = fakeLib({ createFile: () => 0xffffffffffffffffn });
-    expect(() => applyOwnerOnlyPipeDaclWithDeps(lib, "\\\\.\\pipe\\capcli-test")).toThrow("CreateFileW failed error=5");
+    expect(() => applyOwnerOnlyPipeDacl(lib, "\\\\.\\pipe\\capcli-test")).toThrow("CreateFileW failed error=5");
     expect(calls).toContainEqual(["localFree", 0x1234n]);
     expect(calls.some((call) => call[0] === "closeHandle")).toBe(false);
     expect(calls.some((call) => call[0] === "setSecurityInfo")).toBe(false);
@@ -587,18 +587,18 @@ describe("windows named pipe owner-only DACL FFI", () => {
 
   test("SDDL conversion failure fails closed before any pipe open", () => {
     const { lib, calls } = fakeLib({ convertStringSecurityDescriptor: () => 0 });
-    expect(() => applyOwnerOnlyPipeDaclWithDeps(lib, "\\\\.\\pipe\\capcli-test")).toThrow("SDDL conversion failed error=5");
+    expect(() => applyOwnerOnlyPipeDacl(lib, "\\\\.\\pipe\\capcli-test")).toThrow("SDDL conversion failed error=5");
     expect(calls.some((call) => call[0] === "createFile")).toBe(false);
   });
 
   test("SetSecurityInfo failure is typed, never a default-DACL serve", () => {
     const { lib } = fakeLib({ setSecurityInfo: () => 5 });
-    expect(() => applyOwnerOnlyPipeDaclWithDeps(lib, "\\\\.\\pipe\\capcli-test")).toThrow("SetSecurityInfo rc=5");
+    expect(() => applyOwnerOnlyPipeDacl(lib, "\\\\.\\pipe\\capcli-test")).toThrow("SetSecurityInfo rc=5");
   });
 
   test("readback with Everyone granted fails closed", () => {
     const { lib } = fakeLib({ convertSecurityDescriptorToString: () => "D:AI(A;;GA;;;OW)(A;;GR;;;WD)" });
-    expect(() => applyOwnerOnlyPipeDaclWithDeps(lib, "\\\\.\\pipe\\capcli-test")).toThrow("DACL readback is not owner-only");
+    expect(() => applyOwnerOnlyPipeDacl(lib, "\\\\.\\pipe\\capcli-test")).toThrow("DACL readback is not owner-only");
   });
 });
 
@@ -607,7 +607,7 @@ describe("detectStoreIsolation platform truth", () => {
 
   test("win32 never claims confinement from linux probes or uid ownership", () => {
     expect(
-      detectStoreIsolationWithDeps("C:\\store\\capcli.db", {
+      detectStoreIsolation("C:\\store\\capcli.db", {
         platform: "win32",
         env: {},
         exists: () => true,
@@ -616,23 +616,23 @@ describe("detectStoreIsolation platform truth", () => {
         getuid: () => 1000,
       }),
     ).toBe("cooperative");
-    expect(detectStoreIsolationWithDeps("C:\\store\\capcli.db", { platform: "win32", ...noProbes })).toBe("cooperative");
+    expect(detectStoreIsolation("C:\\store\\capcli.db", { platform: "win32", ...noProbes })).toBe("cooperative");
   });
 
   test("operator confinement assertion is honored on every platform", () => {
     for (const platform of ["win32", "linux", "darwin"]) {
-      expect(detectStoreIsolationWithDeps("/store/capcli.db", { platform, env: { CAPCLI_CONFINED: "1" }, exists: () => false })).toBe(
+      expect(detectStoreIsolation("/store/capcli.db", { platform, env: { CAPCLI_CONFINED: "1" }, exists: () => false })).toBe(
         "host-confined",
       );
     }
-    expect(
-      detectStoreIsolationWithDeps("/store/capcli.db", { platform: "linux", env: { CAPCLI_CONFINED: "0" }, exists: () => false }),
-    ).toBe("cooperative");
+    expect(detectStoreIsolation("/store/capcli.db", { platform: "linux", env: { CAPCLI_CONFINED: "0" }, exists: () => false })).toBe(
+      "cooperative",
+    );
   });
 
   test("linux container probes and foreign-owned store claim confinement, darwin probes do not", () => {
     expect(
-      detectStoreIsolationWithDeps("/store/capcli.db", {
+      detectStoreIsolation("/store/capcli.db", {
         platform: "linux",
         env: {},
         exists: (path) => path === "/.dockerenv",
@@ -642,7 +642,7 @@ describe("detectStoreIsolation platform truth", () => {
       }),
     ).toBe("host-confined");
     expect(
-      detectStoreIsolationWithDeps("/store/capcli.db", {
+      detectStoreIsolation("/store/capcli.db", {
         platform: "linux",
         env: {},
         exists: (path) => path === "/proc/1/cgroup",
@@ -652,7 +652,7 @@ describe("detectStoreIsolation platform truth", () => {
       }),
     ).toBe("host-confined");
     expect(
-      detectStoreIsolationWithDeps("/store/capcli.db", {
+      detectStoreIsolation("/store/capcli.db", {
         platform: "darwin",
         env: {},
         exists: (path) => path === "/.dockerenv" || path === "/proc/1/cgroup",
@@ -662,7 +662,7 @@ describe("detectStoreIsolation platform truth", () => {
       }),
     ).toBe("cooperative");
     expect(
-      detectStoreIsolationWithDeps("/store/capcli.db", {
+      detectStoreIsolation("/store/capcli.db", {
         platform: "linux",
         env: {},
         exists: (path) => path === "/store/capcli.db",
@@ -672,7 +672,7 @@ describe("detectStoreIsolation platform truth", () => {
       }),
     ).toBe("host-confined");
     expect(
-      detectStoreIsolationWithDeps("/store/capcli.db", {
+      detectStoreIsolation("/store/capcli.db", {
         platform: "linux",
         env: {},
         exists: (path) => path === "/store/capcli.db",
@@ -686,7 +686,7 @@ describe("detectStoreIsolation platform truth", () => {
   test("probe errors fail closed, missing store does not claim confinement", () => {
     const denied = Object.assign(new Error("denied"), { code: "EACCES" });
     expect(
-      detectStoreIsolationWithDeps("/store/capcli.db", {
+      detectStoreIsolation("/store/capcli.db", {
         platform: "linux",
         env: {},
         exists: (path) => path === "/proc/1/cgroup",
@@ -699,7 +699,7 @@ describe("detectStoreIsolation platform truth", () => {
     ).toBe("host-confined");
     const missing = Object.assign(new Error("missing"), { code: "ENOENT" });
     expect(
-      detectStoreIsolationWithDeps("/store/capcli.db", {
+      detectStoreIsolation("/store/capcli.db", {
         platform: "linux",
         env: {},
         exists: (path) => path === "/store/capcli.db",

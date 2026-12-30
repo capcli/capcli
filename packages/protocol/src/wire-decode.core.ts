@@ -1,8 +1,17 @@
 import { assertClosedKeys, optField, optStr, reqNonEmptyStr, reqNonNegInt, reqObj, reqStrArr } from "./decode.core.js";
-import { contractFail, createCapcliError, errorMessageOfCore } from "./diagnostics.core.js";
+import { DiagCode, contractFail, createCapcliError, errorMessageOfCore } from "./diagnostics.core.js";
 import { SHA256_HEX_RE } from "./ids.core.js";
 import { isJcsObject } from "./object.core.js";
-import type { JcsObject, JcsValue, PreconditionDecodeOpts, SignalPrecondition, ViewFenceSpec, ViewFenceWindow } from "./wire.types.js";
+import type { IoReply } from "./resource.types.js";
+import type {
+  DiagnosticCode,
+  JcsObject,
+  JcsValue,
+  PreconditionDecodeOpts,
+  SignalPrecondition,
+  ViewFenceSpec,
+  ViewFenceWindow,
+} from "./wire.types.js";
 
 const wrapDecode = <T>(opts: PreconditionDecodeOpts | undefined, fn: () => T): T => {
   const code = opts?.code ?? "E_CONTRACT_VIOLATION";
@@ -68,4 +77,20 @@ export function decodePrecondition(raw: JcsValue, label = "precondition", opts?:
         : undefined;
     return Object.freeze({ ...optField("expected_epoch", expected_epoch), ...optField("view_fence", view_fence) });
   });
+}
+
+export function normalizeIoReplyCore(
+  ok: boolean,
+  data?: JcsValue,
+  errorCode?: DiagnosticCode,
+  httpStatus?: number,
+  ioId?: string,
+): IoReply {
+  const meta = {
+    ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
+    ...(ioId !== undefined ? { io_id: ioId } : {}),
+  };
+  return ok
+    ? { ok: true, data: data === undefined ? null : data, ...meta }
+    : { ok: false, error_code: errorCode ?? DiagCode.E_IO_UPSTREAM, ...meta };
 }

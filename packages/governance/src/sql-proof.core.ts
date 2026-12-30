@@ -3,32 +3,23 @@ import {
   RESERVED_VIEW_PARAMS,
   type RegistryViewColumn,
   type RegistryViewParam,
-  type SchemaMeta,
   type SchemaNode,
+  type UnwrappedSchemaMeta,
   type ViewSpec,
   assertEntityId,
   canonicalizeJcs,
+  classifySchemaField,
   cmpLex,
   createCapcliError,
   fromEntries,
   hasOwn,
   objectEntries,
   objectValues,
+  schemaColumnType,
   schemaContainsOpaque,
-  unwrapSchemaTracked,
+  schemaLookupAtPath,
 } from "@capcli/protocol";
-import type {
-  ColType,
-  Expr,
-  FieldClass,
-  ParseStep,
-  Proj,
-  ProvenSelect,
-  ProvenViewEntry,
-  SelectAst,
-  TableSrc,
-  Tok,
-} from "./sql-ast.types.js";
+import type { ColType, Expr, ParseStep, Proj, ProvenSelect, ProvenViewEntry, SelectAst, TableSrc, Tok } from "./sql-ast.types.js";
 import { type CheckEnv, checkExprType } from "./sql-check.core.js";
 import {
   type CteMap,
@@ -39,7 +30,6 @@ import {
   WHOLE_JSON_COLS,
   parseSelectAst,
   parseViewDirectivesCore,
-  sqlFail,
   tokenizeSql,
 } from "./sql-parse.core.js";
 
@@ -144,53 +134,6 @@ const isOptNullParam = (e: Expr): string | null => {
   return others.some((leaf) => optOtherMatches(leaf, paramExpr.name)) ? paramExpr.name : null;
 };
 
-interface SchemaPathLookup {
-  readonly node: SchemaNode;
-  readonly nullable: boolean;
-}
-
-const schemaLookupAt = (root: SchemaNode, path: string): SchemaPathLookup | null => {
-  let cur: SchemaNode = root;
-  let nullable = false;
-  for (const seg of path.replace(/^\$\./, "").split(".")) {
-    const u = unwrapSchemaTracked(cur);
-    nullable = nullable || u.wrapped;
-    cur = u.node;
-    if (cur.kind !== "object") return null;
-    const next = cur.properties[seg];
-    if (next === undefined) return null;
-    cur = next;
-  }
-  const tail = unwrapSchemaTracked(cur);
-  return { node: tail.node, nullable: nullable || tail.wrapped };
-};
-
-const metaFieldClass = (meta: SchemaMeta): FieldClass | null => {
-  if (meta.secret) return "secret";
-  if (meta.noise) return "noise";
-  if (meta.volatile) return "volatile";
-  return meta.indexed || meta.ref_cell !== undefined ? "identity" : null;
-};
-
-const litColType = (v: string | number | boolean): ColType => {
-  if (typeof v === "boolean") return "boolean";
-  return typeof v === "number" ? (Number.isSafeInteger(v) ? "int" : "number") : "string";
-};
-
-const colTypeOfSchema = (node: SchemaNode): ColType => {
-  if (node.kind === "primitive") return node.primitive;
-  if (node.kind === "literal") return litColType(node.value);
-  if (node.kind === "enum" && node.values[0] !== undefined) return litColType(node.values[0]);
-  return "json";
-};
-
-const inferFieldClass = (alias: string, keyCol: string, jsonNode: SchemaNode | null): FieldClass => {
-  if (alias === keyCol) return "key";
-  if (jsonNode !== null) return metaFieldClass(jsonNode.meta) ?? "semantic";
-  if (IDENTITY_COLS.includes(alias)) return "identity";
-  return VOLATILE_COLS.includes(alias) ? "volatile" : "semantic";
-};
-
 const optionalParamsOf = (whereConj: readonly Expr[]): readonly string[] =>
   [
     ...new Set(
@@ -239,14 +182,26 @@ function assertJsonExtractPathsCore(viewId: string, ast: SelectAst, cellId: stri
     const path = jsonExtractPath(node);
     if (path === null) continue;
     if (cellSchema === undefined) {
-      sqlFail(viewId, `json_extract(json_state, '${path}') requires a known @cell/cell_type state schema`);
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `view ${viewId}: json_extract(json_state, '${path}') requires a known @cell/cell_type state schema`,
+        culprit: "cell",
+      });
     }
-    const lookup = schemaLookupAt(cellSchema, path);
+    const lookup = schemaLookupAtPath(cellSchema, path);
     if (lookup === null) {
-      sqlFail(viewId, `json_extract path '${path}' not in state schema of cell ${cellId ?? "unknown"}`);
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `view ${viewId}: json_extract path '${path}' not in state schema of cell ${cellId ?? "unknown"}`,
+        culprit: "cell",
+      });
     }
     if (schemaContainsOpaque(lookup.node)) {
-      sqlFail(viewId, `json_extract path '${path}' touches s.opaque() field; opaque fields are banned from SQL projection`);
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `view ${viewId}: json_extract path '${path}' touches s.opaque() field; opaque fields are banned from SQL projection`,
+        culprit: "cell",
+      });
     }
   }
 }
@@ -260,10 +215,11 @@ const assertProjAlias = (viewId: string, proj: Proj, keyDirective: string | unde
     const segments = path.replace(/^\$\./, "").split(".");
     const last = segments[segments.length - 1] ?? "";
     if (proj.alias !== last && proj.alias !== segments.join("_")) {
-      sqlFail(
-        viewId,
-        `projection alias ${proj.alias} does not match json_extract path '${path}' (expected ${last} or ${segments.join("_")})`,
-      );
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `view ${viewId}: projection alias ${proj.alias} does not match json_extract path '${path}' (expected ${last} or ${segments.join("_")})`,
+        culprit: "cell",
+      });
     }
     return;
   }
@@ -271,7 +227,11 @@ const assertProjAlias = (viewId: string, proj: Proj, keyDirective: string | unde
     const keyRename = keyDirective !== undefined && proj.alias === keyDirective;
     const epochRename = inner.name === "state_epoch" && proj.alias === "row_epoch";
     if (!keyRename && !epochRename) {
-      sqlFail(viewId, `projection alias ${proj.alias} renames column ${inner.name} without @key declaration`);
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `view ${viewId}: projection alias ${proj.alias} renames column ${inner.name} without @key declaration`,
+        culprit: "cell",
+      });
     }
   }
 };
@@ -279,7 +239,11 @@ const assertProjAlias = (viewId: string, proj: Proj, keyDirective: string | unde
 function assertProjectionsCore(viewId: string, ast: SelectAst, keyDirective: string | undefined): void {
   for (const proj of ast.projs) {
     if (!exprHasColumn(proj.expr)) {
-      sqlFail(viewId, `projection ${proj.alias} is a constant with no source column; extra literal columns are forbidden`);
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `view ${viewId}: projection ${proj.alias} is a constant with no source column; extra literal columns are forbidden`,
+        culprit: "cell",
+      });
     }
     assertProjAlias(viewId, proj, keyDirective);
   }
@@ -291,8 +255,8 @@ const paramSideType = (e: Expr, allCols: Readonly<Record<string, ColType>>, cell
   if (u.k === "cast") return u.toType;
   const path = jsonExtractPath(u);
   if (path !== null && cellSchema !== undefined) {
-    const hit = schemaLookupAt(cellSchema, path);
-    return hit === null ? null : colTypeOfSchema(hit.node);
+    const hit = schemaLookupAtPath(cellSchema, path);
+    return hit === null ? null : schemaColumnType(hit.node);
   }
   if (u.k === "str") return "string";
   if (u.k === "num") return Number.isInteger(u.val) ? "int" : "number";
@@ -345,7 +309,11 @@ const isCheckedJsonExtractArg = (parent: Expr | null, expr: Expr): boolean => {
 function assertNoWholeJsonCol(viewId: string, expr: Expr, parent: Expr | null): void {
   const u = unwrap(expr);
   if (u.k === "col" && WHOLE_JSON_COLS.includes(u.name) && !isCheckedJsonExtractArg(parent, u)) {
-    sqlFail(viewId, `whole-column use of ${u.name} forbidden; project json_extract(json_state, '$.<checked path>') fields only`);
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_VIEW,
+      remedy: `view ${viewId}: whole-column use of ${u.name} forbidden; project json_extract(json_state, '$.<checked path>') fields only`,
+      culprit: "cell",
+    });
   }
   for (const child of childExprs(u)) assertNoWholeJsonCol(viewId, child, u);
 }
@@ -362,7 +330,12 @@ const buildSourceEnv = (viewId: string, ast: SelectAst): SourceEnv => {
   const allCols: Record<string, ColType> = {};
   for (const s of ast.sources) {
     const srcKey = s.alias ?? (s.kind === "subquery" ? null : s.table);
-    if (!single && (srcKey === null || srcMap.has(srcKey))) sqlFail(viewId, `duplicate or missing table alias ${srcKey ?? "<subquery>"}`);
+    if (!single && (srcKey === null || srcMap.has(srcKey)))
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `view ${viewId}: duplicate or missing table alias ${srcKey ?? "<subquery>"}`,
+        culprit: "cell",
+      });
     srcMap.set(srcKey, s.cols);
     if (single) srcMap.set(null, s.cols);
     for (const [k, v] of objectEntries(s.cols)) allCols[k] = v;
@@ -397,9 +370,18 @@ const parseOrderTerms = (viewId: string, ast: SelectAst): OrderTerms => {
   const prioOrd = isTwoCol ? ast.orderBy[0] : undefined;
   const keyOrd = isTwoCol ? ast.orderBy[1] : ast.orderBy[0];
   if (keyOrd === undefined || keyOrd.dir !== "asc" || unwrap(keyOrd.expr).k !== "col")
-    sqlFail(viewId, "outer view requires ORDER BY [priority_col (ASC|DESC), ]<key_col> ASC");
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_VIEW,
+      remedy: `view ${viewId}: outer view requires ORDER BY [priority_col (ASC|DESC), ]<key_col> ASC`,
+      culprit: "cell",
+    });
   const prioExpr = prioOrd !== undefined ? unwrap(prioOrd.expr) : undefined;
-  if (prioOrd !== undefined && prioExpr?.k !== "col") sqlFail(viewId, "priority ORDER BY term must be column");
+  if (prioOrd !== undefined && prioExpr?.k !== "col")
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_VIEW,
+      remedy: `view ${viewId}: priority ORDER BY term must be column`,
+      culprit: "cell",
+    });
   const priorityCol = prioExpr?.k === "col" ? prioExpr.name : undefined;
   const ordCol = unwrap(keyOrd.expr);
   return { keyCol: ordCol.k === "col" ? ordCol.name : "", priorityCol };
@@ -413,16 +395,31 @@ const assertOuterCursor = (
 ): { readonly keyCol: string; readonly priorityCol?: string | undefined } => {
   const { keyCol, priorityCol } = parseOrderTerms(viewId, ast);
   if (priorityCol !== undefined && !projEntries.some((e) => e.proj.alias === priorityCol))
-    sqlFail(viewId, `ORDER BY priority column ${priorityCol} must be projected`);
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_VIEW,
+      remedy: `view ${viewId}: ORDER BY priority column ${priorityCol} must be projected`,
+      culprit: "cell",
+    });
   const keyProj = projEntries.find((e) => e.proj.alias === keyCol);
-  if (keyProj === undefined) sqlFail(viewId, `ORDER BY key column ${keyCol} must be projected`);
-  if (ast.limit === null || !isParam(ast.limit, "limit")) sqlFail(viewId, "outer view requires LIMIT :limit");
+  if (keyProj === undefined)
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_VIEW,
+      remedy: `view ${viewId}: ORDER BY key column ${keyCol} must be projected`,
+      culprit: "cell",
+    });
+  if (ast.limit === null || !isParam(ast.limit, "limit"))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: outer view requires LIMIT :limit`, culprit: "cell" });
   const keyExprSig = exprSig(keyProj.proj.expr);
   const hasCursor = whereConj.some((c) => {
     const u = unwrap(c);
     return u.k === "bin" && u.op === "or" && hasCursorNullCheck(c) && hasCursorGtKey(c, keyCol, keyExprSig);
   });
-  if (!hasCursor) sqlFail(viewId, `outer view requires (:cursor IS NULL OR ${keyCol} > :cursor)`);
+  if (!hasCursor)
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_VIEW,
+      remedy: `view ${viewId}: outer view requires (:cursor IS NULL OR ${keyCol} > :cursor)`,
+      culprit: "cell",
+    });
   return { keyCol, ...(priorityCol !== undefined ? { priorityCol } : {}) };
 };
 
@@ -567,16 +564,29 @@ const splitDirective = (value: string | undefined): readonly string[] => (value 
 
 const resolveDirectivesCore = (viewId: string, proven: ProvenSelect, directives: Readonly<Record<string, string>>): ResolvedDirectives => {
   const colNames = new Set(proven.cols.map((c) => c.name));
-  const assertCol = (directive: string, col: string): string =>
-    colNames.has(col) ? col : sqlFail(viewId, `@${directive} column ${col} is not a view column (${[...colNames].join(",")})`);
+  const assertCol = (directive: string, col: string): string => {
+    if (!colNames.has(col))
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `view ${viewId}: @${directive} column ${col} is not a view column (${[...colNames].join(",")})`,
+        culprit: "cell",
+      });
+    return col;
+  };
   const directiveFence = splitDirective(directives["fence-cols"]).map((c) => assertCol("fence-cols", c));
   const fenceCols = directiveFence.length > 0 ? directiveFence : proven.cols.filter((c) => c.field_class === "semantic").map((c) => c.name);
   const keyCol = directives["key"] !== undefined ? assertCol("key", directives["key"]) : proven.keyCol;
   const priorityCol = directives["priority"] !== undefined ? assertCol("priority", directives["priority"]) : proven.priorityCol;
   const paramNames = new Set(proven.params.map((p) => p.name));
-  const directiveOptional = splitDirective(directives["optional"]).map((p) =>
-    paramNames.has(p) ? p : sqlFail(viewId, `@optional param ${p} is not a view param (${[...paramNames].join(",") || "none"})`),
-  );
+  const directiveOptional = splitDirective(directives["optional"]).map((p) => {
+    if (!paramNames.has(p))
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `view ${viewId}: @optional param ${p} is not a view param (${[...paramNames].join(",") || "none"})`,
+        culprit: "cell",
+      });
+    return p;
+  });
   const optionalParams = [...new Set([...proven.optionalParams, ...directiveOptional])].sort(cmpLex);
   const optionalSet = new Set(optionalParams);
   return {
@@ -597,7 +607,12 @@ interface ProjEntry {
 const buildProjEntries = (viewId: string, ast: SelectAst, env: CheckEnv): readonly ProjEntry[] => {
   const projEntries: ProjEntry[] = [];
   for (const p of ast.projs) {
-    if (projEntries.some((e) => e.proj.alias === p.alias)) sqlFail(viewId, `duplicate projection alias ${p.alias}`);
+    if (projEntries.some((e) => e.proj.alias === p.alias))
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `view ${viewId}: duplicate projection alias ${p.alias}`,
+        culprit: "cell",
+      });
     projEntries.push({ proj: p, type: checkExprType(p.expr, env) });
   }
   return projEntries;
@@ -615,7 +630,11 @@ const assertScopeGuards = (viewId: string, ast: SelectAst, env: CheckEnv, whereC
       !ROOT_ONLY_TABLES.includes(s.table) &&
       !whereConj.some((c) => isScopeGuard(c, s.alias ?? s.table, env.single))
     ) {
-      sqlFail(viewId, `missing mandatory tenant scope guard for ${s.alias ?? s.table}`);
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `view ${viewId}: missing mandatory tenant scope guard for ${s.alias ?? s.table}`,
+        culprit: "cell",
+      });
     }
   }
 };
@@ -636,22 +655,30 @@ const sqlCellTypeOf = (whereConj: readonly Expr[]): string | undefined =>
     return l.k === "col" && l.name === "cell_type" && r.k === "str" ? r.val : undefined;
   }, undefined);
 
-const jsonLookupFor = (proj: Proj, cellSchema: SchemaNode | undefined): SchemaPathLookup | null => {
+const jsonLookupFor = (proj: Proj, cellSchema: SchemaNode | undefined): UnwrappedSchemaMeta | null => {
   const inner = unwrapCast(proj.expr);
   if (cellSchema === undefined || inner.k !== "call" || inner.name !== "json_extract") return null;
   const pathArg = inner.args[1];
-  return pathArg?.k === "str" ? schemaLookupAt(cellSchema, pathArg.val) : null;
+  return pathArg?.k === "str" ? schemaLookupAtPath(cellSchema, pathArg.val) : null;
 };
 
-const projColType = (proj: Proj, type: ColType, lookup: SchemaPathLookup | null): ColType => {
+const projColType = (proj: Proj, type: ColType, lookup: UnwrappedSchemaMeta | null): ColType => {
   if (unwrap(proj.expr).k === "cast") return type;
-  return lookup !== null ? colTypeOfSchema(lookup.node) : type;
+  return lookup !== null ? schemaColumnType(lookup.node) : type;
 };
 
-const projColValues = (proj: Proj, lookup: SchemaPathLookup | null): readonly (string | number | boolean)[] | undefined => {
+const projColValues = (proj: Proj, lookup: UnwrappedSchemaMeta | null): readonly (string | number | boolean)[] | undefined => {
   if (lookup === null || unwrap(proj.expr).k === "cast") return undefined;
   if (lookup.node.kind === "enum") return lookup.node.values;
   return lookup.node.kind === "literal" ? [lookup.node.value] : undefined;
+};
+
+const projFieldClass = (alias: string, keyCol: string, lookup: ReturnType<typeof jsonLookupFor>): RegistryViewColumn["field_class"] => {
+  if (alias === keyCol) return "key";
+  if (lookup !== null) return classifySchemaField({ ...lookup.node, meta: lookup.meta }, { identity_on_indexed: true });
+  if (IDENTITY_COLS.includes(alias)) return "identity";
+  if (VOLATILE_COLS.includes(alias)) return "volatile";
+  return "semantic";
 };
 
 const buildCols = (
@@ -670,8 +697,8 @@ const buildCols = (
     return {
       name: proj.alias,
       type: projColType(proj, type, lookup),
-      field_class: inferFieldClass(proj.alias, keyCol, lookup?.node ?? null),
-      ...(lookup?.nullable ? { nullable: true } : {}),
+      field_class: projFieldClass(proj.alias, keyCol, lookup),
+      ...(lookup?.wrapped ? { nullable: true } : {}),
       ...(values !== undefined ? { values } : {}),
     };
   });
@@ -755,10 +782,15 @@ export function proveViewEntryCore(
 ): ProvenViewEntry {
   assertEntityId(viewId, "view id");
   const toks = tokenizeSql(viewId, sqlText);
-  if (toks.length === 0) sqlFail(viewId, "empty SQL");
+  if (toks.length === 0) throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: empty SQL`, culprit: "cell" });
   const directives = parseViewDirectivesCore(sqlText);
   const proven = proveSelectAt({ viewId, toks, startPos: 0, isOuter: true, stateSchemas, directives });
-  if (proven.pos !== toks.length) sqlFail(viewId, `unexpected trailing token '${toks[proven.pos]?.raw ?? ""}'`);
+  if (proven.pos !== toks.length)
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_VIEW,
+      remedy: `view ${viewId}: unexpected trailing token '${toks[proven.pos]?.raw ?? ""}'`,
+      culprit: "cell",
+    });
   const resolved = resolveDirectivesCore(viewId, proven.value, directives);
   const directivePrefix = ["cell", "key", "priority", "optional", "fence-cols"]
     .flatMap((name) => (directives[name] !== undefined ? [`-- @${name} ${directives[name]}`] : []))

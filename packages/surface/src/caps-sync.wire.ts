@@ -1,17 +1,15 @@
 import { readActiveRegistry } from "@capcli/engine";
-import type { StatusCommandOptions, VerbResult } from "@capcli/protocol";
-import { type AuthenticatedPermit, TOKEN_CAGE } from "@capcli/protocol";
+import { type AuthenticatedPermit, type StatusCommandOptions, TOKEN_CAGE, type VerbResult } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
 import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
 import { assertFieldsKnownCore } from "./args.core.js";
-import { CAPS_VIEW_ENTRY, toCapsSyncEntitiesCore } from "./caps-sync.core.js";
+import { CAPS_VIEW_ENTRY, computeSnapshotSha, toCapsSyncEntitiesCore } from "./caps-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
-import { computeSnapshotSha } from "./receipt.core.js";
 import { buildCapsSnapshot } from "./registry-projection.wire.js";
 
 import { assertKnownSlice } from "./surface-policy.core.js";
 
-import { runEntitySyncCycle } from "./sync-entity.wire.js";
+import { runEntitySyncCycle } from "./sync-read.wire.js";
 import type { CapcliTransportDeps } from "./transport.types.js";
 
 export async function runCapsSyncCycle(args: {
@@ -23,7 +21,7 @@ export async function runCapsSyncCycle(args: {
   readonly effectiveTty: boolean;
 }): Promise<VerbResult> {
   const { deps, input, auth, scopeKey, opts, effectiveTty } = args;
-  if (opts.sliceCell !== undefined) assertKnownSlice(new Set(Object.keys(readActiveRegistry(deps.store)?.cells ?? {})), opts.sliceCell);
+  if (opts.slice !== undefined) assertKnownSlice(new Set(Object.keys(readActiveRegistry(deps.store)?.cells ?? {})), opts.slice);
   const {
     caps: fullCaps,
     writeSeq,
@@ -35,7 +33,7 @@ export async function runCapsSyncCycle(args: {
   const params: JsonObject = {
     attention: Boolean(opts.attention),
     permit_id: auth.id,
-    ...(opts.sliceCell !== undefined ? { slice: opts.sliceCell } : {}),
+    ...(opts.slice !== undefined ? { slice: opts.slice } : {}),
   };
   return runEntitySyncCycle(deps, input, {
     verb: "status",

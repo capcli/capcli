@@ -3,21 +3,23 @@ import {
   CLI_COMMAND_SPECS,
   CLI_FLAG_SPECS,
   CapcliDomainError,
+  type CapcliVerb,
+  type CliCommandSpec,
+  type CliFlagSpec,
   DiagCode,
-  EXIT_CODES,
+  type JcsObject,
+  type JcsValue,
+  type OutputFormat,
+  type ParsedCommand,
   TRANSPORT_HEADERS,
   acceptedFlagsForVerb,
-  canonicalizeJcs,
   coerceCliFlagValueCore,
   contractError,
   createCapcliError,
-  createDiagnostic,
   fromEntries,
   isArrayOf,
-  isJcsObject,
   isOutputFormat,
-  parseDurationMsCore,
-  parseJsonValue,
+  normalizeRpcAddrCore,
   parsedCommandOfWireCore,
   resolveCommandSpec,
   resolveEmitPositionals,
@@ -27,41 +29,16 @@ import {
   validateTransportArgs,
   validateUpTls,
 } from "@capcli/protocol";
-import type { CapcliVerb, CliFlagSpec, JcsObject, JcsValue, OutputFormat, ParsedCommand } from "@capcli/protocol";
-import {
-  type AxisFlags,
-  type JsonSchemaProperty,
-  type TransportCapabilities,
-  type TransportCommandSpec,
-  validateAxisRequest,
-} from "@dyffr/contracts";
-import { normalizeBindAddr, normalizeRpcAddr } from "./addr.core.js";
+import { normalizeBindAddr } from "./addr.core.js";
 
-export class CliFlagError extends CapcliDomainError {
-  public readonly flagCode: string;
-  public readonly hint: string | undefined;
-
-  public constructor(flagCode: string, message: string, hint?: string) {
-    super(
-      "CliFlagError",
-      EXIT_CODES.ERROR,
-      createDiagnostic({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: message, culprit: "caller" }),
-      message,
-    );
-    this.flagCode = flagCode;
-    this.hint = hint;
-  }
-}
-
-export type MetaAction =
+type MetaAction =
   | { readonly kind: "help"; readonly verb?: CapcliVerb | undefined; readonly format?: OutputFormat | undefined }
   | { readonly kind: "version"; readonly format?: OutputFormat | undefined }
   | { readonly kind: "run"; readonly argv: readonly string[] };
 
-export const flagNameOf = (token: string): string =>
-  token.startsWith("--") && token.includes("=") ? token.slice(0, token.indexOf("=")) : token;
+const flagNameOf = (token: string): string => (token.startsWith("--") && token.includes("=") ? token.slice(0, token.indexOf("=")) : token);
 
-export const beforeDashDash = (argv: readonly string[]): readonly string[] => {
+const beforeDashDash = (argv: readonly string[]): readonly string[] => {
   const end = argv.indexOf("--");
   return end === -1 ? argv : argv.slice(0, end);
 };
@@ -101,13 +78,13 @@ export function rejectBannedFlags(argv: readonly string[]): void {
     });
 }
 
-export const shortFlagHint = (name: string): string => {
+const shortFlagHint = (name: string): string => {
   if (name === "-v") return "; did you mean -V (--version)?";
   if (name === "-H") return "; did you mean -h (--help)?";
   return "";
 };
 
-export interface ArgvFlagValue {
+interface ArgvFlagValue {
   readonly val: string;
   readonly step: number;
 }
@@ -115,16 +92,7 @@ export interface ArgvFlagValue {
 const isMissingValue = (next: string | undefined, style: "global" | "verb"): boolean =>
   next === undefined || next.startsWith("--") || (style === "global" ? next.length === 0 : next === "--");
 
-const missingValueError = (name: string, style: "global" | "verb"): CapcliDomainError =>
-  createCapcliError({
-    code: DiagCode.E_NEEDS_INPUT,
-    remedy:
-      style === "global" ? `flag ${name} requires a value` : `flag ${name} requires a value; usage: ${name} <value> or ${name}=<value>`,
-    culprit: "caller",
-    nextCommand: `${name} <value>`,
-  });
-
-export function readArgvFlagValue(
+function readArgvFlagValue(
   argv: readonly string[],
   idx: number,
   name: string,
@@ -136,7 +104,14 @@ export function readArgvFlagValue(
   if (eq !== -1) return { val: token.slice(eq + 1), step: 1 };
   const next = argv[idx + 1];
   if (kind === "boolean") return next === "true" || next === "false" ? { val: next, step: 2 } : { val: "true", step: 1 };
-  if (isMissingValue(next, style)) throw missingValueError(name, style);
+  if (isMissingValue(next, style))
+    throw createCapcliError({
+      code: DiagCode.E_NEEDS_INPUT,
+      remedy:
+        style === "global" ? `flag ${name} requires a value` : `flag ${name} requires a value; usage: ${name} <value> or ${name}=<value>`,
+      culprit: "caller",
+      nextCommand: `${name} <value>`,
+    });
   return { val: next ?? "", step: 2 };
 }
 
@@ -171,7 +146,7 @@ export function scanBinMeta(argv: readonly string[]): MetaAction {
 }
 
 function validateGlobalFlagValue(name: string, raw: string): void {
-  const spec = CLI_FLAG_SPECS.find((candidate) => candidate.cliFlag === name);
+  const spec = CLI_FLAG_SPECS.find((candidate) => candidate.cli_flag === name);
   if (spec === undefined) return;
   try {
     validateCliFlagValueCore(spec, raw);
@@ -181,7 +156,7 @@ function validateGlobalFlagValue(name: string, raw: string): void {
   }
 }
 
-const GLOBAL_VALUE_FLAGS: readonly string[] = CLI_FLAG_SPECS.filter((spec) => spec.globalValue === true).map((spec) => spec.cliFlag);
+const GLOBAL_VALUE_FLAGS: readonly string[] = CLI_FLAG_SPECS.filter((spec) => spec.global_value === true).map((spec) => spec.cli_flag);
 
 interface GlobalScan {
   readonly help: boolean | undefined;
@@ -303,7 +278,7 @@ function parseRestMeta(scan: GlobalScan): MetaAction {
   if (!first.startsWith("-")) throw unknownVerbError(first, "capcli --help");
   const laterVerb = scan.rest.find((token) => resolveCommandSpec(token) !== undefined);
   const flagName = first.includes("=") ? first.slice(0, first.indexOf("=")) : first;
-  const knownFlag = CLI_FLAG_SPECS.some((spec) => spec.cliFlag === flagName);
+  const knownFlag = CLI_FLAG_SPECS.some((spec) => spec.cli_flag === flagName);
   if (laterVerb !== undefined && knownFlag)
     throw contractError(
       `flag ${first} must come after the verb; only --format and --state-dir may precede it; usage: capcli ${laterVerb} ${first}`,
@@ -360,14 +335,13 @@ function normalizeGlobalPrefix(argv: readonly string[]): readonly string[] | und
   return [verbToken, ...prefix, ...argv.slice(idx + 1)];
 }
 
-export interface ShellParseOptions {
+interface ShellParseOptions {
   readonly allowMissingRequired?: boolean | undefined;
   readonly normalizeFlagValue?: ((verb: CapcliVerb, spec: CliFlagSpec, value: string) => string) | undefined;
 }
 
 export interface ShellInvocation {
   readonly command: ParsedCommand;
-  readonly passthroughArgv: readonly string[];
   readonly permitToken?: string | undefined;
   readonly headers: Readonly<Record<string, string>>;
   readonly verb: CapcliVerb;
@@ -377,7 +351,6 @@ export interface ShellInvocation {
 }
 
 interface ShellAcc {
-  readonly passthrough: readonly string[];
   readonly positional: readonly string[];
   readonly wireArgs: Readonly<Record<string, JcsValue>>;
   readonly format: OutputFormat | undefined;
@@ -388,7 +361,6 @@ interface ShellAcc {
 }
 
 const EMPTY_ACC: ShellAcc = {
-  passthrough: [],
   positional: [],
   wireArgs: {},
   format: undefined,
@@ -400,9 +372,9 @@ const EMPTY_ACC: ShellAcc = {
 
 function throwUnknownFlag(verb: CapcliVerb, name: string): never {
   const usage = `capcli ${verb} --help`;
-  const elsewhere = CLI_FLAG_SPECS.find((spec) => spec.cliFlag === name);
+  const elsewhere = CLI_FLAG_SPECS.find((spec) => spec.cli_flag === name);
   if (elsewhere !== undefined) {
-    const validOn = elsewhere.verbs === "universal" ? (elsewhere.universalVerbs?.join(", ") ?? "all verbs") : elsewhere.verbs.join(", ");
+    const validOn = elsewhere.verbs === "universal" ? (elsewhere.universal_verbs?.join(", ") ?? "all verbs") : elsewhere.verbs.join(", ");
     throw contractError(`flag ${name} is invalid for ${verb}; valid on: ${validOn}`, usage);
   }
   throw contractError(`unknown flag ${name}${suggestionSuffix(name, [...acceptedFlagsForVerb(verb), "--version"])}`, usage);
@@ -413,8 +385,8 @@ const nextHeadersForFlag = (
   spec: CliFlagSpec,
   val: string,
 ): Readonly<Record<string, string>> => {
-  if (spec.cliFlag === "--format") return { ...headers, [TRANSPORT_HEADERS.EXPLICIT_FORMAT]: "1" };
-  return spec.headerKey !== undefined ? { ...headers, [spec.headerKey]: val } : headers;
+  if (spec.cli_flag === "--format") return { ...headers, [TRANSPORT_HEADERS.EXPLICIT_FORMAT]: "1" };
+  return spec.header_key !== undefined ? { ...headers, [spec.header_key]: val } : headers;
 };
 
 interface ApplyTokenInput {
@@ -428,7 +400,7 @@ interface ApplyTokenInput {
 
 const resolveApplySpec = (input: ApplyTokenInput): CliFlagSpec => {
   const spec = CLI_FLAG_SPECS.find(
-    (candidate) => candidate.wireOnly !== true && candidate.cliFlag === input.name && specAppliesToVerb(candidate, input.verb),
+    (candidate) => candidate.wire_only !== true && candidate.cli_flag === input.name && specAppliesToVerb(candidate, input.verb),
   );
   if (spec === undefined) throwUnknownFlag(input.verb, input.name);
   if (input.acc.seen.includes(input.name))
@@ -437,7 +409,7 @@ const resolveApplySpec = (input: ApplyTokenInput): CliFlagSpec => {
 };
 
 const ADDR_NORMALIZERS: Readonly<Record<string, (value: string) => string>> = {
-  "--rpc-addr": (value) => normalizeRpcAddr(value, "init"),
+  "--rpc-addr": (value) => normalizeRpcAddrCore(value, { allowHttps: true }),
   "--webhook-addr": (value) => normalizeBindAddr("--webhook-addr", value),
   "--mcp-addr": (value) => normalizeBindAddr("--mcp-addr", value),
 };
@@ -446,7 +418,7 @@ const normalizedFlagValue = (input: ApplyTokenInput, spec: CliFlagSpec): { reado
   const validated = validateCliFlagValueCore(spec, input.rawVal, input.verb);
   const val = isArrayOf(validated) ? validated.join(",") : String(validated);
   const normalize = input.opts.normalizeFlagValue;
-  const normalized = normalize !== undefined ? normalize(input.verb, spec, val) : (ADDR_NORMALIZERS[spec.cliFlag]?.(val) ?? val);
+  const normalized = normalize !== undefined ? normalize(input.verb, spec, val) : (ADDR_NORMALIZERS[spec.cli_flag]?.(val) ?? val);
   const wireVal = normalized === val ? validated : (coerceCliFlagValueCore(spec, normalized) ?? normalized);
   return { normalized, wireVal };
 };
@@ -456,17 +428,12 @@ function applyToken(input: ApplyTokenInput): ShellAcc {
   if (!token.startsWith("--")) return { ...acc, positional: [...acc.positional, token] };
   const spec = resolveApplySpec(input);
   const { normalized, wireVal } = normalizedFlagValue(input, spec);
-  const passthrough =
-    spec.headerKey !== undefined || spec.cliFlag === "--permit" || spec.cliOnly === true
-      ? acc.passthrough
-      : [...acc.passthrough, `--${spec.wireKey}=${normalized}`];
   return {
-    passthrough,
     positional: acc.positional,
-    wireArgs: { ...acc.wireArgs, [spec.wireKey]: wireVal },
-    format: spec.cliFlag === "--format" && isOutputFormat(normalized) ? normalized : acc.format,
+    wireArgs: { ...acc.wireArgs, [spec.wire_key]: wireVal },
+    format: spec.cli_flag === "--format" && isOutputFormat(normalized) ? normalized : acc.format,
     headers: nextHeadersForFlag(acc.headers, spec, normalized),
-    permitToken: spec.cliFlag === "--permit" ? normalized : acc.permitToken,
+    permitToken: spec.cli_flag === "--permit" ? normalized : acc.permitToken,
     rawOnly: acc.rawOnly,
     seen: [...acc.seen, name],
   };
@@ -491,7 +458,7 @@ function foldFlagToken(
     );
   const name = flagNameOf(token);
   const spec = CLI_FLAG_SPECS.find(
-    (candidate) => candidate.wireOnly !== true && candidate.cliFlag === name && specAppliesToVerb(candidate, verb),
+    (candidate) => candidate.wire_only !== true && candidate.cli_flag === name && specAppliesToVerb(candidate, verb),
   );
   if (spec === undefined) throwUnknownFlag(verb, name);
   const { val, step } = readArgvFlagValue(argv, idx, name, spec.kind === "boolean" ? "boolean" : "value", "verb");
@@ -525,7 +492,7 @@ function normalizeSubcommandPositionals(verb: CapcliVerb, raw: readonly string[]
   return raw;
 }
 
-function resolveShellVerb(verbToken: string | undefined): { readonly verb: CapcliVerb; readonly positionalKeys: readonly string[] } {
+function resolveShellVerb(verbToken: string | undefined): CliCommandSpec {
   const cmdSpec = resolveCommandSpec(verbToken);
   if (cmdSpec !== undefined) return cmdSpec;
   const valid = validVerbs();
@@ -547,7 +514,7 @@ function resolveShellVerb(verbToken: string | undefined): { readonly verb: Capcl
 function validateShellArgs(verb: CapcliVerb, wireArgs: JcsObject, headers: Readonly<Record<string, string>>, lenient: boolean): void {
   if (verb === "up") validateUpTls(wireArgs);
   const cliOnlyKeys = new Set(
-    CLI_FLAG_SPECS.filter((spec) => spec.cliOnly === true && specAppliesToVerb(spec, verb)).map((spec) => spec.wireKey),
+    CLI_FLAG_SPECS.filter((spec) => spec.cli_only === true && specAppliesToVerb(spec, verb)).map((spec) => spec.wire_key),
   );
   if (verb === "up") cliOnlyKeys.add("rpc_addr");
   const args: Record<string, JcsValue> = {};
@@ -566,11 +533,11 @@ export function parseShellInvocation(argv: readonly string[], opts: ShellParseOp
   const cmdSpec = resolveShellVerb(argv[0]);
   const acc = foldShellTokens(argv, cmdSpec.verb, opts);
   const positional = resolveEmitPositionals(normalizeSubcommandPositionals(cmdSpec.verb, acc.positional), acc.wireArgs);
-  const openKeys = cmdSpec.positionalKeys.filter((k) => acc.wireArgs[k] === undefined);
+  const openKeys = cmdSpec.positional_keys.filter((k) => acc.wireArgs[k] === undefined);
   const mapped = positional.slice(0, openKeys.length).map((value, idx) => [openKeys[idx] ?? "", value] as const);
   const wireArgs: Record<string, JcsValue> = { ...acc.wireArgs, ...fromEntries(mapped) };
   const maxPositional =
-    cmdSpec.verb === "inspect" || cmdSpec.verb === "verify" || cmdSpec.verb === "apply" ? 1 : cmdSpec.positionalKeys.length;
+    cmdSpec.verb === "inspect" || cmdSpec.verb === "verify" || cmdSpec.verb === "apply" ? 1 : cmdSpec.positional_keys.length;
   if (positional.length > maxPositional)
     throw contractError(
       `unexpected positional argument ${JSON.stringify(positional[maxPositional])} for ${cmdSpec.verb}`,
@@ -581,7 +548,6 @@ export function parseShellInvocation(argv: readonly string[], opts: ShellParseOp
   validateShellArgs(cmdSpec.verb, wireArgs, acc.headers, opts.allowMissingRequired === true);
   return {
     command: parsedCommandOfWireCore(cmdSpec.verb, positional, wireArgs),
-    passthroughArgv: [cmdSpec.verb, ...mapped.map(([k, v]) => `--${k}=${v}`), ...acc.passthrough],
     permitToken: acc.permitToken,
     headers: acc.headers,
     verb: cmdSpec.verb,
@@ -593,208 +559,4 @@ export function parseShellInvocation(argv: readonly string[], opts: ShellParseOp
 
 export function validateShellInvocation(shell: ShellInvocation): void {
   validateShellArgs(shell.verb, shell.wireArgs, shell.headers, false);
-}
-
-export interface ParsedTransportCommand {
-  readonly command: TransportCommandSpec;
-  readonly args: JcsObject;
-  readonly sync: AxisFlags;
-}
-
-export interface TransportCommandCatalog {
-  readonly name: string;
-  readonly capabilities: TransportCapabilities;
-  readonly commands: readonly TransportCommandSpec[];
-}
-
-const flagError = (message: string): CliFlagError => new CliFlagError("INVALID_FLAG", message);
-
-function parsePositiveInt(raw: string, flagName: string): number {
-  if (!/^[1-9][0-9]*$/.test(raw)) throw flagError(`${flagName} requires positive integer`);
-  const val = Number(raw);
-  if (!Number.isSafeInteger(val)) throw flagError(`${flagName} exceeds safe integer range`);
-  return val;
-}
-
-const toKebabCase = (name: string): string => name.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
-
-function readNextValue(
-  argv: readonly string[],
-  idx: number,
-  flag: string,
-  inlineVal: string | undefined,
-): { readonly val: string; readonly step: number } {
-  if (inlineVal !== undefined) return { val: inlineVal, step: 0 };
-  const next = argv[idx + 1];
-  if (next === undefined) throw flagError(`Flag "${flag}" requires a value`);
-  return { val: next, step: 1 };
-}
-
-function coerceIntegerArg(raw: string, flagName: string): number {
-  if (!/^-?(0|[1-9][0-9]*)$/.test(raw) || raw === "-0") throw flagError(`Flag "${flagName}" expects integer`);
-  const n = Number(raw);
-  if (!Number.isSafeInteger(n)) throw flagError(`Flag "${flagName}" exceeds safe integer range`);
-  return n;
-}
-
-function coerceNumberArg(raw: string, flagName: string): number {
-  const n = Number(raw);
-  if (raw.trim().length === 0 || !Number.isFinite(n) || Object.is(n, -0)) throw flagError(`Flag "${flagName}" expects number`);
-  return n;
-}
-
-function coerceBooleanArg(raw: string, flagName: string): boolean {
-  if (raw === "true" || raw === "1") return true;
-  if (raw === "false" || raw === "0") return false;
-  throw flagError(`Flag "${flagName}" expects boolean`);
-}
-
-function coerceScalarArg(prop: JsonSchemaProperty, raw: string, flagName: string): JcsValue {
-  if (prop.type === "integer") return coerceIntegerArg(raw, flagName);
-  if (prop.type === "number") return coerceNumberArg(raw, flagName);
-  if (prop.type === "boolean") return coerceBooleanArg(raw, flagName);
-  return raw;
-}
-
-function coerceSchemaArg(prop: JsonSchemaProperty, raw: string, flagName: string): JcsValue {
-  let value: JcsValue;
-  if (prop.type === "array") {
-    value = raw.length === 0 ? [] : raw.split(",");
-  } else if (prop.type === "object") {
-    let parsed: JcsValue;
-    try {
-      parsed = parseJsonValue(raw);
-    } catch {
-      throw flagError(`Flag "${flagName}" expects JSON object`);
-    }
-    if (!isJcsObject(parsed)) throw flagError(`Flag "${flagName}" expects JSON object`);
-    value = parsed;
-  } else {
-    value = coerceScalarArg(prop, raw, flagName);
-  }
-  if (prop.enum !== undefined && !prop.enum.some((opt) => canonicalizeJcs(opt) === canonicalizeJcs(value))) {
-    throw flagError(`Flag "${flagName}" must be one of: ${prop.enum.map(String).join(", ")}`);
-  }
-  return value;
-}
-
-type SyncAcc = { -readonly [K in keyof AxisFlags]: AxisFlags[K] };
-type AxisPatch = (val: string) => Partial<SyncAcc>;
-
-const AXIS_PATCHES: Readonly<Record<string, AxisPatch>> = {
-  since: (val) => ({ since: val }),
-  have: (val) => {
-    if (!/^[^:\s]+:(0|[1-9][0-9]*)$/.test(val)) throw flagError(`Invalid --have attestation "${val}"`);
-    return { have: val };
-  },
-  repair: (val) => ({ repair: val }),
-  fields: (val) => {
-    const list = val.split(",").filter((s) => s.length > 0);
-    if (list.length === 0) throw flagError("--fields requires at least one field");
-    return { fields: list };
-  },
-  budget: (val) => ({ budget: parsePositiveInt(val, "--budget") }),
-  after: (val) => ({ after: val }),
-  format: (val) => {
-    if (!isOutputFormat(val)) throw flagError(`Invalid format "${val}"`);
-    return { format: val };
-  },
-  "if-state": (val) => ({ ifState: val }),
-  "op-id": (val) => ({ opId: val }),
-  until: (val) => ({ until: val }),
-  timeout: (val) => {
-    const ms = parseDurationMsCore(val);
-    if (ms === null) throw flagError(`Invalid duration "${val}"`);
-    return { timeoutMs: ms };
-  },
-  "progress-fd": (val) => ({ progressFd: parsePositiveInt(val, "--progress-fd") }),
-};
-
-interface TransportParseState {
-  readonly command: TransportCommandSpec;
-  readonly sync: SyncAcc;
-  readonly args: Readonly<Record<string, JcsValue>>;
-}
-
-interface TokenResult {
-  readonly state: TransportParseState;
-  readonly step: number;
-}
-
-function applyAxisFlag(
-  name: string,
-  argv: readonly string[],
-  idx: number,
-  inlineVal: string | undefined,
-  state: TransportParseState,
-): TokenResult | null {
-  if (name === "plan") return { state: { ...state, sync: { ...state.sync, plan: true } }, step: 0 };
-  if (name === "allow-racy-cas") return { state: { ...state, sync: { ...state.sync, allowRacyCas: true } }, step: 0 };
-  const patch = AXIS_PATCHES[name];
-  if (patch === undefined) return null;
-  const { val, step } = readNextValue(argv, idx, `--${name}`, inlineVal);
-  return { state: { ...state, sync: { ...state.sync, ...patch(val) } }, step };
-}
-
-function findArgKey(cmd: TransportCommandSpec, flagName: string): string | null {
-  for (const key of cmd.argKeys) {
-    if (key === flagName || toKebabCase(key) === flagName) return key;
-  }
-  return null;
-}
-
-function consumeFlagToken(
-  argv: readonly string[],
-  idx: number,
-  flagName: string,
-  inlineVal: string | undefined,
-  state: TransportParseState,
-): TokenResult {
-  const axisRes = applyAxisFlag(flagName, argv, idx, inlineVal, state);
-  if (axisRes !== null) return axisRes;
-  const argKey = findArgKey(state.command, flagName);
-  if (argKey === null) throw new CliFlagError("UNKNOWN_FLAG", `Unknown flag "--${flagName}"`);
-  const prop = state.command.inputSchema.properties[argKey] ?? {};
-  if (prop.type === "boolean" && inlineVal === undefined && (argv[idx + 1] === undefined || argv[idx + 1]?.startsWith("--"))) {
-    return { state: { ...state, args: { ...state.args, [argKey]: true } }, step: 0 };
-  }
-  const { val, step } = readNextValue(argv, idx, `--${flagName}`, inlineVal);
-  return { state: { ...state, args: { ...state.args, [argKey]: coerceSchemaArg(prop, val, `--${flagName}`) } }, step };
-}
-
-function consumeArgvTokens(argv: readonly string[], initial: TransportParseState): TransportParseState {
-  let state = initial;
-  for (let i = 1; i < argv.length; i++) {
-    const rawTok = argv[i];
-    if (rawTok === undefined || !rawTok.startsWith("--")) {
-      throw flagError(`Unexpected positional argument "${rawTok ?? ""}"`);
-    }
-    const eqIdx = rawTok.indexOf("=");
-    const flagName = eqIdx === -1 ? rawTok.slice(2) : rawTok.slice(2, eqIdx);
-    const inlineVal = eqIdx === -1 ? undefined : rawTok.slice(eqIdx + 1);
-    const result = consumeFlagToken(argv, i, flagName, inlineVal, state);
-    state = result.state;
-    i += result.step;
-  }
-  return state;
-}
-
-export function parseTransportCommandArgv(
-  catalog: TransportCommandCatalog,
-  argv: readonly string[],
-  isTty: boolean,
-): ParsedTransportCommand {
-  const cmdName = argv[0];
-  if (cmdName === undefined || cmdName.startsWith("-")) {
-    throw flagError(`Unknown or missing command for app "${catalog.name}"`);
-  }
-  const command = catalog.commands.find((c) => c.name === cmdName);
-  if (command === undefined) throw new CliFlagError("UNKNOWN_COMMAND", `Unknown command "${cmdName}"`);
-  const state = consumeArgvTokens(argv, { command, sync: { format: isTty ? "human" : "compact" }, args: {} });
-  const axisErr = validateAxisRequest(catalog.capabilities, command.kind, state.sync);
-  if (axisErr !== null) throw new CliFlagError(axisErr.code, axisErr.message);
-  for (const req of command.inputSchema.required ?? []) {
-    if (!Object.hasOwn(state.args, req)) throw flagError(`Missing required flag "--${toKebabCase(req)}"`);
-  }
-  return { command, args: state.args, sync: state.sync };
 }

@@ -1,6 +1,5 @@
 import type { RegistryJson, RegistryViewColumn, SchemaNode, SchemaPrimitiveKind } from "@capcli/protocol";
-import { cmpLex } from "@capcli/protocol";
-import { sortedEntriesCore } from "./sorted-entries.core.js";
+import { cmpLex, sortRecordEntries } from "@capcli/protocol";
 
 const PRIM_TS: Readonly<Record<SchemaPrimitiveKind, string>> = { string: "string", int: "Int", number: "number", boolean: "boolean" };
 const VIEW_COL_TS: Readonly<Record<RegistryViewColumn["type"], string>> = {
@@ -33,7 +32,7 @@ const SCHEMA_TS_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode, reg:
   object: (n, reg) => {
     if (n.kind !== "object") return "never";
     const req = new Set(n.required);
-    const fields = sortedEntriesCore(n.properties).map(([k, v]) => {
+    const fields = sortRecordEntries(n.properties).map(([k, v]) => {
       const opt = !req.has(k) || v.kind === "optional";
       const inner = v.kind === "optional" ? v.inner : v;
       return `readonly ${JSON.stringify(k)}${opt ? "?" : ""}: ${schemaTs(inner, reg)}${opt ? " | undefined" : ""}`;
@@ -48,15 +47,15 @@ const ifaceBlock = (name: string, lines: readonly string[]): string =>
   lines.length === 0 ? `  interface ${name} {}` : `  interface ${name} {\n${lines.join("\n")}\n  }`;
 
 export function emitContractsDtsCore(registry: RegistryJson): string {
-  const sortedCells = sortedEntriesCore(registry.cells);
+  const sortedCells = sortRecordEntries(registry.cells);
   const cellLines = sortedCells.flatMap(([cid, cell]) =>
-    sortedEntriesCore(cell.messages).map(
+    sortRecordEntries(cell.messages).map(
       ([msg, spec]) => `    readonly ${JSON.stringify(`${cid}.${msg}`)}: ${schemaTs(spec.schema, registry)};`,
     ),
   );
   const topicMap = new Map<string, Set<string>>();
   for (const [, cell] of sortedCells) {
-    for (const [topic, sub] of sortedEntriesCore(cell.subscribes)) {
+    for (const [topic, sub] of sortRecordEntries(cell.subscribes)) {
       const set = topicMap.get(topic) ?? new Set<string>();
       set.add(schemaTs(sub.schema, registry));
       topicMap.set(topic, set);
@@ -65,8 +64,8 @@ export function emitContractsDtsCore(registry: RegistryJson): string {
   const topicLines = [...topicMap.entries()]
     .sort(([a], [b]) => cmpLex(a, b))
     .map(([topic, types]) => `    readonly ${JSON.stringify(topic)}: ${[...types].sort(cmpLex).join(" | ")};`);
-  const ioLines = sortedEntriesCore(registry.resources).map(([rid, res]) => {
-    const ops = sortedEntriesCore(res.operations).map(
+  const ioLines = sortRecordEntries(registry.resources).map(([rid, res]) => {
+    const ops = sortRecordEntries(res.operations).map(
       ([op, spec]) =>
         `readonly ${JSON.stringify(op)}: { readonly req: ${schemaTs(spec.req, registry)}; readonly res: ${schemaTs(spec.res, registry)} }`,
     );
@@ -75,7 +74,7 @@ export function emitContractsDtsCore(registry: RegistryJson): string {
   const stateLines = sortedCells.map(
     ([cid, cell]) => `    readonly ${JSON.stringify(cid)}: ${cell.state_schema === null ? "null" : schemaTs(cell.state_schema, registry)};`,
   );
-  const viewLines = sortedEntriesCore(registry.views).map(([vid, view]) => {
+  const viewLines = sortRecordEntries(registry.views).map(([vid, view]) => {
     const row =
       view.columns.length === 0
         ? "Record<string, never>"
@@ -93,7 +92,7 @@ export function emitContractsDtsCore(registry: RegistryJson): string {
             .join("; ")} }`;
     return `    readonly ${JSON.stringify(vid)}: { readonly params: ${params}; readonly row: ${row} };`;
   });
-  const externalViewLines = sortedEntriesCore(registry.external_views ?? {}).map(
+  const externalViewLines = sortRecordEntries(registry.external_views ?? {}).map(
     ([key, spec]) =>
       `    readonly ${JSON.stringify(key)}: { readonly params: ${schemaTs(spec.params, registry)}; readonly row: ${schemaTs(spec.row, registry)} };`,
   );

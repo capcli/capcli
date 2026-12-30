@@ -3,11 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_SYSTEM_LIMITS, DiagCode, type IoExecutionResult, type ResourceSpec, type SchemaNode } from "@capcli/protocol";
-import { hmacSha256Hex, sha256Hex } from "@capcli/runtime";
+import { encodeBase64, hmacSha256Hex, sha256Hex } from "@capcli/runtime";
 import type { IoHost } from "../src/driver.types.js";
 import { classifyIoResponse } from "../src/io.core.js";
 import { executeIoOutboxItem, runIoOutboxTick } from "../src/io.wire.js";
-import { findVaultLeakCore, findVaultScanLeakCore, redactVaultLiteralsCore } from "../src/secret-leak.core.js";
+import { findVaultLeak, redactVaultLiteralsCore } from "../src/secret-leak.core.js";
 import { createVaultCacheCore } from "../src/vault-policy.core.js";
 import { resolveAllVaultLiterals, writeVaultSecret } from "../src/vault.wire.js";
 import { deriveWebhookDedupKeyCore } from "../src/webhook-parse.core.js";
@@ -167,20 +167,34 @@ describe("worker c io regressions", () => {
   });
 
   test("P2 secrets shorter than 8 chars are scanned and redacted", () => {
-    expect(findVaultLeakCore("echo abc here", ["abc"])?.kind).toBe("raw");
-    expect(redactVaultLiteralsCore("echo abc here", ["abc"]).text).toBe("echo [REDACTED] here");
+    expect(findVaultLeak("echo abc here", ["abc"], { encodeBase64 })?.kind).toBe("raw");
+    expect(redactVaultLiteralsCore("echo abc here", ["abc"], encodeBase64).text).toBe("echo [REDACTED] here");
   });
 
   test("short secrets flag admission scan only exact or in secret context", () => {
-    expect(findVaultScanLeakCore('{"id":"hello-123"}', ["abc123"])).toBe(null);
-    expect(findVaultScanLeakCore('{"id":"abc123"}', ["abc123"])).toBe(null);
-    expect(findVaultScanLeakCore('{"id":"xabc123y"}', ["abc123"])).toBe(null);
-    expect(findVaultScanLeakCore("abc123", ["abc123"])).toEqual({ kind: "raw", confidence: "low" });
-    expect(findVaultScanLeakCore('{"token":"abc123"}', ["abc123"])).toEqual({ kind: "raw", confidence: "low" });
-    expect(findVaultScanLeakCore("api_key=abc123", ["abc123"])).toEqual({ kind: "raw", confidence: "low" });
-    expect(findVaultScanLeakCore("Authorization: Bearer abc123", ["abc123"])).toEqual({ kind: "raw", confidence: "low" });
-    expect(findVaultScanLeakCore('{"token":"abc1234"}', ["abc123"])).toBe(null);
-    expect(findVaultScanLeakCore('{"id":"dummy-secret-value-1234567890"}', ["dummy-secret-value-1234567890"])).toEqual({
+    expect(findVaultLeak('{"id":"hello-123"}', ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toBe(null);
+    expect(findVaultLeak('{"id":"abc123"}', ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toBe(null);
+    expect(findVaultLeak('{"id":"xabc123y"}', ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toBe(null);
+    expect(findVaultLeak("abc123", ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toEqual({ kind: "raw", confidence: "low" });
+    expect(findVaultLeak('{"token":"abc123"}', ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toEqual({
+      kind: "raw",
+      confidence: "low",
+    });
+    expect(findVaultLeak("api_key=abc123", ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toEqual({
+      kind: "raw",
+      confidence: "low",
+    });
+    expect(findVaultLeak("Authorization: Bearer abc123", ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toEqual({
+      kind: "raw",
+      confidence: "low",
+    });
+    expect(findVaultLeak('{"token":"abc1234"}', ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toBe(null);
+    expect(
+      findVaultLeak('{"id":"dummy-secret-value-1234567890"}', ["dummy-secret-value-1234567890"], {
+        encodeBase64,
+        shortSecrets: "contextual",
+      }),
+    ).toEqual({
       kind: "raw",
       confidence: "high",
     });
@@ -227,8 +241,8 @@ describe("worker c io regressions", () => {
         now_ms: 2_000_000,
       },
       secrets: [secret],
-      targetSchema: idSchema,
-      requireClean: false,
+      target_schema: idSchema,
+      require_clean: false,
     });
     expect(stale.http_status).toBe(401);
     expect(admitted).toEqual([]);

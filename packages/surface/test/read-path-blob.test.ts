@@ -3,13 +3,12 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ViewSpec } from "@capcli/protocol";
-import { DiagCode, assertBlobMimeMatches } from "@capcli/protocol";
+import { DiagCode, type ViewSpec, assertBlobMimeMatches } from "@capcli/protocol";
 import { readFileBytes, readWorktreeBlobBytes } from "@capcli/runtime";
 import { parseAfterCursorCore } from "../src/args.core.js";
 import { getDefaultViewEntryCore } from "../src/default-views.core.js";
-import { receiptOutResult } from "../src/receipt.core.js";
-import { mergeFenceFieldsCore, scalarFenceColsCore } from "../src/sync-entity-policy.core.js";
+import { mergeFenceFieldsCore, scalarFenceColsCore } from "../src/sync.core.js";
+import { receiptOutResult } from "../src/transport.wire.js";
 
 const enc = new TextEncoder();
 

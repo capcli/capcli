@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { win32 } from "node:path";
 import { DiagCode, canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/protocol";
 import { generateEd25519KeyPairSync, sha256Bytes, signEd25519Sync } from "@capcli/runtime";
-import { parseBundleSigFileCore } from "../src/bundle-manifest-parse.core.js";
+import { parseBundleSigFileCore } from "../src/bundle-manifest.core.js";
 import { assertBundleManifestMatchesCore, buildBundleManifestCore, buildBundleManifestFromFilesCore } from "../src/bundle-manifest.core.js";
-import type { BundleManifestV2 } from "../src/bundle-manifest.types.js";
+import type { BundleManifestV2 } from "../src/bundle-manifest.core.js";
 
 const enc = new TextEncoder();
 const BUNDLE_SHA = "a".repeat(64);

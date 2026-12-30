@@ -2,14 +2,23 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TRANSPORT_CAPABILITIES, type VerbResult, buildTransportCommands, hasRequestedOutFileCore } from "@capcli/protocol";
-import type { TransportApp, TransportInvocationInput } from "@dyffr/contracts";
-import { normalizeBindAddr, normalizeRpcAddr } from "../src/addr.core.js";
+import {
+  type CapcliVerb,
+  TRANSPORT_CAPABILITIES,
+  type VerbResult,
+  buildTransportCommands,
+  hasRequestedOutFileCore,
+  normalizeRpcAddrCore,
+  renderHelpTextCore,
+  toErrorPayload,
+} from "@capcli/protocol";
+import type { TransportInvocationInput } from "@dyffr/contracts";
+import { normalizeBindAddr } from "../src/addr.core.js";
 import { type BinSpec, runBinMain, startBin, startRemoteBin } from "../src/bin-main.wire.js";
-import { buildCliHelpText, buildRemoteCliHelpText } from "../src/cli-help.core.js";
 import { parseShellInvocation } from "../src/cli-parse.core.js";
 import { serveTransportCli } from "../src/cli-serve.wire.js";
-import { emitControlResult, emitHelp, emitVersion, handleShellFailure } from "../src/control-emit.wire.js";
+import type { TransportApp } from "../src/client.types.js";
+import { HELP_ENV_LINES, emitControlResult, emitHelp, emitVersion, handleShellFailure } from "../src/control-emit.wire.js";
 import {
   formatInspectCell,
   formatInspectCorr,
@@ -19,10 +28,9 @@ import {
 } from "../src/format-inspect.core.js";
 import { formatEntriesTree, formatTreeLines, renderEntitiesTable, truncateToWidth } from "../src/format-line.core.js";
 import { formatCapsResult, formatControlResult, formatDrift, formatDryRun, formatSurfaceResult, formatVerify } from "../src/format.core.js";
-import { resolveInlineJsonArg } from "../src/inline-json.wire.js";
 import { type ShellMainSpec, resolveShellHeaders, runMcpWithApp, runShellMain } from "../src/main-shell.wire.js";
 import { handleMcpLine } from "../src/mcp-jsonrpc.wire.js";
-import { mcpErrorPayload, prepareMcpToolCall, transformMcpTools } from "../src/mcp-tools.core.js";
+import { prepareMcpToolCall, transformMcpTools } from "../src/mcp-tools.core.js";
 import {
   deliverBlobPutResult,
   deliverRemoteResult,
@@ -30,6 +38,7 @@ import {
   requestedOutFile,
   writeRequestedOutFile,
 } from "../src/output-delivery.wire.js";
+import { resolveInlineJsonArg } from "../src/rpc-arg-resolve.wire.js";
 import { handleRemoteBlobPut, mimeFromPath } from "../src/rpc-blob.wire.js";
 import { resolveRemoteEndpoint, resolveRpcEndpoint } from "../src/rpc-endpoint.wire.js";
 import {
@@ -41,6 +50,9 @@ import {
   writeStderrLine,
 } from "../src/stdio.wire.js";
 import { handleRemoteOkResult } from "../src/worktree-sync.wire.js";
+
+const buildCliHelpText = (verb?: CapcliVerb): string => renderHelpTextCore({ verb, envLines: HELP_ENV_LINES });
+const buildRemoteCliHelpText = (verb?: CapcliVerb): string => renderHelpTextCore({ verb, remote: true, envLines: HELP_ENV_LINES });
 
 const roots: string[] = [];
 afterAll(() => {
@@ -384,7 +396,7 @@ describe("mcp jsonrpc + tools", () => {
     const failing = fakeApp(async () => ({
       outcome: "CONFLICT" as const,
       exitCode: 4 as const,
-      error: { code: "E_FENCE_CONFLICT", retryable: true, trace_id: "t", hint: "retry" },
+      error: { code: "E_FENCE_CONFLICT", retryable: true, trace_id: "t", message: "retry" },
       frame: { kind: "snapshot" as const, token: null, text: "conflict", json: "{}" },
     }));
     const conflict = await handleMcpLine(
@@ -402,9 +414,9 @@ describe("mcp jsonrpc + tools", () => {
     if (statusCmd === undefined) throw new Error("status command missing");
     expect(prepareMcpToolCall(statusCmd, { caps: true })).toEqual({ args: { caps: true }, sync: { format: "compact" }, format: "compact" });
     expect(() => prepareMcpToolCall(statusCmd, { bogus_arg: 1 })).toThrow();
-    expect(mcpErrorPayload(new Error("boom")).message).toBe("mcp tool call failed");
-    expect(mcpErrorPayload("string failure").message).toBe("mcp tool call failed");
-    expect(mcpErrorPayload({ code: "E_IO_UPSTREAM", message: "upstream" }).retryable).toBe(false);
+    expect(toErrorPayload(new Error("boom"), { message: "mcp tool call failed" }).message).toBe("mcp tool call failed");
+    expect(toErrorPayload("string failure", { message: "mcp tool call failed" }).message).toBe("mcp tool call failed");
+    expect(toErrorPayload({ code: "E_IO_UPSTREAM", message: "upstream" }).retryable).toBe(false);
   });
 });
 
@@ -418,7 +430,7 @@ describe("shell/bin/control emit", () => {
   });
 
   test("bin main version/help/run/missing dep; startBin no-ops", async () => {
-    const spec: BinSpec = { packageName: "@capcli/cli", helpText: (verb) => `help ${verb ?? "root"}`, run: async () => 7 };
+    const spec: BinSpec = { packageName: "@capcli/cli", run: async () => 7 };
     let code = -1;
     const version = await capture(async () => {
       code = await runBinMain(["--version"], spec);
@@ -476,8 +488,8 @@ describe("shell/bin/control emit", () => {
     const dir = tempDir();
     const version = await capture(() => emitVersion("json"));
     expect(version.stdout).toContain("version");
-    const help = await capture(() => emitHelp(() => "help text", undefined, undefined));
-    expect(help.stdout).toContain("help text");
+    const help = await capture(() => emitHelp(undefined, undefined));
+    expect(help.stdout).toContain("capcli");
     const failure = await capture(() => handleShellFailure(new Error("boom"), "json"));
     expect(failure.stdout.length + failure.stderr.length).toBeGreaterThan(0);
     const failureText = await capture(() => handleShellFailure(null, undefined));
@@ -503,7 +515,6 @@ describe("shell/bin/control emit", () => {
 
   test("runShellMain help/version/banned/dispatch/failure + headers", async () => {
     const spec: ShellMainSpec = {
-      helpText: (verb) => `help ${verb ?? "root"}`,
       dispatch: async () => 0,
     };
     expect((await capture(() => runShellMain(["--help"], spec))).stdout).toContain("help");
@@ -521,26 +532,30 @@ describe("shell/bin/control emit", () => {
 
   test("serveTransportCli json/human/quiet/error paths", async () => {
     const app = fakeApp();
-    const json = await capture(() => serveTransportCli(app, { argv: ["status", "--caps", "--format", "json"], isTty: false }));
+    const json = await capture(() =>
+      serveTransportCli(app, parseShellInvocation(["status", "--caps", "--format", "json"]), { isTty: false }),
+    );
     expect(json.stdout).toContain("status");
     const human = await capture(() =>
-      serveTransportCli(app, { argv: parseShellInvocation(["query", "orders", "--format", "human"]).passthroughArgv, isTty: false }),
+      serveTransportCli(app, parseShellInvocation(["query", "orders", "--format", "human"]), { isTty: false }),
     );
     expect(human.stdout).toContain("o1");
-    const quiet = await capture(() => serveTransportCli(app, { argv: ["status", "--caps", "--quiet"], isTty: false }));
+    const quietShell = parseShellInvocation(["status", "--caps", "--quiet"]);
+    const quiet = await capture(() =>
+      serveTransportCli(app, quietShell, { isTty: false, headers: resolveShellHeaders(quietShell, false, {}) }),
+    );
     expect(quiet.stdout).toBe("");
     const failing = fakeApp(async () => ({
       outcome: "ERROR" as const,
       exitCode: 1 as const,
-      error: { code: "E_X", retryable: false, trace_id: "t", hint: "bad" },
+      error: { code: "E_X", retryable: false, trace_id: "t", message: "bad" },
       frame: { kind: "snapshot" as const, token: null, text: "! err=E_X", json: '{"code":"E_X"}' },
     }));
-    const errJson = await capture(() => serveTransportCli(failing, { argv: ["status", "--format", "json"], isTty: false }));
+    const errJson = await capture(() => serveTransportCli(failing, parseShellInvocation(["status", "--format", "json"]), { isTty: false }));
     expect(errJson.stdout).toContain("E_X");
-    const errText = await capture(() => serveTransportCli(failing, { argv: ["status"], isTty: false }));
+    const errText = await capture(() => serveTransportCli(failing, parseShellInvocation(["status"]), { isTty: false }));
     expect(errText.stdout + errText.stderr).toContain("E_X");
-    const parseFail = await capture(() => serveTransportCli(app, { argv: ["status", "--bogus-flag-xyz"], isTty: false }));
-    expect(parseFail.stdout.length + parseFail.stderr.length).toBeGreaterThan(0);
+    expect(() => parseShellInvocation(["status", "--bogus-flag-xyz"])).toThrow("unknown flag");
   });
 });
 
@@ -550,20 +565,25 @@ describe("stdio + inline json + output delivery", () => {
       writePrimaryFrame("frame");
       writePrimaryFrame("");
       writeStderrLine("err line");
-      writeStderrError({ code: "E_X", retryable: false, trace_id: "t" });
+      writeStderrError({ code: "E_X", message: "bad", retryable: false, trace_id: "t" });
       writeProgressHeartbeat({ progress: 0.5, message: "working" });
     });
     expect(out.stdout).toContain("frame");
     expect(out.stderr).toContain("err line");
-    expect(resolveProgressFd(undefined)).toBeNull();
-    expect(() => resolveProgressFd(2)).toThrow();
-    expect(() => resolveProgressFd(999_999)).toThrow();
+    Reflect.deleteProperty(process.env, "DYFFR_PROGRESS_FD");
+    expect(resolveProgressFd()).toBeNull();
+    process.env["DYFFR_PROGRESS_FD"] = "2";
+    expect(() => resolveProgressFd()).toThrow();
+    process.env["DYFFR_PROGRESS_FD"] = "999999";
+    expect(() => resolveProgressFd()).toThrow();
     const dir = tempDir();
     const fd = openSync(join(dir, "progress.log"), "w");
     try {
-      expect(resolveProgressFd(fd)).toBe(fd);
+      process.env["DYFFR_PROGRESS_FD"] = String(fd);
+      expect(resolveProgressFd()).toBe(fd);
       writeProgressHeartbeat({ progress: 1, message: "done" }, { progressFd: fd, traceParent: "trace-1" });
     } finally {
+      Reflect.deleteProperty(process.env, "DYFFR_PROGRESS_FD");
       closeSync(fd);
     }
     expect(readFileSync(join(dir, "progress.log"), "utf8")).toContain("trace-1");
@@ -576,18 +596,18 @@ describe("stdio + inline json + output delivery", () => {
     if ((mode & 0o170000) !== 0o010000) expect(readStdinText()).toBeNull();
   });
 
-  test("inline json @file params, invalid json, passthrough verbs", () => {
+  test("inline json @file params, invalid json, passthrough verbs", async () => {
     const dir = tempDir();
     writeFileSync(join(dir, "params.json"), JSON.stringify({ root: "n1" }));
     const shell = parseShellInvocation(["query", "graph.impact", "@params.json"]);
-    const resolved = resolveInlineJsonArg(shell, dir);
+    const resolved = await resolveInlineJsonArg(shell, dir);
     expect(JSON.stringify(resolved.wireArgs)).toContain("n1");
     const bad = parseShellInvocation(["emit", "order:o1.open", "{bad"]);
-    expect(() => resolveInlineJsonArg(bad, dir)).toThrow(/invalid payload JSON/);
+    await expect(resolveInlineJsonArg(bad, dir)).rejects.toThrow(/invalid payload JSON/);
     const status = parseShellInvocation(["status", "--caps"]);
-    expect(resolveInlineJsonArg(status, dir)).toBe(status);
+    expect(await resolveInlineJsonArg(status, dir)).toBe(status);
     const plain = parseShellInvocation(["query", "orders", JSON.stringify({ limit: 1 })]);
-    expect(resolveInlineJsonArg(plain, dir)).toBe(plain);
+    expect(await resolveInlineJsonArg(plain, dir)).toBe(plain);
   });
 
   test("output delivery out-file, dry-run, remote decode, blob result", async () => {
@@ -710,7 +730,7 @@ describe("blob + endpoint + addr", () => {
     expect(normalizeBindAddr("--webhook-addr", "127.0.0.1:0")).toContain("127.0.0.1");
     expect(normalizeBindAddr("--mcp-addr", "[::1]:8080")).toContain("::1");
     expect(() => normalizeBindAddr("--webhook-addr", "not an addr!!")).toThrow();
-    expect(normalizeRpcAddr("127.0.0.1:9999", "up")).toContain("9999");
-    expect(() => normalizeRpcAddr("https://example.com", "up")).toThrow();
+    expect(normalizeRpcAddrCore("127.0.0.1:9999")).toContain("9999");
+    expect(() => normalizeRpcAddrCore("https://example.com")).toThrow();
   });
 });

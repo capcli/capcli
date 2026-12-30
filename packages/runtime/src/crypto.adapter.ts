@@ -9,8 +9,15 @@ import {
   timingSafeEqual,
   verify,
 } from "node:crypto";
-import { type BearerAuthResult, DiagCode, createCapcliError, strictBearerToken, utf8Bytes } from "@capcli/protocol";
-import type { WriteAtomicBytesFn } from "./runtime.types.js";
+import {
+  type BearerAuthResult,
+  DiagCode,
+  contractError,
+  createCapcliError,
+  guardCallCore,
+  strictBearerToken,
+  utf8Bytes,
+} from "@capcli/protocol";
 
 export function randomBytes(length: number): Uint8Array {
   return new Uint8Array(nodeRandomBytes(length));
@@ -54,7 +61,7 @@ export const hmacSha256Hex: (key: string, message: string) => string = (key, mes
 export const hmacSha256Bytes: (keyBytes: Uint8Array, message: string) => Uint8Array = (keyBytes, message) =>
   new Uint8Array(new Bun.CryptoHasher("sha256", keyBytes).update(message, "utf8").digest());
 
-export interface Aes256GcmSealed {
+interface Aes256GcmSealed {
   readonly ciphertext: Uint8Array;
   readonly authTag: Uint8Array;
 }
@@ -111,33 +118,22 @@ export function decodeHex(encoded: string): Uint8Array<ArrayBuffer> {
 
 const PEM_EDGE_RE = /-----BEGIN PUBLIC KEY-----|-----END PUBLIC KEY-----|\s+/g;
 
-const malformedSigningKey = (): never => {
-  throw createCapcliError({
-    code: DiagCode.E_CONTRACT_VIOLATION,
-    remedy:
-      "bundle signing key is malformed; expected an Ed25519 private key in PKCS8 PEM form (CAPCLI_BUNDLE_SIGNING_KEY or <state>/private/keys/bundle-signing.key)",
-    culprit: "caller",
-  });
-};
+const SIGNING_KEY_REMEDY =
+  "bundle signing key is malformed; expected an Ed25519 private key in PKCS8 PEM form (CAPCLI_BUNDLE_SIGNING_KEY or <state>/private/keys/bundle-signing.key)";
+const PUBLIC_KEY_REMEDY = "bundle public key is malformed; expected an Ed25519 public key as base64 SPKI DER or PEM (CAPCLI_BUNDLE_PUBKEY)";
 
-const malformedPublicKey = (): never => {
-  throw createCapcliError({
-    code: DiagCode.E_CONTRACT_VIOLATION,
-    remedy: "bundle public key is malformed; expected an Ed25519 public key as base64 SPKI DER or PEM (CAPCLI_BUNDLE_PUBKEY)",
-    culprit: "caller",
-  });
-};
+const ed25519KeyObject = <T extends { readonly asymmetricKeyType?: string | undefined }>(create: () => T, remedy: string): T =>
+  guardCallCore(
+    () => {
+      const key = create();
+      if (key.asymmetricKeyType !== "ed25519") throw contractError(remedy);
+      return key;
+    },
+    () => contractError(remedy),
+  );
 
-const privateKeyObject = (privateKeyPem: string): ReturnType<typeof createPrivateKey> => {
-  try {
-    const key = createPrivateKey(privateKeyPem);
-    if (key.asymmetricKeyType !== "ed25519") return malformedSigningKey();
-    return key;
-  } catch (err) {
-    if (err instanceof Error && err.name === "CapcliDomainError") throw err;
-    return malformedSigningKey();
-  }
-};
+const privateKeyObject = (privateKeyPem: string): ReturnType<typeof createPrivateKey> =>
+  ed25519KeyObject(() => createPrivateKey(privateKeyPem), SIGNING_KEY_REMEDY);
 
 const pemToBase64Der = (pem: string): string => pem.replace(PEM_EDGE_RE, "");
 
@@ -148,22 +144,13 @@ export function signEd25519Sync(privateKeyPem: string, payload: string): string 
 
 const publicKeyObject = (publicKey: string): ReturnType<typeof createPublicKey> => {
   const trimmed = publicKey.trim();
-  try {
-    const key = trimmed.includes("BEGIN PUBLIC KEY")
-      ? createPublicKey(trimmed)
-      : createPublicKey({ key: decodeBase64(trimmed.replace(/\s+/g, "")), format: "der", type: "spki" });
-    if (key.asymmetricKeyType !== "ed25519") return malformedPublicKey();
-    return key;
-  } catch (err) {
-    if (err instanceof Error && err.name === "CapcliDomainError") {
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: "bundle public key is malformed; expected an Ed25519 public key as base64 SPKI DER or PEM (CAPCLI_BUNDLE_PUBKEY)",
-        culprit: "caller",
-      });
-    }
-    return malformedPublicKey();
-  }
+  return ed25519KeyObject(
+    () =>
+      trimmed.includes("BEGIN PUBLIC KEY")
+        ? createPublicKey(trimmed)
+        : createPublicKey({ key: decodeBase64(trimmed.replace(/\s+/g, "")), format: "der", type: "spki" }),
+    PUBLIC_KEY_REMEDY,
+  );
 };
 
 export function verifyEd25519Sync(publicKey: string, payload: string, signatureBase64: string): boolean {
@@ -175,7 +162,7 @@ export function verifyEd25519Sync(publicKey: string, payload: string, signatureB
   }
 }
 
-export interface Ed25519KeyPair {
+interface Ed25519KeyPair {
   readonly privateKeyPem: string;
   readonly publicKeyPem: string;
   readonly publicKeyBase64: string;
@@ -200,14 +187,4 @@ export function deriveEd25519PublicKeySync(privateKeyPem: string): {
 export function normalizeEd25519PublicKeySync(publicKey: string): string {
   const key = publicKeyObject(publicKey);
   return pemToBase64Der(key.export({ format: "pem", type: "spki" }).toString());
-}
-
-interface PrivateKeyFileDeps {
-  readonly writeAtomicBytes: WriteAtomicBytesFn;
-  readonly assertPrivateKeyFileMode: (keyPath: string, label: string) => void;
-}
-
-export function writePrivateKeyFileAtomicWithDeps(deps: PrivateKeyFileDeps, keyPath: string, pem: string): void {
-  deps.writeAtomicBytes(keyPath, utf8Bytes(pem), { mode: 0o600, dirMode: 0o700 });
-  deps.assertPrivateKeyFileMode(keyPath, "private key");
 }

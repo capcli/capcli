@@ -1,4 +1,4 @@
-import { DiagCode, type Diagnostic, type DiagnosticCode, type SourceSpan, createDiagnostic } from "@capcli/protocol";
+import type { SourceSpan } from "@capcli/protocol";
 import ts from "typescript";
 
 export const parseTsSource = (file_path: string, sourceText: string): ts.SourceFile =>
@@ -29,13 +29,10 @@ const MUTABLE_CTOR_NAMES: readonly string[] = Object.freeze([
   "Float32Array",
   "Float64Array",
 ]);
-const spanOf = (sf: ts.SourceFile, node: ts.Node): SourceSpan => {
+export const spanOf = (sf: ts.SourceFile, node: ts.Node): SourceSpan => {
   const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
   return { file: sf.fileName, line: pos.line + 1, col: pos.character + 1 };
 };
-export const diagAt = (sf: ts.SourceFile, node: ts.Node, code: DiagnosticCode, remedy: string): Diagnostic =>
-  createDiagnostic({ code, remedy, culprit: "cell", span: spanOf(sf, node) });
-export const astDiagAt = (sf: ts.SourceFile, node: ts.Node, remedy: string): Diagnostic => diagAt(sf, node, DiagCode.E_VERIFY_AST, remedy);
 export const hasAsyncMod = (node: ts.Node): boolean =>
   ts.canHaveModifiers(node) && (ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false);
 const isInTypePos = (node: ts.Node): boolean => {

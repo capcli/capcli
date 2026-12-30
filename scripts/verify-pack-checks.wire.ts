@@ -1,18 +1,17 @@
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DiagCode } from "../packages/protocol/src/index.js";
 import {
   ROOT_DIR,
   binCommand,
+  copyTree,
   foldCmdLine,
   listPackageNames,
   makeTempDir,
-  moveTree,
   nodeCommand,
   npmCommand,
   removeTree,
   runSync,
+  sha256Hex,
   spawnable,
   tarFileCommand,
 } from "./shared.wire.js";
@@ -236,13 +235,19 @@ export function checkInstalledSeedVerify(installDir: string, bin: readonly strin
   const rootKey = readFileSync(join(stateDir, "private", "keys", "root.key"), "utf8").trim();
   const verify = run([...bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
   if (verify.code !== 0) fail(`installed verify after init --seed: ${verify.out}`);
-  checkSurfaceTamper(installDir, bin);
-  checkTsLibCoTamper(installDir, bin, work, stateDir, rootKey);
-  checkMissingTypescript(installDir, bin, work, stateDir, rootKey);
+  checkSurfaceTamper(installDir);
+  checkTsLibCoTamper(installDir, work, stateDir, rootKey);
+  checkMissingTypescript(installDir, work, stateDir, rootKey);
   removeTree(work);
 }
 
-function checkSurfaceTamper(installDir: string, bin: readonly string[]): void {
+function freshInstallCopy(installDir: string): { dir: string; bin: string[] } {
+  const dir = makeTempDir("capcli-pack-copy-");
+  copyTree(installDir, dir, false);
+  return { dir, bin: [process.execPath, join(dir, "node_modules", "@capcli", "cli", "dist", "bin.wire.js")] };
+}
+
+function checkSurfaceTamper(installDir: string): void {
   for (const rel of [
     ["sdk", "GUIDE.md"],
     ["sdk", "examples", "minimal.cell.ts"],
@@ -250,21 +255,23 @@ function checkSurfaceTamper(installDir: string, bin: readonly string[]): void {
     const shipped = join(installDir, "node_modules", "@capcli", "surface", "assets", ...rel);
     if (!existsSync(shipped) || readFileSync(shipped, "utf8").length === 0) fail(`surface assets missing shipped ${rel.join("/")}`);
   }
-  const asset = join(installDir, "node_modules", "@capcli", "surface", "assets", "sdk", "index.ts");
+  const copy = freshInstallCopy(installDir);
+  const asset = join(copy.dir, "node_modules", "@capcli", "surface", "assets", "sdk", "index.ts");
   const original = readFileSync(asset, "utf8");
   const work = makeTempDir("capcli-pack-tamper-");
   try {
     writeFileSync(asset, `${original}\nexport const tampered = true;\n`);
-    const init = run([...bin, "init", "--seed"], work, { CAPCLI_STATE_DIR: join(work, ".capcli") });
-    if (init.code === 0 || !init.out.includes(DiagCode.E_SCHEMA_DRIFT)) fail(`tampered surface asset must fail typed: ${init.out}`);
+    const init = run([...copy.bin, "init", "--seed"], work, { CAPCLI_STATE_DIR: join(work, ".capcli") });
+    if (init.code === 0 || !init.out.includes("E_SCHEMA_DRIFT")) fail(`tampered surface asset must fail typed: ${init.out}`);
   } finally {
-    writeFileSync(asset, original);
     removeTree(work);
+    removeTree(copy.dir);
   }
 }
 
-function checkTsLibCoTamper(installDir: string, bin: readonly string[], work: string, stateDir: string, rootKey: string): void {
-  const libDir = join(installDir, "node_modules", "@capcli", "governance", "assets", "ts-lib");
+function checkTsLibCoTamper(installDir: string, work: string, stateDir: string, rootKey: string): void {
+  const copy = freshInstallCopy(installDir);
+  const libDir = join(copy.dir, "node_modules", "@capcli", "governance", "assets", "ts-lib");
   const libPath = join(libDir, "lib.d.ts");
   const manifestPath = join(libDir, "manifest.json");
   const originalLib = readFileSync(libPath, "utf8");
@@ -273,30 +280,30 @@ function checkTsLibCoTamper(installDir: string, bin: readonly string[], work: st
     const tamperedLib = `${originalLib}\ndeclare const tampered: true;\n`;
     writeFileSync(libPath, tamperedLib);
     const manifest: { version: string; files: Record<string, string> } = JSON.parse(originalManifest);
-    manifest.files["lib.d.ts"] = createHash("sha256").update(tamperedLib).digest("hex");
+    manifest.files["lib.d.ts"] = sha256Hex(tamperedLib);
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-    const verify = run([...bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
-    if (verify.code === 0 || !verify.out.includes(DiagCode.E_SCHEMA_DRIFT)) fail(`co-tampered ts-lib must fail typed: ${verify.out}`);
+    const verify = run([...copy.bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
+    if (verify.code === 0 || !verify.out.includes("E_SCHEMA_DRIFT")) fail(`co-tampered ts-lib must fail typed: ${verify.out}`);
   } finally {
-    writeFileSync(libPath, originalLib);
-    writeFileSync(manifestPath, originalManifest);
+    removeTree(copy.dir);
   }
 }
 
-function checkMissingTypescript(installDir: string, bin: readonly string[], work: string, stateDir: string, rootKey: string): void {
-  const tsDir = join(installDir, "node_modules", "typescript");
+function checkMissingTypescript(installDir: string, work: string, stateDir: string, rootKey: string): void {
+  const copy = freshInstallCopy(installDir);
+  const tsDir = join(copy.dir, "node_modules", "typescript");
   if (!existsSync(tsDir)) fail("installed typescript missing before missing-dep probe");
-  moveTree(tsDir, `${tsDir}.bak`);
   try {
-    const version = run([...bin, "--version"], work);
+    removeTree(tsDir);
+    const version = run([...copy.bin, "--version"], work);
     if (version.code !== 0 || !version.out.includes("capcli")) fail(`--version without typescript: ${version.out}`);
-    const help = run([...bin, "--help"], work);
+    const help = run([...copy.bin, "--help"], work);
     if (help.code !== 0 || !help.out.includes("Usage: capcli")) fail(`--help without typescript: ${help.out}`);
-    const verify = run([...bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
-    if (verify.code === 0 || !verify.out.includes(DiagCode.E_IO_UPSTREAM) || !verify.out.includes("missing dependency"))
+    const verify = run([...copy.bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
+    if (verify.code === 0 || !verify.out.includes("E_IO_UPSTREAM") || !verify.out.includes("missing dependency"))
       fail(`verify without typescript must fail typed missing dependency: ${verify.out}`);
   } finally {
-    moveTree(`${tsDir}.bak`, tsDir);
+    removeTree(copy.dir);
   }
 }
 

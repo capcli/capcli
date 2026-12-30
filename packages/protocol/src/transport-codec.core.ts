@@ -1,14 +1,14 @@
 import { assertClosedKeys, optObjValue } from "./decode.core.js";
 import { CapcliDomainError, DiagCode, EXIT_CODES, createCapcliError } from "./diagnostics.core.js";
-import { decodeTransportErrorPayloadCore } from "./errors.core.js";
+import { decodeRpcErrorPayload } from "./errors.core.js";
 import { parseJcs } from "./jcs.core.js";
 import { isArrayOf, isJcsObject, objectEntries, objectValues, stripUndefined } from "./object.core.js";
 import type {
   ExitCode,
   JcsObject,
   JcsValue,
+  RpcErrorPayload,
   SyncFrameShape,
-  TransportErrorPayload,
   TransportInvocationResult,
   TransportOutcome,
 } from "./wire.types.js";
@@ -38,24 +38,27 @@ export function buildWireEnvelopeCore(kind: string, envelopeFields: JcsObject, i
   };
 }
 
-const envelopeFail = (detail: string): never => {
-  throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `invalid RPC transport envelope: ${detail}`, culprit: "engine" });
-};
-
 function parseWireEnvelopeCore(raw: string, allowedKeys: readonly string[], label: string): JcsObject {
   let parsed: ReturnType<typeof parseJcs>;
   try {
     parsed = parseJcs(raw);
   } catch {
-    return envelopeFail(`${label} is not valid JSON`);
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `invalid RPC transport envelope: ${label} is not valid JSON`,
+      culprit: "engine",
+    });
   }
-  if (!isJcsObject(parsed)) return envelopeFail(`${label} is not a JSON object`);
-  try {
-    assertClosedKeys(parsed, allowedKeys, label, { code: DiagCode.E_IO_UPSTREAM });
-  } catch (err) {
-    if (err instanceof CapcliDomainError) return envelopeFail(err.diagnostic.remedy);
-    throw err;
-  }
+  if (!isJcsObject(parsed))
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `invalid RPC transport envelope: ${label} is not a JSON object`,
+      culprit: "engine",
+    });
+  wrapTransportDecode(
+    () => assertClosedKeys(parsed, allowedKeys, label, { code: DiagCode.E_IO_UPSTREAM }),
+    (remedy) => `invalid RPC transport envelope: ${remedy}`,
+  );
   return parsed;
 }
 
@@ -70,40 +73,72 @@ const assertOutcomeExit = (obj: JcsObject, opts: DecodeResultFrameOpts): string 
   const exitCode = obj["exitCode"];
   const outcomes = objectValues(opts.outcomeExitCodes).filter((v): v is number => typeof v === "number");
   if (typeof outcome !== "string" || opts.outcomeExitCodes[outcome] === undefined || typeof exitCode !== "number") {
-    return envelopeFail(`${opts.label} has missing or unknown outcome/exitCode`);
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `invalid RPC transport envelope: ${opts.label} has missing or unknown outcome/exitCode`,
+      culprit: "engine",
+    });
   }
-  if (!outcomes.includes(exitCode)) return envelopeFail(`${opts.label} exitCode ${exitCode} is not a known exit code`);
+  if (!outcomes.includes(exitCode))
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `invalid RPC transport envelope: ${opts.label} exitCode ${exitCode} is not a known exit code`,
+      culprit: "engine",
+    });
   return outcome;
 };
 
 const assertErrorPresence = (obj: JcsObject, outcome: string): void => {
   const error = obj["error"];
-  if (outcome === "OK" && error !== undefined) envelopeFail("OK outcome carries an error");
-  if (outcome !== "OK" && error === undefined) envelopeFail(`${outcome} outcome carries no error`);
+  if (outcome === "OK" && error !== undefined)
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: "invalid RPC transport envelope: OK outcome carries an error",
+      culprit: "engine",
+    });
+  if (outcome !== "OK" && error === undefined)
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `invalid RPC transport envelope: ${outcome} outcome carries no error`,
+      culprit: "engine",
+    });
 };
 
 const assertFrameShape = (obj: JcsObject): void => {
   const frame = obj["frame"];
   if (frame === undefined) return;
-  if (!isJcsObject(frame)) {
-    envelopeFail("frame is not an object");
-    return;
-  }
+  if (!isJcsObject(frame))
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: "invalid RPC transport envelope: frame is not an object",
+      culprit: "engine",
+    });
   const json = frame["json"];
-  if (typeof json !== "string") {
-    envelopeFail("frame.json is not a string");
-    return;
-  }
+  if (typeof json !== "string")
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: "invalid RPC transport envelope: frame.json is not a string",
+      culprit: "engine",
+    });
   try {
     parseJcs(json);
   } catch {
-    envelopeFail("frame.json is not valid JSON");
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: "invalid RPC transport envelope: frame.json is not valid JSON",
+      culprit: "engine",
+    });
   }
 };
 
 const assertRenderEntities = (obj: JcsObject): void => {
   const entities = obj["renderEntities"];
-  if (entities !== undefined && (!isArrayOf(entities) || !entities.every(isJcsObject))) envelopeFail("renderEntities is corrupt");
+  if (entities !== undefined && (!isArrayOf(entities) || !entities.every(isJcsObject)))
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: "invalid RPC transport envelope: renderEntities is corrupt",
+      culprit: "engine",
+    });
 };
 
 export function decodeResultFrameCore(raw: string, opts: DecodeResultFrameOpts): JcsObject {
@@ -115,7 +150,7 @@ export function decodeResultFrameCore(raw: string, opts: DecodeResultFrameOpts):
   return obj;
 }
 
-const errorObjectOf = (error: TransportErrorPayload): JcsObject => {
+const errorObjectOf = (error: RpcErrorPayload): JcsObject => {
   const errOut: Record<string, JcsValue> = {};
   for (const [k, v] of objectEntries(error)) {
     if (v !== undefined) errOut[k] = v;
@@ -160,10 +195,6 @@ const OUTCOME_EXIT_CODES: Readonly<Record<TransportOutcome, ExitCode>> = {
   AMBIGUOUS_COMMIT: EXIT_CODES.PARKED,
 };
 
-const responseFail = (detail: string): never => {
-  throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: detail, culprit: "engine" });
-};
-
 const outcomeExitConsistent = (outcome: TransportOutcome, exitCode: ExitCode): boolean => {
   if (outcome === "ERROR") return exitCode !== EXIT_CODES.OK && exitCode !== EXIT_CODES.CONFLICT;
   return exitCode === OUTCOME_EXIT_CODES[outcome];
@@ -187,11 +218,15 @@ function isFrameKind(value: JcsValue | undefined): value is SyncFrameShape["kind
   return value === "plan" || value === "unchanged" || value === "delta" || value === "snapshot" || value === "ambiguous";
 }
 
-function wrapTransportDecode<T>(fn: () => T): T {
+function wrapTransportDecode<T>(
+  fn: () => T,
+  remedyOf: (remedy: string) => string = (remedy) => `invalid RPC transport response: ${remedy}`,
+): T {
   try {
     return fn();
   } catch (err) {
-    if (err instanceof CapcliDomainError) return responseFail(`invalid RPC transport response: ${err.diagnostic.remedy}`);
+    if (err instanceof CapcliDomainError)
+      throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: remedyOf(err.diagnostic.remedy), culprit: "engine" });
     throw err;
   }
 }
@@ -205,9 +240,9 @@ function decodeTransportPart(raw: JcsValue | undefined, key: string, validate: (
   });
 }
 
-function toTransportError(raw: JcsValue | undefined): TransportErrorPayload | undefined {
+function toTransportError(raw: JcsValue | undefined): RpcErrorPayload | undefined {
   if (raw === undefined) return undefined;
-  return wrapTransportDecode(() => decodeTransportErrorPayloadCore(raw));
+  return wrapTransportDecode(() => decodeRpcErrorPayload(raw));
 }
 
 function toTransportFrame(raw: JcsValue | undefined): SyncFrameShape | undefined {
@@ -226,7 +261,7 @@ function toTransportFrame(raw: JcsValue | undefined): SyncFrameShape | undefined
     typeof text !== "string" ||
     typeof json !== "string"
   ) {
-    return responseFail("corrupt RPC transport frame");
+    throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: "corrupt RPC transport frame", culprit: "engine" });
   }
   return { kind, token, text, json };
 }
@@ -234,18 +269,25 @@ function toTransportFrame(raw: JcsValue | undefined): SyncFrameShape | undefined
 function assertOutcomeConsistent(obj: JcsObject): readonly [TransportOutcome, ExitCode] {
   const outcome = obj["outcome"];
   const exitCode = obj["exitCode"];
-  if (!isTransportOutcome(outcome)) return responseFail("missing or unknown outcome");
+  if (!isTransportOutcome(outcome))
+    throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: "missing or unknown outcome", culprit: "engine" });
   if (!isExitCode(exitCode) || !outcomeExitConsistent(outcome, exitCode))
-    return responseFail(`invalid RPC transport response: outcome ${outcome} inconsistent with exitCode ${String(exitCode)}`);
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `invalid RPC transport response: outcome ${outcome} inconsistent with exitCode ${String(exitCode)}`,
+      culprit: "engine",
+    });
   return [outcome, exitCode];
 }
 
 function parseClientFiles(raw: JcsValue | undefined): Record<string, string> {
   const clientFiles: Record<string, string> = {};
   if (raw === undefined) return clientFiles;
-  if (!isJcsObject(raw)) return responseFail("corrupt RPC transport clientFiles");
+  if (!isJcsObject(raw))
+    throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: "corrupt RPC transport clientFiles", culprit: "engine" });
   for (const [k, v] of objectEntries(raw)) {
-    if (typeof v !== "string") return responseFail(`corrupt clientFiles entry ${k}`);
+    if (typeof v !== "string")
+      throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `corrupt clientFiles entry ${k}`, culprit: "engine" });
     clientFiles[k] = v;
   }
   return clientFiles;
@@ -257,22 +299,24 @@ export interface DecodedTransportResult {
 }
 
 export function decodeTransportResult(raw: string): DecodedTransportResult {
-  let obj: JcsObject;
-  try {
-    obj = decodeResultFrameCore(raw, {
-      allowedKeys: ["outcome", "exitCode", "error", "frame", "renderEntities", "clientFiles"],
-      label: "transport response",
-      outcomeExitCodes: OUTCOME_EXIT_CODES,
-    });
-  } catch (err) {
-    if (err instanceof CapcliDomainError)
-      return responseFail(err.diagnostic.remedy.replace("invalid RPC transport envelope: ", "invalid RPC transport response: "));
-    throw err;
-  }
+  const obj = wrapTransportDecode(
+    () =>
+      decodeResultFrameCore(raw, {
+        allowedKeys: ["outcome", "exitCode", "error", "frame", "renderEntities", "clientFiles"],
+        label: "transport response",
+        outcomeExitCodes: OUTCOME_EXIT_CODES,
+      }),
+    (remedy) => remedy.replace("invalid RPC transport envelope: ", "invalid RPC transport response: "),
+  );
   const [outcome, exitCode] = assertOutcomeConsistent(obj);
   const error = toTransportError(obj["error"]);
   const frame = toTransportFrame(obj["frame"]);
-  if (outcome === "OK" && frame === undefined) return responseFail("invalid RPC transport response: OK outcome carries no frame");
+  if (outcome === "OK" && frame === undefined)
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: "invalid RPC transport response: OK outcome carries no frame",
+      culprit: "engine",
+    });
   const entitiesRaw = obj["renderEntities"];
   const clientFiles = parseClientFiles(obj["clientFiles"]);
   return {

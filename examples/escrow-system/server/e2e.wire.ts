@@ -365,7 +365,7 @@ const main = async (): Promise<void> => {
     ["emit", "risk_policy.configure", '{"high_value_cents":50000,"freeze_captures":false}', "--format", "json"],
     { permit: policyAgentPermit },
   );
-  h.assertJsonContains(policyDenied.stdout, "hint", "approve:escrow.policy");
+  h.assertJsonContains(policyDenied.stdout, "message", "approve:escrow.policy");
   const policyJson = h.must(
     ["emit", "risk_policy.configure", '{"high_value_cents":50000,"freeze_captures":false}', "--wait", "--format", "json"],
     {
@@ -421,7 +421,7 @@ const main = async (): Promise<void> => {
     ["emit", "topic.fraud_flagged", '{"order_id":"ord_fraud_900","reason":"chargeback"}', "--format", "json"],
     { permit: rootPermit },
   );
-  h.assert(String(h.jget(topicFraud.stdout, "hint")).toLowerCase().includes("internal"), "topic.fraud_flagged hint missing internal");
+  h.assert(String(h.jget(topicFraud.stdout, "message")).toLowerCase().includes("internal"), "topic.fraud_flagged message missing internal");
   const ghostFraud = fraudEmitReject("ord_ghost_404");
   h.assertField(ghostFraud.stdout, "wait_status", "dead_lettered");
   h.assertJsonContains(ghostFraud.stdout, "reason", "unknown_order");

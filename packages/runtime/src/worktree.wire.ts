@@ -1,10 +1,6 @@
-import { ARCHIVE_LIMITS, DiagCode, type SourceArchiveEntry, assertSafeRelativePath, createCapcliError, decodeUtf8 } from "@capcli/protocol";
+import { ARCHIVE_LIMITS, DiagCode, type SourceArchiveEntry, assertSafeRelativePath, createCapcliError } from "@capcli/protocol";
 import { readConfinedBytes, walkDir } from "./fs.adapter.js";
-import { resolve } from "./path.adapter.js";
-
-export function readConfinedText(rootDir: string, rawRelPath: string, maxBytes: number): string {
-  return decodeUtf8(readConfinedBytes(rootDir, rawRelPath, maxBytes));
-}
+import { resolvePath } from "./path.adapter.js";
 
 export function walkWorktreeEntries(
   rootDir: string,
@@ -13,7 +9,7 @@ export function walkWorktreeEntries(
   const skip = opts?.skipDirs ?? new Set(ARCHIVE_LIMITS.SKIP_DIRS);
   const maxFiles = opts?.maxFiles ?? ARCHIVE_LIMITS.MAX_FILES;
   const maxBytes = opts?.maxBytes ?? ARCHIVE_LIMITS.MAX_BYTES;
-  const root = resolve(rootDir);
+  const root = resolvePath(rootDir);
   const out: SourceArchiveEntry[] = [];
   let totalBytes = 0;
   walkDir(

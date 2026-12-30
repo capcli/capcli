@@ -23,17 +23,17 @@ export interface ScenarioScopeView {
 
 export interface ScenarioHarness {
   readonly nowMs: () => number;
-  readonly emit: (target: string, payload: JcsValue) => void;
-  readonly emitUntrusted: (target: string, payload: JcsValue) => void;
+  readonly emit: (target: string, payload: JcsValue) => Promise<void>;
+  readonly emitUntrusted: (target: string, payload: JcsValue) => Promise<void>;
   readonly drain: (opts?: ScenarioDrainOptions) => Promise<void>;
   readonly advanceClockMs: (ms: number) => void;
   readonly mockIo: (resourceId: string, op: string, body: JcsValue) => void;
   readonly mockIoSequence: (resourceId: string, op: string, steps: readonly ScenarioIoSequenceStep[]) => void;
   readonly mockIoFault: (resourceId: string, op: string, fault: ScenarioIoFault) => void;
   readonly reconcileIo: (resourceId: string, op: string, resolution: "ok" | "fail", payload?: JcsValue) => void;
-  readonly injectWebhook: (resourceId: string, body: JcsValue) => void;
+  readonly injectWebhook: (resourceId: string, body: JcsValue) => Promise<void>;
   readonly assertCell: (cellId: string, partitionKey: string, pred: (state: JcsObject | null) => boolean) => void;
-  readonly assertDenied: (fn: () => void, expectedCode: DiagnosticCode) => void;
+  readonly assertDenied: (fn: () => Promise<void> | void, expectedCode: DiagnosticCode) => Promise<void>;
   readonly assert: (cond: boolean, message: string) => void;
   readonly query: (viewId: string, params: JcsObject) => ScenarioQueryResult;
   readonly asScope: (scopeKey: string, fn: (scope: ScenarioScopeView) => void) => void;

@@ -1,7 +1,7 @@
 import type { HttpMethod, VaultRef } from "./resource.types.js";
 import type { SchemaNode } from "./schema.types.js";
 import type { ChangeClass, RegistryJson, RiskCard, RuntimeEnv } from "./system.types.js";
-import type { Diagnostic, JcsValue, Principal, Taint } from "./wire.types.js";
+import type { Diagnostic, JcsValue, Principal, Taint, TransportInvocationResult } from "./wire.types.js";
 
 export interface SourceArchiveEntry {
   readonly path: string;
@@ -10,14 +10,14 @@ export interface SourceArchiveEntry {
 
 export interface SourceArchive {
   readonly entries: readonly SourceArchiveEntry[];
-  readonly sliceCell?: string | undefined;
+  readonly slice?: string | undefined;
 }
 
 export interface VerifyOptions {
   readonly fast?: boolean | undefined;
-  readonly contractsOnly?: boolean | undefined;
-  readonly inferRights?: boolean | undefined;
-  readonly sliceCell?: string | undefined;
+  readonly contracts_only?: boolean | undefined;
+  readonly infer_rights?: boolean | undefined;
+  readonly slice?: string | undefined;
   readonly tsLibDir?: string | undefined;
   readonly worktreeDir?: string | undefined;
   readonly bundlesDir?: string | undefined;
@@ -84,7 +84,7 @@ export interface ApplyOptions {
   readonly proposedBy: string;
   readonly intent?: string | undefined;
   readonly baseBundleSha?: string | null | undefined;
-  readonly stageOnly?: boolean | undefined;
+  readonly stage?: boolean | undefined;
   readonly approvePendingId?: string | undefined;
   readonly stateDir: string;
   readonly bundlesDir: string;
@@ -196,31 +196,31 @@ export type CliFlagValueRule =
   | "fields_list";
 
 export interface CliFlagSpec {
-  readonly cliFlag: string;
-  readonly wireKey: string;
+  readonly cli_flag: string;
+  readonly wire_key: string;
   readonly kind: CliFlagValueKind;
   readonly description: string;
   readonly verbs: readonly CapcliVerb[] | "universal";
-  readonly universalVerbs?: readonly CapcliVerb[] | undefined;
-  readonly headerKey?: string | undefined;
-  readonly enumValues?: readonly string[] | undefined;
+  readonly universal_verbs?: readonly CapcliVerb[] | undefined;
+  readonly header_key?: string | undefined;
+  readonly enum_values?: readonly string[] | undefined;
   readonly integer?: true | undefined;
   readonly min?: number | undefined;
   readonly max?: number | undefined;
-  readonly valueHint?: string | undefined;
-  readonly valueRule?: CliFlagValueRule | undefined;
-  readonly valueRuleHint?: string | undefined;
-  readonly cliOnly?: true | undefined;
-  readonly wireOnly?: true | undefined;
-  readonly globalValue?: true | undefined;
+  readonly value_hint?: string | undefined;
+  readonly value_rule?: CliFlagValueRule | undefined;
+  readonly value_rule_hint?: string | undefined;
+  readonly cli_only?: true | undefined;
+  readonly wire_only?: true | undefined;
+  readonly global_value?: true | undefined;
 }
 
 export interface CliCommandSpec {
   readonly verb: CapcliVerb;
   readonly kind: "query" | "mutate" | "lifecycle" | "mcp";
   readonly description: string;
-  readonly positionalKeys: readonly string[];
-  readonly requiredWireKeys: readonly string[];
+  readonly positional_keys: readonly string[];
+  readonly required_wire_keys: readonly string[];
 }
 
 export interface TransportCapabilities {
@@ -230,29 +230,30 @@ export interface TransportCapabilities {
   readonly gate: boolean;
 }
 
-export interface JsonSchemaProperty {
+export interface CliJsonSchema {
+  readonly $schema?: string | undefined;
   readonly type?: string | undefined;
   readonly enum?: readonly JcsValue[] | undefined;
   readonly description?: string | undefined;
-  readonly items?: JsonSchemaProperty | undefined;
-  readonly properties?: Readonly<Record<string, JsonSchemaProperty>> | undefined;
+  readonly items?: CliJsonSchema | undefined;
+  readonly properties?: Readonly<Record<string, CliJsonSchema>> | undefined;
   readonly required?: readonly string[] | undefined;
-  readonly additionalProperties?: boolean | JsonSchemaProperty | undefined;
+  readonly additionalProperties?: boolean | CliJsonSchema | undefined;
 }
 
-export interface JsonSchemaObject {
-  readonly $schema?: string | undefined;
-  readonly type: "object";
-  readonly properties: Readonly<Record<string, JsonSchemaProperty>>;
-  readonly required?: readonly string[] | undefined;
-  readonly additionalProperties?: boolean | undefined;
+export interface TransportApp<TInput, TProgress = never> {
+  readonly name: string;
+  readonly version: number;
+  readonly capabilities: TransportCapabilities;
+  readonly commands: readonly TransportCommandSpec[];
+  invoke(input: TInput, onProgress?: (event: TProgress) => void): Promise<TransportInvocationResult>;
 }
 
 export interface TransportCommandSpec {
   readonly name: string;
   readonly kind: "query" | "mutate";
   readonly description?: string | undefined;
-  readonly inputSchema: JsonSchemaObject;
-  readonly requireOpId: boolean;
-  readonly argKeys: readonly string[];
+  readonly input_schema: CliJsonSchema & { readonly type: "object"; readonly properties: Readonly<Record<string, CliJsonSchema>> };
+  readonly require_op_id: boolean;
+  readonly arg_keys: readonly string[];
 }

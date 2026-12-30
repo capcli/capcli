@@ -4,12 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiagCode, type SqlScalar, utf8Bytes } from "@capcli/protocol";
 import { sha256Bytes, zstdCompressBytes, zstdDecompressBytesCapped } from "@capcli/runtime";
-import { assertBlobScopeAccessCore, assertBlobUploadPolicyCore } from "../src/blob-policy.core.js";
-import { attachBlobRefRow, detachBlobRefsRow, getBlobRow, putBlobRow } from "../src/blob.wire.js";
+import { attachBlobRefRow, detachBlobRefsRow, detachSignalBlobs, getBlob, putBlob } from "../src/blob.wire.js";
 import { compressBundleCells, unpackBundleZst } from "../src/bundle-archive.wire.js";
 import { repairQuarantinedCell } from "../src/cell-repair.wire.js";
 import { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState } from "../src/cell.wire.js";
-import { commitCutoverAtomic, expireStaleSignals, readPendingUpcastCells, readPendingUpcastSignals } from "../src/cutover-commit.wire.js";
+import { commitCutoverAtomic, expireStaleSignals, readPendingUpcastCells, readPendingUpcastSignals } from "../src/cutover.wire.js";
 import { runLifecycleSweep } from "../src/journal-archive.wire.js";
 import {
   deleteArchivedJournalRows,
@@ -31,14 +30,13 @@ import {
   readEngineDbCounts,
   readEngineScopedCounts,
 } from "../src/metrics-table.wire.js";
+import { settleOutboxFromServer } from "../src/outbox-ops.wire.js";
 import {
   claimPendingIoOutboxIds,
   claimPendingScenarioOutbox,
-  createOutboxError,
   insertIoOutboxRowInTxn,
   readIoOutboxItem,
   readOutboxReplyTargetInTxn,
-  settleOutboxFromServer,
 } from "../src/outbox.wire.js";
 import {
   grantPermitFromGrantorRow,
@@ -48,12 +46,10 @@ import {
   readPermitByHash,
   readWebhookPermit,
   recordDenialAndCount,
-  revokePermitRow,
 } from "../src/permit-table.wire.js";
-import { grantPermit, grantPermitFromGrantor, revokePermit } from "../src/permit.wire.js";
+import { grantPermit, grantPermitFromGrantor, revokePermit, revokePermitRow } from "../src/permit.wire.js";
 import {
   cancelSignal,
-  detachSignalBlobs,
   findDedupSignalInTxn,
   readLeasedTurnCount,
   readReplySourceInTxn,
@@ -106,7 +102,7 @@ const CONFIG = JSON.stringify({
 
 const makeStore = (): EngineStore => {
   const dir = makeDir();
-  const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_repo", CONFIG);
   return store;
 };
@@ -134,22 +130,27 @@ describe("blob and cell repos", () => {
     try {
       const bytes = utf8Bytes("hello blob");
       const sha = sha256Bytes(bytes);
-      expect(putBlobRow(store, sha, bytes, "text/plain", { scope_key: "tenant", ref_kind: "signal", ref_id: "sig1" }, 1000)).toBe(sha);
-      const got = getBlobRow(store, sha);
-      expect(got?.blob.mime).toBe("text/plain");
-      expect(got?.scopes).toEqual(["tenant"]);
-      expect(getBlobRow(store, "f".repeat(64))).toBeNull();
+      const put = (mime: string, maxBytes: number): string =>
+        putBlob({
+          store,
+          bytes,
+          mime,
+          allowedMime: ["text/plain"],
+          maxBytes,
+          ref: { scope_key: "tenant", ref_kind: "signal", ref_id: "sig1" },
+          nowMs: 1000,
+        });
+      expect(put("text/plain", 100)).toBe(sha);
+      expect(getBlob(store, "tenant", sha, true)?.mime).toBe("text/plain");
+      expect(getBlob(store, "tenant", "f".repeat(64), true)).toBeNull();
       attachBlobRefRow(store, sha, { scope_key: "other", ref_kind: "signal", ref_id: "sig2" });
-      expect([...(getBlobRow(store, sha)?.scopes ?? [])].sort()).toEqual(["other", "tenant"]);
+      expect(getBlob(store, "other", sha, true)?.sha256).toBe(sha);
       expect(detachBlobRefsRow(store, "tenant", "signal", "sig1")).toBe(1);
       expect(detachBlobRefsRow(store, "tenant", "signal", "sig1")).toBe(0);
-      assertBlobUploadPolicyCore(10, "text/plain", ["text/plain"], 100);
-      expect(() => assertBlobUploadPolicyCore(101, "text/plain", ["text/plain"], 100)).toThrow();
-      expect(() => assertBlobUploadPolicyCore(10, "image/png", ["text/plain"], 100)).toThrow();
-      assertBlobScopeAccessCore(["tenant"], "tenant", true);
-      assertBlobScopeAccessCore(["tenant"], "other", false);
-      expect(() => assertBlobScopeAccessCore(["tenant"], "other", true)).toThrow();
-      expect(() => assertBlobScopeAccessCore([], "tenant", true)).toThrow();
+      expect(() => put("text/plain", 5)).toThrow();
+      expect(() => put("image/png", 100)).toThrow();
+      expect(getBlob(store, "stranger", sha, false)?.sha256).toBe(sha);
+      expect(() => getBlob(store, "stranger", sha, true)).toThrow();
     } finally {
       store.close();
     }
@@ -416,7 +417,6 @@ describe("outbox and turn-commit helpers", () => {
         leased_until: item.row.leased_until ?? 0,
       });
       expect(settleOutboxFromServer(store, { io_id: "out1", status: "done", attempts: 1, leased_until: 62000 }, 4000)).toBe(false);
-      expect(createOutboxError("boom").message).toContain("boom");
       expect(
         reconcileAmbiguousIoRow(store, { io_id: "out1", resolution: "ok", payload: { id: "y" } }, { ok: true, data: { id: "y" } }, 5000),
       ).toBe(false);

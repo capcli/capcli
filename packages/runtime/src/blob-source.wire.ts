@@ -1,14 +1,16 @@
-import { DiagCode, FROZEN_LIMITS, assertSafeRelativePath, createCapcliError, decodeUtf8, relativePathEscapes } from "@capcli/protocol";
+import {
+  DiagCode,
+  FROZEN_LIMITS,
+  assertSafeRelativePath,
+  createCapcliError,
+  decodeUtf8,
+  guardCallCore,
+  relativePathEscapes,
+} from "@capcli/protocol";
 import { readConfinedBytes, resolveCanonicalPath, wrapFsErr } from "./fs.adapter.js";
-import { join, relative, relativizeWorkspacePath } from "./path.adapter.js";
+import { joinPath, relativePath, relativizeWorkspacePath } from "./path.adapter.js";
 
-const wrapBlobRead = <T>(rawPath: string, fn: () => T): T => {
-  try {
-    return fn();
-  } catch (err) {
-    throw wrapFsErr(err instanceof Error ? err : null, rawPath);
-  }
-};
+const wrapBlobRead = <T>(rawPath: string, fn: () => T): T => guardCallCore(fn, (err) => wrapFsErr(err, rawPath));
 
 export function readPayloadText(rawPath: string, worktreeDir: string): string {
   return wrapBlobRead(rawPath, () =>
@@ -26,8 +28,8 @@ export function readWorktreeBlobBytes(rawPath: string, worktreeDir: string): Uin
         culprit: "caller",
       });
     const realBase = resolveCanonicalPath(worktreeDir);
-    const realTarget = resolveCanonicalPath(join(realBase, clean));
-    if (relativePathEscapes(relative(realBase, realTarget), false))
+    const realTarget = resolveCanonicalPath(joinPath(realBase, clean));
+    if (relativePathEscapes(relativePath(realBase, realTarget), false))
       throw createCapcliError({
         code: DiagCode.E_CONTRACT_VIOLATION,
         remedy: `blob source ${JSON.stringify(rawPath)} escapes the workspace`,

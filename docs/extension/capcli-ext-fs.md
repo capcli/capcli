@@ -9,7 +9,7 @@
 
 ## 1. Thesis & Hard Boundaries
 
-`capcli-ext-fs` mounts `capcli` state and `views/*.sql` as pure end-data files so humans (VS Code, Finder) and agent harnesses (`cat`, `rg`, `jq`, `sed -i`, `rm`) operate directly on business data without bypassing `Permit`, `taint`, `requireClean`, or `journal`.
+`capcli-ext-fs` mounts `capcli` state and `views/*.sql` as pure end-data files so humans (VS Code, Finder) and agent harnesses (`cat`, `rg`, `jq`, `sed -i`, `rm`) operate directly on business data without bypassing `Permit`, `taint`, `require_clean`, or `journal`.
 
 ### Invariants
 1. **Seam boundary:** The extension lives at `extensions/capcli-ext-fs` and runs as a separate host process outside `private/servers/<id>/`. `@capcli/sdk`, `@capcli/ext-sdk`, `@capcli/governance`, `IpcMethod`, and `SKILL.md` carry no mount surface. `@capcli/surface`, `@capcli/engine`, and `@capcli/protocol` carry exactly three permit-authenticated daemon control RPC verbs — `bundle.schema`, `log.snapshot`, `log.tail` — plus settled `emit --wait` returning `commit_seq` and `state_epoch`. `@capcli/runtime` provides the generic TCP listen and interval timer primitives the extension host process consumes. No other core surface exists for the mount.
@@ -24,7 +24,7 @@
 - Cross-actor 2PC or distributed SQL `ROLLBACK`
 - Lossy `toon` `rw` or line-number-based `jsonl` `rw`
 - Built-in web GUI / Prisma Studio clone
-- Bypassing `Permit`, `taint`, `requireClean`, or `journal`
+- Bypassing `Permit`, `taint`, `require_clean`, or `journal`
 
 ---
 
@@ -69,8 +69,8 @@ All three planes dial `public/capcli.sock` or `--rpc-addr` with the attenuated `
 ### Profile & Permission Compliance
 - Internal IPC (`IpcMethod`) deliberately omits `signal.emit`. All mutations dial `public/capcli.sock` or `--rpc-addr` using an attenuated `Permit` (`CAPCLI_FS_PERMIT`).
 - Under `profile: "isolated"`, managed servers cannot bind arbitrary workspace mounts or network egress (`data_dir` jailed to `<state>/private/servers/<id>/`). `capcli-ext-fs` therefore runs as a separate host process exposing its loopback mount endpoint.
-- Automated peer write-backs follow `docs/capcli.architecture.md` §1.4 (`taint: untrusted`, `requireClean: false` bridge messages, `srv:<id>:<commit_seq>` dedup key). Operator/harness mounts carry the caller's own attenuated `Permit` and inherit its exact `scope_key`, `rights[]`, `taint`, and `turn_budget`.
-- Writes to `requireClean: true` targets from an `untrusted` `Permit` fail synchronously with `E_TAINT_REJECTED` (`EACCES`).
+- Automated peer write-backs follow `docs/capcli.architecture.md` §1.4 (`taint: untrusted`, `require_clean: false` bridge messages, `srv:<id>:<commit_seq>` dedup key). Operator/harness mounts carry the caller's own attenuated `Permit` and inherit its exact `scope_key`, `rights[]`, `taint`, and `turn_budget`.
+- Writes to `require_clean: true` targets from an `untrusted` `Permit` fail synchronously with `E_TAINT_REJECTED` (`EACCES`).
 
 ---
 
@@ -139,15 +139,15 @@ CAPCLI_FS_PERMIT=<permit> capcli-ext-fs --config fs.json --mountpoint <mountpoin
 ```
 
 ```json
-{ "endpoint": "<state>/public/capcli.sock", "port": 0, "scopeKey": "tenant_a",
+{ "endpoint": "<state>/public/capcli.sock", "port": 0, "scope_key": "tenant_a",
   "mounts": { "buyer": { "mode": "rw", "create": "register", "update": "rename" } } }
 ```
 
-Config keys are exactly `endpoint`, `permitEnv`, `port`, `scopeKey`, `maxTaint`, `pollIntervalMs`, `mountpoint`, `ownerUid`, `ownerGid`, and `mounts`; unknown keys reject at startup. `mounts` values carry the mount-config shape of §6 with mapper values as message names; cells absent from `mounts` are read-only. `CAPCLI_FS_ENDPOINT`, `CAPCLI_FS_PORT`, and `CAPCLI_FS_MOUNTPOINT` override file values, and `--endpoint`, `--port`, and `--mountpoint` override the environment. The permit token comes from the environment variable named by `permitEnv` (default `CAPCLI_FS_PERMIT`), never from the config file, and no file under `.capcli/` is read. `port: 0` binds an ephemeral port. File attributes carry the host process uid/gid, overridable per server through `ownerUid` and `ownerGid`. On startup the CLI prints both mount forms for the bound port, with `ro` unless any cell mount is `rw`:
+Config keys are exactly `endpoint`, `permit_env`, `mount_token_env`, `port`, `scope_key`, `max_taint`, `poll_interval_ms`, `mountpoint`, `owner_uid`, `owner_gid`, `allowed_uids`, and `mounts`; unknown keys reject at startup. `scope_key` is required: the mount serves exactly one scope. `mounts` values carry the mount-config shape of §6 with mapper values as message names; cells absent from `mounts` are read-only. `CAPCLI_FS_ENDPOINT`, `CAPCLI_FS_PORT`, and `CAPCLI_FS_MOUNTPOINT` override file values, and `--endpoint`, `--port`, and `--mountpoint` override the environment. The permit token comes from the environment variable named by `permit_env` (default `CAPCLI_FS_PERMIT`), never from the config file, and no file under `.capcli/` is read. `port: 0` binds an ephemeral port. File attributes carry the host process uid/gid, overridable per server through `owner_uid` and `owner_gid`. NFS admission is `AUTH_UNIX` only: the client uid must be in `allowed_uids` (default: the server process uid; on a platform with no process uid, `allowed_uids` or `owner_uid` is required and admission fails closed without one), `AUTH_NULL` credentials reject, and file handles are HMAC-signed and issued only under the token mount path, whose token comes from the environment variable named by `mount_token_env` (default `CAPCLI_FS_MOUNT_TOKEN`) or is generated per boot and printed in the mount command. On startup the CLI prints the mount form for the host platform and bound port, with `ro` unless any cell mount is `rw`; on Windows no kernel NFS mount command prints and the listener serves loopback TCP clients:
 
 ```sh
-mount -t nfs -o vers=3,proto=tcp,port=<port>,mountport=<port>,ro,actimeo=0,noac,nolock 127.0.0.1:/ <mountpoint>
-mount_nfs -o vers=3,proto=tcp,port=<port>,mountport=<port>,ro,actimeo=0,noac,nolock 127.0.0.1:/ <mountpoint>
+mount -t nfs -o vers=3,proto=tcp,port=<port>,mountport=<port>,ro,actimeo=0,noac,nolock 127.0.0.1:/<mount-token> <mountpoint>
+mount_nfs -o vers=3,proto=tcp,port=<port>,mountport=<port>,ro,actimeo=0,noac,nolock 127.0.0.1:/<mount-token> <mountpoint>
 ```
 
 ## 5. Pluggable Format Codecs (`FsCodec`)
@@ -180,50 +180,29 @@ Any codec claiming `mode: 'rw'` must pass before mount boot:
 
 ---
 
-## 6. Extension Configuration API
+## 6. Extension Configuration
 
-```ts
-export default fsExtension('workspace_fs', {
-  driver: nfsLoopback({ addr: '127.0.0.1:0' }),
-  rpcEndpoint: 'unix://<state>/public/capcli.sock',
-  permitEnv: 'CAPCLI_FS_PERMIT',
-  writeOn: 'file_sync_commit_rename',
-  taintView: 'clean_only',
-  conflict: 'estale',
-  intent: (op, path) => `fs:${op}:${path}`,
-  codecs: [jsonJcsCodec(), yamlStrictCodec(), jsonlCodec(), toonCodec()],
-  mounts: {
-    risk_policy: {
-      path: (row) => `risk_policy/${row.pk}.yaml`,
-      format: 'yaml',
-      mode: 'rw',
-      fields: { pickClass: ['key', 'identity', 'semantic'] },
-      create: (doc) => ['configure', doc],
-      update: (_prev, next) => ['configure', next],
-      delete: () => ['reset', {}],
-    },
-    escrow_order: {
-      path: (row) => `escrow_order/${row.pk}.json`,
-      format: 'json',
-      mode: 'ro',
-      alsoEmit: [
-        { path: 'escrow_order/_all.jsonl', format: 'jsonl', mode: 'ro' },
-        { path: 'escrow_order/_all.toon', format: 'toon', mode: 'ro' },
-      ],
-    },
-    'view:escrow_queue': {
-      path: () => 'escrow_queue.toon',
-      format: 'toon',
-      mode: 'ro',
-    },
-  },
-});
+The host process reads one JSON config file (§4 CLI Entrypoint). Cell mounts key by cell type; mapper values are message names declared in `bundle.schema`. Views in `bundle.schema` promote automatically as top-level read-only files (§3) and take no mount entry.
+
+```json
+{
+  "endpoint": "<state>/public/capcli.sock",
+  "port": 0,
+  "scope_key": "tenant_a",
+  "max_taint": "clean",
+  "mounts": {
+    "risk_policy": { "mode": "rw", "format": "yaml", "create": "configure", "update": "configure", "delete": "reset" },
+    "escrow_order": { "mode": "ro", "format": "json" }
+  }
+}
 ```
 
-### Opt-In Cell Hints via `.meta('fs', ...)`
-Cells may optionally declare mount defaults via existing `cell().meta('fs', { format, mode, path })` metadata in `cells/`. Extension-level `mounts` config always wins and can bind any cell without editing `cells/`.
+Cell mount keys are exactly `mode` (`ro` | `rw`), `format` (`json` | `yaml`), `create`, `update`, `delete`, `partial`, and `recreate`; unknown keys reject at startup, mapper message names must exist in `bundle.schema`, and cells absent from `mounts` are read-only. Write flush triggers are a complete stable write, `COMMIT`, and `RENAME` (§4); the taint view is `clean_only` (§3); conflicts reject `ESTALE` with the buffer retained (§4).
 
-`partial: true` validates present fields only: required fields relax recursively, every present field validates against its schema node and field class, and a present secret, noise, volatile, or unknown field rejects `EINVAL`. A cell holding secret fields at any depth requires `partial: true` with a patch update mapper.
+### Opt-In Cell Hints via `.meta('fs', ...)`
+Cells may optionally declare mount defaults via existing `cell().meta('fs', { format, mode, path })` metadata in `cells/`, served verbatim by `bundle.schema` with zero kernel semantics. Extension-level `mounts` config always wins and can bind any cell without editing `cells/`.
+
+`partial: true` validates present fields only: required fields relax recursively, every present field validates against its schema node and field class, and a present secret, noise, volatile, or unknown field rejects `EINVAL`. A cell holding secret fields at any depth requires `partial: true` with a patch update mapper. `recreate: true` is the sole retry path for a stale-fence write against a tombstone or orphan partition, fencing at the live epoch; stale fences never retry blindly.
 
 ---
 
@@ -240,11 +219,11 @@ Cells may optionally declare mount defaults via existing `cell().meta('fs', { fo
 | `capcli` Outcome / Code | Exit | POSIX Errno | `.last_error` |
 |---|---:|---|---|
 | Committed | `0` | `0` | cleared |
-| Unmapped edit / `ro` mount / missing mapper | — | `EPERM` | valid messages + hint |
+| Unmapped edit / `ro` mount / missing mapper | — | `EPERM` | valid messages + remedy |
 | `E_PERMISSION_DENIED`, `E_TAINT_REJECTED`, `E_SCOPE_DENIED` | `1` | `EACCES` | missing right / taint rule |
 | `E_CONTRACT_VIOLATION`, invalid schema/transition, bad YAML/JSON | `1` | `EINVAL` | field path + valid transitions |
 | `E_BUDGET_EXHAUSTED` | `1` | `EDQUOT` | permit budget status |
-| `E_STALE_FENCE`, `E_CAS_DRIFT`, `E_HIDDEN_TARGET`, `E_FIELD_MASKED`, missing read baseline | `4` | `ESTALE` | expected vs live epoch; re-read hint |
+| `E_STALE_FENCE`, `E_CAS_DRIFT`, `E_HIDDEN_TARGET`, `E_FIELD_MASKED`, missing read baseline | `4` | `ESTALE` | expected vs live epoch; re-read remedy |
 | `E_WORKER_TIMEOUT`, `E_IO_UPSTREAM` | `5` | `EIO` | `trace_id` + retryability |
 | `E_APPROVAL_REQUIRED`, `E_IO_AMBIGUOUS`, `E_WAIT_PARKED` | `6` | `EAGAIN` | `op_id` / `corr_id` + steward command |
 

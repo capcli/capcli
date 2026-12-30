@@ -1,5 +1,5 @@
-import type { EngineStore } from "@capcli/engine";
 import {
+  type EngineStore,
   authenticatePermit,
   handleLogSnapshot,
   handleLogTail,
@@ -17,9 +17,8 @@ import {
   SKILL_MD_FILE,
   assertBundleSha64,
   createCapcliError,
-  objectEntries,
+  decodeStruct,
   stripBearerPrefix,
-  suggestionSuffix,
   utf8Bytes,
 } from "@capcli/protocol";
 import { decodeBase64, encodeBase64, nowMs } from "@capcli/runtime";
@@ -28,53 +27,44 @@ import { parseBundleSchemaPayloadCore, projectBundleSchemaCore } from "./bundle-
 import { scheduleAfterReply } from "./dispatch-timer.wire.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { parseLogSnapshotPayloadCore, parseLogTailPayloadCore } from "./log-control.core.js";
-import { renderSkillMd } from "./skill.core.js";
+import { renderSkillMd } from "./skill.wire.js";
 
 import type { SurfaceContext } from "./surface.types.js";
 
-const CONTROL_PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {
-  blob_put: ["b64", "scope_key", "mime"],
-  worktree_sync: ["bundle_sha"],
-  down: ["mirror"],
-  "bundle.schema": ["cell_types", "views"],
-  "log.snapshot": ["scope_key", "cell_types", "mode", "limit", "after_key", "max_taint"],
-  "log.tail": ["scope_key", "cell_types", "mode", "limit", "after_seq", "max_taint"],
+const OPT_NON_EMPTY_STR = { kind: "string", optional: true, non_empty: true } as const;
+const OPT_STR_ARR = { kind: "array", optional: true, items: { kind: "string", non_empty: true } } as const;
+
+const LOG_SPEC_BASE = {
+  scope_key: OPT_NON_EMPTY_STR,
+  cell_types: OPT_STR_ARR,
+  mode: OPT_NON_EMPTY_STR,
+  limit: { kind: "int", optional: true, min: 1, max: 200 },
+  max_taint: OPT_NON_EMPTY_STR,
+} as const;
+
+const CONTROL_PAYLOAD_SPECS = {
+  blob_put: { b64: { kind: "string", non_empty: true }, scope_key: OPT_NON_EMPTY_STR, mime: OPT_NON_EMPTY_STR },
+  worktree_sync: { bundle_sha: { kind: "string", optional: true, nullable: true } },
+  down: { mirror: { kind: "string", optional: true, nullable: true, non_empty: true } },
+  "bundle.schema": { cell_types: OPT_STR_ARR, views: OPT_STR_ARR },
+  "log.snapshot": { ...LOG_SPEC_BASE, after_key: OPT_NON_EMPTY_STR },
+  "log.tail": { ...LOG_SPEC_BASE, after_seq: { kind: "int", optional: true, min: 0 } },
+} as const;
+
+const controlPayloadSpecOf = (verb: string): (typeof CONTROL_PAYLOAD_SPECS)[keyof typeof CONTROL_PAYLOAD_SPECS] | undefined => {
+  for (const [known, spec] of Object.entries(CONTROL_PAYLOAD_SPECS)) if (known === verb) return spec;
+  return undefined;
 };
 
-const TYPED_PAYLOAD_VERBS: readonly string[] = ["bundle.schema", "log.snapshot", "log.tail"];
-
-function assertControlPayloadKey(verb: string, allowed: readonly string[], key: string, value: JcsObject[string]): void {
-  if (!allowed.includes(key))
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `unknown ${verb} payload key ${JSON.stringify(key)}${suggestionSuffix(key, allowed)}`,
-      culprit: "caller",
-    });
-  if (value === null && !(verb === "down" && key === "mirror"))
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `${verb} payload ${key} must not be null; omit it instead`,
-      culprit: "caller",
-    });
-  if (!TYPED_PAYLOAD_VERBS.includes(verb) && value !== null && (typeof value !== "string" || value.length === 0))
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `${verb} payload ${key} must be a non-empty string`,
-      culprit: "caller",
-    });
-}
-
 function assertControlPayload(verb: string, payload: JcsObject): void {
-  const allowed = CONTROL_PAYLOAD_KEYS[verb];
-  if (allowed === undefined)
+  const spec = controlPayloadSpecOf(verb);
+  if (spec === undefined)
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
       remedy: `unsupported control verb ${JSON.stringify(verb)}; valid verbs: blob_put|worktree_sync|down|bundle.schema|log.snapshot|log.tail`,
       culprit: "caller",
     });
-  for (const [key, value] of objectEntries(payload)) assertControlPayloadKey(verb, allowed, key, value);
-  if (verb === "blob_put" && typeof payload["b64"] !== "string")
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "blob_put requires non-empty b64", culprit: "caller" });
+  decodeStruct(payload, spec, { label: `${verb} payload` });
 }
 
 function handleDaemonBlobPut(store: EngineStore, permitScope: string, payload: JcsObject): JcsObject {

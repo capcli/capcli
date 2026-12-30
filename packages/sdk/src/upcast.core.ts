@@ -9,39 +9,36 @@ import {
   assertStrictJcs,
   contractFail,
   createCapcliError,
-  optStr,
-  reqEnum,
-  reqNum,
-  reqObjValue,
+  decodeStruct,
 } from "@capcli/protocol";
 import type { MessageUpcastStep } from "./builder.phase.types.js";
-import { assertPosIntCore, checkedSchemaValue, isUnknownFn } from "./fail.core.js";
+import { assertPosIntCore, checkedSchemaValue, isFn } from "./fail.core.js";
 import { isSchemaNodeCarrier } from "./schema.core.js";
 
 export interface UpcastStep {
-  readonly fromVer: number;
+  readonly from_ver: number;
   readonly upcast: UpcastStepFn;
 }
 
 export const finalizeSteps = (steps: readonly UpcastStep[], label: string): readonly UpcastStep[] => {
   const seen = new Set<number>();
   for (const step of steps) {
-    if (seen.has(step.fromVer)) return contractFail(`duplicate ${label} upcast fromVer ${step.fromVer}`);
-    seen.add(step.fromVer);
+    if (seen.has(step.from_ver)) return contractFail(`duplicate ${label} upcast from_ver ${step.from_ver}`);
+    seen.add(step.from_ver);
   }
-  return Object.freeze([...steps].sort((a, b) => a.fromVer - b.fromVer));
+  return Object.freeze([...steps].sort((a, b) => a.from_ver - b.from_ver));
 };
 
 export const runUpcastChain = (steps: readonly UpcastStep[], schemaVer: number, fromVer: number, value: JcsValue): JcsValue => {
   if (!Number.isInteger(fromVer) || fromVer < 1 || fromVer > schemaVer)
     throw createCapcliError({
       code: DiagCode.E_SCHEMA_DRIFT,
-      remedy: `invalid upcast fromVer ${fromVer} for schema_ver ${schemaVer}`,
+      remedy: `invalid upcast from_ver ${fromVer} for schema_ver ${schemaVer}`,
       culprit: "caller",
       measured: fromVer,
       ceiling: schemaVer,
     });
-  return steps.reduce((curr, step) => (step.fromVer >= fromVer ? step.upcast(curr) : curr), assertStrictJcs(value));
+  return steps.reduce((curr, step) => (step.from_ver >= fromVer ? step.upcast(curr) : curr), assertStrictJcs(value));
 };
 
 export const makeUpcastFrom =
@@ -49,23 +46,29 @@ export const makeUpcastFrom =
     prevSteps: readonly UpcastStep[] = [],
   ): (<TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => JcsValue) => MessageUpcastStep) =>
   <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => JcsValue): MessageUpcastStep => {
-    assertPosIntCore(fromVer, "upcast fromVer");
-    if (!isSchemaNodeCarrier(schema) || !isUnknownFn(fn)) return contractFail("upcast requires SchemaDef and function");
+    assertPosIntCore(fromVer, "upcast from_ver");
+    if (!isSchemaNodeCarrier(schema) || !isFn(fn)) return contractFail("upcast requires SchemaDef and function");
     const upcast: UpcastStepFn = (value) => assertStrictJcs(fn(checkedSchemaValue(schema, value, "upcast input")));
-    const steps = Object.freeze([...prevSteps, { fromVer, upcast }]);
-    return Object.freeze({ fromVer, schema: { node: schema.node }, upcast, steps, from: makeUpcastFrom(steps) });
+    const steps = Object.freeze([...prevSteps, { from_ver: fromVer, upcast }]);
+    return Object.freeze({ from_ver: fromVer, schema: { node: schema.node }, upcast, steps, from: makeUpcastFrom(steps) });
   };
 
 const parseUpcastInput = (raw: JcsValue): UpcastInputEnvelope => {
-  const obj = reqObjValue(raw, "upcast input");
-  const kind = reqEnum(obj, "kind", ["state", "signal"] as const, { fail: () => contractFail("upcast kind must be state or signal") });
-  const fromVer = assertPosIntCore(reqNum(obj, "from_ver"), "from_ver");
-  const toVer = assertPosIntCore(reqNum(obj, "to_ver"), "to_ver");
-  if (toVer < fromVer) return contractFail("upcast to_ver < from_ver");
-  const message = optStr(obj, "message");
-  if (kind === "signal" && (message === undefined || message.length === 0)) return contractFail("signal upcast requires message");
-  if (obj["value"] === undefined) return contractFail("upcast input missing value");
-  return { kind, from_ver: fromVer, to_ver: toVer, value: obj["value"] ?? null, ...(message !== undefined ? { message } : {}) };
+  const input = decodeStruct(
+    raw,
+    {
+      kind: { kind: "enum", values: ["state", "signal"] },
+      from_ver: { kind: "int", min: 1 },
+      to_ver: { kind: "int", min: 1 },
+      message: { kind: "string", optional: true },
+      value: { kind: "jcs" },
+    },
+    { label: "upcast input" },
+  );
+  if (input.to_ver < input.from_ver) return contractFail("upcast to_ver < from_ver");
+  if (input.kind === "signal" && (input.message === undefined || input.message.length === 0))
+    return contractFail("signal upcast requires message");
+  return input;
 };
 
 export function executeWorkerUpcastCore(cellModule: BuiltCellModule, raw: JcsValue): UpcastOutputEnvelope {

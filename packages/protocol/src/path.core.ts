@@ -99,3 +99,7 @@ export const isPortableRelativePathCore = (path: string): boolean =>
     );
 
 export const pathFoldKeyCore = (path: string): string => path.toLowerCase();
+
+export function resolveStateDir(envStateDir: string | undefined, workspaceDir: string): string {
+  return envStateDir !== undefined && envStateDir.length > 0 ? envStateDir : `${workspaceDir}/.capcli`;
+}

@@ -16,6 +16,7 @@ import ts from "typescript";
 import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCeilingsCore } from "./ast-metrics.core.js";
 import { checkCellAstPurityCore } from "./ast-purity.core.js";
 import { inferCellRightsCore } from "./ast-rights.core.js";
+import { parseTsSource } from "./ast-util.core.js";
 import { validateExternalViewSpecCore } from "./external-view.core.js";
 import { checkExternalViewProvidersCore } from "./graph-refs.core.js";
 import { checkRegistryGraphDiagsCore } from "./registry-graph.core.js";
@@ -24,15 +25,41 @@ import { loadVerifiedTsLib } from "./ts-lib-cache.wire.js";
 import { runTypecheckFilesCore } from "./ts-typecheck.core.js";
 import type { ExtractedBundleArtifacts, StagedSourceTexts } from "./verify.types.js";
 
-export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOptions, startMs: number): VerifyStageResult {
+interface ParsedStagedSources {
+  readonly purity: readonly { readonly sf: ts.SourceFile; readonly sliced: boolean }[];
+  readonly cellSupport: readonly { readonly cell_id: string; readonly sf: ts.SourceFile }[];
+  readonly byPath: ReadonlyMap<string, ts.SourceFile>;
+}
+
+export function parseStagedSources(sources: StagedSourceTexts): ParsedStagedSources {
+  const parse = (e: { readonly file_path: string; readonly source_text: string }): ts.SourceFile =>
+    parseTsSource(e.file_path, e.source_text);
+  const lib = objectValues(sources.libSources).map(parse);
+  const cells = objectValues(sources.cellSources).map(parse);
+  const cellSupport = sources.cellSupportSources.map((e) => ({ cell_id: e.cell_id, sf: parse(e) }));
+  const resources = objectValues(sources.resourceSources).map(parse);
+  const externalViews = objectValues(sources.externalViewSources).map(parse);
+  const scenarios = objectValues(sources.scenarioSources).map(parse);
+  const all = [...lib, ...cells, ...cellSupport.map((e) => e.sf), ...resources, ...externalViews, ...scenarios];
+  return {
+    purity: [
+      ...[...lib, ...cells, ...cellSupport.map((e) => e.sf)].map((sf) => ({ sf, sliced: true })),
+      ...[...resources, ...externalViews, ...scenarios].map((sf) => ({ sf, sliced: false })),
+    ],
+    cellSupport,
+    byPath: new Map(all.map((sf) => [sf.fileName, sf])),
+  };
+}
+
+export function runAstPurityStage(
+  sources: StagedSourceTexts,
+  parsed: ParsedStagedSources,
+  options: VerifyOptions,
+  startMs: number,
+): VerifyStageResult {
   const diagnostics: readonly Diagnostic[] = [
     ...enforceLibCeilingsCore(sources.libFileLocs),
-    ...objectValues(sources.libSources).flatMap((e) => checkCellAstPurityCore(e.file_path, e.source_text, options.sliceCell)),
-    ...objectValues(sources.cellSources).flatMap((e) => checkCellAstPurityCore(e.file_path, e.source_text, options.sliceCell)),
-    ...sources.cellSupportSources.flatMap((e) => checkCellAstPurityCore(e.file_path, e.source_text, options.sliceCell)),
-    ...objectValues(sources.resourceSources).flatMap((e) => checkCellAstPurityCore(e.file_path, e.source_text)),
-    ...objectValues(sources.externalViewSources).flatMap((e) => checkCellAstPurityCore(e.file_path, e.source_text)),
-    ...objectValues(sources.scenarioSources).flatMap((e) => checkCellAstPurityCore(e.file_path, e.source_text)),
+    ...parsed.purity.flatMap((e) => checkCellAstPurityCore(e.sf, e.sliced ? options.slice : undefined)),
   ];
   return { stage: "ast_purity", ok: diagnostics.length === 0, duration_ms: nowMs() - startMs, diagnostics };
 }
@@ -45,13 +72,15 @@ interface CompileStageResult {
 export function runCompileStage(
   stagingDir: string,
   sources: StagedSourceTexts,
+  parsed: ParsedStagedSources,
   artifacts: ExtractedBundleArtifacts,
   options: VerifyOptions,
   startMs: number,
 ): CompileStageResult {
   const results = objectEntries(artifacts.cellModules).map(([cellId, cellEntry]) => {
-    const supportTexts = sources.cellSupportSources.filter((s) => s.cell_id === cellId).map((s) => s.source_text);
-    const complexities = [cellEntry.source_text, ...supportTexts].flatMap(computeModuleComplexitiesCore);
+    const cellSf = parsed.byPath.get(cellEntry.file_path) ?? parseTsSource(cellEntry.file_path, cellEntry.source_text);
+    const supportSfs = parsed.cellSupport.filter((s) => s.cell_id === cellId).map((s) => s.sf);
+    const complexities = [cellSf, ...supportSfs].flatMap(computeModuleComplexitiesCore);
     const ceilingDiags = enforceVerifyCeilingsCore(
       cellEntry.module.manifest,
       cellEntry.module.fixtures,
@@ -59,7 +88,7 @@ export function runCompileStage(
       cellEntry.workerJsBytes.byteLength,
       artifacts.systemManifest.limits.max_indexes,
     );
-    const inferred = [...new Set([cellEntry.source_text, ...supportTexts].flatMap(inferCellRightsCore))].sort();
+    const inferred = [...new Set([cellSf, ...supportSfs].flatMap(inferCellRightsCore))].sort();
     return [cellId, { diagnostics: ceilingDiags, inferredRights: inferred }] as const;
   });
   const stagedFiles = { ...readDirectoryTsFiles(stagingDir), ...collectTypecheckSupportFiles(stagingDir, sources) };
@@ -114,11 +143,11 @@ export function mergedCompileStageOf(
   options: VerifyOptions,
   compiled: CompileStageResult,
 ): VerifyStageResult {
-  const diagnostics = options.contractsOnly
+  const diagnostics = options.contracts_only
     ? compiled.stage.diagnostics
     : [
         ...compiled.stage.diagnostics,
-        ...checkRegistryGraphDiagsCore(staged, options.sliceCell, compiled.inferredRights),
+        ...checkRegistryGraphDiagsCore(staged, options.slice, compiled.inferredRights),
         ...starterDriftDiags(archive, staged),
       ];
   return { stage: "compile", ok: diagnostics.length === 0, duration_ms: compiled.stage.duration_ms, diagnostics };

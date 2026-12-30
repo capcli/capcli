@@ -39,47 +39,47 @@ export interface SourceInputBase {
   readonly cells?: readonly string[] | undefined;
   readonly scopes?: readonly string[] | undefined;
   readonly meta?: SchemaMetaMap | undefined;
-  readonly batchSize?: number | undefined;
-  readonly pollMs?: number | undefined;
+  readonly batch_size?: number | undefined;
+  readonly poll_ms?: number | undefined;
 }
 
 type PoisonSlot =
-  | { readonly poison: "retry"; readonly maxRetries: number }
-  | { readonly poison?: "quarantine" | "halt" | undefined; readonly maxRetries?: never };
+  | { readonly poison: "retry"; readonly max_retries: number }
+  | { readonly poison?: "quarantine" | "halt" | undefined; readonly max_retries?: never };
 
 export type ViewSourceInput = SourceInputBase & PoisonSlot;
 
-export type SinkSourceInput = SourceInputBase & { readonly startFrom?: StartFrom | undefined } & PoisonSlot;
+export type SinkSourceInput = SourceInputBase & { readonly start_from?: StartFrom | undefined } & PoisonSlot;
 
 export interface ResolvedSource {
   readonly outcomes: readonly JournalOutcome[];
   readonly cells: readonly string[];
   readonly scopes: readonly string[];
   readonly meta?: SchemaMetaMap | undefined;
-  readonly batchSize: number;
-  readonly pollMs: number;
+  readonly batch_size: number;
+  readonly poll_ms: number;
   readonly poison: PoisonMode;
-  readonly maxRetries?: number | undefined;
-  readonly startFrom: StartFrom;
+  readonly max_retries?: number | undefined;
+  readonly start_from: StartFrom;
 }
 
 export interface ViewLimitsInput {
-  readonly maxQueryMs?: number | undefined;
-  readonly maxViewRows?: number | undefined;
-  readonly checkpointEveryOps?: number | undefined;
-  readonly checkpointEveryMs?: number | undefined;
+  readonly max_query_ms?: number | undefined;
+  readonly max_view_rows?: number | undefined;
+  readonly checkpoint_every_ops?: number | undefined;
+  readonly checkpoint_every_ms?: number | undefined;
 }
 
 export interface SinkLimitsInput {
-  readonly checkpointEveryOps?: number | undefined;
-  readonly checkpointEveryMs?: number | undefined;
+  readonly checkpoint_every_ops?: number | undefined;
+  readonly checkpoint_every_ms?: number | undefined;
 }
 
 export interface ResolvedLimits {
-  readonly maxQueryMs: number;
-  readonly maxViewRows: number;
-  readonly checkpointEveryOps?: number | undefined;
-  readonly checkpointEveryMs?: number | undefined;
+  readonly max_query_ms: number;
+  readonly max_view_rows: number;
+  readonly checkpoint_every_ops?: number | undefined;
+  readonly checkpoint_every_ms?: number | undefined;
 }
 
 export interface BatchArg<THandle, TKind extends ExtKind = ExtKind, TId extends string = string> {
@@ -95,7 +95,7 @@ export interface CheckpointArg<THandle> {
   readonly handle: THandle;
   readonly cursor: ExtCursor;
   readonly ops: number;
-  readonly highWaterCommitSeq: number;
+  readonly high_water_commit_seq: number;
 }
 
 export interface RebuildArg<THandle> {
@@ -145,22 +145,17 @@ export type SinkLifecycleInput<THandle, TId extends string = string, TCheckpoint
   TCheckpoint
 >;
 
-export interface QueryCtx {
-  readonly provider: string;
-  readonly view: string;
-  readonly scopeKey: string;
-  readonly cursor?: string | undefined;
+export interface QueryCtx extends Pick<QueryRouteRequest, "provider" | "view" | "cursor" | "min_commit_seq" | "max_taint"> {
+  readonly scope_key: string;
   readonly limit: number;
-  readonly fetchLimit: number;
-  readonly minCommitSeq?: number | undefined;
-  readonly maxTaint?: Taint | undefined;
-  readonly highWaterCommitSeq: number;
+  readonly fetch_limit: number;
+  readonly high_water_commit_seq: number;
 }
 
 export interface ViewQueryOutput<TRow> {
   readonly items: readonly TRow[];
   readonly taint?: Taint | undefined;
-  readonly nextCursor?: string | null | undefined;
+  readonly next_cursor?: string | null | undefined;
 }
 
 export interface QueryArg<THandle, TParams> {
@@ -171,7 +166,7 @@ export interface QueryArg<THandle, TParams> {
 
 type ViewDefBase<THandle, TParams, TRow> = {
   readonly doc: string;
-  readonly taintPolicy?: TaintPolicy | undefined;
+  readonly taint_policy?: TaintPolicy | undefined;
   readonly params: SchemaDef<TParams>;
   readonly row: SchemaDef<TRow>;
   readonly query: (arg: QueryArg<THandle, TParams>) => ViewQueryOutput<TRow> | Promise<ViewQueryOutput<TRow>>;
@@ -185,7 +180,7 @@ export type ViewDefInput<THandle, TParams, TRow> = ViewDefBase<THandle, TParams,
 
 type ContractViewBase<THandle> = {
   readonly doc?: string | undefined;
-  readonly taintPolicy?: TaintPolicy | undefined;
+  readonly taint_policy?: TaintPolicy | undefined;
   readonly query: (arg: QueryArg<THandle, JcsObject>) => ViewQueryOutput<JcsObject> | Promise<ViewQueryOutput<JcsObject>>;
 } & (
   | { readonly key: string; readonly cursorOf?: ((row: JcsObject) => string) | undefined }
@@ -214,7 +209,7 @@ export interface ErasedLifecycle {
 export interface ResolvedViewDef {
   readonly name: string;
   readonly doc: string;
-  readonly taintPolicy: TaintPolicy;
+  readonly taint_policy: TaintPolicy;
   readonly params: SchemaNode;
   readonly row: SchemaNode;
   readonly key?: string | undefined;
@@ -236,7 +231,7 @@ export interface ViewExtensionSpec<TId extends string = string, THandle = unknow
   readonly kind: "view";
   readonly mode: LogMode;
   readonly views: Readonly<Record<string, ResolvedViewDef>>;
-  readonly viewNames: readonly string[];
+  readonly view_names: readonly string[];
 }
 
 export interface SinkExtensionSpec<TId extends string = string, THandle = unknown> extends ExtensionSpecBase<TId, THandle> {
@@ -248,36 +243,36 @@ export type ExtensionSpec<TId extends string = string, THandle = unknown> =
   | SinkExtensionSpec<TId, THandle>;
 
 export interface ViewPhase {
-  readonly hasDoc: boolean;
-  readonly hasMode: boolean;
-  readonly hasSource: boolean;
-  readonly hasLimits: boolean;
-  readonly hasLifecycle: boolean;
-  readonly hasViews: boolean;
+  readonly has_doc: boolean;
+  readonly has_mode: boolean;
+  readonly has_source: boolean;
+  readonly has_limits: boolean;
+  readonly has_lifecycle: boolean;
+  readonly has_views: boolean;
   readonly checkpoint: boolean;
 }
 
 export type InitialViewPhase = {
-  readonly hasDoc: false;
-  readonly hasMode: false;
-  readonly hasSource: false;
-  readonly hasLimits: false;
-  readonly hasLifecycle: false;
-  readonly hasViews: false;
+  readonly has_doc: false;
+  readonly has_mode: false;
+  readonly has_source: false;
+  readonly has_limits: false;
+  readonly has_lifecycle: false;
+  readonly has_views: false;
   readonly checkpoint: false;
 };
 
-type HasCheckpoint<TLimits> = TLimits extends { readonly checkpointEveryOps: number }
+type HasCheckpoint<TLimits> = TLimits extends { readonly checkpoint_every_ops: number }
   ? true
-  : TLimits extends { readonly checkpointEveryMs: number }
+  : TLimits extends { readonly checkpoint_every_ms: number }
     ? true
     : false;
 
-type ViewComplete<TPhase extends ViewPhase> = TPhase["hasDoc"] extends true
-  ? TPhase["hasMode"] extends true
-    ? TPhase["hasSource"] extends true
-      ? TPhase["hasLifecycle"] extends true
-        ? TPhase["hasViews"] extends true
+type ViewComplete<TPhase extends ViewPhase> = TPhase["has_doc"] extends true
+  ? TPhase["has_mode"] extends true
+    ? TPhase["has_source"] extends true
+      ? TPhase["has_lifecycle"] extends true
+        ? TPhase["has_views"] extends true
           ? true
           : false
         : false
@@ -301,25 +296,13 @@ export interface ViewsFn<THandle, TNext> {
   ): TNext;
 }
 
-export interface SinkPhase {
-  readonly hasDoc: boolean;
-  readonly hasSource: boolean;
-  readonly hasLimits: boolean;
-  readonly hasLifecycle: boolean;
-  readonly checkpoint: boolean;
-}
+export type SinkPhase = Pick<ViewPhase, "has_doc" | "has_source" | "has_limits" | "has_lifecycle" | "checkpoint">;
 
-export type InitialSinkPhase = {
-  readonly hasDoc: false;
-  readonly hasSource: false;
-  readonly hasLimits: false;
-  readonly hasLifecycle: false;
-  readonly checkpoint: false;
-};
+export type InitialSinkPhase = Pick<InitialViewPhase, "has_doc" | "has_source" | "has_limits" | "has_lifecycle" | "checkpoint">;
 
-type SinkComplete<TPhase extends SinkPhase> = TPhase["hasDoc"] extends true
-  ? TPhase["hasSource"] extends true
-    ? TPhase["hasLifecycle"] extends true
+type SinkComplete<TPhase extends SinkPhase> = TPhase["has_doc"] extends true
+  ? TPhase["has_source"] extends true
+    ? TPhase["has_lifecycle"] extends true
       ? true
       : false
     : false
@@ -338,10 +321,10 @@ type CompleteFor<TKind extends ExtKind, TPhase> = TKind extends "view"
     ? SinkComplete<TPhase>
     : false;
 type WhenFalse<TFlag, TFn> = TFlag extends false ? TFn : never;
-type LifecycleGate<TKind extends ExtKind, TPhase extends ViewPhase | SinkPhase, TFn> = TPhase["hasSource"] extends true
-  ? TPhase["hasLifecycle"] extends false
+type LifecycleGate<TKind extends ExtKind, TPhase extends ViewPhase | SinkPhase, TFn> = TPhase["has_source"] extends true
+  ? TPhase["has_lifecycle"] extends false
     ? TKind extends "view"
-      ? TPhase extends { readonly hasMode: true }
+      ? TPhase extends { readonly has_mode: true }
         ? TFn
         : never
       : TFn
@@ -350,11 +333,11 @@ type LifecycleGate<TKind extends ExtKind, TPhase extends ViewPhase | SinkPhase, 
 
 interface ViewOnlySlots<TId extends string, THandle, TPhase extends ViewPhase> {
   readonly mode: WhenFalse<
-    TPhase["hasMode"],
-    (mode: LogMode) => NextBuilder<"view", TId, THandle, PatchPhase<TPhase, { readonly hasMode: true }>>
+    TPhase["has_mode"],
+    (mode: LogMode) => NextBuilder<"view", TId, THandle, PatchPhase<TPhase, { readonly has_mode: true }>>
   >;
-  readonly views: TPhase["hasLifecycle"] extends true
-    ? WhenFalse<TPhase["hasViews"], ViewsFn<THandle, NextBuilder<"view", TId, THandle, PatchPhase<TPhase, { readonly hasViews: true }>>>>
+  readonly views: TPhase["has_lifecycle"] extends true
+    ? WhenFalse<TPhase["has_views"], ViewsFn<THandle, NextBuilder<"view", TId, THandle, PatchPhase<TPhase, { readonly has_views: true }>>>>
     : never;
 }
 
@@ -374,19 +357,24 @@ type NextBuilder<TKind extends ExtKind, TId extends string, THandle, TPhase exte
 
 interface ExtensionBuilderCore<TKind extends ExtKind, TId extends string, THandle, TPhase extends ViewPhase | SinkPhase> {
   readonly doc: WhenFalse<
-    TPhase["hasDoc"],
-    (text: string) => NextBuilder<TKind, TId, THandle, PatchPhase<TPhase, { readonly hasDoc: true }>>
+    TPhase["has_doc"],
+    (text: string) => NextBuilder<TKind, TId, THandle, PatchPhase<TPhase, { readonly has_doc: true }>>
   >;
   readonly source: WhenFalse<
-    TPhase["hasSource"],
-    (input: SourceFor<TKind>) => NextBuilder<TKind, TId, THandle, PatchPhase<TPhase, { readonly hasSource: true }>>
+    TPhase["has_source"],
+    (input: SourceFor<TKind>) => NextBuilder<TKind, TId, THandle, PatchPhase<TPhase, { readonly has_source: true }>>
   >;
   readonly limits: WhenFalse<
-    TPhase["hasLimits"],
-    TPhase["hasLifecycle"] extends false
+    TPhase["has_limits"],
+    TPhase["has_lifecycle"] extends false
       ? <TLimits extends LimitsFor<TKind>>(
           limits: TLimits,
-        ) => NextBuilder<TKind, TId, THandle, PatchPhase<TPhase, { readonly hasLimits: true; readonly checkpoint: HasCheckpoint<TLimits> }>>
+        ) => NextBuilder<
+          TKind,
+          TId,
+          THandle,
+          PatchPhase<TPhase, { readonly has_limits: true; readonly checkpoint: HasCheckpoint<TLimits> }>
+        >
       : never
   >;
   readonly lifecycle: LifecycleGate<
@@ -394,7 +382,7 @@ interface ExtensionBuilderCore<TKind extends ExtKind, TId extends string, THandl
     TPhase,
     <TNextHandle>(
       input: LifecycleInput<TKind, TNextHandle, TId, TPhase["checkpoint"]>,
-    ) => NextBuilder<TKind, TId, TNextHandle, PatchPhase<TPhase, { readonly hasLifecycle: true }>>
+    ) => NextBuilder<TKind, TId, TNextHandle, PatchPhase<TPhase, { readonly has_lifecycle: true }>>
   >;
   readonly build: CompleteFor<TKind, TPhase> extends true ? () => SpecFor<TKind, TId, THandle> : never;
 }
@@ -405,16 +393,16 @@ export type SinkExtensionBuilder<TId extends string, THandle, TPhase extends Sin
 
 export interface QueryState {
   readonly rebuilding: boolean;
-  readonly highWaterCommitSeq: number;
+  readonly high_water_commit_seq: number;
   readonly degraded: boolean;
-  readonly quarantinedCount: number;
-  readonly staleSnapshot: boolean;
+  readonly quarantined_count: number;
+  readonly stale_snapshot: boolean;
 }
 
 export interface StepResult {
   readonly entries: number;
-  readonly afterSeq: number;
-  readonly highWaterCommitSeq: number;
+  readonly after_seq: number;
+  readonly high_water_commit_seq: number;
   readonly rebuilt: boolean;
   readonly halted: boolean;
 }
@@ -422,8 +410,8 @@ export interface StepResult {
 export interface RunExtensionOptions {
   readonly transport: WireTransport;
   readonly client?: WireClient | undefined;
-  readonly autoPoll?: boolean | undefined;
-  readonly heartbeatEveryPolls?: number | undefined;
+  readonly auto_poll?: boolean | undefined;
+  readonly heartbeat_every_polls?: number | undefined;
   readonly now: () => number;
   readonly clearQuarantine?: (() => Promise<void>) | undefined;
 }
@@ -476,23 +464,20 @@ export interface MemoryWireTransport extends WireTransport, JournalPushControls 
   readonly tailCalls: () => number;
 }
 
-export interface HarnessQueryOptions {
+export interface HarnessQueryOptions extends Pick<QueryCtx, "cursor" | "max_taint" | "min_commit_seq"> {
   readonly scope_key?: string | undefined;
   readonly limit?: number | undefined;
-  readonly cursor?: string | undefined;
-  readonly max_taint?: Taint | undefined;
-  readonly min_commit_seq?: number | undefined;
 }
 
 export interface MemoryTransportOptions {
-  readonly manualSleep?: boolean | undefined;
+  readonly manual_sleep?: boolean | undefined;
 }
 
 export interface TestExtensionOptions {
   readonly transport?: MemoryWireTransport | undefined;
-  readonly manualSleep?: boolean | undefined;
-  readonly autoPoll?: boolean | undefined;
-  readonly heartbeatEveryPolls?: number | undefined;
+  readonly manual_sleep?: boolean | undefined;
+  readonly auto_poll?: boolean | undefined;
+  readonly heartbeat_every_polls?: number | undefined;
   readonly now?: (() => number) | undefined;
 }
 
@@ -511,7 +496,7 @@ export interface ExtensionHarness extends JournalPushControls {
     readonly view: string;
     readonly params: JcsObject;
     readonly row: PushRowInput;
-    readonly untrustedState?: JcsValue | null | undefined;
+    readonly untrusted_state?: JcsValue | null | undefined;
   }) => Promise<void>;
   readonly assertCheckpointFired: (min?: number) => void;
   readonly assertQuarantined: (min?: number) => void;

@@ -40,7 +40,7 @@ const CONFIG = JSON.stringify({
   servers: [],
 });
 const openStore = (dir: string): EngineStore => {
-  const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_fs_ext", CONFIG);
   return store;
 };

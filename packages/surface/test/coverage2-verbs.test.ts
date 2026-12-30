@@ -2,9 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EngineStore } from "@capcli/engine";
-import type { ServerSupervisor } from "@capcli/engine";
-import { openEngineStore } from "@capcli/engine";
+import { type EngineStore, type ServerSupervisor, openEngineStore } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
   DEFAULT_SYSTEM_BLOBS,
@@ -13,14 +11,15 @@ import {
   type RegistryCellEntry,
   type RegistryJson,
   type SchemaNode,
+  validateVerbArgs,
 } from "@capcli/protocol";
 import { resolveRequestPermit } from "../src/auth.wire.js";
 import { startDaemonLoop } from "../src/daemon-loop.wire.js";
-import { fixtureViewIds, resolveFixtureTarget } from "../src/emit-fixture.wire.js";
+import { loadRuntimeSnapshot } from "../src/daemon-runtime.wire.js";
+import { fixtureViewIds, resolveFixtureTarget, runReplayDlq } from "../src/emit.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
 import type { MirrorController } from "../src/mirror-controller.wire.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "../src/permit-secret.wire.js";
-import { runReplayDlq } from "../src/replay-dlq.wire.js";
 import { runStatusVerb, statusBlockingReasons } from "../src/status-verb.wire.js";
 import type { RemoteControlRpc, SurfaceContext } from "../src/surface.types.js";
 
@@ -54,11 +53,7 @@ beforeAll(async () => {
   const init = await runInitVerb(ctx, { seed: true }, [], noRpc);
   expect(init.ok).toBe(true);
   rootToken = readFileSync(join(ws, ".capcli", "private", "keys", "root.key"), "utf8").trim();
-  store = openEngineStore({
-    dbPath: ctx.storePath,
-    mustExist: true,
-    policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir },
-  });
+  store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir });
   rootAuth = resolveRequestPermit(store, ctx, { permit: rootToken });
 });
 
@@ -146,12 +141,12 @@ describe("permit secret verbs", () => {
 
 describe("replay dlq gates", () => {
   test("principal, scope and confirm gates", async () => {
-    await expect(runReplayDlq(store, { ...rootAuth, principal: "agent" }, { dryRun: true })).rejects.toThrow("human principal");
-    await expect(runReplayDlq(store, { ...rootAuth, scope_key: "tenant_a" }, { dryRun: true })).rejects.toThrow("root scope");
+    await expect(runReplayDlq(store, { ...rootAuth, principal: "agent" }, { dry_run: true })).rejects.toThrow("human principal");
+    await expect(runReplayDlq(store, { ...rootAuth, scope_key: "tenant_a" }, { dry_run: true })).rejects.toThrow("root scope");
     await expect(runReplayDlq(store, rootAuth, {})).rejects.toThrow("--dry-run or --confirm");
-    await expect(runReplayDlq(store, rootAuth, { replayDlq: "sig-missing", dryRun: true })).rejects.toThrow("dlq signal not found");
+    await expect(runReplayDlq(store, rootAuth, { replay_dlq: "sig-missing", dry_run: true })).rejects.toThrow("dlq signal not found");
     await expect(runReplayDlq(store, rootAuth, { target: "order:ord1.pay", confirm: true })).rejects.toThrow("dlq signal not found");
-    await expect(runReplayDlq(store, rootAuth, { dryRun: true })).rejects.toThrow("dlq signal not found");
+    await expect(runReplayDlq(store, rootAuth, { dry_run: true })).rejects.toThrow("dlq signal not found");
   });
 });
 
@@ -174,17 +169,15 @@ describe("status verb", () => {
     expect(result.data["session"]).toBe("cov2");
     expect(result.data["scope_key"]).toBe("*");
     expect(result.nextCommand).toBe("capcli up");
-    const scoped = await runStatusVerb(store, ctx, { permit: rootToken, scopeKey: "tenant_a" });
+    const scoped = await runStatusVerb(store, ctx, { permit: rootToken, scope_key: "tenant_a" });
     expect(scoped.data["scope_key"]).toBe("tenant_a");
     expect(scoped.data["pending_applies"]).toBe(0);
   });
   test("status combo and watch gates", async () => {
     await expect(runStatusVerb(store, ctx, { permit: rootToken, watch: true })).rejects.toThrow("interactive TTY");
-    await expect(runStatusVerb(store, ctx, { permit: rootToken, drift: true, caps: true })).rejects.toThrow("--drift cannot combine");
-    await expect(runStatusVerb(store, ctx, { permit: rootToken, receipt: true, attention: true })).rejects.toThrow(
-      "--receipt cannot combine",
-    );
-    await expect(runStatusVerb(store, ctx, { permit: rootToken, sliceCell: "ghost" })).rejects.toThrow();
+    expect(() => validateVerbArgs("status", [], { drift: true, caps: true })).toThrow("--drift cannot combine");
+    expect(() => validateVerbArgs("status", [], { receipt: true, attention: true })).toThrow("--receipt cannot combine");
+    await expect(runStatusVerb(store, ctx, { permit: rootToken, slice: "ghost" })).rejects.toThrow();
   });
 });
 
@@ -277,7 +270,13 @@ describe("daemon loop", () => {
       initialResources: {},
       mirror: fakeMirror([]),
       withMirrorLock: async (fn) => fn(),
-      reloadRuntime: () => ({ activeBundleSha: null, journalArchiveDir: null, resources: {}, webhooks: [] }),
+      reloadRuntime: () => ({
+        ...loadRuntimeSnapshot(store, ctx.stateDir),
+        activeBundleSha: null,
+        journalArchiveDir: null,
+        resources: {},
+        webhooks: [],
+      }),
       onReloadWebhooks: async () => undefined,
       onFatal: () => undefined,
     });
@@ -300,7 +299,7 @@ describe("daemon loop", () => {
       withMirrorLock: async (fn) => fn(),
       reloadRuntime: () => {
         reloads += 1;
-        return { activeBundleSha: null, journalArchiveDir: null, resources: {}, webhooks: [] };
+        return { ...loadRuntimeSnapshot(store, ctx.stateDir), activeBundleSha: null, journalArchiveDir: null, resources: {}, webhooks: [] };
       },
       onReloadWebhooks: async () => {
         webhookReloads += 1;

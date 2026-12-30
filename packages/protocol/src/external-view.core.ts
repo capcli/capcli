@@ -1,5 +1,5 @@
 import { assertClosedKeys, optEnum, reqNonEmptyStr } from "./decode.core.js";
-import { DiagCode, createCapcliError } from "./diagnostics.core.js";
+import { DiagCode, decodeFail } from "./diagnostics.core.js";
 import type { ExternalViewSpec, TaintPolicy } from "./external-view.types.js";
 import { assertEntityId } from "./ids.core.js";
 import { isArrayOf, isJcsObject } from "./object.core.js";
@@ -7,13 +7,12 @@ import { type SchemaDecodeFail, decodeSchemaNodeCore } from "./schema-decode.cor
 
 export const EXTERNAL_VIEW_TAINT_POLICIES: readonly TaintPolicy[] = ["aggregate", "clean_only"];
 
-const verifyFail: SchemaDecodeFail = (remedy) => {
-  throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy, culprit: "cell" });
-};
-
 export const registeredViewKeyCore = (provider: string, view: string): string => `${provider}.${view}`;
 
-export function decodeExternalViewSpecCore(raw: unknown, fail: SchemaDecodeFail = verifyFail): ExternalViewSpec {
+export function decodeExternalViewSpecCore(
+  raw: unknown,
+  fail: SchemaDecodeFail = decodeFail(DiagCode.E_VERIFY_VIEW, "cell"),
+): ExternalViewSpec {
   if (!isJcsObject(raw)) return fail("external view descriptor must be an object");
   assertClosedKeys(raw, ["provider", "view", "doc", "taint_policy", "params", "row", "sim_mock"], "external view descriptor");
   const provider = assertEntityId(reqNonEmptyStr(raw, "provider", { label: "external view provider", fail }), "external view provider");

@@ -5,8 +5,11 @@ import {
   type RegistryCellEntry,
   type ResourceSpec,
   createCapcliError,
+  decodeCellFixturesCore,
+  decodeCellManifestCore,
   decodeExternalViewSpecCore,
-  isArrayOf,
+  decodeStruct,
+  errorMessageOfCore,
   isJcsObject,
   objectEntries,
   registeredViewKeyCore,
@@ -17,10 +20,21 @@ import type { CellModuleDescriptor, StagedCellModuleEntry } from "./verify.types
 interface LoadedCellDescriptor extends CellModuleDescriptor {
   readonly file_path: string;
 }
-const isLoadedCellDescriptor = (v: JcsValue): v is Readonly<Record<string, JcsValue>> & LoadedCellDescriptor => {
-  if (!isJcsObject(v) || typeof v["file_path"] !== "string" || !isArrayOf(v["fixtures"])) return false;
-  const manifest = v["manifest"];
-  return isJcsObject(manifest) && typeof manifest["id"] === "string" && manifest["id"].length > 0;
+const decodeLoadedCellDescriptor = (raw: JcsValue): LoadedCellDescriptor | null => {
+  try {
+    const decoded = decodeStruct(
+      raw,
+      {
+        file_path: { kind: "string" },
+        manifest: { kind: "custom", decode: (value) => decodeCellManifestCore(value) },
+        fixtures: { kind: "custom", decode: (value) => decodeCellFixturesCore(value) },
+      },
+      { label: "staged cell descriptor", code: DiagCode.E_VERIFY_COMPILE, culprit: "cell" },
+    );
+    return { file_path: decoded.file_path, manifest: decoded.manifest, fixtures: decoded.fixtures };
+  } catch {
+    return null;
+  }
 };
 
 type DisplayPath = (filePath: string) => string;
@@ -31,18 +45,19 @@ export const parseLoadedCellsCore = (
 ): Readonly<Record<string, LoadedCellDescriptor>> => {
   const cells: Record<string, LoadedCellDescriptor> = {};
   for (const raw of rawCells) {
-    if (!isLoadedCellDescriptor(raw))
+    const descriptor = decodeLoadedCellDescriptor(raw);
+    if (descriptor === null)
       throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: "invalid staged cell descriptor", culprit: "cell" });
-    const id = raw.manifest.id;
+    const id = descriptor.manifest.id;
     const existing = cells[id];
     if (existing !== undefined) {
       throw createCapcliError({
         code: DiagCode.E_VERIFY_COMPILE,
-        remedy: `duplicate cell definition for ${id}: ${displayPath(existing.file_path)} and ${displayPath(raw.file_path)}`,
+        remedy: `duplicate cell definition for ${id}: ${displayPath(existing.file_path)} and ${displayPath(descriptor.file_path)}`,
         culprit: "cell",
       });
     }
-    cells[id] = raw;
+    cells[id] = descriptor;
   }
   return cells;
 };
@@ -55,9 +70,9 @@ interface LoadedResourceDescriptor {
 }
 
 const decodeLoadedResource = (raw: JcsValue, decodeResource: ResourceSpecDecoder): LoadedResourceDescriptor | null => {
-  if (!isJcsObject(raw) || typeof raw["file_path"] !== "string") return null;
   try {
-    return { spec: decodeResource(raw["spec"]), file_path: raw["file_path"] };
+    const decoded = decodeStruct(raw, { file_path: { kind: "string" }, spec: { kind: "jcs" } }, { label: "staged resource descriptor" });
+    return { spec: decodeResource(decoded.spec), file_path: decoded.file_path };
   } catch {
     return null;
   }
@@ -130,16 +145,20 @@ export const parseLoadedExternalViewsCore = (
   const externalViews: Record<string, ExternalViewSpec> = {};
   const pathByKey: Record<string, string> = {};
   for (const raw of rawExternalViews) {
-    if (!isJcsObject(raw) || typeof raw["file_path"] !== "string")
+    let decoded: { readonly file_path: string; readonly spec: JcsValue };
+    try {
+      decoded = decodeStruct(raw, { file_path: { kind: "string" }, spec: { kind: "jcs" } }, { label: "staged external view descriptor" });
+    } catch {
       throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: "invalid staged external view descriptor", culprit: "cell" });
-    const filePath = raw["file_path"];
+    }
+    const filePath = decoded.file_path;
     let spec: ExternalViewSpec;
     try {
-      spec = decodeExternalViewSpecCore(raw["spec"]);
+      spec = decodeExternalViewSpecCore(decoded.spec);
     } catch (err) {
       throw createCapcliError({
         code: DiagCode.E_VERIFY_VIEW,
-        remedy: `${displayPath(filePath)}: ${err instanceof Error ? err.message : String(err)}`,
+        remedy: `${displayPath(filePath)}: ${errorMessageOfCore(err)}`,
         culprit: "cell",
       });
     }

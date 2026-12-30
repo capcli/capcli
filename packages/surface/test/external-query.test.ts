@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ServerSupervisor, openEngineStore, syncInstanceConfigFromFile } from "@capcli/engine";
 import type { JcsObject, QueryRouteRequest, QueryRouteResult } from "@capcli/protocol";
+import { dispatchVerb } from "../src/dispatch.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
-import { dispatchVerb } from "../src/lifecycle.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
 import { withLocalTransportApp } from "../src/transport.wire.js";
 
@@ -18,10 +18,10 @@ const GRAPH_VIEW = `
 import { externalView, int, s } from "@capcli/sdk";
 export default externalView("graph", "impact")
   .doc("Transitive outbound graph impact traversal")
-  .taintPolicy("clean_only")
+  .taint_policy("clean_only")
   .params(s.object({ root: s.string() }))
   .row(s.object({ id: s.string(), depth: s.int(), title: s.string() }))
-  .simMock([{ id: "n2", depth: int(1), title: "Downstream" }])
+  .sim_mock([{ id: "n2", depth: int(1), title: "Downstream" }])
   .build();
 `;
 
@@ -126,7 +126,7 @@ beforeAll(async () => {
     },
   ];
   writeFileSync(instancePath, JSON.stringify(instance, null, 2));
-  const reloadStore = openEngineStore({ dbPath: ctx.storePath, policy: { kind: "bootstrap" } });
+  const reloadStore = openEngineStore(ctx.storePath, { kind: "bootstrap" });
   try {
     syncInstanceConfigFromFile(reloadStore, stateDir);
   } finally {

@@ -25,13 +25,13 @@ describe("dedup-3 law proofs owned by cli/integration", () => {
     expect(getDiagnosticExitCode(DiagCode.E_FIELD_MASKED)).toBe(4);
   });
 
-  test("TransportErrorPayload round-trips with and without hint", () => {
-    const withoutHint = { code: DiagCode.E_IO_UPSTREAM, retryable: true, trace_id: "trace_1" };
+  test("RpcErrorPayload round-trips with and without trace_id", () => {
+    const withoutHint = { code: DiagCode.E_IO_UPSTREAM, message: "boom", retryable: true };
     const decodedWithout = decodeTransportResult(
       JSON.stringify(encodeTransportResult({ outcome: "ERROR", exitCode: 1, error: withoutHint })),
     );
     expect(decodedWithout.result.error).toEqual(withoutHint);
-    const withHint = { ...withoutHint, hint: "retry later" };
+    const withHint = { ...withoutHint, trace_id: "trace_1" };
     const decodedWith = decodeTransportResult(JSON.stringify(encodeTransportResult({ outcome: "ERROR", exitCode: 1, error: withHint })));
     expect(decodedWith.result.error).toEqual(withHint);
   });

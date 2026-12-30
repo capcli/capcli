@@ -1,7 +1,6 @@
-import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ROOT_DIR, makeTempDir } from "./shared.wire.js";
+import { ROOT_DIR, listProfileNames, makeTempDir, removeTree, runSync } from "./shared.wire.js";
 
 const rootDir = ROOT_DIR;
 const bin = process.env["CAPCLI_BIN"] ?? join(rootDir, "dist", process.platform === "win32" ? "capcli.exe" : "capcli");
@@ -20,9 +19,14 @@ if (!existsSync(guideSrc)) fail(`GUIDE.md missing at ${guideSrc}`);
 const binRunner =
   (cwd: string) =>
   (args: readonly string[], permit?: string): { status: number; stdout: string; stderr: string } => {
-    const env = { ...process.env, CAPCLI_ENDPOINT: undefined, CAPCLI_PERMIT: permit };
-    const result = spawnSync(bin, [...args], { cwd, encoding: "utf8", env });
-    return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+    const env: Record<string, string | undefined> = { ...process.env };
+    // biome-ignore lint/performance/noDelete: env keys must be removed, not set undefined
+    delete env["CAPCLI_ENDPOINT"];
+    // biome-ignore lint/performance/noDelete: env keys must be removed, not set undefined
+    delete env["CAPCLI_PERMIT"];
+    if (permit !== undefined) env["CAPCLI_PERMIT"] = permit;
+    const result = runSync([bin, ...args], cwd, env);
+    return { status: result.code, stdout: result.stdout, stderr: result.stderr };
   };
 
 const work = makeTempDir("capcli-minimal-");
@@ -54,14 +58,15 @@ try {
   if (skillBytes > 2000) fail(`SKILL.md is ${skillBytes} bytes, cage is 2000`);
   process.env["CAPCLI_PERMIT"] = readFileSync(join(work, ".capcli", "private", "keys", "root.key"), "utf8").trim();
   const verify = run(["verify"], process.env["CAPCLI_PERMIT"]);
-  process.env["CAPCLI_PERMIT"] = undefined;
+  // biome-ignore lint/performance/noDelete: env keys must be removed, not set undefined
+  delete process.env["CAPCLI_PERMIT"];
   if (verify.status !== 0) fail(`capcli verify failed on minimal.cell (${verify.status}): ${verify.stderr || verify.stdout}`);
   console.log(`ci-minimal-verify: capcli verify passed on minimal.cell (SKILL.md ${skillBytes} bytes)`);
 } finally {
-  rmSync(work, { recursive: true, force: true });
+  removeTree(work);
 }
 
-for (const profile of ["minimal", "knowledge-graph", "observability"]) {
+for (const profile of listProfileNames(rootDir)) {
   const profileWork = makeTempDir(`capcli-profile-${profile}-`);
   try {
     const runProfile = binRunner(profileWork);
@@ -77,6 +82,6 @@ for (const profile of ["minimal", "knowledge-graph", "observability"]) {
     if (verify.status !== 0) fail(`capcli verify failed on profile ${profile} (${verify.status}): ${verify.stderr || verify.stdout}`);
     console.log(`ci-minimal-verify: init --profile ${profile} scaffold + verify passed`);
   } finally {
-    rmSync(profileWork, { recursive: true, force: true });
+    removeTree(profileWork);
   }
 }

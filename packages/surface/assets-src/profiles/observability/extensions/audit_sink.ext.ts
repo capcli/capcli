@@ -9,14 +9,14 @@ const createAuditExporter = (): AuditExporter => ({ seen: new Set() });
 export default sinkExtension("audit_sink")
   .doc("Forward-only audit sink over committed, denied, and dead-lettered journal entries")
   .source({
-    startFrom: "latest",
+    start_from: "latest",
     outcomes: ["committed", "dlq", "denied"],
-    batchSize: 128,
-    pollMs: 50,
+    batch_size: 128,
+    poll_ms: 50,
     poison: "retry",
-    maxRetries: 5,
+    max_retries: 5,
   })
-  .limits({ checkpointEveryOps: 1_000 })
+  .limits({ checkpoint_every_ops: 1_000 })
   .lifecycle({
     open: createAuditExporter,
     onBatch: ({ handle, entries, idempotency_key }) => {

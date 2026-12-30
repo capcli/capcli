@@ -50,7 +50,7 @@ export function normalizeArchiveEntries(entries: readonly SourceArchiveEntry[], 
     out.push({ path, bytes: entry.bytes.slice() });
   }
   out.sort((a, b) => cmpLex(a.path, b.path));
-  return { entries: out, ...(slice !== undefined ? { sliceCell: slice } : {}) };
+  return { entries: out, ...(slice !== undefined ? { slice } : {}) };
 }
 
 export function mapBlobRefs(value: JcsValue, resolve: (blobPath: string) => JcsValue): JcsValue {
@@ -61,7 +61,9 @@ export function mapBlobRefs(value: JcsValue, resolve: (blobPath: string) => JcsV
 }
 
 export function assertResolvedPayload(value: JcsValue): JcsValue {
-  return mapBlobRefs(value, () => {
+  if (typeof value === "string" && value.startsWith("@blob:"))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "unresolved @blob: reference in remote payload", culprit: "caller" });
-  });
+  if (isArrayOf(value)) return value.map((item) => assertResolvedPayload(item));
+  if (isJcsObject(value)) return fromEntries(objectEntries(value).map(([k, v]) => [k, assertResolvedPayload(v)]));
+  return value;
 }

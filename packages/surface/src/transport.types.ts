@@ -1,6 +1,17 @@
 import type { EngineStore } from "@capcli/engine";
-import type { AuthenticatedPermit, CommandOptions, ParsedCommand, SourceArchive, VerbResult } from "@capcli/protocol";
-import type { DiagnosticCode, SqlScalar, ViewEnvelope, ViewFenceSpec, ViewSpec } from "@capcli/protocol";
+import type {
+  AuthenticatedPermit,
+  CommandOptions,
+  DiagnosticCode,
+  ParsedCommand,
+  TransportApp as ProtocolTransportApp,
+  SourceArchive,
+  TransportInvocationResult,
+  VerbResult,
+  ViewEnvelope,
+  ViewFenceSpec,
+  ViewSpec,
+} from "@capcli/protocol";
 import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
 import type {
   CompiledEntityPolicy,
@@ -10,11 +21,8 @@ import type {
   ProtocolVersion,
   ScopeMetadata,
   TransportInvocationInput,
-  TransportInvocationResult,
 } from "@dyffr/contracts";
 import type { SurfaceContext, SurfaceContextBase, SurfaceTextRenderer } from "./surface.types.js";
-
-export type SqlRowRecord = { readonly [columnName: string]: SqlScalar };
 
 export interface SyncRebuildOutcome {
   readonly quarantinePath: string;
@@ -51,13 +59,8 @@ export interface SurfaceSyncDbConfig {
   readonly maxBaselinesPerScope: number;
 }
 
-export interface CachedBaselineRecord {
-  readonly scope: string;
-  readonly state_digest: string;
-  readonly cas: string;
+export interface CachedBaselineRecord extends BaselineCandidateRow {
   readonly entities: readonly EntityRecord[];
-  readonly read_epoch: number;
-  readonly bundle_sha: string;
 }
 
 export interface SyncScopeMeta {
@@ -142,3 +145,5 @@ export interface SyncCycleActor {
   readonly effectiveTty: boolean;
   readonly limit?: number | undefined;
 }
+
+export type TransportApp = ProtocolTransportApp<TransportInvocationInput>;

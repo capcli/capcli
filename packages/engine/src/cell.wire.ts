@@ -44,7 +44,7 @@ export function readActiveCells(store: EngineStore, scopeKey: string): readonly 
   });
 }
 
-export interface CellSnapshotFilter {
+interface CellSnapshotFilter {
   readonly cellTypes?: readonly string[] | undefined;
   readonly scopeKeys?: readonly string[] | undefined;
 }

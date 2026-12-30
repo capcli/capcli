@@ -6,7 +6,7 @@ export const { manifest, handle, fixtures } = cell("legacy_fee_calc")
   .stateless()
   .retired()
   .rights([])
-  .messages({ noop: { schema: s.object({}), requireClean: true } })
+  .messages({ noop: { schema: s.object({}), require_clean: true } })
   .handlers({ noop: () => [] })
   .fixtures(() => [])
   .build();

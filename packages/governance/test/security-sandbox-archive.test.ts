@@ -12,7 +12,7 @@ import { openEngineStore } from "@capcli/engine";
 import { type HydratedBundleVerifier, hydrateBundleArtifacts } from "@capcli/engine";
 import { inImmediateTxn } from "@capcli/engine";
 import { runColdCellWorker } from "@capcli/engine";
-import { findVaultLeakCore } from "@capcli/io-server";
+import { findVaultLeak } from "@capcli/io-server";
 import {
   CapcliDomainError,
   DEFAULT_SYSTEM_BLOBS,
@@ -21,7 +21,7 @@ import {
   type TurnInputEnvelope,
   canonicalizeJcs,
 } from "@capcli/protocol";
-import { sha256Bytes } from "@capcli/runtime";
+import { encodeBase64, sha256Bytes } from "@capcli/runtime";
 import { generateEd25519KeyPairSync, signEd25519Sync, verifyEd25519Sync } from "@capcli/runtime";
 import { probeWorkerSandbox } from "@capcli/runtime";
 
@@ -200,7 +200,7 @@ describe("worker sandbox modes", () => {
         timeoutMs: 5_000,
         maxEgressBytes: 1_048_576,
         vaultScan: async (text: string) => {
-          const hit = findVaultLeakCore(text, [secret]);
+          const hit = findVaultLeak(text, [secret], { encodeBase64 });
           return hit === null ? { leaked: false } : { leaked: true, confidence: hit.confidence, kind: hit.kind };
         },
         opts: { sandbox: "cooperative", env: "dev" },
@@ -311,7 +311,7 @@ describe("hydrate bundle signature verification", () => {
     mkdirSync(join(stateDir, "private", "keys"), { recursive: true });
     const pair = generateEd25519KeyPairSync();
     writeFileSync(join(stateDir, "private", "keys", "bundle-signing.key"), pair.privateKeyPem, { mode: 0o600 });
-    const store = openEngineStore({ dbPath: join(stateDir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+    const store = openEngineStore(join(stateDir, "private", "capcli.db"), { kind: "bootstrap" });
     const enc = new TextEncoder();
     const sha = "a".repeat(64);
     const registry = canonicalizeJcs({ bundle_sha256: sha });
@@ -390,7 +390,7 @@ describe("signal insert partition_key", () => {
   test("embedded, payload-derived, and singleton partition keys are written at insert", () => {
     const stateDir = makeDir();
     mkdirSync(join(stateDir, "private"), { recursive: true });
-    const store = openEngineStore({ dbPath: join(stateDir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+    const store = openEngineStore(join(stateDir, "private", "capcli.db"), { kind: "bootstrap" });
     const sha = "d".repeat(64);
     const cell = (concurrency: object) => ({
       schema_ver: 1,

@@ -22,7 +22,7 @@ export async function buildScenarioStorePath(
   const scenarioPath = `${stagingDir}/scenario.db`;
   if (readInstanceConfig(snapStore).vault.backend === "aes256gcm") ensureVaultKeyFile(stagingDir);
   const meta = readRuntimeMeta(snapStore);
-  const scenarioStore = openEngineStore({ dbPath: scenarioPath, policy: { kind: "bootstrap" } });
+  const scenarioStore = openEngineStore(scenarioPath, { kind: "bootstrap" });
   try {
     initRuntimeMeta(scenarioStore, meta.instance_id, meta.instance_config_json);
     await commitStagedBundleCutover({ store: scenarioStore, staged, expectedBaseSha: null, cellUpgrades: [], signalUpgrades: [], nowMs });

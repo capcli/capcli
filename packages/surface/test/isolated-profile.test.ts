@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { busSocketPath, openEngineStore, readBusToken, syncInstanceConfigFromFile } from "@capcli/engine";
-import { kernelSocketTransport } from "@capcli/runtime";
+import { createIpcSocketTransport } from "@capcli/runtime";
 import { buildViewDefinition } from "@capcli/sql-view-server";
 import { createWireClient } from "@capcli/wire";
 import { runUpDaemon } from "../src/daemon-boot.wire.js";
@@ -60,7 +60,7 @@ const initWorkspace = async (profile: "embedded" | "isolated"): Promise<{ readon
   if (typeof parsed !== "object" || parsed === null) throw new Error("instance config must be an object");
   const config: Record<string, unknown> = { ...parsed, profile, servers: [] };
   writeFileSync(instancePath, `${JSON.stringify(config, null, 2)}\n`);
-  const syncStore = openEngineStore({ dbPath: ctx.storePath, mustExist: true, policy: { kind: "bootstrap" } });
+  const syncStore = openEngineStore(ctx.storePath, { kind: "bootstrap", mustExist: true });
   try {
     syncInstanceConfigFromFile(syncStore, ctx.stateDir);
   } finally {
@@ -93,11 +93,7 @@ describe("isolated profile daemon", () => {
     const { ws, ctx } = await initWorkspace("isolated");
     const port = await freePort();
     const webhookAddr = `127.0.0.1:${port}`;
-    const store = openEngineStore({
-      dbPath: ctx.storePath,
-      mustExist: true,
-      policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir, requestedEnv: "sim" },
-    });
+    const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir, requestedEnv: "sim" });
     const handle = await runUpDaemon(store, {
       env: "sim",
       workspaceDir: ws,
@@ -115,7 +111,7 @@ describe("isolated profile daemon", () => {
       expect(existsSync(join(ctx.stateDir, "private", "servers", "io", "chan.sock"))).toBe(true);
       expect(existsSync(join(ctx.stateDir, "private", "servers", "sql_view", "chan.sock"))).toBe(true);
       const bus = createWireClient(
-        kernelSocketTransport({
+        createIpcSocketTransport({
           kernelSocketPath: busSocketPath(ctx.stateDir),
           dataDir: join(ctx.stateDir, "private", "servers", "surface"),
           ...(readBusToken(ctx.stateDir) !== undefined ? { token: readBusToken(ctx.stateDir) } : {}),
@@ -146,11 +142,7 @@ describe("isolated profile daemon", () => {
 
   test("embedded boot still serves webhook and metrics in-process", async () => {
     const { ws, ctx } = await initWorkspace("embedded");
-    const store = openEngineStore({
-      dbPath: ctx.storePath,
-      mustExist: true,
-      policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir, requestedEnv: "sim" },
-    });
+    const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir, requestedEnv: "sim" });
     const handle = await runUpDaemon(store, {
       env: "sim",
       workspaceDir: ws,
@@ -178,11 +170,7 @@ describe("isolated profile daemon", () => {
     const { ws, ctx } = await initWorkspace("isolated");
     const keyPath = join(ctx.stateDir, "private", "keys", "vault.key");
     unlinkSync(keyPath);
-    const store = openEngineStore({
-      dbPath: ctx.storePath,
-      mustExist: true,
-      policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir, requestedEnv: "sim" },
-    });
+    const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir, requestedEnv: "sim" });
     const err = await runUpDaemon(store, {
       env: "sim",
       workspaceDir: ws,
@@ -199,10 +187,11 @@ describe("isolated profile daemon", () => {
 
   test("engine-options isolated without daemon fails typed naming capcli up, never local SQL", async () => {
     const { ctx } = await initWorkspace("isolated");
-    const store = openEngineStore({
-      dbPath: ctx.storePath,
-      mustExist: true,
-      policy: { kind: "existing", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir, requestedEnv: "sim" },
+    const store = openEngineStore(ctx.storePath, {
+      kind: "existing",
+      workspaceDir: ctx.workspaceDir,
+      stateDir: ctx.stateDir,
+      requestedEnv: "sim",
     });
     const err = await engineOptionsFor(store, ctx.stateDir)
       .sqlViewQuery?.({ def: PROBE_DEF, scope_key: "*", params: {} })

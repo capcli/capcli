@@ -81,7 +81,7 @@ const instanceConfigJson = JSON.stringify({
 describe("scenario injectWebhook dedup", () => {
   test("duplicate event id injects one signal; distinct event injects another", async () => {
     const dir = mkdtempSync(join(tmpdir(), "capcli-scenario-webhook-"));
-    const store = openEngineStore({ dbPath: join(dir, "capcli.db"), policy: { kind: "bootstrap" } });
+    const store = openEngineStore(join(dir, "capcli.db"), { kind: "bootstrap" });
     try {
       initRuntimeMeta(store, "inst_test", instanceConfigJson);
       const harness = createScenarioHarness(store, dir, artifacts, "tenant_acme", 1_700_000_000_000);
@@ -90,9 +90,9 @@ describe("scenario injectWebhook dedup", () => {
         created: 1_700_000_000,
         data: { object: { id: "pi_1", metadata: { scope_key: "tenant_acme", order_id: "ord_1" } } },
       });
-      harness.injectWebhook("stripe", body("evt_1"));
-      harness.injectWebhook("stripe", body("evt_1"));
-      harness.injectWebhook("stripe", body("evt_2"));
+      await harness.injectWebhook("stripe", body("evt_1"));
+      await harness.injectWebhook("stripe", body("evt_1"));
+      await harness.injectWebhook("stripe", body("evt_2"));
       await new Promise((resolve) => setTimeout(resolve, 0));
       const rows = withEngineDb(store, "ro", (db) =>
         db.all<{ readonly target: string; readonly idempotency_key: string }>(

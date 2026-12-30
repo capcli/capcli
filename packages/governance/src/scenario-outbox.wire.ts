@@ -5,16 +5,16 @@ import {
   markIoOutboxResult,
   settleScenarioOutboxItem,
 } from "@capcli/engine";
-import { classifyIoResponse } from "@capcli/io-server";
+import { classifyMockOutboxSettlement } from "@capcli/io-server";
 import {
   DiagCode,
   type IoDeliveryMode,
-  type IoExecutionResult,
-  type IoReply,
   type JcsValue,
+  type OutboxGeneration,
   type ScenarioIoFault,
   type ScenarioIoSequenceStep,
   createCapcliError,
+  optField,
 } from "@capcli/protocol";
 import type { ScenarioHarnessArtifacts } from "./verify.types.js";
 
@@ -26,14 +26,7 @@ export interface ScenarioMockState {
   readonly faults: Map<string, ScenarioIoFault>;
 }
 
-const ioFailureReply = (errorCode: string, httpStatus: number | undefined, ioId: string): IoReply => ({
-  ok: false,
-  error_code: errorCode,
-  ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
-  io_id: ioId,
-});
-
-const generationOfRow = (row: IoOutboxRow): { readonly attempts: number; readonly leased_until: number } => {
+const generationOfRow = (row: IoOutboxRow): OutboxGeneration => {
   if (row.leased_until === null)
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
@@ -55,8 +48,13 @@ const settleFaultRow = (store: EngineStore, row: IoOutboxRow, fault: ScenarioIoF
     {
       status: "failed",
       error_code: DiagCode.E_IO_UPSTREAM,
-      ...(fault.status !== undefined ? { http_status: fault.status } : {}),
-      reply_payload: ioFailureReply(DiagCode.E_IO_UPSTREAM, fault.status, row.id),
+      ...optField("http_status", fault.status),
+      reply_payload: {
+        ok: false,
+        error_code: DiagCode.E_IO_UPSTREAM,
+        ...optField("http_status", fault.status),
+        io_id: row.id,
+      },
     },
     clock,
     generationOfRow(row),
@@ -84,14 +82,6 @@ const mockDelivery = (row: IoOutboxRow, artifacts: ScenarioHarnessArtifacts): Io
 const mockRetryAfter = (queued: ScenarioIoSequenceStep | undefined): string | null =>
   queued?.headers?.["retry-after"] ?? queued?.headers?.["Retry-After"] ?? null;
 
-const mockReplyPayload = (base: IoExecutionResult, body: JcsValue | undefined, status: number, rowId: string): IoReply | undefined => {
-  if (base.status === "done") {
-    return { ok: true, data: body === undefined ? null : body, http_status: status, io_id: rowId };
-  }
-  if (base.status === "retry" || base.status === "ambiguous") return undefined;
-  return ioFailureReply(base.error_code ?? DiagCode.E_IO_UPSTREAM, status, rowId);
-};
-
 const settleMockRow = (
   store: EngineStore,
   row: IoOutboxRow,
@@ -107,25 +97,17 @@ const settleMockRow = (
     settleScenarioOutboxItem(store, row.id, "failed", null, clock);
     throw err;
   }
-  const status = queued?.status ?? 200;
-  const body = queued?.body ?? defBody;
-  const base = classifyIoResponse(
-    status,
-    mockDelivery(row, artifacts),
-    clock,
-    mockRetryAfter(queued),
-    undefined,
-    row.attempts,
-    artifacts.systemManifest.limits.max_attempts,
-  );
-  const replyPayload = mockReplyPayload(base, body, status, row.id);
-  markIoOutboxResult(
-    store,
-    row.id,
-    { ...base, ...(replyPayload !== undefined ? { reply_payload: replyPayload } : {}) },
-    clock,
-    generationOfRow(row),
-  );
+  const result = classifyMockOutboxSettlement({
+    status: queued?.status ?? 200,
+    delivery: mockDelivery(row, artifacts),
+    nowMs: clock,
+    retryAfterHeader: mockRetryAfter(queued),
+    attempts: row.attempts,
+    maxAttempts: artifacts.systemManifest.limits.max_attempts,
+    body: queued?.body ?? defBody,
+    outboxId: row.id,
+  });
+  markIoOutboxResult(store, row.id, result, clock, generationOfRow(row));
 };
 
 export function processScenarioOutbox(

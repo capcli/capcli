@@ -1,8 +1,16 @@
-import type { EngineStore } from "@capcli/engine";
-import { assertMirrorFreshForWrite, readActiveRegistry, readInstanceConfig } from "@capcli/engine";
+import { type EngineStore, assertMirrorFreshForWrite, readActiveRegistry, readInstanceConfig } from "@capcli/engine";
 import { createVaultCacheCore, writeVaultSecret } from "@capcli/io-server";
-import type { AuthenticatedPermit, JcsObject, VaultRef, VerbResult } from "@capcli/protocol";
-import { DiagCode, createCapcliError, fromEntries, objectValues, unknownArrayOf } from "@capcli/protocol";
+import {
+  type AuthenticatedPermit,
+  DiagCode,
+  type JcsObject,
+  type VaultRef,
+  type VerbResult,
+  createCapcliError,
+  fromEntries,
+  objectValues,
+  unknownArrayOf,
+} from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
 import { createSurfaceBusClient } from "./bus-client.wire.js";
 import { readPipedStdin } from "./dispatch-timer.wire.js";

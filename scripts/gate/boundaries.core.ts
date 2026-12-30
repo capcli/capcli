@@ -295,7 +295,8 @@ function checkSingleOwnerSink(ctx: BoundaryCtx, node: ts.Node): void {
     return;
   }
   if (checkSinkMember(ctx, node)) return;
-  if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && /(?:^|\/)SKILL\.md$/.test(node.text))
+  const folded = foldStringExpr(node);
+  if (folded !== null && !/\s/.test(folded) && /(?:^|\/)SKILL\.md$/.test(folded))
     checkSingleOwnerKey(ctx, node, SINGLE_OWNER_LITERALS, "SKILL.md");
 }
 

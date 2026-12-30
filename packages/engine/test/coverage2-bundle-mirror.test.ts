@@ -222,7 +222,7 @@ const CFG: MirrorConfig = { uri: "s3://bucket/mirror", region: "us-east-1", sync
 
 const makeSourceDb = (dir: string): { dbPath: string; store: ReturnType<typeof openEngineStore> } => {
   const dbPath = join(dir, "capcli.db");
-  const store = openEngineStore({ dbPath, policy: { kind: "bootstrap" } });
+  const store = openEngineStore(dbPath, { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_mirror", CONFIG_JSON);
   disableWalAutocheckpoint(store);
   return { dbPath, store };

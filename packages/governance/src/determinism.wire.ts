@@ -3,32 +3,17 @@ import { DiagCode, fromEntries, objectEntries, objectValues } from "@capcli/prot
 import {
   type CellFixtureTurn,
   type Diagnostic,
-  type JcsValue,
   type SystemLimits,
   type VerifyStageResult,
   canonicalizeJcs,
   createCapcliError,
-  resolveFixturePartition,
+  resolvePartition,
   toPrefetchedViewsMap,
 } from "@capcli/protocol";
 import { nowMs, sha256Hex } from "@capcli/runtime";
 import { assertFixtureExpectEffectsCore } from "./fixture-assert.core.js";
 import { toStageDiagnosticCore } from "./verify-report.core.js";
 import type { ExtractedBundleArtifacts, StagedCellModuleEntry } from "./verify.types.js";
-
-const fixturePartitionKey = (
-  mod: StagedCellModuleEntry["module"],
-  fix: CellFixtureTurn,
-  upcasted: { readonly payload: JcsValue; readonly state: JcsValue },
-): string =>
-  resolveFixturePartition({
-    targetCell: mod.manifest.id,
-    concurrency: mod.manifest.concurrency,
-    payload: upcasted.payload,
-    state: upcasted.state,
-    strictPayload: fix.payload,
-    fallbackName: fix.name,
-  }).partitionKey ?? fix.name;
 
 async function runFixtureDeterminism(
   stagingDir: string,
@@ -63,7 +48,18 @@ async function runFixtureDeterminism(
         taint: fix.taint ?? "clean",
         corr_id: fix.name,
         epoch: 1,
-        partition_key: fixturePartitionKey(mod, fix, upcasted),
+        partition_key:
+          resolvePartition(
+            {
+              target_cell: mod.manifest.id,
+              concurrency: mod.manifest.concurrency,
+              payload: upcasted.payload,
+              state: upcasted.state,
+              strict_payload: fix.payload,
+              fallback_name: fix.name,
+            },
+            "fixture",
+          ).partition_key ?? fix.name,
         permit_id: "verify",
         signal_id: fix.name,
       },

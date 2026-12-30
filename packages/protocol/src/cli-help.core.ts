@@ -99,26 +99,26 @@ const FLAG_NOTES: Readonly<Record<string, string>> = {
   "--if-state": "scoped view fence token from a prior frame (emit only; drift exits 4)",
 };
 
-const valueHint = (spec: CliFlagSpec): string => {
-  if (spec.valueHint !== undefined) return ` ${spec.valueHint}`;
+const value_hint = (spec: CliFlagSpec): string => {
+  if (spec.value_hint !== undefined) return ` ${spec.value_hint}`;
   if (spec.kind === "boolean") return " [true|false]";
   if (spec.kind === "string_list") return " <a,b>";
-  if (spec.enumValues !== undefined) return ` <${spec.enumValues.join("|")}>`;
+  if (spec.enum_values !== undefined) return ` <${spec.enum_values.join("|")}>`;
   return " <value>";
 };
 
 const flagLine = (spec: CliFlagSpec, verb: CapcliVerb): string => {
   const rpcNote =
-    spec.cliFlag === "--rpc-addr" && verb !== "init" && verb !== "up"
+    spec.cli_flag === "--rpc-addr" && verb !== "init" && verb !== "up"
       ? "daemon rpc endpoint host:port[/path], http(s)://host:port[/path], unix://<socket-path>, <dir>/<name>.sock, or <drive>:\\<dir>\\<name>.sock, port 1..65535, no query/fragment/credentials; ssh:// unsupported (default CAPCLI_ENDPOINT, .capcli-root endpoint/profile, or <state>/public/capcli.sock)"
       : undefined;
-  return `  ${spec.cliFlag}${valueHint(spec)}  ${rpcNote ?? FLAG_NOTES[spec.cliFlag] ?? spec.description}`;
+  return `  ${spec.cli_flag}${value_hint(spec)}  ${rpcNote ?? FLAG_NOTES[spec.cli_flag] ?? spec.description}`;
 };
 
 function flagSections(verb: CapcliVerb): readonly string[] {
-  const specs = CLI_FLAG_SPECS.filter((spec) => spec.wireOnly !== true && specAppliesToVerb(spec, verb));
-  const plain = specs.filter((spec) => !VIEW_SYNC_FLAGS.includes(spec.cliFlag));
-  const sync = specs.filter((spec) => VIEW_SYNC_FLAGS.includes(spec.cliFlag));
+  const specs = CLI_FLAG_SPECS.filter((spec) => spec.wire_only !== true && specAppliesToVerb(spec, verb));
+  const plain = specs.filter((spec) => !VIEW_SYNC_FLAGS.includes(spec.cli_flag));
+  const sync = specs.filter((spec) => VIEW_SYNC_FLAGS.includes(spec.cli_flag));
   const syncConditions: Readonly<Record<string, string>> = {
     query: "Sync flags (always allowed on query):",
     status: "Sync flags (only with --caps or --attention; rejected on bare status):",

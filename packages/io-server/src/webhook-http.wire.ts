@@ -3,6 +3,7 @@ import {
   type ClockFn,
   DiagCode,
   FROZEN_LIMITS,
+  type MetricsAuthOptions,
   type RawHttpRequest,
   type RawHttpResponse,
   type TlsOptions,
@@ -17,17 +18,16 @@ import {
 } from "@capcli/protocol";
 import { formatTypedHttpError, startPolicyHttpServer, timingSafeTokenEq } from "@capcli/runtime";
 
-export interface WebhookServerOptions {
+export interface WebhookServerOptions extends MetricsAuthOptions {
   readonly tls?: TlsOptions | undefined;
-  readonly metricsBearerToken?: string | undefined;
-  readonly allowPlaintextNonLoopback?: boolean | undefined;
+  readonly allow_plaintext_non_loopback?: boolean | undefined;
 }
 
 interface WebhookServerDeps {
   readonly nowMs: ClockFn;
 }
 const metricsAuthorized = (req: RawHttpRequest, loopbackBind: boolean, opts: WebhookServerOptions): boolean => {
-  const expected = opts.metricsBearerToken;
+  const expected = opts.metrics_token;
   if (expected === undefined || expected.length === 0) return loopbackBind;
   const given = strictBearerToken(req.headers);
   return given !== null && timingSafeTokenEq(given, expected);
@@ -77,7 +77,7 @@ export async function startWebhookHttpServer(input: {
       https: protocol === "https",
       ...(opts.tls !== undefined ? { tls: opts.tls } : {}),
       requireBearer: false,
-      allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
+      allow_plaintext_non_loopback: opts.allow_plaintext_non_loopback,
       httpsMessage: "https webhook bind requires TLS cert/key options",
       plaintextMessage:
         "refusing plaintext non-loopback webhook bind; configure TLS or explicit allow-plaintext; CAPCLI_METRICS_TOKEN authenticates /metrics only and does not authorize a non-loopback webhook bind",

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type RegistryCellEntry, type RegistryJson, type SchemaNode } from "@capcli/protocol";
 import { inferCellRightsCore } from "../src/ast-rights.core.js";
+import { parseTsSource } from "../src/ast-util.core.js";
 import { emitContractsDtsCore } from "../src/contracts-dts.core.js";
 import { checkFixturesCore, checkPartitionAndIndexesCore } from "../src/graph-fixtures.core.js";
 import { checkPrefetchParamsCore } from "../src/graph-refs.core.js";
@@ -160,7 +161,7 @@ describe("rights vs sends (14a/14c)", () => {
 
   test("prefetch tuple under as const infers the view right", () => {
     const source = 'const m = () => ({ prefetch: { schema: ["schema_def_by_kind", { kind: bind.payload("kind") }] as const } });';
-    expect(inferCellRightsCore(source)).toEqual(["view:schema_def_by_kind"]);
+    expect(inferCellRightsCore(parseTsSource("module.ts", source))).toEqual(["view:schema_def_by_kind"]);
   });
 });
 

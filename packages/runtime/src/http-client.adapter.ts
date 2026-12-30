@@ -5,7 +5,7 @@ import { isIP } from "node:net";
 import {
   CapcliDomainError,
   DiagCode,
-  type RawHttpResponse,
+  type TlsConfig,
   type UrlLike,
   assertByteCapCore,
   assertSafeEgressUrl,
@@ -15,15 +15,15 @@ import {
   isLoopbackAddress,
   isLoopbackHost,
 } from "@capcli/protocol";
-import type { AfterMsFn, CollectCappedBytesFn } from "./runtime.types.js";
+import type { CollectCappedBytesFn } from "./runtime.types.js";
 
 export interface PinnedHttpRequest {
   readonly url: string;
   readonly method: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly body?: Uint8Array | undefined;
-  readonly httpsOnly: boolean;
-  readonly egressHosts?: readonly string[] | undefined;
+  readonly https_only: boolean;
+  readonly egress_hosts?: readonly string[] | undefined;
   readonly maxBytes: number;
   readonly timeoutMs: number;
 }
@@ -35,7 +35,7 @@ export interface PinnedHttpResponse {
 }
 
 export interface PinnedTransportOptions {
-  readonly allowLoopback?: boolean | undefined;
+  readonly allow_loopback?: boolean | undefined;
   readonly lookupFn?: ((hostname: string) => Promise<readonly { readonly address: string; readonly family: number }[]>) | undefined;
 }
 
@@ -45,7 +45,7 @@ const CONNECT_RETRY_CODES: readonly string[] = "ECONNREFUSED ETIMEDOUT EHOSTUNRE
 const FORBIDDEN_REQUEST_HEADERS: readonly string[] =
   "host content-length connection proxy-authorization proxy-connection transfer-encoding te trailer upgrade".split(" ");
 
-function parseLoopbackUrl(urlStr: string, egressHosts: readonly string[] | undefined, httpsOnly: boolean): UrlLike {
+function parseLoopbackUrl(urlStr: string, egress_hosts: readonly string[] | undefined, https_only: boolean): UrlLike {
   let url: URL;
   try {
     url = new URL(urlStr);
@@ -54,14 +54,17 @@ function parseLoopbackUrl(urlStr: string, egressHosts: readonly string[] | undef
   }
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
-    (httpsOnly && url.protocol !== "https:") ||
+    (https_only && url.protocol !== "https:") ||
     url.username.length > 0 ||
     url.password.length > 0
   ) {
     throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `blocked egress protocol ${url.protocol}`, culprit: "caller" });
   }
   const host = url.hostname.toLowerCase();
-  if (egressHosts !== undefined && !egressHosts.some((entry) => host === entry.toLowerCase() || host.endsWith(`.${entry.toLowerCase()}`))) {
+  if (
+    egress_hosts !== undefined &&
+    !egress_hosts.some((entry) => host === entry.toLowerCase() || host.endsWith(`.${entry.toLowerCase()}`))
+  ) {
     throw createCapcliError({
       code: DiagCode.E_IO_SSRF,
       remedy: `egress host ${JSON.stringify(host)} is not allowlisted`,
@@ -97,12 +100,12 @@ const resolvePinnedAddresses = async (
   req: PinnedHttpRequest,
   opts: PinnedTransportOptions,
 ): Promise<{ readonly url: UrlLike; readonly addresses: readonly { readonly address: string; readonly family: number }[] }> => {
-  const loopback = opts.allowLoopback === true && (isLoopbackHost(new URL(req.url).hostname.toLowerCase()) || opts.lookupFn !== undefined);
+  const loopback = opts.allow_loopback === true && (isLoopbackHost(new URL(req.url).hostname.toLowerCase()) || opts.lookupFn !== undefined);
   const url = loopback
-    ? parseLoopbackUrl(req.url, req.egressHosts, req.httpsOnly)
+    ? parseLoopbackUrl(req.url, req.egress_hosts, req.https_only)
     : assertSafeEgressUrl(req.url, {
-        httpsOnly: req.httpsOnly,
-        ...(req.egressHosts !== undefined ? { egressHosts: req.egressHosts } : {}),
+        https_only: req.https_only,
+        ...(req.egress_hosts !== undefined ? { egress_hosts: req.egress_hosts } : {}),
       });
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
   const addresses = await lookupAddresses(hostname, opts);
@@ -120,7 +123,6 @@ const resolvePinnedAddresses = async (
 };
 
 const requestAtAddress = (
-  afterMs: AfterMsFn,
   req: PinnedHttpRequest,
   url: UrlLike,
   address: string,
@@ -166,7 +168,7 @@ const requestAtAddress = (
           chunks.push(new Uint8Array(chunk));
         });
         res.on("end", () => {
-          timer.cancel();
+          clearTimeout(timer);
           const headers: Record<string, string> = {};
           for (const name of Object.keys(res.headers)) {
             const value = res.headers[name];
@@ -183,29 +185,25 @@ const requestAtAddress = (
         res.on("error", rejectPromise);
       },
     );
-    const timer = afterMs(timeoutMs, () => {
+    const timer = setTimeout(() => {
       client.destroy(Object.assign(new Error(`egress request timed out after ${timeoutMs}ms`), { code: "ETIMEDOUT" }));
-    });
+    }, timeoutMs);
     client.on("error", (err) => {
-      timer.cancel();
+      clearTimeout(timer);
       rejectPromise(err);
     });
     if (req.body !== undefined && req.body.byteLength > 0) client.write(req.body);
     client.end();
   });
 
-export async function pinnedHttpRequestWithDeps(
-  afterMs: AfterMsFn,
-  req: PinnedHttpRequest,
-  opts: PinnedTransportOptions = {},
-): Promise<PinnedHttpResponse> {
+export async function pinnedHttpRequest(req: PinnedHttpRequest, opts: PinnedTransportOptions = {}): Promise<PinnedHttpResponse> {
   assertByteCapCore(req.maxBytes, "egress");
   const timeoutMs = Math.min(Math.max(req.timeoutMs, 1), EGRESS_FETCH_TIMEOUT_MS);
   const { url, addresses } = await resolvePinnedAddresses(req, opts);
   let lastError: Error | null = null;
   for (const entry of addresses) {
     try {
-      return await requestAtAddress(afterMs, req, url, entry.address, entry.family, timeoutMs);
+      return await requestAtAddress(req, url, entry.address, entry.family, timeoutMs);
     } catch (err) {
       if (err instanceof CapcliDomainError) throw err;
       lastError = err instanceof Error ? err : new Error(String(err));
@@ -217,21 +215,13 @@ export async function pinnedHttpRequestWithDeps(
   );
 }
 
-export interface OperatorHttpTls {
-  readonly ca?: string | undefined;
-  readonly cert?: string | undefined;
-  readonly key?: string | undefined;
-  readonly rejectUnauthorized?: boolean | undefined;
-}
-
-export interface OperatorHttpRequest extends Pick<RawHttpResponse, "headers" | "body"> {
-  readonly url: string;
-  readonly method: string;
+export interface OperatorHttpRequest extends Pick<PinnedHttpRequest, "url" | "method" | "maxBytes"> {
+  readonly headers?: Readonly<Record<string, string>> | undefined;
+  readonly body?: string | Uint8Array | undefined;
   readonly timeoutMs?: number | undefined;
   readonly signal?: AbortSignal | undefined;
-  readonly tls?: OperatorHttpTls | undefined;
+  readonly tls?: TlsConfig | undefined;
   readonly redirect?: "error" | "follow" | "manual" | undefined;
-  readonly maxBytes: number;
   readonly overflowMessage?: string | undefined;
 }
 
@@ -242,7 +232,7 @@ export interface OperatorHttpResponse {
   readonly body: Uint8Array;
 }
 
-export type OperatorHttpErrorPhase = "request" | "body";
+type OperatorHttpErrorPhase = "request" | "body";
 
 export class OperatorHttpError extends Error {
   public override readonly name: string;
@@ -266,21 +256,14 @@ const operatorSignal = (req: OperatorHttpRequest): AbortSignal | undefined => {
   return AbortSignal.any([req.signal, timeout]);
 };
 
-interface OperatorFetchTls {
-  readonly ca?: string;
-  readonly cert?: string;
-  readonly key?: string;
-  readonly rejectUnauthorized?: boolean;
-}
-
-const operatorTls = (tls: OperatorHttpTls | undefined): OperatorFetchTls | undefined =>
+const operatorTls = (tls: TlsConfig | undefined) =>
   tls === undefined
     ? undefined
     : {
         ...(tls.ca !== undefined ? { ca: tls.ca } : {}),
         ...(tls.cert !== undefined ? { cert: tls.cert } : {}),
         ...(tls.key !== undefined ? { key: tls.key } : {}),
-        ...(tls.rejectUnauthorized !== undefined ? { rejectUnauthorized: tls.rejectUnauthorized } : {}),
+        ...(tls.reject_unauthorized !== undefined ? { rejectUnauthorized: tls.reject_unauthorized } : {}),
       };
 
 const operatorBody = (body: OperatorHttpRequest["body"]): string | Uint8Array<ArrayBuffer> | undefined =>

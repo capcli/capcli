@@ -1,9 +1,12 @@
-import type { CommandOptions, VerbResult } from "@capcli/protocol";
 import {
+  type CommandOptions,
   FROZEN_LIMITS,
   type JcsObject,
+  type TransportInvocationResult as ProtocolTransportResult,
+  type SharedCommandOptions,
   type SourceArchive,
   TRANSPORT_CAPABILITIES,
+  type VerbResult,
   assertSafeRelativePath,
   assertTokenCage,
   buildTransportCommands,
@@ -14,18 +17,17 @@ import {
   objectEntries,
   parseJcs,
   pickJsonField,
+  receiptOutFrame,
   utf8Bytes,
 } from "@capcli/protocol";
 import { decodeBase64, newTraceId, writeConfinedFile } from "@capcli/runtime";
-import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
+import type { TransportInvocationInput } from "@dyffr/contracts";
 import { executeTransportCommand } from "./dispatch.wire.js";
-import { receiptOutResult } from "./receipt.core.js";
-import { openExistingSurfaceStore, openReadonlySurfaceStore } from "./store.wire.js";
+import { openExistingStore, openReadonlyStore } from "./store-open.wire.js";
 import type { SurfaceContext, SurfaceTextRenderer } from "./surface.types.js";
 import { openSyncCacheDb } from "./sync-cache.wire.js";
-import { classifySyncError } from "./sync-error.core.js";
-import { buildSyncDbConfig } from "./sync-options.core.js";
-import type { CapcliTransportDeps } from "./transport.types.js";
+import { buildSyncDbConfig, classifySyncError } from "./sync.core.js";
+import type { CapcliTransportDeps, TransportApp } from "./transport.types.js";
 
 export function buildTransportDeps(
   input: Pick<CapcliTransportDeps, "store" | "syncDbHandle" | "headers" | "isTty" | "mode" | "readonlyStore" | "renderText"> & {
@@ -64,7 +66,7 @@ export async function withLocalTransportApp<T>(
   },
   fn: (app: TransportApp) => Promise<T>,
 ): Promise<T> {
-  const store = channel.readonlyStore === true ? openReadonlySurfaceStore(ctx) : openExistingSurfaceStore({ ...ctx, mustExist: true });
+  const store = channel.readonlyStore === true ? openReadonlyStore(ctx) : openExistingStore(ctx);
   try {
     const syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
     try {
@@ -97,7 +99,18 @@ const CAPCLI_TRANSPORT_APP = {
   commands: buildTransportCommands(),
 };
 
-export function createCapcliTransportApp(deps: CapcliTransportDeps): TransportApp {
+export function receiptOutResult(picked: VerbResult, opts: SharedCommandOptions, remote: boolean): VerbResult {
+  if (remote || opts.out === undefined || opts.out.length === 0 || !picked.ok) return picked;
+  return {
+    ...picked,
+    data: { out: opts.out },
+    entities: undefined,
+    presentation: undefined,
+    syncFrame: receiptOutFrame(opts.out, picked.syncFrame?.token ?? null),
+  };
+}
+
+function createCapcliTransportApp(deps: CapcliTransportDeps): TransportApp {
   return {
     ...CAPCLI_TRANSPORT_APP,
     invoke: async (input: TransportInvocationInput) => (await invokeCapcliTransportWithFiles(deps, input)).result,
@@ -158,7 +171,7 @@ export async function invokeCapcliTransportWithFiles(
   deps: CapcliTransportDeps,
   input: TransportInvocationInput,
   remoteArchive?: SourceArchive,
-): Promise<{ readonly result: TransportInvocationResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }> {
+): Promise<{ readonly result: ProtocolTransportResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }> {
   const traceId = input.traceId || newTraceId();
   const authRef: { permitId?: string | undefined } = {};
   try {

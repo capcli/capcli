@@ -17,22 +17,7 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-
-async function mapBounded<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<readonly R[]> {
-  const out = new Array<R>(items.length);
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    for (;;) {
-      const idx = next;
-      if (idx >= items.length) return;
-      next += 1;
-      const item = items[idx];
-      if (item !== undefined) out[idx] = await fn(item);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
-  return out;
-}
+import { createSemaphore } from "@capcli/runtime";
 
 export async function collectPendingUpcasts(
   store: EngineStore,
@@ -73,34 +58,39 @@ export async function collectPendingUpcasts(
     }
     return [{ sig, cellId: parsed.cellId, msgName: parsed.msgName, toVer: targetCell.schema_ver }];
   });
-  const cell_upgrades = await mapBounded(cellRows, FROZEN_LIMITS.DEFAULT_WORKERS, async ({ row, toVer }): Promise<CellStateUpgrade> => {
-    const res = await runColdUpcastWorker(
-      cellWorkerPath(bundleDir, row.cellType),
-      { kind: "state", from_ver: row.schemaVer, to_ver: toVer, value: parseJcs(row.jsonState) },
-      timeoutMs,
-      workerOpts,
-    );
-    return {
-      cell_type: row.cellType,
-      scope_key: row.scopeKey,
-      partition_key: row.partitionKey,
-      expected_epoch: row.stateEpoch,
-      to_schema_ver: toVer,
-      next_json_state: canonicalizeJcs(res.value),
-    };
-  });
-  const signal_upgrades = await mapBounded(
-    signalRows,
-    FROZEN_LIMITS.DEFAULT_WORKERS,
-    async ({ sig, cellId, msgName, toVer }): Promise<SignalPayloadUpgrade> => {
-      const res = await runColdUpcastWorker(
-        cellWorkerPath(bundleDir, cellId),
-        { kind: "signal", from_ver: sig.schemaVer, to_ver: toVer, message: msgName, value: parseJcs(sig.payloadRef) },
-        timeoutMs,
-        workerOpts,
-      );
-      return { signal_id: sig.signalId, to_schema_ver: toVer, next_payload_ref: canonicalizeJcs(res.value) };
-    },
+  const semaphore = createSemaphore(FROZEN_LIMITS.DEFAULT_WORKERS);
+  const cell_upgrades = await Promise.all(
+    cellRows.map(({ row, toVer }) =>
+      semaphore.run(async (): Promise<CellStateUpgrade> => {
+        const res = await runColdUpcastWorker(
+          cellWorkerPath(bundleDir, row.cellType),
+          { kind: "state", from_ver: row.schemaVer, to_ver: toVer, value: parseJcs(row.jsonState) },
+          timeoutMs,
+          workerOpts,
+        );
+        return {
+          cell_type: row.cellType,
+          scope_key: row.scopeKey,
+          partition_key: row.partitionKey,
+          expected_epoch: row.stateEpoch,
+          to_schema_ver: toVer,
+          next_json_state: canonicalizeJcs(res.value),
+        };
+      }),
+    ),
+  );
+  const signal_upgrades = await Promise.all(
+    signalRows.map(({ sig, cellId, msgName, toVer }) =>
+      semaphore.run(async (): Promise<SignalPayloadUpgrade> => {
+        const res = await runColdUpcastWorker(
+          cellWorkerPath(bundleDir, cellId),
+          { kind: "signal", from_ver: sig.schemaVer, to_ver: toVer, message: msgName, value: parseJcs(sig.payloadRef) },
+          timeoutMs,
+          workerOpts,
+        );
+        return { signal_id: sig.signalId, to_schema_ver: toVer, next_payload_ref: canonicalizeJcs(res.value) };
+      }),
+    ),
   );
   return { cell_upgrades, signal_upgrades };
 }

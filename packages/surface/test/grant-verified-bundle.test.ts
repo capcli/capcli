@@ -3,9 +3,9 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openEngineStore, readRuntimeMeta } from "@capcli/engine";
-import { readLatestBundleSha } from "../src/bundle-dir.wire.js";
+import { readLatestBundleSha } from "../src/bundle.wire.js";
+import { dispatchVerb } from "../src/dispatch.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
-import { dispatchVerb } from "../src/lifecycle.wire.js";
 import type { LocalSurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];
@@ -18,7 +18,7 @@ import { cell, s } from "@capcli/sdk";
 export default cell("doc").doc("Tenant document cell.").summary("Docs v1").partitioned("id")
 .state(s.object({ id: s.string(), title: s.string(), owner: s.ref("note") }))
 .messages({
-  put: { schema: s.object({ id: s.string(), title: s.string() }), requireClean: true, transitions: [["null","open"],["open","open"]] },
+  put: { schema: s.object({ id: s.string(), title: s.string() }), require_clean: true, transitions: [["null","open"],["open","open"]] },
 })
 .handlers({
   put: ({ctx,payload}) => [ctx.mutate({ id: payload.id, title: payload.title, owner: "n1" })],
@@ -30,7 +30,7 @@ const NOTE_CELL = `
 import { cell, s } from "@capcli/sdk";
 export default cell("note").doc("Tenant note cell.").summary("Notes").partitioned("id")
 .state(s.object({ id: s.string(), body: s.string() }))
-.messages({ put: { schema: s.object({ id: s.string() }), requireClean: true, transitions: [["null","open"],["open","open"]] } })
+.messages({ put: { schema: s.object({ id: s.string() }), require_clean: true, transitions: [["null","open"],["open","open"]] } })
 .handlers({ put: ({ctx,payload}) => [ctx.mutate({ id: payload.id, body: "note-body" })] })
 .fixtures((f)=>[f.turn({ name:"put_happy", golden:true, state:null, message:"put", payload:{id:"n0"}, expectEffects:[{kind:"Mutate"}] })])
 .build();
@@ -83,7 +83,7 @@ describe("permit grant against latest verified staged bundle", () => {
         {
           verb: "permit",
           positional: ["grant"],
-          options: { permit: rootToken, rights: [...rights], principal: "agent", turnBudget: 50, scopeKey: "tenant_acme" },
+          options: { permit: rootToken, rights: [...rights], principal: "agent", turn_budget: 50, scope_key: "tenant_acme" },
         },
         noRpc,
       );
@@ -95,11 +95,7 @@ describe("permit grant against latest verified staged bundle", () => {
       return sha;
     };
     const meta = () => {
-      const store = openEngineStore({
-        dbPath: ctx.storePath,
-        mustExist: true,
-        policy: { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir },
-      });
+      const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir });
       try {
         return readRuntimeMeta(store);
       } finally {

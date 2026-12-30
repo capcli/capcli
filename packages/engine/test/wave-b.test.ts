@@ -35,7 +35,7 @@ const CONFIG_JSON = JSON.stringify({
 
 describe("heartbeat lifecycle", () => {
   test("init seeds heartbeat 0 and clearHeartbeat zeroes a touched heartbeat", () => {
-    const store = openEngineStore({ dbPath: join(makeDir("hb"), "capcli.db"), policy: { kind: "bootstrap" } });
+    const store = openEngineStore(join(makeDir("hb"), "capcli.db"), { kind: "bootstrap" });
     initRuntimeMeta(store, "inst_waveb", CONFIG_JSON);
     expect(readRuntimeMeta(store).heartbeat_ts).toBe(0);
     touchHeartbeat(store, 123_456);
@@ -49,7 +49,7 @@ describe("heartbeat lifecycle", () => {
 describe("locked database", () => {
   test("locked write fails typed E_TXN_TIMEOUT within busy deadline instead of hanging", () => {
     const dbPath = join(makeDir("locked"), "capcli.db");
-    const store = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
+    const store = openEngineStore(dbPath, { kind: "bootstrap" });
     initRuntimeMeta(store, "inst_waveb_locked", CONFIG_JSON);
     const locker = new Database(dbPath);
     locker.exec("BEGIN EXCLUSIVE");
@@ -71,7 +71,7 @@ describe("locked database", () => {
     }
   }, 10_000);
   test("wait outcome for missing corr settles rejected without hanging", async () => {
-    const store = openEngineStore({ dbPath: join(makeDir("wait"), "capcli.db"), policy: { kind: "bootstrap" } });
+    const store = openEngineStore(join(makeDir("wait"), "capcli.db"), { kind: "bootstrap" });
     initRuntimeMeta(store, "inst_waveb_wait", CONFIG_JSON);
     const outcome = await waitCorrSettled(store, "corr_missing", "*", 300, () => Date.now());
     expect(outcome.status).toBe("rejected");

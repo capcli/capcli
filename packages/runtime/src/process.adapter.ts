@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { bunExecutableNotFoundError, extractErrCode, ioUpstreamError } from "@capcli/protocol";
+import { bunExecutableNotFoundError, extractErrCode, ioUpstreamError, sleepSyncCore } from "@capcli/protocol";
 import type { TimerHandle } from "./runtime.types.js";
 
 const IS_WIN32 = process.platform === "win32";
@@ -50,7 +50,7 @@ function spawnError(cmd0: string, err: unknown): Error {
   return ioUpstreamError(`failed to spawn ${cmd0}`, err);
 }
 
-export interface SpawnProcessOptions {
+interface SpawnProcessOptions {
   readonly cmd: readonly string[];
   readonly cwd?: string | undefined;
   readonly env?: Readonly<Record<string, string>> | undefined;
@@ -65,12 +65,12 @@ export interface SpawnedProcess {
   readonly kill: (signal?: number) => void;
 }
 
-export interface SpawnSyncProcessOptions {
+interface SpawnSyncProcessOptions {
   readonly cwd?: string | undefined;
   readonly env?: Readonly<Record<string, string>> | undefined;
 }
 
-export interface SpawnSyncProcessResult {
+interface SpawnSyncProcessResult {
   readonly exitCode: number;
   readonly stdout: Uint8Array;
   readonly stderr: Uint8Array;
@@ -112,7 +112,7 @@ export function nowMs(): number {
 }
 
 export function sleepSyncMs(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  sleepSyncCore(ms);
 }
 
 export function sleepMs(ms: number): Promise<void> {
@@ -129,7 +129,7 @@ export function readHostUid(): number | undefined {
   return typeof process.getuid === "function" ? process.getuid() : undefined;
 }
 
-export interface ProcessIds {
+interface ProcessIds {
   readonly uid: number;
   readonly gid: number;
 }
@@ -198,28 +198,20 @@ export async function awaitShutdownStop(handle: { readonly stop: () => Promise<v
   }
 }
 
-export function stderrLog(event: string, fields: Readonly<Record<string, string | number | boolean>>): void {
-  process.stderr.write(`${JSON.stringify({ event, ...fields })}\n`);
+export function writeStderrJsonLog(event: string, fields: Readonly<Record<string, string | number | boolean>>): void {
+  process.stderr.write(`${JSON.stringify({ event, ts: nowMs(), ...fields })}\n`);
 }
 
-export function writeStderrJsonLog(event: string, fields: Readonly<Record<string, string | number | boolean>>): void {
-  stderrLog(event, { ts: nowMs(), ...fields });
-}
+const timerHandle = (timer: ReturnType<typeof setTimeout>, clear: (timer: ReturnType<typeof setTimeout>) => void): TimerHandle => ({
+  cancel: (): void => {
+    clear(timer);
+  },
+});
 
 export function afterMs(ms: number, fn: () => void): TimerHandle {
-  const timer = setTimeout(fn, ms);
-  return {
-    cancel: (): void => {
-      clearTimeout(timer);
-    },
-  };
+  return timerHandle(setTimeout(fn, ms), clearTimeout);
 }
 
 export function everyMs(ms: number, fn: () => void): TimerHandle {
-  const timer = setInterval(fn, ms);
-  return {
-    cancel: (): void => {
-      clearInterval(timer);
-    },
-  };
+  return timerHandle(setInterval(fn, ms), clearInterval);
 }

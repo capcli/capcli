@@ -15,10 +15,6 @@ export interface ManifestAnchorParseOptions {
   readonly expectedVersion?: string | undefined;
 }
 
-const drift = (label: string, msg: string): never => {
-  throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${label} ${msg}`, culprit: "engine" });
-};
-
 const validEntryPath = (rel: string, pattern: RegExp | undefined): boolean => {
   if (rel.length === 0 || rel.includes("..")) return false;
   return pattern === undefined ? !rel.startsWith("/") : pattern.test(rel);
@@ -29,32 +25,40 @@ const parseManifestObject = (text: string, label: string): JcsObject => {
   try {
     parsed = parseJcs(text);
   } catch {
-    return drift(label, "manifest.json is corrupt");
+    throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${label} manifest.json is corrupt`, culprit: "engine" });
   }
-  if (!isJcsObject(parsed)) return drift(label, "manifest must be an object");
+  if (!isJcsObject(parsed))
+    throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${label} manifest must be an object`, culprit: "engine" });
   return parsed;
 };
 
 const manifestVersionOf = (parsed: JcsObject, opts: ManifestAnchorParseOptions): string => {
   const rawVersion = parsed["version"];
   if ((typeof rawVersion !== "string" && typeof rawVersion !== "number") || rawVersion === null)
-    return drift(opts.label, "manifest missing version");
+    throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${opts.label} manifest missing version`, culprit: "engine" });
   const version = String(rawVersion);
-  if (version.length === 0) return drift(opts.label, "manifest version is empty");
+  if (version.length === 0)
+    throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${opts.label} manifest version is empty`, culprit: "engine" });
   if (opts.expectedVersion !== undefined && version !== opts.expectedVersion)
-    return drift(opts.label, `manifest version ${version} != expected ${opts.expectedVersion}`);
+    throw createCapcliError({
+      code: "E_SCHEMA_DRIFT",
+      remedy: `${opts.label} manifest version ${version} != expected ${opts.expectedVersion}`,
+      culprit: "engine",
+    });
   return version;
 };
 
 const manifestFilesOf = (parsed: JcsObject, opts: ManifestAnchorParseOptions): Readonly<Record<string, string>> => {
   const filesRaw = parsed["files"];
-  if (!isJcsObject(filesRaw)) return drift(opts.label, "manifest missing files");
+  if (!isJcsObject(filesRaw))
+    throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${opts.label} manifest missing files`, culprit: "engine" });
   const entries = objectEntries(filesRaw);
-  if (entries.length === 0) return drift(opts.label, "manifest has no files");
+  if (entries.length === 0)
+    throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${opts.label} manifest has no files`, culprit: "engine" });
   const files: Record<string, string> = {};
   for (const [name, hash] of entries) {
     if (!validEntryPath(name, opts.filePattern) || typeof hash !== "string" || !SHA256_HEX_RE.test(hash)) {
-      return drift(opts.label, `manifest corrupt entry ${name}`);
+      throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${opts.label} manifest corrupt entry ${name}`, culprit: "engine" });
     }
     files[name] = hash;
   }

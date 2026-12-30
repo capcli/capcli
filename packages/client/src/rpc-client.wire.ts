@@ -6,18 +6,18 @@ import {
   assertJcsObject,
   canonicalizeJcs,
   createCapcliError,
+  errorOfRpcPayload,
   isJcsObject,
+  normalizeRpcAddrCore,
   parseJcs,
-  rpcErrorOfTransportPayloadCore,
 } from "@capcli/protocol";
 import { encodeBase64 } from "@capcli/runtime";
-import { normalizeRpcAddr } from "./addr.core.js";
 import type { RpcInvokeOptions } from "./rpc-error.core.js";
 import { invokeHttpRpc } from "./rpc-http-client.wire.js";
 import { invokeRpcUnixSocket } from "./rpc-socket-client.wire.js";
 
 export async function invokeRpcSocket(endpoint: string, lineJson: string, opts?: RpcInvokeOptions): Promise<string> {
-  const normalized = normalizeRpcAddr(endpoint, "init");
+  const normalized = normalizeRpcAddrCore(endpoint, { allowHttps: true });
   return normalized.startsWith("https://") || normalized.startsWith("http://")
     ? invokeHttpRpc(normalized, lineJson, opts)
     : invokeRpcUnixSocket(normalized, lineJson, opts);
@@ -65,7 +65,7 @@ export async function invokeRpcControlVerb(
         culprit: "engine",
       });
     }
-    throw rpcErrorOfTransportPayloadCore(record["error"]);
+    throw errorOfRpcPayload(record["error"]);
   }
   if (record["error"] !== undefined || typeof record["state_modified"] !== "boolean" || !isJcsObject(record["data"])) {
     throw createCapcliError({

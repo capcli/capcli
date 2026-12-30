@@ -1,4 +1,4 @@
-import { DiagCode, type VaultBackend, createCapcliError, utf8Bytes } from "@capcli/protocol";
+import { hexOfBytesCore, utf8Bytes } from "@capcli/protocol";
 import type { VaultCache, VaultFileFingerprint } from "./driver.types.js";
 
 export const VAULT_MAGIC: Uint8Array = utf8Bytes("CAPVLT01");
@@ -17,16 +17,6 @@ export interface VaultKeys {
   readonly previous?: VaultKeyMaterial | undefined;
 }
 
-export function normalizeVaultBackendCore(raw: string, source: string): VaultBackend {
-  if (raw === "aes256gcm") return "aes256gcm";
-  if (raw === "plaintext") return "plaintext";
-  throw createCapcliError({
-    code: DiagCode.E_CONTRACT_VIOLATION,
-    remedy: `invalid vault backend in ${source}: ${JSON.stringify(raw)}; valid backends: aes256gcm, plaintext`,
-    culprit: "caller",
-  });
-}
-
 export function isEncryptedVaultBytesCore(bytes: Uint8Array): boolean {
   return bytes.byteLength >= VAULT_MAGIC.byteLength && VAULT_MAGIC.every((byte, i) => bytes[i] === byte);
 }
@@ -43,3 +33,5 @@ export function readVaultCacheCore(cache: VaultCache, cacheKey: string, fingerpr
     fp.ino === fingerprint.ino && fp.size === fingerprint.size && fp.mtimeNs === fingerprint.mtimeNs && fp.sha256 === fingerprint.sha256;
   return matches ? hit.value : null;
 }
+
+export const primaryVaultEnvKeyCore = (rel: string): string => `CAPCLI_SECRET_V2_${hexOfBytesCore(utf8Bytes(rel), true)}`;

@@ -32,12 +32,12 @@ import {
 } from "../src/index.js";
 import type {
   IoExecutionResult,
+  RpcErrorPayload,
   RuntimeMetaRow,
   SignalRecord,
   SystemLimits,
   TlsLabels,
   TlsOptions,
-  TransportErrorPayload,
   VerbResult,
   WaitOutcome,
 } from "../src/index.js";
@@ -97,9 +97,9 @@ describe("diagnostic ABI", () => {
 
   test("TlsOptions/TlsLabels shapes", () => {
     const opts: TlsOptions = { cert: "c", key: "k" };
-    const full: TlsOptions = { cert: "c", key: "k", ca: "ca", requestCert: true };
+    const full: TlsOptions = { cert: "c", key: "k", ca: "ca", request_cert: true };
     const labels: TlsLabels = { cert: "cert.pem", key: "key.pem", ca: "ca.pem" };
-    expect([opts.cert, full.requestCert, labels.ca]).toEqual(["c", true, "ca.pem"]);
+    expect([opts.cert, full.request_cert, labels.ca]).toEqual(["c", true, "ca.pem"]);
   });
 
   test("WaitOutcome and IoExecutionResult discriminate on status", () => {
@@ -147,15 +147,15 @@ describe("HMAC turn/io ids", () => {
 });
 
 describe("transport codec", () => {
-  test("TransportErrorPayload round-trips with and without hint", () => {
-    const withHint: TransportErrorPayload = {
+  test("RpcErrorPayload round-trips with and without trace", () => {
+    const withHint: RpcErrorPayload = {
       code: DiagCode.E_CAS_DRIFT,
+      message: "retry",
       retryable: true,
       trace_id: "t1",
-      hint: "retry",
       retry_after_ms: 5,
     };
-    const withoutHint: TransportErrorPayload = { code: "UPSTREAM_UNKNOWN", retryable: false, trace_id: "t2" };
+    const withoutHint: RpcErrorPayload = { code: "UPSTREAM_UNKNOWN", message: "unknown", retryable: false };
     for (const error of [withHint, withoutHint]) {
       const encoded = encodeTransportResult({ outcome: "ERROR", exitCode: 1, error });
       const decoded = decodeTransportResult(JSON.stringify(encoded));
@@ -187,7 +187,7 @@ describe("transport codec", () => {
 
     const other = mapTransportFailure(classifyErrorInstance(new Error("wat"), "wat"), "t3");
     expect(other.error?.code).toBe("E_IO_UPSTREAM");
-    expect(other.error?.hint).toBe("wat");
+    expect(other.error?.message).toBe("wat");
     const line = toRpcErrorLine(other);
     expect(line["outcome"]).toBe("ERROR");
     expect(line["exitCode"]).toBe(other.exitCode);
@@ -257,8 +257,8 @@ describe("protocol canonical helpers", () => {
     const commands = buildTransportCommands();
     const emit = commands.find((c) => c.name === "emit");
     expect(emit?.kind).toBe("mutate");
-    expect(emit?.inputSchema.type).toBe("object");
-    expect(emit?.inputSchema.additionalProperties).toBe(false);
-    expect(emit?.argKeys).toContain("payload");
+    expect(emit?.input_schema.type).toBe("object");
+    expect(emit?.input_schema.additionalProperties).toBe(false);
+    expect(emit?.arg_keys).toContain("payload");
   });
 });

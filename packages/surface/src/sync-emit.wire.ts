@@ -11,9 +11,8 @@ import {
 } from "@dyffr/contracts";
 import { assertVisible, createFieldsRegistry, decodeFieldsTag } from "@dyffr/viewsig";
 import { isDefaultViewIdCore } from "./default-views.core.js";
-import { mergeFenceFieldsCore } from "./sync-entity-policy.core.js";
-import { mapViewSigCode } from "./sync-error.core.js";
-import { assertSyncScopeCompatible, buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "./sync-scope.wire.js";
+import { assertSyncScopeCompatible, buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "./sync-read.wire.js";
+import { mapViewSigCode, mergeFenceFieldsCore } from "./sync.core.js";
 import type { CachedBaselineRecord, EmitPreFlightResult, SyncScopeMeta, SyncSession, SyncSnapshotPayload } from "./transport.types.js";
 
 function resolveWindowVisible(

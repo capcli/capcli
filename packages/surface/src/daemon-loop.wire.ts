@@ -1,5 +1,5 @@
-import type { EngineStore } from "@capcli/engine";
 import {
+  type EngineStore,
   type ServerSupervisor,
   assertInstanceConfigNoDrift,
   flushMirrorCheckpoint,
@@ -11,13 +11,21 @@ import {
   shipWalChunks,
   touchHeartbeat,
 } from "@capcli/engine";
-import { DiagCode, FROZEN_LIMITS, type ResourceSpec, type ServerConfig, createCapcliError } from "@capcli/protocol";
+import {
+  DiagCode,
+  FROZEN_LIMITS,
+  type ResourceSpec,
+  type Semaphore,
+  type ServerConfig,
+  type WebhookEntry,
+  createCapcliError,
+} from "@capcli/protocol";
 import { writeStderrJsonLog } from "@capcli/runtime";
 import { startDispatchInterval } from "./dispatch-timer.wire.js";
 import { engineOptionsFor } from "./engine-options.wire.js";
 import { type MirrorController, isFatalMirrorFailure } from "./mirror-controller.wire.js";
 
-import type { DaemonRuntimeSnapshot, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
+import type { DaemonStartOptions, RuntimeSnapshot } from "./surface.types.js";
 
 export async function restartBundlePeers(supervisor: ServerSupervisor, servers: readonly ServerConfig[]): Promise<void> {
   const ids = ["io", "sql_view", ...servers.map((server) => server.id)];
@@ -48,37 +56,41 @@ interface DaemonLoopInput {
   readonly initialBundleSha: string | null;
   readonly initialResources: Readonly<Record<string, ResourceSpec>>;
   readonly mirror: MirrorController;
-  readonly withMirrorLock: MirrorLock;
-  readonly reloadRuntime: () => DaemonRuntimeSnapshot;
+  readonly withMirrorLock: Semaphore["run"];
+  readonly reloadRuntime: () => RuntimeSnapshot;
   readonly onReloadWebhooks: (entries: readonly WebhookEntry[]) => Promise<void>;
   readonly onFatal: () => void;
 }
 
-interface RetryState {
-  sha: string | null;
-  attempts: number;
-  nextAt: number;
+interface RetryBackoff {
+  readonly sha: () => string | null;
+  readonly due: (sha: string | null, now: number) => boolean;
+  readonly arm: (sha: string | null) => void;
+  readonly fail: (now: number, event: string, err: unknown) => void;
 }
 
 const MAX_RETRY_ATTEMPTS = 5;
 
-const retryDue = (state: RetryState, sha: string | null, now: number): boolean =>
-  state.sha !== sha || (state.attempts < MAX_RETRY_ATTEMPTS && now >= state.nextAt);
-
-const armRetry = (state: RetryState, sha: string | null): void => {
-  state.sha = sha;
-  state.attempts = 0;
-  state.nextAt = 0;
-};
-
-const recordRetryFailure = (state: RetryState, now: number, event: string, err: unknown): void => {
-  state.attempts += 1;
-  state.nextAt = now + Math.min(30_000, 1_000 * 2 ** state.attempts);
-  writeStderrJsonLog(event, {
-    attempts: state.attempts,
-    message: err instanceof Error ? err.message : String(err),
-  });
-};
+function createRetryBackoff(): RetryBackoff {
+  const state: { sha: string | null; attempts: number; nextAt: number } = { sha: null, attempts: 0, nextAt: 0 };
+  return {
+    sha: () => state.sha,
+    due: (sha, now) => state.sha !== sha || (state.attempts < MAX_RETRY_ATTEMPTS && now >= state.nextAt),
+    arm: (sha) => {
+      state.sha = sha;
+      state.attempts = 0;
+      state.nextAt = 0;
+    },
+    fail: (now, event, err) => {
+      state.attempts += 1;
+      state.nextAt = now + Math.min(30_000, 1_000 * 2 ** state.attempts);
+      writeStderrJsonLog(event, {
+        attempts: state.attempts,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    },
+  };
+}
 
 interface LoopRuntime {
   bundleSha: string | null;
@@ -89,33 +101,34 @@ interface LoopRuntime {
 async function attemptBundleReload(
   input: DaemonLoopInput,
   rt: LoopRuntime,
-  bundleReload: RetryState,
-  peerRestart: RetryState,
+  bundleReload: RetryBackoff,
+  peerRestart: RetryBackoff,
   currSha: string | null,
   now: number,
 ): Promise<void> {
-  if (currSha === rt.bundleSha || !retryDue(bundleReload, currSha, now)) return;
-  if (bundleReload.sha !== currSha) armRetry(bundleReload, currSha);
+  if (currSha === rt.bundleSha || !bundleReload.due(currSha, now)) return;
+  if (bundleReload.sha() !== currSha) bundleReload.arm(currSha);
   try {
     const reloaded = input.reloadRuntime();
     rt.bundleSha = reloaded.activeBundleSha;
     rt.resources = reloaded.resources;
-    armRetry(peerRestart, reloaded.activeBundleSha);
+    peerRestart.arm(reloaded.activeBundleSha);
     await input.onReloadWebhooks(reloaded.webhooks);
-    armRetry(bundleReload, null);
+    bundleReload.arm(null);
   } catch (err) {
-    recordRetryFailure(bundleReload, now, "daemon_bundle_reload_error", err);
+    bundleReload.fail(now, "daemon_bundle_reload_error", err);
   }
 }
 
-async function attemptPeerRestart(input: DaemonLoopInput, peerRestart: RetryState, now: number): Promise<void> {
-  if (input.supervisor === undefined || peerRestart.sha === null) return;
-  if (peerRestart.attempts >= MAX_RETRY_ATTEMPTS || now < peerRestart.nextAt) return;
+async function attemptPeerRestart(input: DaemonLoopInput, peerRestart: RetryBackoff, now: number): Promise<void> {
+  const sha = peerRestart.sha();
+  if (input.supervisor === undefined || sha === null) return;
+  if (!peerRestart.due(sha, now)) return;
   try {
     await restartBundlePeers(input.supervisor, readInstanceConfig(input.activeStore).servers);
-    armRetry(peerRestart, null);
+    peerRestart.arm(null);
   } catch (err) {
-    recordRetryFailure(peerRestart, now, "daemon_peer_restart_error", err);
+    peerRestart.fail(now, "daemon_peer_restart_error", err);
   }
 }
 
@@ -139,8 +152,8 @@ export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => 
   let lastConfigSync = 0;
   let lastSweep = 0;
   let driftFatal = false;
-  const peerRestart: RetryState = { sha: null, attempts: 0, nextAt: 0 };
-  const bundleReload: RetryState = { sha: null, attempts: 0, nextAt: 0 };
+  const peerRestart = createRetryBackoff();
+  const bundleReload = createRetryBackoff();
   const rt: LoopRuntime = { bundleSha: initialBundleSha, resources: initialResources, activeTick: Promise.resolve() };
   const stopTimer = startDispatchInterval(
     async (now) => {

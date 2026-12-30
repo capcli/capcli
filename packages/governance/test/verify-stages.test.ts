@@ -111,7 +111,8 @@ describe("duplicate cell definitions", () => {
     const stagingDir = mkdtempSync(join(tmpdir(), "capcli-dup-cell-"));
     let unlinkProtocol: () => void = () => undefined;
     try {
-      const cellSource = 'export default { manifest: { id: "escrow_order" }, fixtures: [], handle: () => [] };\n';
+      const cellSource =
+        'export default { manifest: { id: "escrow_order", doc: "escrow", schema_ver: 1, concurrency: { mode: "singleton" }, retired: false, indexes: [], state_schema: null, required_rights: [], limits: {}, messages: {}, subscribes: {} }, fixtures: [], handle: () => [] };\n';
       const entryPaths = ["cells/escrow_order/index.ts", "cells/escrow_order_copy/index.ts"].map((rel) => {
         const file_path = join(stagingDir, rel);
         mkdirSync(dirname(file_path), { recursive: true });

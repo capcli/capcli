@@ -1,18 +1,18 @@
-export { buildParsedCommandFromTransport } from "./transport-options.core.js";
-export { buildSyncDbConfig, decodeTransportInput, enforceHeadlessBudget } from "./sync-options.core.js";
-export { SKILL_MD_CARD, checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
+export { buildPagedHelpResult, buildParsedCommandFromTransport, parseTransportInvocationCore } from "./dispatch.wire.js";
+export { buildSyncDbConfig, decodeTransportInput, enforceHeadlessBudget } from "./sync.core.js";
+export { SKILL_MD_CARD, checkSkillDriftCore, renderSkillMd } from "./skill.wire.js";
 export { runExternalQueryCycle } from "./external-query.wire.js";
 export { projectServersCore } from "./caps-projection.core.js";
 export { readServerProjections } from "./registry-projection.wire.js";
 export { readSkillMdFile, syncSkillMd } from "./skill.wire.js";
 export { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
-export { createMirrorLock, resolveWorkspaceMirror } from "./mirror-sync.wire.js";
+export { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 export { readWorkspaceBlobPolicy, uploadWorkspaceBlob, writeBundleExportFiles } from "./archive.wire.js";
 export { runUpDaemon } from "./daemon-boot.wire.js";
-export { loadDaemonRuntime } from "./daemon-runtime.wire.js";
+export { loadRuntimeSnapshot, loadRuntimeSnapshotFromStateDir, renderReadonlySvcMetrics } from "./daemon-runtime.wire.js";
 export { handleDaemonControlVerb } from "./daemon-control.wire.js";
 export { isFatalMirrorFailure } from "./mirror-controller.wire.js";
-export { buildTransportDeps, createCapcliTransportApp, invokeCapcliTransportWithFiles, withLocalTransportApp } from "./transport.wire.js";
+export { buildTransportDeps, invokeCapcliTransportWithFiles, withLocalTransportApp } from "./transport.wire.js";
 export { executeTransportCommand } from "./dispatch.wire.js";
 export type {
   CapcliTransportDeps,
@@ -46,34 +46,31 @@ export type {
   InspectTargetResolution,
 } from "./projection.types.js";
 export { projectAttentionSnapshot, renderPrometheusMetrics } from "./metrics.core.js";
-export { classifySyncError, dyffrErrorShapeOf, isViewSigError, mapViewSigCode, type DyffrErrorShape } from "./sync-error.core.js";
-export { buildHelpText, buildPagedHelpResult } from "./help-page.core.js";
-export { computeSnapshotSha, receiptOutResult } from "./receipt.core.js";
+export { classifySyncError, mapViewSigCode } from "./sync.core.js";
+export { computeSnapshotSha } from "./caps-projection.core.js";
+export { receiptOutResult } from "./transport.wire.js";
 export { hydrateBundleDir, listPendingAppliesForSurface, readAttentionForSurface } from "./store.wire.js";
 export { runApplyVerb } from "./surface-apply.wire.js";
-export { runVerifyVerb, verifySurfaceConformance } from "./surface-verify.wire.js";
+export { runVerifyVerb } from "./surface-verify.wire.js";
 export type {
   DaemonHandle,
   DaemonStartOptions,
   LocalSurfaceContext,
-  MirrorLock,
+  RuntimeSnapshot,
   RemoteControlRpc,
-  RemoteSurfaceContext,
   RpcLineHandler,
   RpcServerHandle,
   SurfaceContext,
   SurfaceTextRenderer,
   UpBindPlan,
   UpCommandEmit,
-  WebhookEntry,
 } from "./surface.types.js";
 export { buildSyncCryptoProvider, openSyncCacheDb } from "./sync-cache.wire.js";
-export { dispatchControlVerb } from "./verb-dispatch.wire.js";
+export { assertOfflineDispatchAllowed, dispatchControlVerb, dispatchVerb } from "./dispatch.wire.js";
 export type { VerbResult } from "@capcli/protocol";
-export { executeWorkspaceView, type WorkspaceViewRequest } from "./view-exec.wire.js";
+
 export { runStatusVerb } from "./status-verb.wire.js";
 export { runInitVerb } from "./init.wire.js";
-export { assertCliEnvReady, assertOfflineDispatchAllowed, dispatchVerb } from "./lifecycle.wire.js";
 export { runUpCommand } from "./up-command.wire.js";
 export {
   renderInstanceConfig,
@@ -83,5 +80,3 @@ export {
   renderWorkspaceManifest,
   renderWorktreeTsconfig,
 } from "./scaffold.core.js";
-
-export { loadSvcRuntime, renderSvcMetrics, type SvcRuntime } from "./svc-runtime.wire.js";

@@ -12,6 +12,7 @@ import {
   type SchemaNode,
 } from "@capcli/protocol";
 import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCeilingsCore } from "../src/ast-metrics.core.js";
+import { parseTsSource } from "../src/ast-util.core.js";
 import { assertFixtureExpectEffectsCore } from "../src/fixture-assert.core.js";
 import { assertOpenApiServersSafeCore, parseOpenApiJsonCore } from "../src/openapi-parse.core.js";
 import { syncOpenApiResource } from "../src/openapi.wire.js";
@@ -167,8 +168,8 @@ describe("ast metrics ceilings", () => {
       "export function d(x: number): number { const inner = (): number => (x > 0 ? 1 : 0); switch (x) { case 1: return inner(); default: return 0; } }",
       "export function e(o: Record<string, number>): number { let s = 0; for (const k in o) s += o[k] ?? 0; do { s++; } while (s < 0); return s || 7; }",
     ].join("\n");
-    expect(computeModuleComplexitiesCore(src)).toEqual([4, 4, 2, 2, 2, 5]);
-    expect(computeModuleComplexitiesCore("export const x = 1;")).toEqual([]);
+    expect(computeModuleComplexitiesCore(parseTsSource("module.ts", src))).toEqual([4, 4, 2, 2, 2, 5]);
+    expect(computeModuleComplexitiesCore(parseTsSource("module.ts", "export const x = 1;"))).toEqual([]);
   });
   test("clean manifest within ceilings passes", () => {
     expect(

@@ -1,27 +1,23 @@
 import {
-  CapcliDomainError,
   type CapcliVerb,
-  DiagCode,
-  type ErrorDetailFields,
+  type CliJsonSchema,
   type JcsObject,
   type JcsValue,
-  type JsonSchemaObject,
-  type JsonSchemaProperty,
   type OutputFormat,
+  type TransportCommandSpec,
   allowedSyncWireKeysCore,
-  capcliErrorPayloadCore,
   contractError,
   isArrayOf,
   resolveCommandSpec,
   validateMcpArgsCore,
   wireStr,
 } from "@capcli/protocol";
-import type { AxisFlags, TransportCommandSpec } from "@dyffr/contracts";
+import type { AxisFlags } from "@dyffr/contracts";
 
 interface McpToolShape {
   readonly name: string;
   readonly description: string;
-  readonly inputSchema: JsonSchemaObject;
+  readonly inputSchema: CliJsonSchema;
 }
 
 interface PreparedMcpCall {
@@ -30,25 +26,25 @@ interface PreparedMcpCall {
   readonly format: OutputFormat;
 }
 
-function syncSchema(verb: CapcliVerb, kind: TransportCommandSpec["kind"]): JsonSchemaProperty {
-  const allowed = allowedSyncWireKeysCore(verb, kind);
-  const all: Record<string, JsonSchemaProperty> = {
-    format: {
-      type: "string",
-      enum: ["compact", "json", "human"],
-      description: "output format; honored: json returns JSON text, compact/human return text",
-    },
-    fields: { type: "array", items: { type: "string" }, description: "selected fields as string[]" },
-    budget: { type: "integer", description: "sync frame token budget, integer 1..500; help page size with help:true" },
-    after: { type: "string", description: "pagination cursor; with help:true, decimal help line offset" },
-    since: { type: "string", description: "sync since cursor" },
-    have: { type: "string", description: "sync have cursor" },
-    repair: { type: "string", description: "sync repair subtree prefix token" },
-    if_state: { type: "string", description: "conditional state guard" },
-  };
-  const props: Record<string, JsonSchemaProperty> = {};
-  for (const key of allowed) {
-    const prop = all[key];
+const SYNC_SCHEMA_PROPS: Readonly<Record<string, CliJsonSchema>> = {
+  format: {
+    type: "string",
+    enum: ["compact", "json", "human"],
+    description: "output format; honored: json returns JSON text, compact/human return text",
+  },
+  fields: { type: "array", items: { type: "string" }, description: "selected fields as string[]" },
+  budget: { type: "integer", description: "sync frame token budget, integer 1..500; help page size with help:true" },
+  after: { type: "string", description: "pagination cursor; with help:true, decimal help line offset" },
+  since: { type: "string", description: "sync since cursor" },
+  have: { type: "string", description: "sync have cursor" },
+  repair: { type: "string", description: "sync repair subtree prefix token" },
+  if_state: { type: "string", description: "conditional state guard" },
+};
+
+function syncSchema(verb: CapcliVerb, kind: TransportCommandSpec["kind"]): CliJsonSchema {
+  const props: Record<string, CliJsonSchema> = {};
+  for (const key of allowedSyncWireKeysCore(verb, kind)) {
+    const prop = SYNC_SCHEMA_PROPS[key];
     if (prop !== undefined) props[key] = prop;
   }
   return { type: "object", properties: props, additionalProperties: false };
@@ -57,20 +53,26 @@ function syncSchema(verb: CapcliVerb, kind: TransportCommandSpec["kind"]): JsonS
 export function transformMcpTools(commands: readonly TransportCommandSpec[]): readonly McpToolShape[] {
   return commands.map((cmd) => {
     const verb: CapcliVerb = resolveCommandSpec(cmd.name)?.verb ?? "query";
-    const properties: Record<string, JsonSchemaProperty> = { ...cmd.inputSchema.properties };
-    properties["_sync"] = syncSchema(verb, cmd.kind);
     return {
       name: cmd.name,
       description: cmd.description ?? `${cmd.kind} ${cmd.name}`,
-      inputSchema: { type: "object", properties, additionalProperties: false },
+      inputSchema: {
+        type: "object",
+        properties: { ...cmd.input_schema.properties, _sync: syncSchema(verb, cmd.kind) },
+        additionalProperties: false,
+      },
     };
   });
 }
 
-function axisFlagsOf(sync: Readonly<Record<string, JcsValue>>, format: OutputFormat): AxisFlags {
+export function prepareMcpToolCall(cmd: TransportCommandSpec, rawArgs: JcsObject): PreparedMcpCall {
+  const verb = resolveCommandSpec(cmd.name)?.verb;
+  if (verb === undefined) throw contractError(`unknown tool ${JSON.stringify(cmd.name)}`);
+  const { args, sync } = validateMcpArgsCore(verb, cmd.arg_keys, cmd.kind, rawArgs);
+  const format = sync["format"] === "json" || sync["format"] === "human" ? sync["format"] : "compact";
   const fieldsRaw = sync["fields"];
   const budgetRaw = sync["budget"];
-  return {
+  const axis: AxisFlags = {
     format,
     ...(wireStr(sync, "since") !== undefined ? { since: wireStr(sync, "since") } : {}),
     ...(wireStr(sync, "have") !== undefined ? { have: wireStr(sync, "have") } : {}),
@@ -80,27 +82,5 @@ function axisFlagsOf(sync: Readonly<Record<string, JcsValue>>, format: OutputFor
     ...(wireStr(sync, "after") !== undefined ? { after: wireStr(sync, "after") } : {}),
     ...(wireStr(sync, "ifState") !== undefined ? { ifState: wireStr(sync, "ifState") } : {}),
   };
-}
-
-export function prepareMcpToolCall(cmd: TransportCommandSpec, rawArgs: JcsObject): PreparedMcpCall {
-  const verb = resolveCommandSpec(cmd.name)?.verb;
-  if (verb === undefined) throw contractError(`unknown tool ${JSON.stringify(cmd.name)}`);
-  const { args, sync } = validateMcpArgsCore(verb, cmd.argKeys, cmd.kind, rawArgs);
-  const format = sync["format"] === "json" || sync["format"] === "human" ? sync["format"] : "compact";
-  return { args, sync: axisFlagsOf(sync, format), format };
-}
-
-interface McpErrorPayload extends ErrorDetailFields {
-  readonly code: string;
-  readonly message: string;
-  readonly retryable: boolean;
-  readonly trace_id?: string | undefined;
-}
-
-const RETRYABLE_CODES: readonly string[] = [DiagCode.E_STALE_FENCE, DiagCode.E_CAS_DRIFT, DiagCode.E_IO_RATE_LIMIT, DiagCode.E_TXN_TIMEOUT];
-
-export function mcpErrorPayload(err: unknown): McpErrorPayload {
-  if (err instanceof CapcliDomainError)
-    return capcliErrorPayloadCore(err, err.diagnostic.retryable ?? RETRYABLE_CODES.includes(err.diagnostic.code));
-  return { code: DiagCode.E_IO_UPSTREAM, message: "mcp tool call failed", retryable: false };
+  return { args, sync: axis, format };
 }

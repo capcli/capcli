@@ -96,7 +96,7 @@ const upsertItem = <TEffect>(input: {
   return [ctx.mutate({ ...payload, note: state?.note ?? null })];
 };
 
-const upsertMessage = (requireClean: boolean) => ({
+const upsertMessage = (require_clean: boolean) => ({
   schema: s.object({
     id: s.string(),
     kind: s.ref("schema_def"),
@@ -107,7 +107,7 @@ const upsertMessage = (requireClean: boolean) => ({
   prefetch: {
     schema: ["schema_def_by_kind", { kind: bind.payload("kind") }] as const,
   },
-  requireClean,
+  require_clean,
 });
 
 export const { manifest, handle, fixtures } = cell("item")
@@ -122,7 +122,7 @@ export const { manifest, handle, fixtures } = cell("item")
     ingest_untrusted: upsertMessage(false),
     ext_patch: {
       schema: s.object({ id: s.string(), note: s.string() }),
-      requireClean: false,
+      require_clean: false,
     },
   })
   .handlers({

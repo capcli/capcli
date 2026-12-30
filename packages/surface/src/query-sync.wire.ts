@@ -1,13 +1,13 @@
-import { readActiveRegistry } from "@capcli/engine";
-import { readRuntimeMeta } from "@capcli/engine";
-import type { VerbResult } from "@capcli/protocol";
+import { readActiveRegistry, readRuntimeMeta } from "@capcli/engine";
 import {
   type CapcliTransportVerb,
   DiagCode,
   FROZEN_LIMITS,
   type JcsObject,
   RESERVED_VIEW_PARAMS,
+  type VerbResult,
   assertJcsObject,
+  assertViewRowLimitCore,
   createCapcliError,
   fromEntries,
   objectEntries,
@@ -18,8 +18,8 @@ import type { JsonObject } from "@dyffr/contracts";
 import { assertFieldsKnownCore } from "./args.core.js";
 import { runExternalQueryCycle } from "./external-query.wire.js";
 
-import { resolveRegisteredViewEntryCore } from "./sync-entity-policy.core.js";
-import { runQueryEntitySyncCycle } from "./sync-entity.wire.js";
+import { runQueryEntitySyncCycle } from "./sync-read.wire.js";
+import { resolveRegisteredViewEntryCore } from "./sync.core.js";
 import type { SyncCycleActor } from "./transport.types.js";
 import { loadWorkspaceSnapshot } from "./view-exec.wire.js";
 const RESERVED_PARAM_REMEDIES: Readonly<Record<string, string>> = {
@@ -56,15 +56,13 @@ function resolveQueryParams(
       remedy: "params.limit is only valid for query; use --limit",
       culprit: "caller",
     });
-  if (typeof rawLimit !== "number" || !Number.isSafeInteger(rawLimit) || rawLimit < 1 || rawLimit > FROZEN_LIMITS.MAX_VIEW_ROWS)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `params.limit must be an integer 1..${FROZEN_LIMITS.MAX_VIEW_ROWS}`,
-      culprit: "caller",
-      measured: typeof rawLimit === "number" ? rawLimit : undefined,
-      ceiling: FROZEN_LIMITS.MAX_VIEW_ROWS,
-    });
-  return { params: fromEntries(objectEntries(explicitParams).filter(([key]) => key !== "limit")), limit: rawLimit };
+  const limit = assertViewRowLimitCore(
+    rawLimit,
+    DiagCode.E_CONTRACT_VIOLATION,
+    `params.limit must be an integer 1..${FROZEN_LIMITS.MAX_VIEW_ROWS}`,
+    "caller",
+  );
+  return { params: fromEntries(objectEntries(explicitParams).filter(([key]) => key !== "limit")), limit };
 }
 
 interface QueryCycleInput extends SyncCycleActor {

@@ -1,15 +1,14 @@
-import type { EngineStore } from "@capcli/engine";
-import { readActiveRegistry } from "@capcli/engine";
 import {
+  type EngineStore,
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
+  readActiveRegistry,
   readInstanceConfig,
   readLastJournalRow,
   readRuntimeMeta,
   resolveWorkerSandboxMode,
 } from "@capcli/engine";
-import type { StatusCommandOptions, VerbResult } from "@capcli/protocol";
-import { DiagCode, assertCombos, createCapcliError } from "@capcli/protocol";
+import { DiagCode, type StatusCommandOptions, type VerbResult, createCapcliError } from "@capcli/protocol";
 import { detectStoreIsolation, nowMs, probeWorkerSandbox, registerShutdownHook } from "@capcli/runtime";
 import { resolveScopedPermit } from "./auth.wire.js";
 import { startDispatchInterval } from "./dispatch-timer.wire.js";
@@ -38,11 +37,10 @@ export function statusBlockingReasons(
 export async function runStatusVerb(store: EngineStore, ctx: SurfaceContext, opts: StatusCommandOptions): Promise<VerbResult> {
   if (opts.watch && !ctx.isTty)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "--watch requires interactive TTY" });
-  assertStatusCombos(opts);
   assertRuntimeEnvConfig();
   const config = readInstanceConfig(store);
   assertWorkspaceSystemManifest(ctx.workspaceDir);
-  if (opts.sliceCell !== undefined) assertKnownSlice(new Set(Object.keys(readActiveRegistry(store)?.cells ?? {})), opts.sliceCell);
+  if (opts.slice !== undefined) assertKnownSlice(new Set(Object.keys(readActiveRegistry(store)?.cells ?? {})), opts.slice);
   const { auth, scopeKey } = resolveScopedPermit(store, ctx, opts);
   const session = opts.session;
   if (opts.caps || opts.attention) {
@@ -79,7 +77,7 @@ export async function runStatusVerb(store: EngineStore, ctx: SurfaceContext, opt
       quarantined: snapshot.quarantined,
       dlq: snapshot.dlq,
       ambiguous_io: snapshot.ambiguous_io,
-      ...(opts.sliceCell !== undefined ? { slice: opts.sliceCell } : {}),
+      ...(opts.slice !== undefined ? { slice: opts.slice } : {}),
       ...(lastRow !== null ? { receipt: { turn_id: lastRow.turn_id, outcome: lastRow.outcome, error_code: lastRow.error_code } } : {}),
     };
   };
@@ -118,13 +116,4 @@ export async function runStatusVerb(store: EngineStore, ctx: SurfaceContext, opt
     }
   }
   return buildResult();
-}
-function assertStatusCombos(opts: StatusCommandOptions): void {
-  const selected = [opts.caps, opts.attention, opts.drift, opts.receipt, opts.watch].filter((flag) => flag === true);
-  const combos: readonly (readonly [boolean, string])[] = [
-    [opts.drift === true && selected.length > 1, "--drift cannot combine with --caps/--attention/--receipt/--watch"],
-    [opts.watch === true && selected.length > 1, "--watch cannot combine with other status projections"],
-    [opts.receipt === true && (opts.caps === true || opts.attention === true), "--receipt cannot combine with --caps/--attention"],
-  ];
-  assertCombos(combos);
 }

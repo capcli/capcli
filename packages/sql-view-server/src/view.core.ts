@@ -12,7 +12,7 @@ import {
   type ViewSpec,
   canonicalizeJcs,
   createCapcliError,
-  encodeBase64Pure,
+  encodeKeysetCursor,
   fromEntries,
   objectEntries,
   parseJcs,
@@ -139,12 +139,6 @@ export function convertViewRowTypesCore(rows: readonly JcsObject[], columns: rea
   });
 }
 
-const formatCursor = (raw: JcsObject[string] | undefined): string | null => {
-  if (typeof raw === "string") return raw;
-  if (typeof raw === "number" && Number.isFinite(raw)) return String(raw);
-  return null;
-};
-
 export function buildViewPaginationCore(
   rows: readonly JcsObject[],
   limit: number,
@@ -156,9 +150,12 @@ export function buildViewPaginationCore(
   const hasMore = rows.length > limit;
   const items = hasMore ? rows.slice(0, limit) : rows;
   const last = hasMore ? items[items.length - 1] : undefined;
-  const key = formatCursor(last?.[key_col]);
-  const priority = priority_col !== undefined ? formatCursor(last?.[priority_col]) : null;
-  const nextCursor = key === null || priority === null ? key : `${priority}:${key}`;
+  const key = last?.[key_col];
+  const priority = priority_col !== undefined ? last?.[priority_col] : undefined;
+  const nextCursor = encodeKeysetCursor(
+    typeof key === "string" || typeof key === "number" ? key : undefined,
+    typeof priority === "string" || typeof priority === "number" ? priority : undefined,
+  );
   return { items, pagination: { has_more: hasMore, next_cursor: nextCursor } };
 }
 
@@ -183,11 +180,11 @@ export function assembleViewEnvelopeCore(input: {
   };
 }
 
-export const sanitizeViewRowCore = (row: Readonly<Record<string, SqlScalar>>): JcsObject => {
+export const sanitizeViewRowCore = (row: Readonly<Record<string, SqlScalar>>, encodeBase64: (bytes: Uint8Array) => string): JcsObject => {
   const out: Record<string, string | number | boolean | null> = {};
   for (const [k, v] of objectEntries(row)) {
     if (typeof v === "string" || typeof v === "number" || typeof v === "boolean" || v === null) out[k] = v;
-    else if (v instanceof Uint8Array) out[k] = encodeBase64Pure(v);
+    else if (v instanceof Uint8Array) out[k] = encodeBase64(v);
     else if (typeof v === "bigint")
       out[k] = v >= BigInt(Number.MIN_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : v.toString();
     else out[k] = null;

@@ -1,16 +1,14 @@
-import { assertMirrorFreshForWrite, readInstanceConfig, recordVerifiedBundleSha } from "@capcli/engine";
-import type { EngineStore } from "@capcli/engine";
-import { readActiveRegistry } from "@capcli/engine";
-import { assertRuntimeEnvConfig, assertWorkspaceSystemManifest, matchPermitRightCore } from "@capcli/engine";
 import {
-  type SignedStagedBundle,
-  bundleArtifactsWithSig,
-  createVerifyGate,
-  materializeStagedBundle,
-  runWithVerifySlot,
-  verifySystemArchive,
-} from "@capcli/governance";
-import type { VerbResult, VerifyCommandOptions } from "@capcli/protocol";
+  type EngineStore,
+  assertMirrorFreshForWrite,
+  assertRuntimeEnvConfig,
+  assertWorkspaceSystemManifest,
+  matchPermitRightCore,
+  readActiveRegistry,
+  readInstanceConfig,
+  recordVerifiedBundleSha,
+} from "@capcli/engine";
+import { type SignedStagedBundle, bundleArtifactsWithSig, materializeStagedBundle, verifySystemArchive } from "@capcli/governance";
 import {
   CapcliDomainError,
   DiagCode,
@@ -19,31 +17,33 @@ import {
   SKILL_MD_FILE,
   type SourceArchive,
   TOKEN_CAGE,
+  type VerbResult,
+  type VerifyCommandOptions,
   type VerifyReport,
   assertSafeRelativePath,
   assertTokenCage,
   bannedFlagsInText,
   createCapcliError,
   createDiagnostic,
+  decodeUtf8,
   fromEntries,
   objectEntries,
+  utf8Bytes,
 } from "@capcli/protocol";
-import { decodeUtf8, utf8Bytes } from "@capcli/protocol";
-import { collectWorktreeArchive, encodeBase64, join, nowMs, readOptionalTextFile } from "@capcli/runtime";
-import { validateBundleExportFilesCore } from "./archive.core.js";
+import { collectWorktreeArchive, createSemaphore, encodeBase64, joinPath, nowMs, readOptionalTextFile } from "@capcli/runtime";
+import { validateBundleExportFilesCore } from "./archive.wire.js";
 import { assertSurfaceAssetsIntegrity, embeddedAssetsDir } from "./assets-integrity.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { projectCaps } from "./caps-projection.core.js";
 import { writeBundleFiles } from "./materialize.wire.js";
-import { checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
-import { readSkillMdFile } from "./skill.wire.js";
+import { checkSkillDriftCore, readSkillMdFile, renderSkillMd } from "./skill.wire.js";
 
 import { assertKnownSlice } from "./surface-policy.core.js";
 import type { SurfaceContext } from "./surface.types.js";
 
-const verifyGate = createVerifyGate();
+const verifyGate = createSemaphore(2);
 
-export function verifySurfaceConformance(
+function verifySurfaceConformance(
   workspaceDir: string,
   report: VerifyReport,
   actualSkillMd?: string,
@@ -66,7 +66,7 @@ const MINIMAL_CELL_MARKERS: readonly string[] = [".partitioned(", "prefetch:", "
 function appendMinimalCellDrift(drift: string[]): void {
   let minimal: string | null;
   try {
-    minimal = readOptionalTextFile(join(embeddedAssetsDir("sdk"), "examples", "minimal.cell.ts"));
+    minimal = readOptionalTextFile(joinPath(embeddedAssetsDir("sdk"), "examples", "minimal.cell.ts"));
   } catch {
     drift.push("sdk/examples/minimal.cell.ts missing from shipped surface assets; run bun run build");
     return;
@@ -78,7 +78,7 @@ function appendMinimalCellDrift(drift: string[]): void {
   for (const marker of MINIMAL_CELL_MARKERS) {
     if (!minimal.includes(marker)) drift.push(`sdk/examples/minimal.cell.ts missing ${marker}`);
   }
-  const guide = readOptionalTextFile(join(embeddedAssetsDir("sdk"), "GUIDE.md"));
+  const guide = readOptionalTextFile(joinPath(embeddedAssetsDir("sdk"), "GUIDE.md"));
   if (guide === null || guide.length === 0) drift.push("sdk/GUIDE.md missing from shipped surface assets; run bun run build");
 }
 
@@ -147,8 +147,8 @@ export function exportVerifyClientFiles(
 ): Record<string, string> | undefined {
   const sigText =
     bundle.bundle_sig_json ??
-    readOptionalTextFile(join(bundle.bundle_dir, "bundle.sig.json")) ??
-    readOptionalTextFile(join(bundle.bundle_dir, bundle.bundle_sha256, "bundle.sig.json"));
+    readOptionalTextFile(joinPath(bundle.bundle_dir, "bundle.sig.json")) ??
+    readOptionalTextFile(joinPath(bundle.bundle_dir, bundle.bundle_sha256, "bundle.sig.json"));
   if (typeof sigText !== "string" || sigText.length === 0)
     throw createCapcliError({
       code: DiagCode.E_SCHEMA_DRIFT,
@@ -186,11 +186,11 @@ export async function runVerifyVerb(
       diag ?? createDiagnostic({ code: DiagCode.E_VERIFY_COMPILE, remedy: "verify failed", culprit: "cell" }),
     );
   }
-  if (!opts.noSurface) assertNoSurfaceDrift(store, ctx, report, remoteArchive);
+  if (!opts.no_surface) assertNoSurfaceDrift(store, ctx, report, remoteArchive);
   const stagedBundle = await materializeVerifiedBundle(store, ctx, opts, report);
   const clientFiles =
-    opts.bundleOut !== undefined && stagedBundle !== undefined
-      ? exportVerifyClientFiles(stagedBundle, opts.bundleOut, remoteArchive !== undefined)
+    opts.bundle_out !== undefined && stagedBundle !== undefined
+      ? exportVerifyClientFiles(stagedBundle, opts.bundle_out, remoteArchive !== undefined)
       : undefined;
   return buildVerifyVerbResult(report, clientFiles);
 }
@@ -201,7 +201,7 @@ async function materializeVerifiedBundle(
   opts: VerifyCommandOptions,
   report: VerifyReport,
 ): Promise<SignedStagedBundle | undefined> {
-  if (report.staged_bundle === undefined || (opts.sliceCell !== undefined && opts.sliceCell.length > 0)) return report.staged_bundle;
+  if (report.staged_bundle === undefined || (opts.slice !== undefined && opts.slice.length > 0)) return report.staged_bundle;
   const stagedBundle = materializeStagedBundle(`${ctx.stateDir}/public/bundles`, report.staged_bundle, readInstanceConfig(store).env);
   await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
   recordVerifiedBundleSha(store, stagedBundle.bundle_sha256);
@@ -214,26 +214,35 @@ async function executeVerifyArchive(
   opts: VerifyCommandOptions,
   remoteArchive: SourceArchive | undefined,
 ): Promise<VerifyReport> {
-  return runWithVerifySlot(verifyGate, async () => {
+  const release = verifyGate.tryAcquire();
+  if (release === null)
+    throw createCapcliError({
+      code: DiagCode.E_IO_RATE_LIMIT,
+      remedy: "verify concurrency limit reached; retry shortly",
+      culprit: "engine",
+    });
+  try {
     assertSurfaceAssetsIntegrity();
-    const archive = remoteArchive ?? collectWorktreeArchive(ctx.workspaceDir, opts.sliceCell);
-    if (opts.sliceCell !== undefined && opts.sliceCell.length > 0) {
+    const archive = remoteArchive ?? collectWorktreeArchive(ctx.workspaceDir, opts.slice);
+    if (opts.slice !== undefined && opts.slice.length > 0) {
       const known = new Set<string>(Object.keys(readActiveRegistry(store)?.cells ?? {}));
       for (const entry of archive.entries) {
         const match = /^cells\/([^/]+?)(?:\.ts|\/index\.ts)$/.exec(entry.path);
         if (match?.[1] !== undefined) known.add(match[1]);
       }
-      assertKnownSlice(known, opts.sliceCell);
+      assertKnownSlice(known, opts.slice);
     }
-    return verifySystemArchive(store, archive, {
+    return await verifySystemArchive(store, archive, {
       fast: opts.fast,
-      contractsOnly: opts.contractsOnly,
-      inferRights: opts.inferRights,
-      sliceCell: opts.sliceCell,
+      contracts_only: opts.contracts_only,
+      infer_rights: opts.infer_rights,
+      slice: opts.slice,
       worktreeDir: remoteArchive === undefined ? `${ctx.workspaceDir}/.capcli/worktree` : undefined,
       bundlesDir: undefined,
     });
-  });
+  } finally {
+    release();
+  }
 }
 
 function buildVerifyVerbResult(report: VerifyReport, clientFiles: Record<string, string> | undefined): VerbResult {

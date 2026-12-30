@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { type CapcliVerb, type JcsValue, isJcsObject, parseJcs } from "@capcli/protocol";
-import type { AxisFlags, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { buildPagedHelpResult } from "../src/help-page.core.js";
+import { type CapcliVerb, type JcsValue, type TransportInvocationResult, isJcsObject, parseJcs } from "@capcli/protocol";
+import type { AxisFlags, TransportInvocationInput } from "@dyffr/contracts";
+import { buildPagedHelpResult, parseTransportInvocationCore } from "../src/dispatch.wire.js";
 import { createDaemonRpcLineHandler } from "../src/rpc-server.wire.js";
-import { parseTransportInvocationCore } from "../src/transport-options.core.js";
 
 describe("strict transport arg shape", () => {
   const shape = (verb: CapcliVerb, args: Record<string, JcsValue>, sync: AxisFlags = {}, headers: Record<string, string> = {}) => {

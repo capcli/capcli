@@ -1,7 +1,8 @@
 import { CLI_FLAG_SPECS, DATA_SUBCOMMANDS, PERMIT_SUBCOMMANDS, specAppliesToVerb, wireStr } from "./cli-flags.core.js";
-import { type CapcliDomainError, contractError, createCapcliError } from "./diagnostics.core.js";
+import { optField } from "./decode.core.js";
+import { contractError, createCapcliError } from "./diagnostics.core.js";
 import { INIT_PROFILES } from "./enums.core.js";
-import { pickOneOf } from "./object.core.js";
+import { isArrayOf, pickOneOf } from "./object.core.js";
 import type { CapcliVerb } from "./protocol.types.js";
 import { suggestionSuffix } from "./suggest.core.js";
 import { isDataRepairTargetCore, isQueryTargetCore } from "./target.core.js";
@@ -20,9 +21,6 @@ const INIT_SCAFFOLD_REJECT_KEYS: readonly string[] = Object.freeze([
 
 const hasWireKeyCore = (wire: JcsObject, key: string): boolean => wire[key] !== undefined && wire[key] !== false;
 const flagNameForWireKeyCore = (key: string): string => `--${key.replaceAll("_", "-")}`;
-const usageErrorCore = (message: string, usage: string): CapcliDomainError =>
-  createCapcliError({ code: "E_NEEDS_INPUT", remedy: `${message}; usage: ${usage}`, culprit: "caller", nextCommand: usage });
-
 function assertNoExtraPositionalCore(verb: CapcliVerb, positional: readonly string[], max: number, usage: string): void {
   if (positional.length > max)
     throw contractError(`unexpected positional argument ${JSON.stringify(positional[max])} for ${verb}; usage: ${usage}`, usage);
@@ -36,14 +34,156 @@ function rejectFlagsForContextCore(context: string, wire: JcsObject, keys: reado
 }
 
 function requireArgCore(context: string, arg: string | undefined, label: string, usage: string, lenient: boolean): void {
-  if (!lenient && (arg === undefined || arg.length === 0)) throw usageErrorCore(`missing ${label} for ${context}`, usage);
+  if (!lenient && (arg === undefined || arg.length === 0))
+    throw createCapcliError({
+      code: "E_NEEDS_INPUT",
+      remedy: `missing ${label} for ${context}; usage: ${usage}`,
+      culprit: "caller",
+      nextCommand: usage,
+    });
 }
 
-export function assertCombos(combos: readonly (readonly [boolean, string, (string | undefined)?])[], usage?: string): void {
-  for (const [bad, message, comboUsage] of combos) {
-    if (bad) throw contractError(message, comboUsage ?? usage);
+interface CliComboRuleBase {
+  readonly message: string;
+  readonly usage?: string | undefined;
+}
+
+export type CliComboRule =
+  | (CliComboRuleBase & { readonly kind: "forbid_together"; readonly keys: readonly string[] })
+  | (CliComboRuleBase & { readonly kind: "forbid_any_with"; readonly key: string; readonly others: readonly string[] })
+  | (CliComboRuleBase & { readonly kind: "requires_any"; readonly key: string; readonly requires: readonly string[] })
+  | (CliComboRuleBase & { readonly kind: "forbid_positional_with_keys"; readonly keys: readonly string[] })
+  | (CliComboRuleBase & { readonly kind: "forbid_payload_positional_with"; readonly key: string });
+
+const comboRuleViolated = (rule: CliComboRule, wire: JcsObject, positional: readonly string[]): boolean => {
+  if (rule.kind === "forbid_together") return rule.keys.every((key) => hasWireKeyCore(wire, key));
+  if (rule.kind === "forbid_any_with") return hasWireKeyCore(wire, rule.key) && rule.others.some((key) => hasWireKeyCore(wire, key));
+  if (rule.kind === "requires_any") return hasWireKeyCore(wire, rule.key) && !rule.requires.some((key) => hasWireKeyCore(wire, key));
+  if (rule.kind === "forbid_positional_with_keys") return positional.length > 0 && rule.keys.some((key) => hasWireKeyCore(wire, key));
+  const first = positional[0];
+  return (
+    hasWireKeyCore(wire, rule.key) &&
+    (positional.length > 1 || (first !== undefined && (first.startsWith("{") || first.startsWith("@") || first === "-")))
+  );
+};
+
+export function assertCliComboRules(rules: readonly CliComboRule[], wire: JcsObject, positional: readonly string[] = []): void {
+  for (const rule of rules) {
+    if (comboRuleViolated(rule, wire, positional)) throw contractError(rule.message, rule.usage);
   }
 }
+
+export const CLI_COMBO_RULES: Readonly<Partial<Record<CapcliVerb, readonly CliComboRule[]>>> = Object.freeze({
+  up: Object.freeze([
+    {
+      kind: "requires_any",
+      key: "rpc_tls_cert",
+      requires: ["rpc_tls_key"],
+      message: "--rpc-tls-cert and --rpc-tls-key must be supplied together",
+      usage: "capcli up --help",
+    },
+    {
+      kind: "requires_any",
+      key: "rpc_tls_key",
+      requires: ["rpc_tls_cert"],
+      message: "--rpc-tls-cert and --rpc-tls-key must be supplied together",
+      usage: "capcli up --help",
+    },
+    {
+      kind: "requires_any",
+      key: "rpc_tls_ca",
+      requires: ["rpc_tls_cert"],
+      message: "--rpc-tls-ca requires --rpc-tls-cert and --rpc-tls-key",
+      usage: "capcli up --help",
+    },
+  ] as const),
+  status: Object.freeze([
+    {
+      kind: "forbid_any_with",
+      key: "drift",
+      others: ["caps", "attention", "receipt", "watch"],
+      message: "--drift cannot combine with --caps/--attention/--receipt/--watch",
+      usage: "capcli status [flags]",
+    },
+    {
+      kind: "forbid_any_with",
+      key: "watch",
+      others: ["caps", "attention", "drift", "receipt"],
+      message: "--watch cannot combine with other status projections",
+      usage: "capcli status [flags]",
+    },
+    {
+      kind: "forbid_any_with",
+      key: "receipt",
+      others: ["caps", "attention"],
+      message: "--receipt cannot combine with --caps/--attention",
+      usage: "capcli status [flags]",
+    },
+    {
+      kind: "forbid_any_with",
+      key: "slice",
+      others: ["drift", "receipt", "watch"],
+      message: "--slice is invalid with --drift/--receipt/--watch",
+      usage: "capcli status [flags]",
+    },
+  ] as const),
+  apply: Object.freeze([
+    {
+      kind: "forbid_together",
+      keys: ["approve", "reject"],
+      message: "cannot supply both --approve and --reject",
+      usage: "capcli apply [<bundle-sha>|<bundle-dir>]",
+    },
+    {
+      kind: "forbid_positional_with_keys",
+      keys: ["approve", "reject"],
+      message: "--approve/--reject take no positional bundle argument",
+      usage: "capcli apply [<bundle-sha>|<bundle-dir>]",
+    },
+    {
+      kind: "forbid_any_with",
+      key: "approve",
+      others: ["stage", "dry_run"],
+      message: "--approve/--reject cannot combine with --stage/--dry-run",
+      usage: "capcli apply [<bundle-sha>|<bundle-dir>]",
+    },
+    {
+      kind: "forbid_any_with",
+      key: "reject",
+      others: ["stage", "dry_run"],
+      message: "--approve/--reject cannot combine with --stage/--dry-run",
+      usage: "capcli apply [<bundle-sha>|<bundle-dir>]",
+    },
+  ] as const),
+  emit: Object.freeze([
+    {
+      kind: "forbid_together",
+      keys: ["wait", "dry_run"],
+      message: "--wait is invalid with --dry-run",
+      usage: "capcli emit <target> [payload-json]",
+    },
+    {
+      kind: "forbid_any_with",
+      key: "replay_dlq",
+      others: ["fixture", "state", "wait"],
+      message: "--replay-dlq cannot combine with --fixture/--state/--wait",
+      usage: "capcli emit --replay-dlq <signal_id>",
+    },
+    {
+      kind: "forbid_payload_positional_with",
+      key: "fixture",
+      message: "cannot supply both explicit payload and --fixture; payload comes from the fixture",
+      usage: "capcli emit <target> --fixture <name>",
+    },
+    {
+      kind: "requires_any",
+      key: "state",
+      requires: ["dry_run"],
+      message: "--state requires --dry-run",
+      usage: "capcli emit <target> --dry-run --state @file",
+    },
+  ] as const),
+});
 
 const looksLikePayload = (value: string): boolean => value.startsWith("{") || value.startsWith("@") || value === "-";
 
@@ -59,46 +199,32 @@ export function resolveEmitPositionals(positional: readonly string[], wire: JcsO
 }
 
 export function validateUpTls(wire: JcsObject): void {
+  assertCliComboRules(CLI_COMBO_RULES.up ?? [], wire);
   const cert = wireStr(wire, "rpc_tls_cert");
-  const key = wireStr(wire, "rpc_tls_key");
-  const ca = wireStr(wire, "rpc_tls_ca");
   const rpcAddr = wireStr(wire, "rpc_addr");
-  assertCombos(
-    [
-      [(cert === undefined) !== (key === undefined), "--rpc-tls-cert and --rpc-tls-key must be supplied together"],
-      [ca !== undefined && cert === undefined, "--rpc-tls-ca requires --rpc-tls-cert and --rpc-tls-key"],
-      [
-        rpcAddr?.startsWith("https://") === true && cert === undefined,
-        "invalid --rpc-addr https://... for up without --rpc-tls-cert/--rpc-tls-key; supply TLS material or bind http/unix",
-      ],
-      [
-        cert !== undefined && (rpcAddr === undefined || !/^https?:\/\//.test(rpcAddr)),
-        "--rpc-tls-cert/--rpc-tls-key require --rpc-addr http://host:port or https://host:port",
-      ],
-    ],
-    "capcli up --help",
-  );
+  if (rpcAddr?.startsWith("https://") === true && cert === undefined)
+    throw contractError(
+      "invalid --rpc-addr https://... for up without --rpc-tls-cert/--rpc-tls-key; supply TLS material or bind http/unix",
+      "capcli up --help",
+    );
+  if (cert !== undefined && (rpcAddr === undefined || !/^https?:\/\//.test(rpcAddr)))
+    throw contractError("--rpc-tls-cert/--rpc-tls-key require --rpc-addr http://host:port or https://host:port", "capcli up --help");
 }
 
-export function assertSubcommandFlagRules(sub: string, rules: readonly (readonly [readonly string[], boolean, string])[]): void {
-  for (const [allowed, present, message] of rules) {
-    if (present && !allowed.includes(sub)) throw contractError(message);
-  }
-}
-type ContextRule = readonly [readonly string[], readonly string[]];
+export type CliContextRule = readonly [readonly string[], readonly string[]];
 
-interface SubcommandConfig {
+export interface CliSubcommandRules {
   readonly subs: readonly string[];
-  readonly noArg: readonly string[];
-  readonly optionalArg: readonly string[];
-  readonly context: readonly ContextRule[];
+  readonly no_arg: readonly string[];
+  readonly optional_arg: readonly string[];
+  readonly context: readonly CliContextRule[];
 }
 
-const SUBCOMMANDS: Readonly<Record<"permit" | "data", SubcommandConfig>> = {
+export const CLI_SUBCOMMAND_RULES: Readonly<Record<"permit" | "data", CliSubcommandRules>> = {
   permit: {
     subs: PERMIT_SUBCOMMANDS,
-    noArg: ["list", "grant"],
-    optionalArg: ["secret-reload"],
+    no_arg: ["list", "grant"],
+    optional_arg: ["secret-reload"],
     context: [
       [["grant"], ["principal", "taint", "rights", "turn_budget", "webhook"]],
       [["approve"], ["note", "wait"]],
@@ -109,8 +235,8 @@ const SUBCOMMANDS: Readonly<Record<"permit" | "data", SubcommandConfig>> = {
   },
   data: {
     subs: DATA_SUBCOMMANDS,
-    noArg: [],
-    optionalArg: ["backup"],
+    no_arg: [],
+    optional_arg: ["backup"],
     context: [
       [["blob-put"], ["mime"]],
       [["repair"], ["drop_poison"]],
@@ -122,12 +248,17 @@ const SUBCOMMANDS: Readonly<Record<"permit" | "data", SubcommandConfig>> = {
 };
 
 function validateSubcommand(verb: "permit" | "data", positional: readonly string[], wire: JcsObject, lenient: boolean): string | undefined {
-  const config = SUBCOMMANDS[verb];
+  const config = CLI_SUBCOMMAND_RULES[verb];
   const usage = `capcli ${verb} <subcommand> [arg]`;
   const sub = positional[0];
   if (sub === undefined) {
     if (lenient) return undefined;
-    throw usageErrorCore("missing <subcommand>", usage);
+    throw createCapcliError({
+      code: "E_NEEDS_INPUT",
+      remedy: `missing <subcommand>; usage: ${usage}`,
+      culprit: "caller",
+      nextCommand: usage,
+    });
   }
   if (!config.subs.some((known) => known === sub))
     throw contractError(
@@ -135,9 +266,9 @@ function validateSubcommand(verb: "permit" | "data", positional: readonly string
       usage,
     );
   assertNoExtraPositionalCore(verb, positional, 2, usage);
-  if (config.noArg.includes(sub) && positional[1] !== undefined)
+  if (config.no_arg.includes(sub) && positional[1] !== undefined)
     throw contractError(`unexpected positional argument ${JSON.stringify(positional[1])} for ${verb} ${sub}`, usage);
-  if (!config.noArg.includes(sub) && !config.optionalArg.includes(sub))
+  if (!config.no_arg.includes(sub) && !config.optional_arg.includes(sub))
     requireArgCore(`${verb} ${sub}`, positional[1], "<arg>", `capcli ${verb} ${sub} <arg>`, lenient);
   for (const [allowed, keys] of config.context) {
     if (!allowed.includes(sub)) rejectFlagsForContextCore(`${verb} ${sub}`, wire, keys, usage);
@@ -148,12 +279,20 @@ function validateSubcommand(verb: "permit" | "data", positional: readonly string
 function validatePermitCore(positional: readonly string[], wire: JcsObject, lenient: boolean): void {
   const sub = validateSubcommand("permit", positional, wire, lenient);
   if (sub === "revoke" && !hasWireKeyCore(wire, "confirm") && !hasWireKeyCore(wire, "dry_run") && !lenient)
-    throw usageErrorCore("permit revoke requires --dry-run or --confirm", "capcli permit revoke <permit_id> --confirm");
+    throw createCapcliError({
+      code: "E_NEEDS_INPUT",
+      remedy: "permit revoke requires --dry-run or --confirm; usage: capcli permit revoke <permit_id> --confirm",
+      culprit: "caller",
+      nextCommand: "capcli permit revoke <permit_id> --confirm",
+    });
   if (sub === "grant" && !hasWireKeyCore(wire, "rights") && !lenient)
-    throw usageErrorCore(
-      "missing --rights for permit grant (defaults: --principal agent, --taint grantor taint, --scope-key grantor scope, --turn-budget 100)",
-      "capcli permit grant --rights <a,b>",
-    );
+    throw createCapcliError({
+      code: "E_NEEDS_INPUT",
+      remedy:
+        "missing --rights for permit grant (defaults: --principal agent, --taint grantor taint, --scope-key grantor scope, --turn-budget 100); usage: capcli permit grant --rights <a,b>",
+      culprit: "caller",
+      nextCommand: "capcli permit grant --rights <a,b>",
+    });
 }
 
 const hasAnyWireKey = (wire: JcsObject, keys: readonly string[]): boolean => keys.some((key) => hasWireKeyCore(wire, key));
@@ -162,11 +301,26 @@ function validateDataCore(positional: readonly string[], wire: JcsObject, lenien
   const sub = validateSubcommand("data", positional, wire, lenient);
   if (lenient) return;
   if (sub === "blob-get" && !hasAnyWireKey(wire, ["out", "dry_run"]))
-    throw usageErrorCore("missing --out <file> for data blob-get", "capcli data blob-get <sha256> --out <file>");
+    throw createCapcliError({
+      code: "E_NEEDS_INPUT",
+      remedy: "missing --out <file> for data blob-get; usage: capcli data blob-get <sha256> --out <file>",
+      culprit: "caller",
+      nextCommand: "capcli data blob-get <sha256> --out <file>",
+    });
   if (sub === "restore" && !hasAnyWireKey(wire, ["confirm", "dry_run"]))
-    throw usageErrorCore("data restore requires --dry-run or --confirm", "capcli data restore <snapshot-id|path> --confirm");
+    throw createCapcliError({
+      code: "E_NEEDS_INPUT",
+      remedy: "data restore requires --dry-run or --confirm; usage: capcli data restore <snapshot-id|path> --confirm",
+      culprit: "caller",
+      nextCommand: "capcli data restore <snapshot-id|path> --confirm",
+    });
   if ((sub === "repair" || sub === "reconcile-io") && !hasWireKeyCore(wire, "confirm"))
-    throw usageErrorCore(`data ${sub} requires --confirm`, `capcli data ${sub} <arg> --confirm`);
+    throw createCapcliError({
+      code: "E_NEEDS_INPUT",
+      remedy: `data ${sub} requires --confirm; usage: capcli data ${sub} <arg> --confirm`,
+      culprit: "caller",
+      nextCommand: `capcli data ${sub} <arg> --confirm`,
+    });
   if (sub === "repair" && positional[1] !== undefined && !isDataRepairTargetCore(positional[1]))
     throw contractError(
       `invalid data repair target ${JSON.stringify(positional[1])}; expected <cell[:partition_key]> or <provider>`,
@@ -222,7 +376,12 @@ function validateInitResource(positional: readonly string[], wire: JcsObject, to
   assertNoExtraPositionalCore("init", positional, 2, INIT_USAGE);
   requireArgCore("init resource", positional[1], "<id>", "capcli init resource <id> --openapi <file|url>", lenient);
   if (!hasWireKeyCore(wire, "openapi") && !lenient)
-    throw usageErrorCore("missing --openapi <file|url> for init resource", "capcli init resource <id> --openapi <file|url>");
+    throw createCapcliError({
+      code: "E_NEEDS_INPUT",
+      remedy: "missing --openapi <file|url> for init resource; usage: capcli init resource <id> --openapi <file|url>",
+      culprit: "caller",
+      nextCommand: "capcli init resource <id> --openapi <file|url>",
+    });
   rejectFlagsForContextCore("init resource", wire, ["seed", "mirror", "rpc_addr", "slice", "refresh_surface", "from_corr"], INIT_USAGE);
   if (toKindCount > 0) throw contractError("scaffold kind flags require --from-corr", INIT_USAGE);
 }
@@ -301,7 +460,6 @@ const SYNC_KEYS: readonly string[] = ["since", "have", "repair", "fields", "budg
 
 function validateStatus(wire: JcsObject): void {
   const usage = "capcli status [flags]";
-  const projections = ["caps", "attention", "drift", "receipt", "watch"].filter((key) => hasWireKeyCore(wire, key));
   const syncKeys = SYNC_KEYS.filter((key) => hasWireKeyCore(wire, key));
   const syncAllowed = hasWireKeyCore(wire, "caps") || hasWireKeyCore(wire, "attention");
   if (syncKeys.length > 0 && !syncAllowed)
@@ -309,16 +467,7 @@ function validateStatus(wire: JcsObject): void {
       `flag ${flagNameForWireKeyCore(syncKeys[0] ?? "")} is invalid for bare status; sync flags require --caps or --attention`,
       usage,
     );
-  const combos: readonly (readonly [boolean, string])[] = [
-    [hasWireKeyCore(wire, "drift") && projections.length > 1, "--drift cannot combine with --caps/--attention/--receipt/--watch"],
-    [hasWireKeyCore(wire, "watch") && projections.length > 1, "--watch cannot combine with other status projections"],
-    [hasWireKeyCore(wire, "receipt") && syncAllowed, "--receipt cannot combine with --caps/--attention"],
-    [
-      hasWireKeyCore(wire, "slice") && projections.some((key) => key !== "caps" && key !== "attention"),
-      "--slice is invalid with --drift/--receipt/--watch",
-    ],
-  ];
-  assertCombos(combos, usage);
+  assertCliComboRules(CLI_COMBO_RULES.status ?? [], wire);
 }
 
 const VIEW_BACKED_TARGETS: readonly string[] = ["inbox", "dlq", "quarantined", "ambiguous", "pending_applies"];
@@ -345,18 +494,8 @@ function validateInspect(positional: readonly string[], wire: JcsObject, lenient
 }
 
 function validateApply(positional: readonly string[], wire: JcsObject): void {
-  const usage = "capcli apply [<bundle-sha>|<bundle-dir>]";
-  assertNoExtraPositionalCore("apply", positional, 1, usage);
-  const deciding = hasWireKeyCore(wire, "approve") || hasWireKeyCore(wire, "reject");
-  const combos: readonly (readonly [boolean, string])[] = [
-    [hasWireKeyCore(wire, "approve") && hasWireKeyCore(wire, "reject"), "cannot supply both --approve and --reject"],
-    [deciding && positional.length > 0, "--approve/--reject take no positional bundle argument"],
-    [
-      deciding && (hasWireKeyCore(wire, "stage") || hasWireKeyCore(wire, "dry_run")),
-      "--approve/--reject cannot combine with --stage/--dry-run",
-    ],
-  ];
-  assertCombos(combos, usage);
+  assertNoExtraPositionalCore("apply", positional, 1, "capcli apply [<bundle-sha>|<bundle-dir>]");
+  assertCliComboRules(CLI_COMBO_RULES.apply ?? [], wire, positional);
 }
 
 function validateVerify(positional: readonly string[], wire: JcsObject): void {
@@ -375,32 +514,8 @@ function assertEmitPositionalCore(positional: readonly string[], wire: JcsObject
     throw contractError(`unexpected positional argument ${JSON.stringify(positional[1])} for emit`, usage);
 }
 
-const looksLikeEmitPayload = (value: string): boolean => value.startsWith("{") || value.startsWith("@") || value === "-";
-
 function validateEmit(positional: readonly string[], wire: JcsObject, lenient: boolean): void {
-  const combos: readonly (readonly [boolean, string, string])[] = [
-    [
-      hasWireKeyCore(wire, "wait") && hasWireKeyCore(wire, "dry_run"),
-      "--wait is invalid with --dry-run",
-      "capcli emit <target> [payload-json]",
-    ],
-    [
-      hasWireKeyCore(wire, "replay_dlq") && ["fixture", "state", "wait"].some((key) => hasWireKeyCore(wire, key)),
-      "--replay-dlq cannot combine with --fixture/--state/--wait",
-      "capcli emit --replay-dlq <signal_id>",
-    ],
-    [
-      hasWireKeyCore(wire, "fixture") && (positional.length > 1 || (positional[0] !== undefined && looksLikeEmitPayload(positional[0]))),
-      "cannot supply both explicit payload and --fixture; payload comes from the fixture",
-      "capcli emit <target> --fixture <name>",
-    ],
-    [
-      hasWireKeyCore(wire, "state") && !hasWireKeyCore(wire, "dry_run"),
-      "--state requires --dry-run",
-      "capcli emit <target> --dry-run --state @file",
-    ],
-  ];
-  assertCombos(combos);
+  assertCliComboRules(CLI_COMBO_RULES.emit ?? [], wire, positional);
   const usage = "capcli emit <target> [payload-json]";
   assertEmitPositionalCore(positional, wire, usage);
   const hasTarget =
@@ -420,8 +535,8 @@ function assertHelpOnlyCore(verb: CapcliVerb, positional: readonly string[], wir
 
 function assertUniversalApplicability(verb: CapcliVerb, wire: JcsObject): void {
   for (const spec of CLI_FLAG_SPECS) {
-    if (spec.verbs !== "universal" || !hasWireKeyCore(wire, spec.wireKey)) continue;
-    if (!specAppliesToVerb(spec, verb)) throw contractError(`flag ${spec.cliFlag} is invalid for ${verb}`, `capcli ${verb} --help`);
+    if (spec.verbs !== "universal" || !hasWireKeyCore(wire, spec.wire_key)) continue;
+    if (!specAppliesToVerb(spec, verb)) throw contractError(`flag ${spec.cli_flag} is invalid for ${verb}`, `capcli ${verb} --help`);
   }
 }
 
@@ -470,3 +585,25 @@ export function validateVerbArgs(
   }
   assertNoExtraPositionalCore(verb, positional, 0, `capcli ${verb}`);
 }
+
+export interface AxisFlagFields {
+  readonly since?: string | undefined;
+  readonly have?: string | undefined;
+  readonly repair?: string | undefined;
+  readonly fields?: readonly string[] | undefined;
+  readonly budget?: number | undefined;
+  readonly after?: string | undefined;
+}
+
+export const axisFlagFieldsCore = (wire: JcsObject): AxisFlagFields => {
+  const str = (key: string): string | undefined => (typeof wire[key] === "string" ? wire[key] : undefined);
+  const fields = wire["fields"];
+  return {
+    ...optField("since", str("since")),
+    ...optField("have", str("have")),
+    ...optField("repair", str("repair")),
+    ...(isArrayOf(fields) ? { fields: fields.filter((field): field is string => typeof field === "string") } : {}),
+    ...(typeof wire["budget"] === "number" ? { budget: wire["budget"] } : {}),
+    ...optField("after", str("after")),
+  };
+};

@@ -5,31 +5,31 @@ import {
   type IpcRequestFrame,
   type JcsObject,
   type JcsValue,
-  assertClosedKeys,
+  type RpcErrorPayload,
   assertStrictJcs,
   createCapcliError,
   decodeIpcFrame,
   decodeIpcRequestFrame,
+  decodeStruct,
   encodeIpcFrame,
   findDiagnosticCode,
   isJcsObject,
-  optBool,
-  optStr,
   queryRouteRequestOfParamsCore,
-  reqStr,
+  stripUndefined,
+  toErrorPayload,
 } from "@capcli/protocol";
 import type { WireHandler, WireServeRequest } from "./wire.types.js";
 
 export class WireRpcError extends Error {
   public override readonly name: string;
+  public readonly payload: RpcErrorPayload;
   public readonly code: string;
-  public readonly retryable: boolean;
 
-  public constructor(code: string, message: string, retryable: boolean) {
-    super(message);
+  public constructor(payload: RpcErrorPayload) {
+    super(payload.message);
     this.name = "WireRpcError";
-    this.code = code;
-    this.retryable = retryable;
+    this.payload = payload;
+    this.code = payload.code;
   }
 }
 
@@ -38,27 +38,23 @@ export interface WireFrameAuth {
   readonly compareToken?: ((expected: string, presented: string) => boolean) | undefined;
 }
 
-const normalizeQueryRequest = (params: JcsObject): WireServeRequest => ({
-  method: "query",
-  ...queryRouteRequestOfParamsCore(params),
-});
-
 const SERVE_NORMALIZERS: Partial<Record<IpcMethod, (params: JcsObject) => WireServeRequest>> = {
-  health: (params) => {
-    assertClosedKeys(params, ["server_id"], "health params");
-    const serverId = optStr(params, "server_id", { label: "health server_id", nonEmpty: true });
-    return { method: "health", ...(serverId !== undefined ? { server_id: serverId } : {}) };
-  },
-  repair: (params) => {
-    assertClosedKeys(params, ["provider", "drop_poison"], "repair params");
-    const dropPoison = optBool(params, "drop_poison", { label: "repair drop_poison" });
-    return {
-      method: "repair",
-      provider: reqStr(params, "provider"),
-      ...(dropPoison !== undefined ? { drop_poison: dropPoison } : {}),
-    };
-  },
-  "query.route": normalizeQueryRequest,
+  health: (params) => ({
+    method: "health",
+    ...decodeStruct(params, { server_id: { kind: "string", optional: true, non_empty: true } }, { label: "health params" }),
+  }),
+  repair: (params) => ({
+    method: "repair",
+    ...decodeStruct(
+      params,
+      {
+        provider: { kind: "string" },
+        drop_poison: { kind: "boolean", optional: true },
+      },
+      { label: "repair params" },
+    ),
+  }),
+  "query.route": (params) => ({ method: "query", ...queryRouteRequestOfParamsCore(params) }),
 };
 
 const normalizeServeRequest = (frame: IpcRequestFrame): WireServeRequest => {
@@ -72,12 +68,10 @@ const normalizeServeRequest = (frame: IpcRequestFrame): WireServeRequest => {
   return normalize(frame.params);
 };
 
-const errorPayload = (err: unknown): { readonly code: string; readonly message: string; readonly retryable: boolean } => {
-  if (err instanceof WireRpcError && findDiagnosticCode(err.code) !== undefined)
-    return { code: err.code, message: err.message, retryable: err.retryable };
-  if (err instanceof CapcliDomainError)
-    return { code: err.diagnostic.code, message: err.diagnostic.remedy, retryable: err.diagnostic.retryable === true };
-  return { code: DiagCode.E_IO_UPSTREAM, message: "ipc handler failed", retryable: false };
+const errorPayload = (err: unknown): RpcErrorPayload => {
+  if (err instanceof WireRpcError && findDiagnosticCode(err.payload.code) !== undefined) return err.payload;
+  if (err instanceof CapcliDomainError) return toErrorPayload(err, { retryable: err.diagnostic.retryable === true });
+  return toErrorPayload(err, { message: "ipc handler failed", retryable: false });
 };
 
 export async function handleIpcFrame(
@@ -107,7 +101,7 @@ export async function handleIpcFrame(
     const result: JcsValue = assertStrictJcs(await dispatch(request));
     return encodeIpcFrame({ id, ok: true, result });
   } catch (err) {
-    return encodeIpcFrame({ id, ok: false, error: errorPayload(err) });
+    return encodeIpcFrame({ id, ok: false, error: stripUndefined({ ...errorPayload(err) }) });
   }
 }
 

@@ -5,6 +5,7 @@ import {
   type ViewSpec,
   createCapcliError,
   findCliFlagSpec,
+  parseKeysetCursor,
   validateCliFlagValueCore,
 } from "@capcli/protocol";
 
@@ -40,14 +41,14 @@ export function parseAfterCursorCore(
   if (after === undefined) return { key: undefined, priority: undefined };
   assertAfterCursorCore(after);
   if (entry.priority_col !== undefined) {
-    const match = /^(-?\d+(?:\.\d+)?):(.+)$/.exec(after);
-    if (match === null)
+    const cursor = parseKeysetCursor(after);
+    if (cursor === null || cursor.priority === null || cursor.key.length === 0)
       throw createCapcliError({
         code: DiagCode.E_CONTRACT_VIOLATION,
         remedy: `invalid --after cursor ${JSON.stringify(after)} for priority view ${viewId}; expected the next_cursor value from a prior page (<${entry.priority_col}>:<${entry.key_col}>)`,
         culprit: "caller",
       });
-    return { key: match[2], priority: Number(match[1]) };
+    return { key: cursor.key, priority: cursor.priority };
   }
   const keyCol = entry.columns.find((col) => col.name === entry.key_col);
   if (keyCol !== undefined && (keyCol.type === "int" || keyCol.type === "number") && !/^-?\d+(?:\.\d+)?$/.test(after))

@@ -1,5 +1,5 @@
 import { DiagCode, createCapcliError } from "@capcli/protocol";
-import { join, readEnvVarStrict } from "@capcli/runtime";
+import { joinPath, readEnvVarStrict } from "@capcli/runtime";
 
 interface BundleTrustEnv {
   readonly pinnedPublicKey: string | undefined;
@@ -31,4 +31,4 @@ export function readBundleTrustEnv(): BundleTrustEnv {
   };
 }
 
-export const localBundleSigningKeyPath = (stateDir: string): string => join(stateDir, "private", "keys", "bundle-signing.key");
+export const localBundleSigningKeyPath = (stateDir: string): string => joinPath(stateDir, "private", "keys", "bundle-signing.key");

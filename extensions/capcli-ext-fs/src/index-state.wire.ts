@@ -12,10 +12,10 @@ import {
   reqObjValue,
 } from "@capcli/protocol";
 import type { ChangefeedEntry, ChangefeedRowEntry, JcsObject, JcsValue, Taint } from "@capcli/protocol";
+import type { BundleCellSchema, BundleSchema } from "@capcli/protocol";
 import { everyMs } from "@capcli/runtime";
 import type { TimerHandle } from "@capcli/runtime";
 import { decodeBundleSchema, projectDoc, projectViewRow } from "./schema.core.js";
-import type { BundleCellSchema, BundleSchema } from "./schema.core.js";
 import { FsTransportError, asTransportError, decodeOpts, failTransport } from "./transport.core.js";
 import type { RpcInvoker } from "./transport.types.js";
 

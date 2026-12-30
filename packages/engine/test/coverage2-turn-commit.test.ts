@@ -39,7 +39,7 @@ interface Fixture {
 
 const makeFixture = (): Fixture => {
   const dir = mkdtempSync(join(tmpdir(), "capcli-cov2tc-"));
-  const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_cov2tc", CONFIG);
   const grant = grantPermit(store, {
     root_id: "root",

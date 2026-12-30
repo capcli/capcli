@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdtempSync, readdirSync, renameSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, resolve, win32 } from "node:path";
 import ts from "typescript";
@@ -71,37 +72,74 @@ export function tarFileCommand(
   return { cmd: [isWindows ? "tar.exe" : "tar", flags, path.basename(tgz), ...extra], cwd: path.dirname(tgz) };
 }
 
-export { removeTree } from "../packages/runtime/src/fs.adapter.js";
+export function removeTree(path: string): void {
+  if (!existsSync(path)) return;
+  rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
 
-export function moveTree(src: string, dest: string): void {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      renameSync(src, dest);
-      return;
-    } catch (error) {
-      const code = error instanceof Error && "code" in error ? error.code : undefined;
-      if (attempt >= 9 || (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES")) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-    }
+export function copyTree(src: string, dest: string, dereference = true): void {
+  cpSync(src, dest, { recursive: true, dereference });
+}
+
+export function collectManifestStrings(value: unknown, out: string[]): void {
+  if (typeof value === "string") {
+    out.push(value);
+    return;
   }
+  if (Array.isArray(value)) {
+    for (const item of value) collectManifestStrings(item, out);
+    return;
+  }
+  if (typeof value === "object" && value !== null) {
+    for (const item of Object.values(value)) collectManifestStrings(item, out);
+  }
+}
+
+export function sha256Hex(data: Buffer | string): string {
+  return createHash("sha256").update(data).digest("hex");
 }
 
 export const ROOT_DIR: string = resolve(import.meta.dir, "..");
 
-export const PACKAGE_BUILD_ORDER: readonly string[] = [
-  "protocol",
-  "runtime",
-  "sdk",
-  "wire",
-  "ext-sdk",
-  "engine",
-  "io-server",
-  "sql-view-server",
-  "governance",
-  "surface",
-  "client",
-  "cli",
-];
+export function packageBuildOrder(rootDir: string = ROOT_DIR): string[] {
+  const names = listPackageNames(rootDir);
+  const nameSet = new Set(names);
+  const depsOf = new Map<string, string[]>();
+  for (const name of names) {
+    const manifest: { dependencies?: Record<string, string> } = JSON.parse(
+      readFileSync(join(rootDir, "packages", name, "package.json"), "utf8"),
+    );
+    depsOf.set(
+      name,
+      Object.keys(manifest.dependencies ?? {})
+        .filter((dep) => dep.startsWith("@capcli/"))
+        .map((dep) => dep.slice("@capcli/".length))
+        .filter((dep) => nameSet.has(dep)),
+    );
+  }
+  const order: string[] = [];
+  const done = new Set<string>();
+  const pending = [...names].sort();
+  while (pending.length > 0) {
+    const ready = pending.filter((name) => (depsOf.get(name) ?? []).every((dep) => done.has(dep)));
+    if (ready.length === 0) throw new Error(`package dependency cycle among: ${pending.join(", ")}`);
+    for (const name of ready) {
+      order.push(name);
+      done.add(name);
+      pending.splice(pending.indexOf(name), 1);
+    }
+  }
+  return order;
+}
+
+export function listProfileNames(rootDir: string = ROOT_DIR): string[] {
+  const profilesSrc = join(rootDir, "packages", "surface", "assets-src", "profiles");
+  if (!existsSync(profilesSrc)) return [];
+  return readdirSync(profilesSrc, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+}
 
 const EXECUTABLE_FILE_NAMES: ReadonlySet<string> = new Set(["bin.wire.js", "bin.wire.ts", "remote-bin.wire.js", "remote-bin.wire.ts"]);
 

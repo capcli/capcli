@@ -1,11 +1,21 @@
 import { describe, expect, test } from "bun:test";
-import { CapcliDomainError, DiagCode, buildTransportCommands, decodeTransportResult } from "@capcli/protocol";
-import { normalizeBindAddr, normalizeRpcAddr } from "../src/addr.core.js";
-import { buildCliHelpText } from "../src/cli-help.core.js";
+import {
+  CapcliDomainError,
+  type CapcliVerb,
+  DiagCode,
+  buildTransportCommands,
+  decodeTransportResult,
+  normalizeRpcAddrCore,
+  renderHelpTextCore,
+} from "@capcli/protocol";
+import { normalizeBindAddr } from "../src/addr.core.js";
 import { parseMetaAction, scanOutputFormat } from "../src/cli-parse.core.js";
 import { parseShellInvocation } from "../src/cli-parse.core.js";
+import { HELP_ENV_LINES } from "../src/control-emit.wire.js";
 import { prepareMcpToolCall, transformMcpTools } from "../src/mcp-tools.core.js";
 import { invokeRpcSocket } from "../src/rpc-client.wire.js";
+
+const buildCliHelpText = (verb?: CapcliVerb): string => renderHelpTextCore({ verb, envLines: HELP_ENV_LINES });
 
 const remedy = (fn: () => void): string => {
   try {
@@ -51,14 +61,16 @@ describe("flag and addr SSOT", () => {
     expect(normalizeBindAddr("--webhook-addr", "127.0.0.1:0")).toBe("127.0.0.1:0");
     expect(remedy(() => normalizeBindAddr("--webhook-addr", "http://127.0.0.1:8080"))).toContain("for --webhook-addr");
     expect(remedy(() => normalizeBindAddr("--mcp-addr", "127.0.0.1:8080/mcp"))).toContain("for --mcp-addr");
-    expect(normalizeRpcAddr("127.0.0.1:9/rpc", "init")).toBe("http://127.0.0.1:9/rpc");
-    expect(normalizeRpcAddr("./x.sock", "init")).toBe("./x.sock");
+    expect(normalizeRpcAddrCore("127.0.0.1:9/rpc", { allowHttps: true })).toBe("http://127.0.0.1:9/rpc");
+    expect(normalizeRpcAddrCore("./x.sock", { allowHttps: true })).toBe("./x.sock");
     const winSock = "C:\\Users\\Realme Book\\AppData\\Local\\Temp\\capcli-rpc-amb-m0PDgf\\daemon.sock";
-    expect(normalizeRpcAddr(winSock, "init")).toBe(winSock);
-    expect(normalizeRpcAddr(winSock, "up")).toBe(winSock);
-    expect(normalizeRpcAddr(`unix://${winSock}`, "init")).toBe(`unix://${winSock}`);
-    expect(normalizeRpcAddr("unix://C:/Users/Realme Book/daemon.sock", "init")).toBe("unix://C:/Users/Realme Book/daemon.sock");
-    expect(remedy(() => normalizeRpcAddr("https://127.0.0.1:9443", "up"))).toContain("without --rpc-tls-cert");
+    expect(normalizeRpcAddrCore(winSock, { allowHttps: true })).toBe(winSock);
+    expect(normalizeRpcAddrCore(winSock)).toBe(winSock);
+    expect(normalizeRpcAddrCore(`unix://${winSock}`, { allowHttps: true })).toBe(`unix://${winSock}`);
+    expect(normalizeRpcAddrCore("unix://C:/Users/Realme Book/daemon.sock", { allowHttps: true })).toBe(
+      "unix://C:/Users/Realme Book/daemon.sock",
+    );
+    expect(remedy(() => parseShellInvocation(["up", "--rpc-addr", "https://127.0.0.1:9443"]))).toContain("rpc-tls");
     expect(buildCliHelpText("status")).toContain("<drive>:\\<dir>\\<name>.sock");
     for (const raw of [
       "http://127.0.0.1:9/rpc?x=1",
@@ -67,8 +79,8 @@ describe("flag and addr SSOT", () => {
       "relative.sock",
       "unix:///tmp/x.sock?y=1",
     ])
-      expect(remedy(() => normalizeRpcAddr(raw, "init"))).toContain("no query, fragment, or credentials");
-    expect(remedy(() => normalizeRpcAddr("ssh://host/path", "init"))).toContain("ssh transport is not supported");
+      expect(remedy(() => normalizeRpcAddrCore(raw, { allowHttps: true }))).toContain("no query, fragment, or credentials");
+    expect(remedy(() => normalizeRpcAddrCore("ssh://host/path", { allowHttps: true }))).toContain("ssh transport is not supported");
   });
 
   test("fixture conflict and restore confirm are checked first", () => {
@@ -95,10 +107,10 @@ describe("mcp typed tools", () => {
     const status = tools.find((tool) => tool.name === "status");
     const emit = tools.find((tool) => tool.name === "emit");
     expect(status?.inputSchema.required).toBeUndefined();
-    expect(status?.inputSchema.properties["_sync"]?.properties?.["format"]?.enum).toEqual(["compact", "json", "human"]);
-    expect(status?.inputSchema.properties["_sync"]?.properties?.["plan"]).toBeUndefined();
-    expect(emit?.inputSchema.properties["_sync"]?.properties?.["if_state"]?.type).toBe("string");
-    expect(emit?.inputSchema.properties["_sync"]?.properties?.["since"]).toBeUndefined();
+    expect(status?.inputSchema.properties?.["_sync"]?.properties?.["format"]?.enum).toEqual(["compact", "json", "human"]);
+    expect(status?.inputSchema.properties?.["_sync"]?.properties?.["plan"]).toBeUndefined();
+    expect(emit?.inputSchema.properties?.["_sync"]?.properties?.["if_state"]?.type).toBe("string");
+    expect(emit?.inputSchema.properties?.["_sync"]?.properties?.["since"]).toBeUndefined();
   });
 
   test("tool format and _sync.format merge with conflict rejection", () => {
@@ -125,7 +137,7 @@ describe("mcp typed tools", () => {
 
 describe("rpc response and connect typing", () => {
   const frame = { kind: "snapshot", token: null, text: "ok", json: "{}" };
-  const error = { code: DiagCode.E_IO_UPSTREAM, retryable: true, trace_id: "t", hint: "boom" };
+  const error = { code: DiagCode.E_IO_UPSTREAM, retryable: true, trace_id: "t", message: "boom" };
 
   test("unknown response keys and loose error types reject", () => {
     expect(() => decodeTransportResult(JSON.stringify({ outcome: "OK", exitCode: 0, frame, bogus: 1 }))).toThrow("unknown");

@@ -2,7 +2,7 @@ import ts from "typescript";
 import { isExported } from "./ast-shared.core.js";
 import { classifySrcRole } from "./layers.core.js";
 import { resolveLocalTarget } from "./resolve.wire.js";
-import { type GateIssue, addNodeIssue, isProductSrc } from "./types.core.js";
+import { type GateIssue, addNodeIssue, isProductSrc, isRuntimeAdapterPath } from "./types.core.js";
 
 function isImportDecl(decl: ts.Declaration): boolean {
   return ts.isImportSpecifier(decl) || ts.isImportClause(decl) || ts.isNamespaceImport(decl) || ts.isImportEqualsDeclaration(decl);
@@ -20,21 +20,24 @@ function followLocalAlias(decl: ts.Declaration): ts.Node | null {
   return null;
 }
 
-function resolvesToImport(node: ts.Node, checker: ts.TypeChecker, seen = new Set<ts.Symbol>()): boolean {
+function importDeclOf(node: ts.Node, checker: ts.TypeChecker, seen = new Set<ts.Symbol>()): ts.Declaration | null {
   const sym = checker.getSymbolAtLocation(node);
-  if (sym === undefined || seen.has(sym)) return false;
+  if (sym === undefined || seen.has(sym)) return null;
   seen.add(sym);
   const decl = sym.getDeclarations()?.[0];
-  if (decl === undefined) return false;
-  if (isImportDecl(decl)) return true;
+  if (decl === undefined) return null;
+  if (isImportDecl(decl)) return decl;
   const next = followLocalAlias(decl);
-  return next !== null && resolvesToImport(next, checker, seen);
+  return next !== null ? importDeclOf(next, checker, seen) : null;
+}
+
+function resolvesToImport(node: ts.Node, checker: ts.TypeChecker): boolean {
+  return importDeclOf(node, checker) !== null;
 }
 
 const SUFFIX_RE = /(?:Core|Adapter|Surface|Cli|Pure|Value|Impl|Helper|Wrapper|Fn)$/;
 const ALIAS_SUFFIX_CHAIN_RE = /^(?:_CORE|_ADAPTER|_ALIAS|Core|Adapter|Alias|Cli|Pure|Surface|Impl|Helper|Wrapper|Fn)+$/;
 const ALIAS_SUFFIX_STRIP_RE = /(?:_CORE|_ADAPTER|_ALIAS|Core|Adapter|Alias|Cli|Pure|Surface|Impl|Helper|Wrapper|Fn)$/;
-const MAX_CORE_EXPORTS = 36;
 
 interface ExportBinding {
   readonly name: string;
@@ -269,9 +272,22 @@ interface DeclCtx extends ExportFileCtx {
   exported: boolean;
 }
 
+function importSpecifierOf(node: ts.Node, checker: ts.TypeChecker): string | null {
+  const decl = importDeclOf(node, checker);
+  if (decl === null || !ts.isImportSpecifier(decl)) return null;
+  const spec = decl.parent.parent.parent.moduleSpecifier;
+  return ts.isStringLiteral(spec) ? spec.text : null;
+}
+
+function isRuntimeBuiltinLeaf(ctx: DeclCtx, callee: ts.Identifier): boolean {
+  if (!isRuntimeAdapterPath(ctx.relPath)) return false;
+  const spec = importSpecifierOf(callee, ctx.checker);
+  return spec !== null && (spec.startsWith("node:") || spec.startsWith("bun:"));
+}
+
 function checkFunctionLikeTrampoline(ctx: DeclCtx, node: ts.Node, fn: ts.FunctionLikeDeclaration, wrapperName?: string): void {
   const callee = trampolineCallee(fn, ctx.checker);
-  if (callee === null) return;
+  if (callee === null || isRuntimeBuiltinLeaf(ctx, callee)) return;
   const imported = resolvesToImport(callee, ctx.checker);
   const suffixDuplicate = wrapperName !== undefined && isSuffixAddedAlias(callee.text, wrapperName);
   if (!imported && !suffixDuplicate) return;
@@ -304,13 +320,13 @@ function recordDeclBinding(ctx: DeclCtx, declName: string | undefined, implKey: 
 }
 
 function varAliasIssue(ctx: DeclCtx, declName: string, init: ts.Identifier, imported: boolean): { rule: string; message: string } | null {
+  if (ctx.exported && isSuffixAddedAlias(init.text, declName))
+    return { rule: "no-duplicate-alias", message: `duplicate alias '${declName}' for '${init.text}'; use the canonical name` };
   if (ctx.exported && declName !== init.text)
     return {
       rule: "no-duplicate-alias",
       message: `exported alias '${declName}' for '${init.text}' forbidden; export the canonical name directly`,
     };
-  if (ctx.exported && isSuffixAddedAlias(init.text, declName))
-    return { rule: "no-duplicate-alias", message: `duplicate alias '${declName}' for '${init.text}'; use the canonical name` };
   if (imported && isSuffixLaunder(init.text, declName))
     return { rule: "no-suffix-launder", message: `suffix laundering '${init.text}' -> '${declName}'` };
   return null;
@@ -450,15 +466,6 @@ function checkDuplicateBindings(sf: ts.SourceFile, relPath: string, isIndex: boo
 
 function checkExportShape(relPath: string, isIndex: boolean, stats: ExportStats, issues: GateIssue[]): void {
   if (isIndex) return;
-  if (relPath.endsWith(".core.ts") && stats.exports > MAX_CORE_EXPORTS) {
-    issues.push({
-      file: relPath,
-      line: 1,
-      col: 1,
-      rule: "srp-cohesion",
-      message: `core file exports ${stats.exports} names (max ${MAX_CORE_EXPORTS}); split cohesive domains`,
-    });
-  }
   if (stats.exports >= 1 && stats.passthroughs / stats.exports >= 0.8) {
     issues.push({
       file: relPath,

@@ -12,7 +12,7 @@ async function fetchOpenApiText(sourceUrl: string): Promise<string> {
     url: sourceUrl,
     method: "GET",
     headers: { accept: "application/json" },
-    httpsOnly: true,
+    https_only: true,
     maxBytes: MAX_OPENAPI_BYTES,
     timeoutMs: FETCH_TIMEOUT_MS,
   });

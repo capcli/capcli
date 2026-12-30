@@ -2,7 +2,25 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { relativePathEscapes } from "@capcli/protocol";
 
-export { dirname, isAbsolute, join, relative, resolve };
+export function parentDir(path: string): string {
+  return dirname(path);
+}
+
+export function isAbsolutePath(path: string): boolean {
+  return isAbsolute(path);
+}
+
+export function joinPath(...parts: readonly string[]): string {
+  return join(...parts);
+}
+
+export function relativePath(from: string, to: string): string {
+  return relative(from, to);
+}
+
+export function resolvePath(...parts: readonly string[]): string {
+  return resolve(...parts);
+}
 
 export function normPosix(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");

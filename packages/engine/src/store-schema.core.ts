@@ -82,21 +82,29 @@ export function buildCellIndexDdlCore(
 
 export const ENGINE_SCHEMA_VERSION = 4;
 
-const schemaDrift = (msg: string): never => {
-  throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: msg, culprit: "engine" });
-};
-
 export function schemaBootKindCore(state: SchemaStateCore): "fresh" | "current" {
   const { userVersion, tableCount } = state;
   if (!Number.isInteger(userVersion) || userVersion < 0 || tableCount < 0)
-    schemaDrift(`invalid schema state v${userVersion} tables=${tableCount}`);
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `invalid schema state v${userVersion} tables=${tableCount}`,
+      culprit: "engine",
+    });
   if (tableCount === 0 && userVersion === 0) return "fresh";
-  if (userVersion === 0) schemaDrift("foreign database: user_version 0 with existing tables");
-  if (tableCount === 0) schemaDrift(`schema v${userVersion} with no tables`);
+  if (userVersion === 0)
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: "foreign database: user_version 0 with existing tables",
+      culprit: "engine",
+    });
+  if (tableCount === 0)
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `schema v${userVersion} with no tables`, culprit: "engine" });
   if (userVersion !== ENGINE_SCHEMA_VERSION)
-    schemaDrift(
-      `schema v${userVersion} unsupported; supported schema is v${ENGINE_SCHEMA_VERSION}; restore a v${ENGINE_SCHEMA_VERSION} database or reinitialize`,
-    );
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `schema v${userVersion} unsupported; supported schema is v${ENGINE_SCHEMA_VERSION}; restore a v${ENGINE_SCHEMA_VERSION} database or reinitialize`,
+      culprit: "engine",
+    });
   return "current";
 }
 

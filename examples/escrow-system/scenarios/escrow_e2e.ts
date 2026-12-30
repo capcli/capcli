@@ -16,7 +16,7 @@ const checkoutOrder = (orderId: string, grossCents: number) => ({
 export default scenario("escrow_lifecycle_full")
   .scope("tenant_acme")
   .run(async (t) => {
-    t.emit("buyer_profile:acct_1.upsert", {
+    await t.emit("buyer_profile:acct_1.upsert", {
       account_id: "acct_1",
       blocked: false,
       manual_review: false,
@@ -26,12 +26,12 @@ export default scenario("escrow_lifecycle_full")
 
     t.mockIo("slack", "post_message", { ok: true, ts: "1700000000.1" });
 
-    t.emit("escrow_order:ord_low.checkout_submitted", checkoutOrder("ord_low", 25_000));
+    await t.emit("escrow_order:ord_low.checkout_submitted", checkoutOrder("ord_low", 25_000));
     await t.drain();
     t.assertCell("escrow_order", "ord_low", (st) => st?.status === "captured");
     t.assertCell("ledger", "ord_low", (st) => st?.status === "committed" && st.amount_cents === 25_000);
 
-    t.emit("escrow_order:ord_high.checkout_submitted", checkoutOrder("ord_high", 150_000));
+    await t.emit("escrow_order:ord_high.checkout_submitted", checkoutOrder("ord_high", 150_000));
     await t.drain();
     t.assertCell("escrow_order", "ord_high", (st) => st?.status === "awaiting_approval");
     t.advanceClockMs(86_400_001);
@@ -43,7 +43,7 @@ export default scenario("escrow_lifecycle_full")
       { status: 429, headers: { "retry-after": "5" } },
       { status: 200, body: STRIPE_CAPTURE_OK },
     ]);
-    t.emit("escrow_order:ord_429.checkout_submitted", checkoutOrder("ord_429", 18_000));
+    await t.emit("escrow_order:ord_429.checkout_submitted", checkoutOrder("ord_429", 18_000));
     await t.drain();
     t.assertCell("escrow_order", "ord_429", (st) => st?.status === "reserved");
     t.advanceClockMs(5_001);
@@ -52,7 +52,7 @@ export default scenario("escrow_lifecycle_full")
     t.mockIo("stripe", "capture", STRIPE_CAPTURE_OK);
 
     t.mockIoFault("stripe", "create_intent", { kind: "timeout_post_egress" });
-    t.emit("escrow_order:ord_amb.checkout_submitted", checkoutOrder("ord_amb", 19_000));
+    await t.emit("escrow_order:ord_amb.checkout_submitted", checkoutOrder("ord_amb", 19_000));
     await t.drain();
     t.advanceClockMs(30_000);
     await t.drain();
@@ -63,7 +63,7 @@ export default scenario("escrow_lifecycle_full")
     t.mockIo("stripe", "create_intent", STRIPE_INTENT_OK);
 
     t.mockIo("stripe", "create_intent", { id: "pi_wh_1", client_secret: "sk_test_wh" });
-    t.emit("escrow_order:ord_wh.checkout_submitted", checkoutOrder("ord_wh", 12_000));
+    await t.emit("escrow_order:ord_wh.checkout_submitted", checkoutOrder("ord_wh", 12_000));
     await t.drain({ holdIo: [["stripe", "capture"]] });
     const webhookBody = {
       id: "evt_wh_1",
@@ -76,31 +76,31 @@ export default scenario("escrow_lifecycle_full")
         },
       },
     };
-    t.injectWebhook("stripe", webhookBody);
-    t.injectWebhook("stripe", webhookBody);
+    await t.injectWebhook("stripe", webhookBody);
+    await t.injectWebhook("stripe", webhookBody);
     await t.drain();
     t.advanceClockMs(25_000);
     await t.drain();
     t.assertCell("escrow_order", "ord_wh", (st) => st?.status === "webhook_received");
-    t.assertDenied(
+    await t.assertDenied(
       () => t.emitUntrusted("escrow_order:ord_wh.reconcile_webhook", { psp_intent_id: "pi_wh_1", decision: "commit" }),
       "E_TAINT_REJECTED",
     );
-    t.emit("escrow_order:ord_wh.reconcile_webhook", { psp_intent_id: "pi_wh_1", decision: "commit" });
+    await t.emit("escrow_order:ord_wh.reconcile_webhook", { psp_intent_id: "pi_wh_1", decision: "commit" });
     await t.drain();
     t.assertCell("escrow_order", "ord_wh", (st) => st?.status === "captured");
 
-    t.emit("risk_policy.configure", { high_value_cents: int(50_000), freeze_captures: false });
+    await t.emit("risk_policy.configure", { high_value_cents: int(50_000), freeze_captures: false });
     await t.drain();
     t.assertCell("risk_policy", "_singleton", (st) => st?.high_value_cents === 50_000);
-    t.emit("escrow_order:ord_policy.checkout_submitted", checkoutOrder("ord_policy", 60_000));
+    await t.emit("escrow_order:ord_policy.checkout_submitted", checkoutOrder("ord_policy", 60_000));
     await t.drain();
     t.assertCell("escrow_order", "ord_policy", (st) => st?.status === "awaiting_approval");
-    t.emit("risk_policy.reset", {});
+    await t.emit("risk_policy.reset", {});
     await t.drain();
     t.assertCell("risk_policy", "_singleton", (st) => st === null);
 
-    t.emit("escrow_order:ord_low.fraud_flagged", { order_id: "ord_low", reason: "chargeback" });
+    await t.emit("escrow_order:ord_low.fraud_flagged", { order_id: "ord_low", reason: "chargeback" });
     await t.drain();
     t.assertCell("escrow_order", "ord_low", (st) => st?.status === "disputed");
     t.assertCell("ledger", "ord_low", (st) => st?.status === "refunded" && st.amount_cents === 0);

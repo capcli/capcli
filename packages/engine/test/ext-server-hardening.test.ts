@@ -5,14 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type ServerConfig, registeredViewKeyCore } from "@capcli/protocol";
 import { sleepMs } from "@capcli/runtime";
+import { createKernelBus } from "../src/bus-router.wire.js";
 import { normalizeRegisteredViewsCore, rightsForServerKindCore } from "../src/bus.core.js";
-import { createKernelBus } from "../src/bus.wire.js";
 import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
-import { envForServerKind, spawnPolicyForServerKind } from "../src/server-policy.core.js";
+import { envForServerKind, spawnPolicyForServerKind } from "../src/server-launch.core.js";
+import { startServerSupervisor } from "../src/server-launch.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import type { EngineStore } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
-import { startServerSupervisor } from "../src/supervisor.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {
@@ -38,7 +38,7 @@ const CONFIG = JSON.stringify({
 });
 
 const openStore = (dir: string): EngineStore => {
-  const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_ext", CONFIG);
   return store;
 };

@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { buildCliHelpText, parseMetaAction, parseShellInvocation } from "@capcli/client";
-import { CLI_COMMAND_SPECS, CapcliDomainError, type CapcliVerb, DiagCode, acceptedFlagsForVerb } from "@capcli/protocol";
+import { HELP_ENV_LINES, parseMetaAction, parseShellInvocation } from "@capcli/client";
+import {
+  CLI_COMMAND_SPECS,
+  CapcliDomainError,
+  type CapcliVerb,
+  DiagCode,
+  acceptedFlagsForVerb,
+  renderHelpTextCore,
+} from "@capcli/protocol";
+
+const buildCliHelpText = (verb?: CapcliVerb): string => renderHelpTextCore({ verb, envLines: HELP_ENV_LINES });
 
 const diag = (argv: readonly string[]): CapcliDomainError["diagnostic"] => {
   try {
@@ -148,10 +157,9 @@ describe("meta help/version strictness", () => {
 });
 
 describe("registry-aligned flag specs", () => {
-  test("state-dir is universal, cli-only in passthrough, and global before the verb", () => {
+  test("state-dir is universal, cli-only, and global before the verb", () => {
     const shell = parseShellInvocation(["status", "--state-dir", "/tmp/capcli-state"]);
     expect(shell.wireArgs["state_dir"]).toBe("/tmp/capcli-state");
-    expect(shell.passthroughArgv.join(" ")).not.toContain("state_dir");
     expect(parseMetaAction(["--state-dir", "/tmp/capcli-state", "status"])).toEqual({
       kind: "run",
       argv: ["status", "--state-dir", "/tmp/capcli-state"],

@@ -24,14 +24,14 @@ export const once = <T>(curr: T | undefined, label: string, next: T): T =>
 
 const isValidLit = (v: string | number | boolean): boolean =>
   typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v) && !Object.is(v, -0));
-const isNode = (v: unknown): v is SchemaNode =>
+export const isSchemaNode = (v: unknown): v is SchemaNode =>
   isPlainRecord(v) && typeof v["kind"] === "string" && hasOwn(v, "meta") && isPlainRecord(v["meta"]);
-const isIoReplyArg = (arg: unknown): arg is { readonly resource: string; readonly op: string } =>
+const isReplyArg = (arg: unknown): arg is { readonly resource: string; readonly op: string } =>
   isPlainRecord(arg) && typeof arg["resource"] === "string" && typeof arg["op"] === "string";
 export const isSchemaNodeCarrier = (arg: unknown): arg is SchemaNodeCarrier =>
-  isPlainRecord(arg) && !isIoReplyArg(arg) && isNode(arg["node"]);
+  isPlainRecord(arg) && !isReplyArg(arg) && isSchemaNode(arg["node"]);
 const isShapeRecord = (arg: SchemaCompositeArg): arg is Readonly<Record<string, SchemaNodeCarrier>> =>
-  isPlainRecord(arg) && !isIoReplyArg(arg) && !isSchemaNodeCarrier(arg);
+  isPlainRecord(arg) && !isReplyArg(arg) && !isSchemaNodeCarrier(arg);
 const normalizeMetaEntry = (key: unknown, value: unknown, label: string): readonly [string, string | number | boolean] => {
   if (typeof key !== "string") return contractFail(`${label} meta key must be a string`);
   assertNonEmptyCore(key, `${label} meta key`);
@@ -91,14 +91,14 @@ const COMPOSITES: Readonly<Record<string, (arg: SchemaCompositeArg) => SchemaNod
       ? { kind: "primitive", primitive: "string", meta: Object.freeze({ ref_cell: assertSafeEntityIdCore(arg, "ref cellId") }) }
       : contractFail("ref requires cellId string"),
   io_reply: (arg) =>
-    isIoReplyArg(arg)
+    isReplyArg(arg)
       ? {
           kind: "io_reply",
-          resource: assertSafeEntityIdCore(arg.resource, "ioReply resource"),
-          op: assertSafeEntityIdCore(arg.op, "ioReply op"),
+          resource: assertSafeEntityIdCore(arg.resource, "io_reply resource"),
+          op: assertSafeEntityIdCore(arg.op, "io_reply op"),
           meta: EMPTY_META,
         }
-      : contractFail("ioReply requires { resource, op }"),
+      : contractFail("io_reply requires { resource, op }"),
   optional: (arg) => wrapInner("optional", arg),
   nullable: (arg) => wrapInner("nullable", arg),
 };
@@ -143,7 +143,7 @@ export const s: SchemaDsl = {
   array: (items) => createSchemaCompositeCore("array", items),
   object: (shape) => createSchemaCompositeCore("object", shape),
   ref: (cellId) => createSchemaCompositeCore("ref", cellId),
-  ioReply: (resourceId, op) => createSchemaCompositeCore("io_reply", { resource: resourceId, op }),
+  io_reply: (resourceId, op) => createSchemaCompositeCore("io_reply", { resource: resourceId, op }),
   opaque: (): SchemaDef<JcsObject> => wrap<JcsObject>({ kind: "opaque", meta: EMPTY_META }),
   optional: (inner) => createSchemaCompositeCore("optional", inner),
   nullable: (inner) => createSchemaCompositeCore("nullable", inner),

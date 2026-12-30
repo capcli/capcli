@@ -11,10 +11,9 @@ import {
   type SchemaMetaMap,
   type ServerHealth,
   createCapcliError,
-  fromEntries,
+  decodeSchemaMetaMapCore,
   isJcsObject,
   matchesMetaTagsCore,
-  objectEntries,
   optBool,
   optEnum,
   optField,
@@ -55,23 +54,6 @@ const assertHarness = (condition: boolean, message: string): void => {
     });
 };
 
-const metaTagsOf = (value: JcsValue | undefined): SchemaMetaMap | undefined => {
-  if (value === undefined) return undefined;
-  if (!isJcsObject(value))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "meta_tags must be an object", culprit: "caller" });
-  const entries: (readonly [string, string | number | boolean])[] = [];
-  for (const [key, item] of objectEntries(value)) {
-    if (typeof item !== "string" && typeof item !== "number" && typeof item !== "boolean")
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `meta_tags.${key} must be a string, number, or boolean`,
-        culprit: "caller",
-      });
-    entries.push([key, item]);
-  }
-  return fromEntries(entries);
-};
-
 interface LogFilter {
   readonly cellTypes: readonly string[] | undefined;
   readonly scopeKeys: readonly string[] | undefined;
@@ -81,7 +63,7 @@ interface LogFilter {
 const logFilterOf = (params: JcsObject): LogFilter => ({
   cellTypes: optStrArr(params, "cell_types"),
   scopeKeys: optStrArr(params, "scope_keys"),
-  metaTags: metaTagsOf(params["meta_tags"]),
+  metaTags: decodeSchemaMetaMapCore(params["meta_tags"], "meta_tags"),
 });
 
 const entryMatchesLogFilter = (entry: ChangefeedRowEntry, filter: LogFilter): boolean =>
@@ -106,7 +88,7 @@ export function createMemoryWireTransport(options: MemoryTransportOptions = {}):
   const methodLog: string[] = [];
   const sleepLog: number[] = [];
   const sleepers: (() => void)[] = [];
-  let manualSleep = options.manualSleep ?? false;
+  let manualSleep = options.manual_sleep ?? false;
 
   const postStateOf = (row: PushRowInput): JcsValue | null => {
     if (row.deleted_at !== undefined && row.deleted_at !== null) return null;
@@ -298,7 +280,7 @@ const healthOf = (raw: JcsObject): ServerHealth => ({
 });
 
 export async function testExtension(spec: ExtensionSpec<string, unknown>, options: TestExtensionOptions = {}): Promise<ExtensionHarness> {
-  const transport = options.transport ?? createMemoryWireTransport({ manualSleep: options.manualSleep });
+  const transport = options.transport ?? createMemoryWireTransport({ manual_sleep: options.manual_sleep });
   const poisonSeqs = new Set<number>();
   let checkpoints = 0;
   const wrapped: ExtensionSpec<string, unknown> = {
@@ -329,8 +311,8 @@ export async function testExtension(spec: ExtensionSpec<string, unknown>, option
   const startRunner = (): Promise<ExtensionRunner> =>
     runExtension(wrapped, {
       transport,
-      autoPoll: options.autoPoll ?? false,
-      ...(options.heartbeatEveryPolls !== undefined ? { heartbeatEveryPolls: options.heartbeatEveryPolls } : {}),
+      auto_poll: options.auto_poll ?? false,
+      ...(options.heartbeat_every_polls !== undefined ? { heartbeat_every_polls: options.heartbeat_every_polls } : {}),
       now: options.now ?? ((): number => 0),
       clearQuarantine: transport.clearQuarantine,
     });
@@ -425,7 +407,7 @@ export async function testExtension(spec: ExtensionSpec<string, unknown>, option
           ...input.row,
           partition_key: partitionKey,
           taint: "untrusted",
-          post_state: input.untrustedState ?? input.row.post_state ?? {},
+          post_state: input.untrusted_state ?? input.row.post_state ?? {},
         },
       ]);
       await runner.catchUp();

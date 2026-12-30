@@ -56,31 +56,41 @@ const output = `${stdout}\n${stderr}`;
 
 const failMatch = output.match(/^\s*(\d+) fail\s*$/m);
 const passMatch = output.match(/^\s*(\d+) pass\s*$/m);
-if (failMatch === null || passMatch === null) process.exit(exitCode === 0 ? 1 : exitCode);
+if (failMatch === null || passMatch === null) {
+  console.error(
+    `test: bun test output missing pass/fail summary (exit ${exitCode}); treating as failure, not guessing from partial output`,
+  );
+  process.exit(exitCode === 0 ? 1 : exitCode);
+}
 const failCount = Number(failMatch[1]);
-if (failCount > 0) process.exit(1);
-
+if (failCount > 0) {
+  console.error(`test: ${failCount} failing test(s), ${passMatch[1]} passing; see failures above`);
+  process.exit(1);
+}
 const aggregate = output.match(/All files\s*\|\s*([\d.]+)\s*\|\s*([\d.]+)/);
-if (aggregate === null) process.exit(1);
+if (aggregate === null) {
+  console.error("test: coverage aggregate row 'All files' missing from bun test output; aggregate coverage gate cannot be verified");
+  process.exit(1);
+}
 const funcsPct = Number(aggregate[1]);
 const linesPct = Number(aggregate[2]);
 
 const bunfig = readFileSync(join(rootDir, "bunfig.toml"), "utf8");
 const thresholdMatch = bunfig.match(/^coverageThreshold = ([\d.]+)$/m);
-if (thresholdMatch === null) process.exit(1);
+if (thresholdMatch === null) {
+  console.error("test: bunfig.toml coverageThreshold missing or malformed; aggregate coverage gate cannot be verified");
+  process.exit(1);
+}
 const thresholdPct = Number(thresholdMatch[1]) * 100;
 
-const underThreshold = output
-  .split("\n")
-  .filter((line) => line.includes(".ts") && line.includes("|"))
-  .filter((line) => {
-    const cells = line.split("|");
-    const funcs = Number(cells[1]);
-    const lines = Number(cells[2]);
-    return Number.isFinite(funcs) && Number.isFinite(lines) && (funcs < thresholdPct || lines < thresholdPct);
-  }).length;
-
 console.log(
-  `coverage aggregate: funcs ${funcsPct.toFixed(2)}% lines ${linesPct.toFixed(2)}% threshold ${thresholdPct.toFixed(2)}% aggregate; ${underThreshold} files under threshold per-file (table above)`,
+  `coverage aggregate: funcs ${funcsPct.toFixed(2)}% lines ${linesPct.toFixed(2)}% threshold ${thresholdPct.toFixed(2)}% aggregate`,
 );
+const unhandled = /unhandled|\(fail\)/i.test(output);
+if (exitCode !== 0 && (unhandled || funcsPct < thresholdPct || linesPct < thresholdPct)) {
+  console.error(`test: bun test exited ${exitCode} with zero reported failures and aggregate coverage below threshold`);
+  process.exit(exitCode);
+}
+if (funcsPct < thresholdPct || linesPct < thresholdPct)
+  console.error(`test: aggregate coverage below ${thresholdPct.toFixed(2)}% threshold (funcs ${funcsPct}%, lines ${linesPct}%)`);
 process.exit(funcsPct >= thresholdPct && linesPct >= thresholdPct ? 0 : 1);

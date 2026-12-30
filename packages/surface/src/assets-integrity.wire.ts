@@ -1,5 +1,5 @@
 import { DiagCode, createCapcliError } from "@capcli/protocol";
-import { fileExists, join, resolveAnchoredAssetsDir } from "@capcli/runtime";
+import { fileExists, joinPath, resolveAnchoredAssetsDir } from "@capcli/runtime";
 import { SURFACE_ASSETS_MANIFEST_SHA256 } from "./assets-anchor.core.js";
 
 const ASSETS_MANIFEST_VERSION = "1";
@@ -19,7 +19,7 @@ export function assertSurfaceAssetsIntegrity(): void {
 }
 
 export const embeddedAssetsDir = (name: string): string => {
-  const dir = join(assetsRootDir(), name);
+  const dir = joinPath(assetsRootDir(), name);
   if (!fileExists(dir))
     throw createCapcliError({
       code: DiagCode.E_IO_UPSTREAM,

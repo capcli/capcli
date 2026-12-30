@@ -2,7 +2,7 @@ import type { AdmissionEmitInput, AdmissionEmitResult, ViewEnvelope, ViewQueryIn
 import type { IoReply, VaultRef } from "./resource.types.js";
 import type { SchemaMetaMap } from "./schema.types.js";
 import type { ResolvedViewSpec, ServerKind, VaultBackend } from "./system.types.js";
-import type { DiagnosticCode, JcsObject, JcsValue, JournalOutcome, SecretLeakConfidence, Taint } from "./wire.types.js";
+import type { DiagnosticCode, JcsObject, JcsValue, JournalOutcome, RpcErrorPayload, SecretLeakConfidence, Taint } from "./wire.types.js";
 
 export type ServerStatus = "up" | "down" | "degraded" | "rebuilding";
 
@@ -60,7 +60,7 @@ export interface LogSnapshotRequest {
   readonly mode: LogMode;
   readonly limit?: number;
   readonly after_key?: string | undefined;
-  readonly max_taint?: "clean" | "untrusted" | undefined;
+  readonly max_taint?: Taint | undefined;
 }
 
 export interface LogSnapshotResponse {
@@ -71,15 +71,10 @@ export interface LogSnapshotResponse {
   readonly next_cursor?: string | null | undefined;
 }
 
-export interface LogTailRequest {
+export interface LogTailRequest extends Omit<LogSnapshotRequest, "limit" | "after_key"> {
   readonly after_seq: number;
   readonly limit: number;
   readonly outcomes?: readonly JournalOutcome[] | undefined;
-  readonly cell_types?: readonly string[] | undefined;
-  readonly meta_tags?: SchemaMetaMap | undefined;
-  readonly scope_keys?: readonly string[] | undefined;
-  readonly mode: LogMode;
-  readonly max_taint?: "clean" | "untrusted" | undefined;
 }
 
 export interface LogTailResponse {
@@ -96,6 +91,11 @@ export interface IpcOutboxLease {
   readonly request: JcsValue;
   readonly reply_to: string;
   readonly idempotency_key: string;
+  readonly attempts: number;
+  readonly leased_until: number;
+}
+
+export interface OutboxGeneration {
   readonly attempts: number;
   readonly leased_until: number;
 }
@@ -291,15 +291,9 @@ export interface IpcRequestFrame {
   readonly params: JcsObject;
 }
 
-export interface IpcErrorPayload {
-  readonly code: string;
-  readonly message: string;
-  readonly retryable: boolean;
-}
-
 export type IpcResponseFrame =
   | { readonly id: string; readonly ok: true; readonly result: JcsValue }
-  | { readonly id: string; readonly ok: false; readonly error: IpcErrorPayload };
+  | { readonly id: string; readonly ok: false; readonly error: RpcErrorPayload };
 
 export interface WireServerHandle {
   readonly stop: () => Promise<void>;

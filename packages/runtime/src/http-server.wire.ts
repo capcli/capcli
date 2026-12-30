@@ -14,10 +14,11 @@ import {
   httpRequireBearer,
   parseRawHttpRequest,
 } from "@capcli/protocol";
-import { materializeTlsOptions, startRawHttpServer } from "./compose.wire.js";
 import { classifyBearerAuth } from "./crypto.adapter.js";
+import { startRawHttpServer } from "./http-server.adapter.js";
+import { materializeTlsOptions } from "./tls.wire.js";
 
-export interface PolicyHttpServerOptions {
+interface PolicyHttpServerOptions {
   readonly hostname: string;
   readonly port: number;
   readonly https?: boolean | undefined;
@@ -26,22 +27,22 @@ export interface PolicyHttpServerOptions {
   readonly requestCertWhenCa?: boolean | undefined;
   readonly permitToken?: string | undefined;
   readonly requireBearer?: boolean | undefined;
-  readonly allowPlaintextNonLoopback?: boolean | undefined;
+  readonly allow_plaintext_non_loopback?: boolean | undefined;
   readonly httpsMessage?: string | undefined;
   readonly plaintextMessage?: string | undefined;
   readonly maxBodyBytes?: number | undefined;
   readonly maxConnections?: number | undefined;
 }
 
-export interface PolicyHttpContext {
+interface PolicyHttpContext {
   readonly req: RawHttpRequest;
   readonly serverPort: number;
   readonly bearerToken: string | null;
 }
 
-export type PolicyHttpHandler = (ctx: PolicyHttpContext) => Promise<RawHttpResponse>;
+type PolicyHttpHandler = (ctx: PolicyHttpContext) => Promise<RawHttpResponse>;
 
-export interface PolicyHttpServerHandle {
+interface PolicyHttpServerHandle {
   readonly hostname: string;
   readonly port: number;
   readonly requireBearer: boolean;
@@ -71,7 +72,7 @@ export function startPolicyHttpServer(
     hostname: opts.hostname,
     https: opts.https === true,
     tlsPresent,
-    allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
+    allow_plaintext_non_loopback: opts.allow_plaintext_non_loopback,
     httpsMessage: opts.httpsMessage ?? DEFAULT_HTTPS_MESSAGE,
     plaintextMessage: `${opts.plaintextMessage ?? DEFAULT_PLAINTEXT_MESSAGE} (bind ${opts.hostname})`,
   });

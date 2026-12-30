@@ -4,20 +4,20 @@ import {
   chmodPath,
   currentExecPath,
   currentPlatform,
-  dirname,
-  existsSync,
-  join,
-  mkdtempSync,
+  joinPath,
+  makeTempDir,
+  parentDir,
+  pathExists,
   readCappedStream,
   readEnvVar,
   relativePosix,
   removeTree,
   spawnProcess,
   spawnSyncProcess,
-  stderrLog,
-  tmpdir,
+  tempDir,
   unlinkFile,
   writeAtomicBytes,
+  writeStderrJsonLog,
 } from "@capcli/runtime";
 import { CELL_BOOTSTRAP, SCENARIO_BOOTSTRAP } from "./bundler-bootstrap.core.js";
 import { type StagedLoadResult, parseLoadResult, parseScenarioOutcomes } from "./bundler.core.js";
@@ -67,8 +67,8 @@ async function spawnIsolatedLoader(
   killOnOverflow: boolean,
 ): Promise<SpawnOutcome> {
   assertLoaderSandboxPolicy();
-  const bootstrapFile = join(stagingDir, bootstrapPath);
-  const cwd = mkdtempSync(join(tmpdir(), "capcli-loader-"));
+  const bootstrapFile = joinPath(stagingDir, bootstrapPath);
+  const cwd = makeTempDir(joinPath(tempDir(), "capcli-loader-"));
   chmodPath(cwd, 0o700);
   try {
     const proc = spawnProcess({
@@ -87,13 +87,13 @@ async function spawnIsolatedLoader(
     try {
       removeTree(cwd);
     } catch (cleanupErr) {
-      stderrLog("loader_cwd_cleanup_failed", { dir: cwd, error: String(cleanupErr) });
+      writeStderrJsonLog("loader_cwd_cleanup_failed", { dir: cwd, error: String(cleanupErr) });
     }
   }
 }
 
 function writeBootstrapFile(stagingDir: string, relPath: string, contents: string): void {
-  writeAtomicBytes(join(stagingDir, relPath), utf8Bytes(contents), { mode: 0o600 });
+  writeAtomicBytes(joinPath(stagingDir, relPath), utf8Bytes(contents), { mode: 0o600 });
 }
 
 export async function loadStagedExports(
@@ -172,11 +172,11 @@ function stripBunBanner(bytes: Uint8Array): Uint8Array {
 export function bundleCellWorkers(stagingDir: string, entryPaths: Readonly<Record<string, string>>): Readonly<Record<string, Uint8Array>> {
   const out: Record<string, Uint8Array> = {};
   for (const [id, entryPath] of objectEntries(entryPaths).sort(([a], [b]) => cmpLex(a, b))) {
-    const wrapper = join(dirname(entryPath), `.__worker_${id}.ts`);
+    const wrapper = joinPath(parentDir(entryPath), `.__worker_${id}.ts`);
     writeAtomicBytes(
       wrapper,
       utf8Bytes(
-        `import { runWorkerEntrypoint } from "@capcli/sdk";\nimport * as ns from ${JSON.stringify(relativePosix(dirname(entryPath), entryPath))};\nconst mod = Object.hasOwn(ns, "default") ? ns.default : Object.values(ns).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "manifest") && Object.hasOwn(v, "handle") && Object.hasOwn(v, "fixtures")) ?? (Object.hasOwn(ns, "manifest") && Object.hasOwn(ns, "handle") && Object.hasOwn(ns, "fixtures") ? { manifest: ns.manifest, handle: ns.handle, fixtures: ns.fixtures, upcastState: ns.upcastState, upcastSignal: ns.upcastSignal } : undefined);\nvoid runWorkerEntrypoint(mod, { readStdin: async () => { let text = ""; process.stdin.setEncoding("utf8"); for await (const chunk of process.stdin) text += chunk; return text; }, readMode: () => (process.env["CAPCLI_WORKER_MODE"] === "upcast" ? "upcast" : "turn"), writeLine: async (line) => { await new Promise((resolve, reject) => { process.stdout.write(line + "\\n", (err) => (err ? reject(err) : resolve())); }); } });\n`,
+        `import { runWorkerEntrypoint } from "@capcli/sdk";\nimport * as ns from ${JSON.stringify(relativePosix(parentDir(entryPath), entryPath))};\nconst mod = Object.hasOwn(ns, "default") ? ns.default : Object.values(ns).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "manifest") && Object.hasOwn(v, "handle") && Object.hasOwn(v, "fixtures")) ?? (Object.hasOwn(ns, "manifest") && Object.hasOwn(ns, "handle") && Object.hasOwn(ns, "fixtures") ? { manifest: ns.manifest, handle: ns.handle, fixtures: ns.fixtures, upcastState: ns.upcastState, upcastSignal: ns.upcastSignal } : undefined);\nvoid runWorkerEntrypoint(mod, { readStdin: async () => { let text = ""; process.stdin.setEncoding("utf8"); for await (const chunk of process.stdin) text += chunk; return text; }, readMode: () => (process.env["CAPCLI_WORKER_MODE"] === "upcast" ? "upcast" : "turn"), writeLine: async (line) => { await new Promise((resolve, reject) => { process.stdout.write(line + "\\n", (err) => (err ? reject(err) : resolve())); }); } });\n`,
       ),
       { mode: 0o600 },
     );
@@ -194,9 +194,9 @@ export function bundleCellWorkers(stagingDir: string, entryPaths: Readonly<Recor
       out[id] = stripBunBanner(res.stdout);
     } finally {
       try {
-        if (existsSync(wrapper)) unlinkFile(wrapper);
+        if (pathExists(wrapper)) unlinkFile(wrapper);
       } catch (cleanupErr) {
-        stderrLog("worker_wrapper_cleanup_failed", { file: wrapper, error: String(cleanupErr) });
+        writeStderrJsonLog("worker_wrapper_cleanup_failed", { file: wrapper, error: String(cleanupErr) });
       }
     }
   }

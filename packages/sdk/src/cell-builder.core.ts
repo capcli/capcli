@@ -8,6 +8,7 @@ import {
   isPlainRecord,
   objectEntries,
 } from "@capcli/protocol";
+import { type PhasedNext, makePhasedBuilder } from "./builder.core.js";
 import type { EmptyViews, InitialCellPhase, StateConfigBuilder } from "./builder.phase.types.js";
 import type { CellBuilder } from "./builder.types.js";
 import {
@@ -23,7 +24,7 @@ import {
   normalizeSubscribes,
 } from "./cell-normalize.core.js";
 import type { TurnHandlerFn } from "./cell-runtime.core.js";
-import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, checkedSchemaValue, isUnknownFn } from "./fail.core.js";
+import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, checkedSchemaValue, isFn } from "./fail.core.js";
 import { isSchemaNodeCarrier, mergeMeta, once } from "./schema.core.js";
 
 const emptyCell = (): CellState => ({
@@ -59,28 +60,28 @@ const stateCfgEntryOf = (builder: unknown): StateCfgEntry | undefined => {
   return isStateCfgEntry(raw) ? raw : undefined;
 };
 
-const makeStateBuilder = <TState>(cfg: StateCfg, owner: WeakKey): StateConfigBuilder<TState> => {
-  const builder: StateConfigBuilder<TState> = {
-    index: (fields: string | readonly string[]) =>
-      makeStateBuilder<TState>({ ...cfg, indexes: Object.freeze([...cfg.indexes, normalizeIndex(fields)]) }, owner),
-    upcast: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TState) => {
-      assertPosIntCore(fromVer, "state upcast fromVer");
-      if (!isSchemaNodeCarrier(schema) || !isUnknownFn(fn)) return contractFail("upcast requires SchemaDef and function");
-      return makeStateBuilder<TState>(
-        {
-          ...cfg,
+const makeStateBuilder = <TState>(cfg: StateCfg, owner: WeakKey): StateConfigBuilder<TState> =>
+  makePhasedBuilder<StateCfg, StateConfigBuilder<TState>, StateConfigBuilder<TState>>(
+    cfg,
+    (state, next): StateConfigBuilder<TState> => ({
+      index: (fields: string | readonly string[]) => next({ indexes: Object.freeze([...state.indexes, normalizeIndex(fields)]) }),
+      upcast: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TState) => {
+        assertPosIntCore(fromVer, "state upcast from_ver");
+        if (!isSchemaNodeCarrier(schema) || !isFn(fn)) return contractFail("upcast requires SchemaDef and function");
+        return next({
           upcasts: Object.freeze([
-            ...cfg.upcasts,
-            { fromVer, upcast: (v) => assertStrictJcs(fn(checkedSchemaValue(schema, v, "state upcast input"))) },
+            ...state.upcasts,
+            { from_ver: fromVer, upcast: (v) => assertStrictJcs(fn(checkedSchemaValue(schema, v, "state upcast input"))) },
           ]),
-        },
-        owner,
-      );
+        });
+      },
+    }),
+    ["index", "upcast"],
+    "state config",
+    (builder, state) => {
+      Object.defineProperty(builder, STATE_CFG_KEY, { value: Object.freeze({ owner, cfg: state }) });
     },
-  };
-  Object.defineProperty(builder, STATE_CFG_KEY, { value: Object.freeze({ owner, cfg }) });
-  return Object.freeze(builder);
-};
+  );
 
 interface CellBuilderCore {
   readonly doc: (text: string) => CellBuilderCore;
@@ -102,9 +103,23 @@ interface CellBuilderCore {
   readonly build: () => BuiltCellModule;
 }
 
-const makeBuilder = (id: string, state: CellState, cfgOwner: WeakKey): CellBuilderCore => {
-  const next = (patch: Partial<CellState>): CellBuilderCore => makeBuilder(id, { ...state, ...patch }, cfgOwner);
-  return Object.freeze({
+const recordPhase = (
+  state: CellState,
+  next: PhasedNext<CellState>,
+  label: string,
+  configured: boolean,
+  value: unknown,
+  normalize: (record: Readonly<Record<string, unknown>>) => Partial<CellState>,
+): CellBuilderCore => {
+  if (!state.hasState) return contractFail(`call .state() before .${label}()`);
+  if (configured) return contractFail(`${label} already configured`);
+  if (!isPlainRecord(value)) return contractFail(`${label} must be an object`);
+  return next(normalize(value));
+};
+
+const cellMethods =
+  (id: string, cfgOwner: WeakKey) =>
+  (state: CellState, next: PhasedNext<CellState>): CellBuilderCore => ({
     doc: (text: string) => next({ doc: once(state.doc, "doc", assertNonEmptyCore(text, "cell doc")) }),
     summary: (text: string) => {
       const clean = assertNonEmptyCore(text, "cell summary");
@@ -137,7 +152,7 @@ const makeBuilder = (id: string, state: CellState, cfgOwner: WeakKey): CellBuild
       if (state.hasState) return contractFail("state already configured");
       if (!isSchemaNodeCarrier(schema)) return contractFail("state requires SchemaDef");
       const init = makeStateBuilder({ indexes: Object.freeze([]), upcasts: Object.freeze([]) }, cfgOwner);
-      if (configure !== undefined && !isUnknownFn(configure)) return contractFail("state configure must be a function");
+      if (configure !== undefined && !isFn(configure)) return contractFail("state configure must be a function");
       const returned: unknown = configure !== undefined ? configure(init) : init;
       const entry = stateCfgEntryOf(returned);
       if (entry === undefined || entry.owner !== cfgOwner) return contractFail("invalid StateConfigBuilder returned");
@@ -145,12 +160,8 @@ const makeBuilder = (id: string, state: CellState, cfgOwner: WeakKey): CellBuild
     },
     prefetch: (views: unknown) =>
       state.hasState ? next({ prefetch: normalizePrefetch(views, id) }) : contractFail("call .state() before .prefetch()"),
-    messages: (msgs: unknown) => {
-      if (!state.hasState) return contractFail("call .state() before .messages()");
-      if (state.messages !== undefined) return contractFail("messages already configured");
-      if (!isPlainRecord(msgs)) return contractFail("messages must be an object");
-      return next(normalizeMessages(id, msgs));
-    },
+    messages: (msgs: unknown) =>
+      recordPhase(state, next, "messages", state.messages !== undefined, msgs, (record) => normalizeMessages(id, record)),
     handlers: (handlers: unknown) => {
       if (state.messages === undefined) return contractFail("call .messages() before .handlers()");
       if (state.handlers !== undefined) return contractFail("handlers already configured");
@@ -158,30 +169,25 @@ const makeBuilder = (id: string, state: CellState, cfgOwner: WeakKey): CellBuild
       const msgKeys = Object.keys(state.messages);
       const map = new Map<string, TurnHandlerFn>(
         objectEntries(handlers).map(([k, v]): readonly [string, TurnHandlerFn] =>
-          isUnknownFn(v) ? [k, (args) => v(args)] : contractFail(`handler ${id}.${k} must be function`),
+          isFn(v) ? [k, (args) => v(args)] : contractFail(`handler ${id}.${k} must be function`),
         ),
       );
       if (map.size !== msgKeys.length || msgKeys.some((k) => !map.has(k)))
         return contractFail(`handlers on ${id} must match messages exactly`);
       return next({ handlers: map });
     },
-    subscribes: (subs: unknown) => {
-      if (!state.hasState) return contractFail("call .state() before .subscribes()");
-      if (state.subscribes !== undefined) return contractFail("subscribes already configured");
-      if (!isPlainRecord(subs)) return contractFail("subscribes must be an object");
-      return next(normalizeSubscribes(subs));
-    },
+    subscribes: (subs: unknown) =>
+      recordPhase(state, next, "subscribes", state.subscribes !== undefined, subs, (record) => normalizeSubscribes(record)),
     fixtures: (fn: unknown) => {
       if (!state.hasState) return contractFail("call .state() before .fixtures()");
       if (state.fixtures !== undefined) return contractFail("fixtures already configured");
-      if (!isUnknownFn(fn)) return contractFail("fixtures requires a function");
+      if (!isFn(fn)) return contractFail("fixtures requires a function");
       const rawList: unknown = fn(Object.freeze({ turn: normalizeFixture }));
       if (!isArrayOf(rawList)) return contractFail("fixtures callback must return array");
       return next({ fixtures: Object.freeze(rawList.map(normalizeFixture)) });
     },
     build: () => buildCellModule(id, state),
   });
-};
 
 type InitialCellBuilder<TId extends string> = CellBuilder<
   TId,
@@ -193,28 +199,30 @@ type InitialCellBuilder<TId extends string> = CellBuilder<
   InitialCellPhase
 >;
 
-const isPhasedCellBuilder = <TId extends string>(builder: CellBuilderCore): builder is CellBuilderCore & InitialCellBuilder<TId> =>
-  [
-    builder.doc,
-    builder.summary,
-    builder.meta,
-    builder.supersedes,
-    builder.retired,
-    builder.limits,
-    builder.rights,
-    builder.partitioned,
-    builder.stateless,
-    builder.singleton,
-    builder.state,
-    builder.prefetch,
-    builder.messages,
-    builder.handlers,
-    builder.subscribes,
-    builder.fixtures,
-    builder.build,
-  ].every((fn) => typeof fn === "function");
+const CELL_BUILDER_KEYS: readonly string[] = [
+  "doc",
+  "summary",
+  "meta",
+  "supersedes",
+  "retired",
+  "limits",
+  "rights",
+  "partitioned",
+  "stateless",
+  "singleton",
+  "state",
+  "prefetch",
+  "messages",
+  "handlers",
+  "subscribes",
+  "fixtures",
+  "build",
+];
 
-export const cell = <const TId extends string>(id: TId): InitialCellBuilder<TId> => {
-  const builder = makeBuilder(assertSafeEntityIdCore(id, "cell id"), emptyCell(), Object.freeze({}));
-  return isPhasedCellBuilder<TId>(builder) ? builder : contractFail("cell builder shape corrupt");
-};
+export const cell = <const TId extends string>(id: TId): InitialCellBuilder<TId> =>
+  makePhasedBuilder<CellState, CellBuilderCore, InitialCellBuilder<TId>>(
+    emptyCell(),
+    cellMethods(assertSafeEntityIdCore(id, "cell id"), Object.freeze({})),
+    CELL_BUILDER_KEYS,
+    "cell",
+  );

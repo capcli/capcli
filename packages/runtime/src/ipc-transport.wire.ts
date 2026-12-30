@@ -1,12 +1,12 @@
 import { DiagCode, type WireTransport, concatBytes, createCapcliError, decodeIpcFrames, encodeIpcFrame, utf8Bytes } from "@capcli/protocol";
-import { writeAtomicBytes } from "./compose.wire.js";
 import { timingSafeTokenEq } from "./crypto.adapter.js";
-import { appendTextFile, ensureDir, readOptionalTextFile, unlinkFile } from "./fs.adapter.js";
-import { dirname } from "./path.adapter.js";
+import { appendTextFile, ensureDir, readOptionalTextFile, unlinkFile, writeAtomicBytes } from "./fs.adapter.js";
+import { createSocketWriter } from "./http-server.adapter.js";
+import { parentDir } from "./path.adapter.js";
 import { afterMs, sleepMs } from "./process.adapter.js";
 import { type RuntimeSocket, awaitListenerReady, connectSocket, ensurePrivateSocketDir, listenSocket } from "./socket.adapter.js";
 
-export interface IpcSocketTransportOptions {
+interface IpcSocketTransportOptions {
   readonly kernelSocketPath: string;
   readonly chanSocketPath?: string | undefined;
   readonly dataDir: string;
@@ -14,69 +14,158 @@ export interface IpcSocketTransportOptions {
   readonly timeoutMs?: number | undefined;
 }
 
-export interface IpcServeHandle {
+interface IpcServeHandle {
   readonly stop: () => Promise<void>;
 }
 
-const upstream = (remedy: string): Error => createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy, culprit: "engine", retryable: true });
+type UnixSocketRequestPhase =
+  | "connect_timeout"
+  | "timeout"
+  | "connect_error"
+  | "socket_error"
+  | "write_error"
+  | "closed"
+  | "overflow"
+  | "decode_error";
 
-export function ipcSocketRequest(socketPath: string, frame: Uint8Array, timeoutMs = 10_000): Promise<Uint8Array> {
+export class UnixSocketRequestError extends Error {
+  public override readonly name: string;
+  public readonly phase: UnixSocketRequestPhase;
+  public readonly opened: boolean;
+  public override readonly cause: Error;
+
+  public constructor(phase: UnixSocketRequestPhase, opened: boolean, cause: Error) {
+    super(cause.message, { cause });
+    this.name = "UnixSocketRequestError";
+    this.phase = phase;
+    this.opened = opened;
+    this.cause = cause;
+  }
+}
+
+interface UnixSocketRequestOptions {
+  readonly framing: "frame" | "line";
+  readonly timeoutMs?: number | undefined;
+  readonly connectTimeoutMs?: number | undefined;
+  readonly maxBytes?: number | undefined;
+}
+
+export function unixSocketRequest(socketPath: string, payload: Uint8Array, opts: UnixSocketRequestOptions): Promise<Uint8Array> {
+  const timeoutMs = opts.timeoutMs ?? 10_000;
   return new Promise<Uint8Array>((resolvePromise, rejectPromise) => {
     const chunks: Uint8Array[] = [];
+    let total = 0;
     let settled = false;
+    let opened = false;
     let socket: RuntimeSocket | null = null;
-    const finish = (fn: () => void): void => {
+    let writer: ReturnType<typeof createSocketWriter> | undefined;
+    const settleOnce = (complete: () => void): void => {
       if (settled) return;
       settled = true;
       timer.cancel();
-      fn();
+      connectTimer?.cancel();
+      complete();
     };
-    const timer = afterMs(timeoutMs, () =>
-      finish(() => {
-        socket?.terminate();
-        rejectPromise(upstream(`ipc request to ${socketPath} timed out after ${timeoutMs}ms`));
-      }),
-    );
+    const fail = (phase: UnixSocketRequestPhase, cause: Error): void =>
+      settleOnce(() => rejectPromise(new UnixSocketRequestError(phase, opened, cause)));
+    const succeed = (bytes: Uint8Array, sock: RuntimeSocket): void =>
+      settleOnce(() => {
+        resolvePromise(bytes);
+        sock.end();
+      });
+    const timer = afterMs(timeoutMs, () => {
+      fail("timeout", new Error(`request to ${socketPath} timed out after ${timeoutMs}ms`));
+      socket?.terminate();
+    });
+    const connectTimer =
+      opts.connectTimeoutMs === undefined
+        ? undefined
+        : afterMs(opts.connectTimeoutMs, () => {
+            if (opened) return;
+            fail("connect_timeout", new Error(`connect to ${socketPath} timed out after ${opts.connectTimeoutMs}ms`));
+            socket?.terminate();
+          });
+    const send = (sock: RuntimeSocket): void => {
+      if (writer !== undefined) return;
+      opened = true;
+      connectTimer?.cancel();
+      writer = createSocketWriter(sock, {
+        onWriteError: (err) => fail("write_error", err),
+      });
+      writer.write(payload);
+    };
     const onData = (sock: RuntimeSocket, chunk: Uint8Array): void => {
+      total += chunk.byteLength;
+      if (opts.maxBytes !== undefined && total > opts.maxBytes) {
+        fail("overflow", new Error(`response from ${socketPath} exceeded ${opts.maxBytes} bytes`));
+        sock.terminate();
+        return;
+      }
       chunks.push(chunk);
+      const all = concatBytes(chunks);
+      if (opts.framing === "line") {
+        const nl = all.indexOf(10);
+        if (nl !== -1) succeed(all.subarray(0, nl), sock);
+        return;
+      }
       let decoded: ReturnType<typeof decodeIpcFrames>;
       try {
-        decoded = decodeIpcFrames(concatBytes(chunks));
+        decoded = decodeIpcFrames(all);
       } catch (err) {
+        fail("decode_error", err instanceof Error ? err : new Error(String(err)));
         sock.terminate();
-        finish(() => rejectPromise(err instanceof Error ? err : upstream(String(err))));
         return;
       }
       if (decoded.values.length === 0) return;
-      const all = concatBytes(chunks);
-      const raw = all.subarray(0, all.byteLength - decoded.rest.byteLength);
-      finish(() => resolvePromise(raw));
-      sock.end();
+      succeed(all.subarray(0, all.byteLength - decoded.rest.byteLength), sock);
+    };
+    const onConnected = (sock: RuntimeSocket): void => {
+      socket = sock;
+      if (settled) {
+        sock.terminate();
+        return;
+      }
+      send(sock);
     };
     void connectSocket({
       unix: socketPath,
       socket: {
+        open: onConnected,
         data: onData,
-        error: (_sock, error) => finish(() => rejectPromise(upstream(`ipc connect to ${socketPath} failed: ${error.message}`))),
-        close: () => finish(() => rejectPromise(upstream(`ipc peer at ${socketPath} closed without a response`))),
+        drain: () => writer?.flush(),
+        error: (_sock, error) => fail(opened ? "socket_error" : "connect_error", error),
+        close: (sock) => {
+          if (opts.framing === "line") {
+            const body = concatBytes(chunks);
+            if (body.byteLength > 0) {
+              succeed(body, sock);
+              return;
+            }
+          }
+          fail("closed", new Error(`peer at ${socketPath} closed without a response`));
+        },
       },
-    }).then(
-      (sock) => {
-        socket = sock;
-        if (settled) {
-          sock.terminate();
-          return;
-        }
-        sock.write(frame);
-      },
-      (err: unknown) =>
-        finish(() => rejectPromise(upstream(`ipc connect to ${socketPath} failed: ${err instanceof Error ? err.message : String(err)}`))),
+    }).then(onConnected, (err: unknown) =>
+      fail(opened ? "socket_error" : "connect_error", err instanceof Error ? err : new Error(String(err))),
     );
   });
 }
 
+export async function ipcSocketRequest(socketPath: string, frame: Uint8Array, timeoutMs = 10_000): Promise<Uint8Array> {
+  try {
+    return await unixSocketRequest(socketPath, frame, { framing: "frame", timeoutMs });
+  } catch (err) {
+    if (!(err instanceof UnixSocketRequestError)) throw err;
+    if (err.phase === "decode_error") throw err.cause;
+    let remedy = `ipc connect to ${socketPath} failed: ${err.cause.message}`;
+    if (err.phase === "timeout") remedy = `ipc request to ${socketPath} timed out after ${timeoutMs}ms`;
+    if (err.phase === "closed") remedy = `ipc peer at ${socketPath} closed without a response`;
+    throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy, culprit: "engine", retryable: true });
+  }
+}
+
 export async function serveIpcSocket(socketPath: string, handler: (frame: Uint8Array) => Promise<Uint8Array>): Promise<IpcServeHandle> {
-  ensurePrivateSocketDir(dirname(socketPath));
+  ensurePrivateSocketDir(parentDir(socketPath));
   try {
     unlinkFile(socketPath);
   } catch {
@@ -140,16 +229,4 @@ export function createIpcSocketTransport(options: IpcSocketTransportOptions): Wi
     },
     sleep: sleepMs,
   };
-}
-
-export function kernelSocketTransport(input: {
-  readonly kernelSocketPath: string;
-  readonly dataDir: string;
-  readonly token?: string | undefined;
-}): WireTransport {
-  return createIpcSocketTransport({
-    kernelSocketPath: input.kernelSocketPath,
-    dataDir: input.dataDir,
-    ...(input.token !== undefined ? { token: input.token } : {}),
-  });
 }

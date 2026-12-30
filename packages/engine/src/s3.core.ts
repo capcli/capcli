@@ -1,4 +1,13 @@
-import { DiagCode, type HashFn, cmpLex, createCapcliError, isLoopbackHost, objectEntries, utf8Bytes } from "@capcli/protocol";
+import {
+  DiagCode,
+  type HashFn,
+  assertSafeEgressUrl,
+  cmpLex,
+  createCapcliError,
+  objectEntries,
+  parseUrl,
+  utf8Bytes,
+} from "@capcli/protocol";
 import type { S3Credentials } from "./driver.types.js";
 
 export interface S3SigningCreds extends S3Credentials {
@@ -26,7 +35,7 @@ export function signS3RequestCore(input: {
   readonly crypto: { readonly sha256Hex: HashFn; readonly hmacSha256Bytes: (keyBytes: Uint8Array, message: string) => Uint8Array };
 }): Readonly<Record<string, string>> {
   const { method, urlStr, headers, payloadSha256, creds, crypto } = input;
-  const u = new URL(urlStr);
+  const u = parseUrl(urlStr);
   const payloadHash = payloadSha256.length > 0 ? payloadSha256 : crypto.sha256Hex("");
   const lowered: Record<string, string> = {};
   for (const [k, v] of objectEntries(headers)) lowered[k.toLowerCase()] = v.trim();
@@ -37,7 +46,20 @@ export function signS3RequestCore(input: {
   const keys = Object.keys(lowered).sort(cmpLex);
   const canonicalHeaders = keys.map((k) => `${k}:${(lowered[k] ?? "").replace(/\s+/g, " ")}\n`).join("");
   const signedHeaders = keys.join(";");
-  const canonicalQuery = [...u.searchParams.entries()]
+  const queryPairs: (readonly [string, string])[] =
+    u.search.length <= 1
+      ? []
+      : u.search
+          .slice(1)
+          .split("&")
+          .filter((pair) => pair.length > 0)
+          .map((pair) => {
+            const eq = pair.indexOf("=");
+            const rawKey = eq === -1 ? pair : pair.slice(0, eq);
+            const rawValue = eq === -1 ? "" : pair.slice(eq + 1);
+            return [decodeURIComponent(rawKey.replaceAll("+", " ")), decodeURIComponent(rawValue.replaceAll("+", " "))] as const;
+          });
+  const canonicalQuery = queryPairs
     .map(([k, v]) => [enc3986(k), enc3986(v)] as const)
     .sort((a, b) => (a[0] === b[0] ? cmpLex(a[1], b[1]) : cmpLex(a[0], b[0])))
     .map(([k, v]) => `${k}=${v}`)
@@ -62,21 +84,6 @@ export function signS3RequestCore(input: {
   };
 }
 
-export function assertS3HttpUrlAllowedCore(httpUrl: string): URL {
-  let url: URL;
-  try {
-    url = new URL(httpUrl);
-  } catch {
-    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "invalid s3 endpoint url", culprit: "caller" });
-  }
-  if (url.username.length > 0 || url.password.length > 0) {
-    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "s3 endpoint url must not embed credentials", culprit: "caller" });
-  }
-  if (url.protocol === "https:") return url;
-  if (url.protocol === "http:" && isLoopbackHost(url.hostname)) return url;
-  throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "s3 endpoint must be https or loopback http", culprit: "caller" });
-}
-
 function assertValidS3BucketKeyCore(bucket: string, key: string): void {
   if (bucket.length === 0 || /[\s\\]/.test(bucket) || bucket.includes("..") || /[\0\r\n]/.test(key)) {
     throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "invalid s3 bucket or key", culprit: "caller" });
@@ -89,7 +96,7 @@ export function resolveS3UrlCore(
   customEndpoint: string | undefined,
 ): { readonly httpUrl: string; readonly schemePrefix: string; readonly key: string } {
   if (!rawUrl.startsWith("s3://")) {
-    const u = assertS3HttpUrlAllowedCore(rawUrl);
+    const u = assertSafeEgressUrl(rawUrl, { s3: true });
     const path = u.pathname.replace(/^\/+/, "");
     const slash = path.indexOf("/");
     const bucket = slash === -1 ? path : path.slice(0, slash);
@@ -104,7 +111,7 @@ export function resolveS3UrlCore(
   const custom = customEndpoint?.replace(/\/+$/, "");
   const httpUrl =
     custom !== undefined && custom.length > 0 ? `${custom}/${bucket}/${key}` : `https://${bucket}.s3.${region}.amazonaws.com/${key}`;
-  assertS3HttpUrlAllowedCore(httpUrl);
+  assertSafeEgressUrl(httpUrl, { s3: true });
   return { httpUrl, schemePrefix: `s3://${bucket}/`, key };
 }
 

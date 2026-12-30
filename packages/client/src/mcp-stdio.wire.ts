@@ -1,5 +1,5 @@
 import { readStdinLines } from "@capcli/runtime";
-import type { TransportApp } from "@dyffr/contracts";
+import type { TransportApp } from "./client.types.js";
 import { handleMcpLine } from "./mcp-jsonrpc.wire.js";
 import type { ServeMcpOptions } from "./mcp.types.js";
 import { writePrimaryFrame } from "./stdio.wire.js";

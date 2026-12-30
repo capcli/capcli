@@ -11,79 +11,79 @@ import {
   copyFile,
   cpTree,
   currentExecPath,
-  dirname,
   ensureDir,
-  existsSync,
   fileUrlToPath,
   isBunfsPath,
-  join,
-  mkdtempSync,
+  joinPath,
+  makeTempDir,
   normPosix,
+  parentDir,
+  pathExists,
   readOptionalTextFile,
   removeTree,
   resolveEntryPath,
   resolvePkgRoot,
-  tmpdir,
+  tempDir,
   walkWorktreeEntries,
   writeAtomicBytes,
 } from "@capcli/runtime";
 import { countCodeLoc, externalViewSourceId, isExternalViewSourcePath, parseCellPath } from "./staging.core.js";
 import type { StagedSourceTexts } from "./verify.types.js";
 
-const stagePrefix = (): string => join(tmpdir(), "capcli-verify-");
-const moduleDir = (): string => dirname(fileUrlToPath(import.meta.url));
+const stagePrefix = (): string => joinPath(tempDir(), "capcli-verify-");
+const moduleDir = (): string => parentDir(fileUrlToPath(import.meta.url));
 
 export const resolveInstalledPkgRoot = (pkgName: string): string | null => resolvePkgRoot(resolveEntryPath(pkgName), pkgName);
 
 export const resolveRepoPackagesDir = (): string => {
   const sdkRoot = resolveInstalledPkgRoot("@capcli/sdk");
-  if (sdkRoot !== null) return dirname(sdkRoot);
-  if (isBunfsPath(moduleDir())) return join(dirname(currentExecPath()), "assets", "packages");
-  return join(moduleDir(), "..", "..");
+  if (sdkRoot !== null) return parentDir(sdkRoot);
+  if (isBunfsPath(moduleDir())) return joinPath(parentDir(currentExecPath()), "assets", "packages");
+  return joinPath(moduleDir(), "..", "..");
 };
 
 const copyPackageParts = (srcRoot: string, destRoot: string): void => {
   ensureDir(destRoot);
   for (const part of ["package.json", "dist", "src"]) {
-    const partSrc = join(srcRoot, part);
-    if (!existsSync(partSrc)) continue;
-    if (part === "package.json") copyFile(partSrc, join(destRoot, part));
-    else cpTree(partSrc, join(destRoot, part), { dereference: true });
+    const partSrc = joinPath(srcRoot, part);
+    if (!pathExists(partSrc)) continue;
+    if (part === "package.json") copyFile(partSrc, joinPath(destRoot, part));
+    else cpTree(partSrc, joinPath(destRoot, part), { dereference: true });
   }
 };
 
 export function stageSourceArchive(archive: SourceArchive, repoPackagesDir: string): string {
-  const dir = mkdtempSync(stagePrefix());
+  const dir = makeTempDir(stagePrefix());
   for (const entry of archive.entries) {
     const clean = assertSafeRelativePath(entry.path);
-    writeAtomicBytes(join(dir, clean), entry.bytes, { mode: 0o600 });
+    writeAtomicBytes(joinPath(dir, clean), entry.bytes, { mode: 0o600 });
   }
-  const nmDir = join(dir, "node_modules", "@capcli");
+  const nmDir = joinPath(dir, "node_modules", "@capcli");
   ensureDir(nmDir);
   for (const pkg of ["sdk", "protocol", "runtime", "wire", "client", "engine", "io-server", "sql-view-server", "governance"]) {
-    const scoped = join(repoPackagesDir, pkg);
-    const srcRoot = existsSync(join(scoped, "package.json")) ? scoped : resolveInstalledPkgRoot(`@capcli/${pkg}`);
-    if (srcRoot === null || !existsSync(join(srcRoot, "package.json")))
+    const scoped = joinPath(repoPackagesDir, pkg);
+    const srcRoot = pathExists(joinPath(scoped, "package.json")) ? scoped : resolveInstalledPkgRoot(`@capcli/${pkg}`);
+    if (srcRoot === null || !pathExists(joinPath(srcRoot, "package.json")))
       throw createCapcliError({
         code: DiagCode.E_IO_UPSTREAM,
         remedy: `cannot resolve installed @capcli/${pkg} for staging`,
         culprit: "engine",
       });
-    copyPackageParts(srcRoot, join(nmDir, pkg));
+    copyPackageParts(srcRoot, joinPath(nmDir, pkg));
   }
   stageTypescript(dir);
   return dir;
 }
 
 const stageTypescript = (stagingDir: string): void => {
-  const exeRoot = join(dirname(currentExecPath()), "assets", "packages", "typescript");
-  const srcRoot = resolveInstalledPkgRoot("typescript") ?? (existsSync(join(exeRoot, "package.json")) ? exeRoot : null);
-  if (srcRoot === null || !existsSync(join(srcRoot, "package.json")) || !existsSync(join(srcRoot, "lib", "typescript.js")))
+  const exeRoot = joinPath(parentDir(currentExecPath()), "assets", "packages", "typescript");
+  const srcRoot = resolveInstalledPkgRoot("typescript") ?? (pathExists(joinPath(exeRoot, "package.json")) ? exeRoot : null);
+  if (srcRoot === null || !pathExists(joinPath(srcRoot, "package.json")) || !pathExists(joinPath(srcRoot, "lib", "typescript.js")))
     throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: "cannot resolve installed typescript for staging", culprit: "engine" });
-  const destRoot = join(stagingDir, "node_modules", "typescript");
-  ensureDir(join(destRoot, "lib"));
-  copyFile(join(srcRoot, "package.json"), join(destRoot, "package.json"));
-  copyFile(join(srcRoot, "lib", "typescript.js"), join(destRoot, "lib", "typescript.js"));
+  const destRoot = joinPath(stagingDir, "node_modules", "typescript");
+  ensureDir(joinPath(destRoot, "lib"));
+  copyFile(joinPath(srcRoot, "package.json"), joinPath(destRoot, "package.json"));
+  copyFile(joinPath(srcRoot, "lib", "typescript.js"), joinPath(destRoot, "lib", "typescript.js"));
 };
 
 export function cleanupStagingDir(stagingDir: string): void {
@@ -121,7 +121,7 @@ interface StageAcc {
 type StagedSourceRecord = { readonly file_path: string; readonly source_text: string };
 
 const stagedSource = (acc: StageAcc, rel: string, text: string): StagedSourceRecord => ({
-  file_path: join(acc.stagingDir, rel),
+  file_path: joinPath(acc.stagingDir, rel),
   source_text: text,
 });
 
@@ -185,7 +185,7 @@ const STAGE_HANDLERS: readonly {
 ];
 
 export function readStagedSourceTexts(stagingDir: string, sliceCell?: string): StagedSourceTexts {
-  const manifestRaw = readOptionalTextFile(join(stagingDir, "system.manifest"));
+  const manifestRaw = readOptionalTextFile(joinPath(stagingDir, "system.manifest"));
   const systemManifest = parseSystemManifest(manifestRaw);
   const acc: StageAcc = {
     stagingDir,
@@ -218,15 +218,15 @@ export function readStagedSourceTexts(stagingDir: string, sliceCell?: string): S
 
 export function collectTypecheckSupportFiles(stagingDir: string, sources: StagedSourceTexts): Readonly<Record<string, string>> {
   const extra: Record<string, string> = {};
-  const contractsDts = readOptionalTextFile(join(stagingDir, ".capcli", "worktree", "contracts.d.ts"));
+  const contractsDts = readOptionalTextFile(joinPath(stagingDir, ".capcli", "worktree", "contracts.d.ts"));
   if (contractsDts !== null) extra[".capcli/worktree/contracts.d.ts"] = contractsDts;
   const pkgDir = resolveRepoPackagesDir();
   let needsSdkAmbient = false;
   for (const pkg of ["sdk", "protocol", "wire", "ext-sdk"] as const) {
-    const sub = existsSync(join(pkgDir, pkg, "dist")) ? "dist" : "src";
+    const sub = pathExists(joinPath(pkgDir, pkg, "dist")) ? "dist" : "src";
     if (sub === "src" && pkg === "sdk") needsSdkAmbient = true;
-    const dir = join(pkgDir, pkg, sub);
-    if (!existsSync(dir)) continue;
+    const dir = joinPath(pkgDir, pkg, sub);
+    if (!pathExists(dir)) continue;
     for (const entry of walkWorktreeEntries(dir)) {
       if (entry.path.endsWith(".ts")) extra[`node_modules/@capcli/${pkg}/${sub}/${entry.path}`] = decodeUtf8Lossy(entry.bytes);
     }

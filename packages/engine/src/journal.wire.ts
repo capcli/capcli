@@ -1,4 +1,4 @@
-import { DAY_MS, type SqlScalar, type Taint, messageOfTarget } from "@capcli/protocol";
+import { DAY_MS, type SqlScalar, messageOfTarget } from "@capcli/protocol";
 import type { SqliteSession } from "@capcli/runtime";
 import { inFilterClauseCore, mergeClauseSetsCore, whereSqlOf, withScopeClauseCore } from "./query-scope.core.js";
 import { decodeJournalRow } from "./row-decode.core.js";
@@ -77,19 +77,14 @@ export function deleteArchivedJournalRows(store: EngineStore, seqs: readonly num
   });
 }
 
-interface SystemJournalInput {
-  readonly turn_id: string;
-  readonly target: string;
-  readonly cell_type: string;
-  readonly partition_key: string;
-  readonly scope_key: string;
+interface SystemJournalInput
+  extends Pick<
+    JournalRow,
+    "turn_id" | "target" | "cell_type" | "partition_key" | "scope_key" | "state_epoch" | "schema_ver" | "taint" | "post_state_zst"
+  > {
   readonly nowMs: number;
   readonly state_diff_json: string;
   readonly commit_seq: number;
-  readonly state_epoch: number;
-  readonly schema_ver: number;
-  readonly taint: Taint;
-  readonly post_state_zst: Uint8Array | null;
 }
 
 export function systemJournalInsert(input: SystemJournalInput): JournalInsert {

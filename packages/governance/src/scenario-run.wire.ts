@@ -1,7 +1,7 @@
 import {
   type EngineHandleOptions,
   type EngineStore,
-  admitSignalWithoutVaultScanSync,
+  admitSignal,
   deriveStateDirFromDbPathCore,
   grantPermit,
   readCellJsonState,
@@ -24,13 +24,16 @@ import {
   type ScenarioQueryResult,
   type SchemaNode,
   type Taint,
+  assertViewRowLimitCore,
   canonicalizeJcs,
   createCapcliError,
+  errorMessageOfCore,
   findDiagnosticCode,
   fromEntries,
   normalizeIoReplyCore,
   objectEntries,
   optField,
+  parseKeysetCursor,
   parseSignalTarget,
   validateSchemaNode,
 } from "@capcli/protocol";
@@ -41,23 +44,15 @@ import { proveViewEntryCore } from "./sql-proof.core.js";
 import type { ScenarioHarnessArtifacts } from "./verify.types.js";
 
 const MAX_DRAIN_CYCLES = 1_000;
-const failScenario: (msg: string) => never = (msg) => {
-  throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: msg, culprit: "cell" });
-};
-
-const parseScenarioViewLimit = (rawLimit: JcsValue | undefined, viewId: string): number | undefined => {
-  if (rawLimit === undefined) return undefined;
-  if (typeof rawLimit !== "number" || !Number.isSafeInteger(rawLimit) || rawLimit < 1 || rawLimit > FROZEN_LIMITS.MAX_VIEW_ROWS)
-    failScenario(`view ${viewId} limit must be integer 1..${FROZEN_LIMITS.MAX_VIEW_ROWS}`);
-  return rawLimit;
-};
-
-const parsePriorityCursorParams = (afterKey: string, queryParams: JcsObject, viewId: string): JcsObject => {
-  const match = /^(-?\d+(?:\.\d+)?):(.+)$/.exec(afterKey);
-  if (match === null || match[1] === undefined || match[2] === undefined)
-    failScenario(`invalid priority cursor ${JSON.stringify(afterKey)} for view ${viewId}`);
-  return { ...queryParams, cursor_priority: Number(match[1]) };
-};
+const parseScenarioViewLimit = (rawLimit: JcsValue | undefined, viewId: string): number | undefined =>
+  rawLimit === undefined
+    ? undefined
+    : assertViewRowLimitCore(
+        rawLimit,
+        DiagCode.E_VERIFY_SCENARIO,
+        `view ${viewId} limit must be integer 1..${FROZEN_LIMITS.MAX_VIEW_ROWS}`,
+        "cell",
+      );
 
 const parseScenarioQueryOpts = (
   params: JcsObject,
@@ -68,7 +63,17 @@ const parseScenarioQueryOpts = (
   const rawCursor = params["cursor"];
   const afterKey = typeof rawCursor === "string" && rawCursor.length > 0 ? rawCursor : undefined;
   const queryParams = fromEntries(objectEntries(params).filter(([k]) => k !== "limit" && k !== "cursor"));
-  const boundParams = afterKey !== undefined && hasPriorityCol ? parsePriorityCursorParams(afterKey, queryParams, viewId) : queryParams;
+  let boundParams = queryParams;
+  if (afterKey !== undefined && hasPriorityCol) {
+    const cursor = parseKeysetCursor(afterKey);
+    if (cursor === null || cursor.priority === null)
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_SCENARIO,
+        remedy: `invalid priority cursor ${JSON.stringify(afterKey)} for view ${viewId}`,
+        culprit: "cell",
+      });
+    boundParams = { ...queryParams, cursor_priority: cursor.priority };
+  }
   return {
     params: boundParams,
     ...optField("limit", limit),
@@ -119,7 +124,7 @@ export function createScenarioHarness(
     sqlViewQuery: async (input) => withEngineDb(store, "ro", (db) => executeSqlViewQueryInput(db, input)),
   };
 
-  const emitTarget = (target: string, payload: JcsValue, taint: Taint, activeScope: string, dedupKey?: string): void => {
+  const emitTarget = async (target: string, payload: JcsValue, taint: Taint, activeScope: string, dedupKey?: string): Promise<void> => {
     const parsed = parseSignalTarget(target);
     const opSpec = parsed.kind === "io" ? artifacts.resources[parsed.resourceId]?.operations[parsed.op] : undefined;
     const msgSpec = parsed.kind === "cell" ? artifacts.registryCells[parsed.cellId]?.messages[parsed.msgName] : undefined;
@@ -132,11 +137,11 @@ export function createScenarioHarness(
       schema = msgSpec.schema;
       require_clean = msgSpec.require_clean ?? false;
     } else {
-      failScenario(`unknown scenario target ${target}`);
+      throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: `unknown scenario target ${target}`, culprit: "cell" });
     }
     seq += 1;
     emittedSignalIds.push(`scen_sig_${seq}`);
-    admitSignalWithoutVaultScanSync(
+    await admitSignal(
       store,
       {
         target,
@@ -152,16 +157,22 @@ export function createScenarioHarness(
         ...(dedupKey !== undefined ? { dedup_key: dedupKey, dedup_global: true } : {}),
       },
       clock,
-      engineOptions,
+      { ...engineOptions, vaultScan: null },
     );
   };
 
   const assertIoOp = (resourceId: string, op: string, body?: JcsValue): void => {
     const spec = artifacts.resources[resourceId]?.operations[op];
-    if (spec === undefined) failScenario(`unknown scenario io op ${resourceId}.${op}`);
+    if (spec === undefined)
+      throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: `unknown scenario io op ${resourceId}.${op}`, culprit: "cell" });
     if (body !== undefined) {
       const errs = validateSchemaNode(spec.res, body, (rid, o) => artifacts.resources[rid]?.operations[o]?.res);
-      if (errs.length > 0) failScenario(`mock body for ${resourceId}.${op} invalid: ${errs.join("; ")}`);
+      if (errs.length > 0)
+        throw createCapcliError({
+          code: DiagCode.E_VERIFY_SCENARIO,
+          remedy: `mock body for ${resourceId}.${op} invalid: ${errs.join("; ")}`,
+          culprit: "cell",
+        });
     }
   };
 
@@ -172,9 +183,15 @@ export function createScenarioHarness(
     if (spec === undefined) return null;
     const parsed = parseScenarioQueryOpts(params, viewId, false);
     const errs = validateSchemaNode(spec.params, parsed.params);
-    if (errs.length > 0) failScenario(`external view ${viewId} params invalid: ${errs.join("; ")}`);
+    if (errs.length > 0)
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_SCENARIO,
+        remedy: `external view ${viewId} params invalid: ${errs.join("; ")}`,
+        culprit: "cell",
+      });
     const offset = parsed.after_key !== undefined ? Number(parsed.after_key) : 0;
-    if (!Number.isSafeInteger(offset) || offset < 0) failScenario(`invalid cursor for external view ${viewId}`);
+    if (!Number.isSafeInteger(offset) || offset < 0)
+      throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: `invalid cursor for external view ${viewId}`, culprit: "cell" });
     const limit = parsed.limit ?? spec.sim_mock.length;
     const items = spec.sim_mock.slice(offset, offset + limit);
     const nextOffset = offset + items.length;
@@ -196,7 +213,8 @@ export function createScenarioHarness(
     let def = viewCache.get(viewId);
     if (def === undefined) {
       const view = artifacts.views[viewId];
-      if (view === undefined) failScenario(`unknown scenario view ${viewId}`);
+      if (view === undefined)
+        throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: `unknown scenario view ${viewId}`, culprit: "cell" });
       def = buildViewDefinition(viewId, view.sql, proveViewEntryCore(viewId, view.sql, stateSchemas));
       viewCache.set(viewId, def);
     }
@@ -225,9 +243,11 @@ export function createScenarioHarness(
         (row) => row !== null && row !== undefined && row.status !== "committed" && row.error_code === pending.expectedCode,
       );
       if (!denied)
-        failScenario(
-          `expected denial ${pending.expectedCode}, got ${rows.map((row) => `${row?.status ?? "missing"}:${row?.error_code ?? "none"}`).join(",")}`,
-        );
+        throw createCapcliError({
+          code: DiagCode.E_VERIFY_SCENARIO,
+          remedy: `expected denial ${pending.expectedCode}, got ${rows.map((row) => `${row?.status ?? "missing"}:${row?.error_code ?? "none"}`).join(",")}`,
+          culprit: "cell",
+        });
     }
   };
 
@@ -246,7 +266,7 @@ export function createScenarioHarness(
           return;
         }
       }
-      failScenario(`drain exceeded ${MAX_DRAIN_CYCLES} cycles`);
+      throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: `drain exceeded ${MAX_DRAIN_CYCLES} cycles`, culprit: "cell" });
     },
     advanceClockMs: (ms) => {
       clock += ms;
@@ -276,7 +296,12 @@ export function createScenarioHarness(
         );
         return row === undefined || row === null ? null : row.id;
       });
-      if (ioId === null) failScenario(`no ambiguous io_outbox row for ${ioKey(resourceId, op)}`);
+      if (ioId === null)
+        throw createCapcliError({
+          code: DiagCode.E_VERIFY_SCENARIO,
+          remedy: `no ambiguous io_outbox row for ${ioKey(resourceId, op)}`,
+          culprit: "cell",
+        });
       const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
       const reconciled = reconcileAmbiguousIoRow(
         store,
@@ -292,36 +317,62 @@ export function createScenarioHarness(
         ),
         clock,
       );
-      if (!reconciled) failScenario(`ambiguous io_outbox row ${ioId} was not reconciled`);
+      if (!reconciled)
+        throw createCapcliError({
+          code: DiagCode.E_VERIFY_SCENARIO,
+          remedy: `ambiguous io_outbox row ${ioId} was not reconciled`,
+          culprit: "cell",
+        });
     },
-    injectWebhook: (resourceId, body) => {
+    injectWebhook: async (resourceId, body) => {
       const hook = artifacts.resources[resourceId]?.webhook;
-      if (hook === undefined) failScenario(`resource ${resourceId} has no webhook`);
+      if (hook === undefined)
+        throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: `resource ${resourceId} has no webhook`, culprit: "cell" });
       const rawBody = canonicalizeJcs(body);
       const extracted = extractWebhookFields(rawBody, hook.scope_key, hook.scope_key_from, hook.partition_key_from, hook.payload_map);
-      if (extracted.scopeKey.length === 0) failScenario(`webhook ${resourceId} missing scope_key at ${hook.scope_key_from ?? "scope_key"}`);
+      if (extracted.scopeKey.length === 0)
+        throw createCapcliError({
+          code: DiagCode.E_VERIFY_SCENARIO,
+          remedy: `webhook ${resourceId} missing scope_key at ${hook.scope_key_from ?? "scope_key"}`,
+          culprit: "cell",
+        });
       const target = formatWebhookTarget(hook.target, extracted.partitionKey);
-      emitTarget(target, extracted.payload, "untrusted", extracted.scopeKey, deriveWebhookDedupKey(resourceId, rawBody));
+      await emitTarget(target, extracted.payload, "untrusted", extracted.scopeKey, deriveWebhookDedupKey(resourceId, rawBody));
     },
     assertCell: (cellId, partitionKey, pred) => {
-      if (artifacts.registryCells[cellId] === undefined) failScenario(`unknown scenario cell ${cellId}`);
+      if (artifacts.registryCells[cellId] === undefined)
+        throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: `unknown scenario cell ${cellId}`, culprit: "cell" });
       const state = readCellJsonState(store, cellId, scopeKey, partitionKey);
-      if (!pred(state)) failScenario(`assertCell failed for ${cellId}:${partitionKey}: state=${canonicalizeJcs(state)}`);
+      if (!pred(state))
+        throw createCapcliError({
+          code: DiagCode.E_VERIFY_SCENARIO,
+          remedy: `assertCell failed for ${cellId}:${partitionKey}: state=${canonicalizeJcs(state)}`,
+          culprit: "cell",
+        });
     },
-    assertDenied: (fn, expectedCode: DiagnosticCode) => {
+    assertDenied: async (fn, expectedCode: DiagnosticCode) => {
       const before = emittedSignalIds.length;
       try {
-        fn();
+        await fn();
       } catch (err) {
         if (err instanceof CapcliDomainError && err.diagnostic.code === expectedCode) return;
-        failScenario(`expected denial ${expectedCode}, got ${err instanceof Error ? err.message : String(err)}`);
+        throw createCapcliError({
+          code: DiagCode.E_VERIFY_SCENARIO,
+          remedy: `expected denial ${expectedCode}, got ${errorMessageOfCore(err)}`,
+          culprit: "cell",
+        });
       }
       const signalIds = emittedSignalIds.slice(before);
-      if (signalIds.length === 0) failScenario(`expected denial ${expectedCode}, but call succeeded without emitting`);
+      if (signalIds.length === 0)
+        throw createCapcliError({
+          code: DiagCode.E_VERIFY_SCENARIO,
+          remedy: `expected denial ${expectedCode}, but call succeeded without emitting`,
+          culprit: "cell",
+        });
       pendingDenials.push({ signalIds, expectedCode });
     },
     assert: (cond, message) => {
-      if (!cond) failScenario(message);
+      if (!cond) throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: message, culprit: "cell" });
     },
     query: (viewId, params) => queryScoped(scopeKey, viewId, params),
     asScope: (overrideScope, fn) => fn({ query: (viewId, params) => queryScoped(overrideScope, viewId, params) }),

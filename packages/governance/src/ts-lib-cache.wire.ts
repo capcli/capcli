@@ -1,10 +1,10 @@
 import { DiagCode, cmpLex, createCapcliError, decodeUtf8Lossy, fromEntries, objectEntries } from "@capcli/protocol";
 import {
-  existsSync,
-  join,
+  joinPath,
+  pathExists,
+  readDirNames,
   readFileBytes,
   readOptionalTextFile,
-  readdirSync,
   resolveAnchoredAssetsDir,
   sha256Bytes,
   sha256Hex,
@@ -32,19 +32,19 @@ interface TsLibBundle {
 }
 
 export const readTsLibBundle = (tsLibDir: string): TsLibBundle => {
-  if (!existsSync(tsLibDir))
+  if (!pathExists(tsLibDir))
     throw createCapcliError({
       code: DiagCode.E_IO_UPSTREAM,
       remedy: `bundled ts-lib assets missing at ${tsLibDir}; run \`bun run build\` from the repo root to generate them (a published install ships them under assets/ts-lib; reinstall @capcli/governance if they are absent)`,
       culprit: "engine",
     });
-  const names = readdirSync(tsLibDir)
+  const names = readDirNames(tsLibDir)
     .filter((f) => f.startsWith("lib") && f.endsWith(".d.ts"))
     .sort(cmpLex);
-  const bytesByName = fromEntries(names.map((f) => [f, readFileBytes(join(tsLibDir, f))]));
+  const bytesByName = fromEntries(names.map((f) => [f, readFileBytes(joinPath(tsLibDir, f))]));
   return {
     files: fromEntries(objectEntries(bytesByName).map(([name, bytes]) => [name, decodeUtf8Lossy(bytes)])),
-    manifestText: readOptionalTextFile(join(tsLibDir, "manifest.json")),
+    manifestText: readOptionalTextFile(joinPath(tsLibDir, "manifest.json")),
     fileHashes: fromEntries(objectEntries(bytesByName).map(([name, bytes]) => [name, sha256Bytes(bytes)])),
   };
 };

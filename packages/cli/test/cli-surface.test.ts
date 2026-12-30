@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  buildCliHelpText,
+  HELP_ENV_LINES,
   formatControlResult,
   formatInspectTurn,
   formatSurfaceResult,
@@ -12,6 +12,7 @@ import {
 } from "@capcli/client";
 import {
   CapcliDomainError,
+  type CapcliVerb,
   DiagCode,
   type InspectTurnResult,
   SYSTEM_MANIFEST_VERSION,
@@ -20,11 +21,14 @@ import {
   isJcsObject,
   isOutputFormat,
   parseJcs,
+  renderHelpTextCore,
   reqObj,
   reqStr,
   reqStrArr,
 } from "@capcli/protocol";
 import { normalizeTurnsLimitCore, renderScaffoldFromCorr, renderWorkspaceManifest, renderWorktreeTsconfig } from "@capcli/surface";
+
+const buildCliHelpText = (verb?: CapcliVerb): string => renderHelpTextCore({ verb, envLines: HELP_ENV_LINES });
 
 const noWidth = (): number => 1;
 

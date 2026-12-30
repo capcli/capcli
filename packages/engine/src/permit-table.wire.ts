@@ -67,22 +67,11 @@ export function grantPermitFromGrantorRow(
   });
 }
 export function revokePermitRowInTxn(db: SqliteSession, permitId: string, nowMs: number): boolean {
-  const res = db.run("UPDATE permits SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", [nowMs, permitId]);
-  if (res.changes === 0) return false;
-  db.run("UPDATE signals SET status = 'cancelled_revoked' WHERE (permit_id = ? OR root_id = ?) AND status = 'queued'", [
-    permitId,
-    permitId,
-  ]);
-  return true;
+  return db.run("UPDATE permits SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", [nowMs, permitId]).changes !== 0;
 }
 
-export function revokePermitRow(store: EngineStore, permitId: string, nowMs: number): boolean {
-  return store.txn.inImmediate((db) => {
-    const revoked = revokePermitRowInTxn(db, permitId, nowMs);
-    if (revoked) store.txn.bumpSeq(db, "meta");
-    return revoked;
-  });
-}
+export const debitPermitBudgetInTxn = (db: SqliteSession, permitId: string, units: number): boolean =>
+  db.run("UPDATE permits SET turn_budget = turn_budget - ? WHERE id = ? AND turn_budget >= ?", [units, permitId, units]).changes !== 0;
 export function listPermitsRows(store: EngineStore, scopeKey?: string): readonly PermitSummary[] {
   return store.txn.withDb("ro", (db) => {
     const rows =

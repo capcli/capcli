@@ -25,7 +25,6 @@ import {
   concatBytes,
   createCapcliError,
   createDiagnostic,
-  createNoActiveBundleError,
   extractPartitionKeyFromPayload,
   findCliFlagSpec,
   getDiagnosticExitCode,
@@ -90,7 +89,13 @@ describe("protocol immutability and diagnostics", () => {
     const err = createCapcliError({ code: DiagCode.E_IO_AMBIGUOUS, remedy: "park" });
     expect(err instanceof CapcliDomainError).toBe(true);
     expect(err.exitCode).toBe(getDiagnosticExitCode(DiagCode.E_IO_AMBIGUOUS));
-    expect(createNoActiveBundleError("emit").exitCode).toBe(EXIT_CODES.PARKED);
+    expect(
+      createCapcliError({
+        code: "E_NEEDS_INPUT",
+        remedy: "no active bundle for emit; run capcli verify && capcli apply",
+        culprit: "caller",
+      }).exitCode,
+    ).toBe(EXIT_CODES.PARKED);
     expect(new UnimplementedError("x.y").feature).toBe("x.y");
     expect(Array.from(concatBytes([new Uint8Array([1, 2]), new Uint8Array([3])]))).toEqual([1, 2, 3]);
     expect(concatBytes([]).byteLength).toBe(0);
@@ -156,44 +161,44 @@ describe("protocol command specs and coercion", () => {
       expect(pickOneOf(DATA_SUBCOMMANDS, bad)).toBeUndefined();
     }
     expect(findCliFlagSpec("permit", "--budget")).toBeUndefined();
-    expect(findCliFlagSpec("permit", "--turn-budget")?.wireKey).toBe("turn_budget");
-    expect(findCliFlagSpec("init", "--rpc-addr")?.wireKey).toBe("rpc_addr");
-    expect(findCliFlagSpec("status", "--format")?.headerKey).toBeUndefined();
+    expect(findCliFlagSpec("permit", "--turn-budget")?.wire_key).toBe("turn_budget");
+    expect(findCliFlagSpec("init", "--rpc-addr")?.wire_key).toBe("rpc_addr");
+    expect(findCliFlagSpec("status", "--format")?.header_key).toBeUndefined();
     expect(findCliFlagSpec("emit", "--since")).toBeUndefined();
-    expect(findCliFlagSpec("emit", "--if-state")?.wireKey).toBe("if_state");
+    expect(findCliFlagSpec("emit", "--if-state")?.wire_key).toBe("if_state");
     expect(findCliFlagSpec("status", "--state-dir")).toEqual({
-      cliFlag: "--state-dir",
-      wireKey: "state_dir",
+      cli_flag: "--state-dir",
+      wire_key: "state_dir",
       kind: "string",
       verbs: "universal",
       description: "state directory",
-      valueHint: "<path>",
-      cliOnly: true,
-      globalValue: true,
+      value_hint: "<path>",
+      cli_only: true,
+      global_value: true,
     });
     expect(findCliFlagSpec("query", "--repair")?.kind).toBe("string");
-    expect(findCliFlagSpec("query", "--repair")?.valueHint).toBe("<prefix>");
-    expect(findCliFlagSpec("emit", "--dedup-key")?.valueRule).toBe("idempotency_key");
-    expect(findCliFlagSpec("init", "--mirror")?.valueRule).toBe("mirror_uri");
-    expect(findCliFlagSpec("status", "--format")?.globalValue).toBe(true);
-    expect(resolveCommandSpec("permit")?.requiredWireKeys).toEqual(["sub"]);
+    expect(findCliFlagSpec("query", "--repair")?.value_hint).toBe("<prefix>");
+    expect(findCliFlagSpec("emit", "--dedup-key")?.value_rule).toBe("idempotency_key");
+    expect(findCliFlagSpec("init", "--mirror")?.value_rule).toBe("mirror_uri");
+    expect(findCliFlagSpec("status", "--format")?.global_value).toBe(true);
+    expect(resolveCommandSpec("permit")?.required_wire_keys).toEqual(["sub"]);
     expect(resolveCommandSpec("bogus")).toBeUndefined();
     const seenFlags = new Set<string>();
     const seenWire = new Set<string>();
     const headers = new Map<string, string>();
     const allVerbs = CLI_COMMAND_SPECS.map((c) => c.verb);
     for (const spec of CLI_FLAG_SPECS) {
-      expect(BANNED_FLAGS.includes(spec.cliFlag)).toBe(false);
-      if (spec.headerKey !== undefined) {
-        const prev = headers.get(spec.headerKey);
-        expect(prev === undefined || prev === spec.wireKey).toBe(true);
-        headers.set(spec.headerKey, spec.wireKey);
+      expect(BANNED_FLAGS.includes(spec.cli_flag)).toBe(false);
+      if (spec.header_key !== undefined) {
+        const prev = headers.get(spec.header_key);
+        expect(prev === undefined || prev === spec.wire_key).toBe(true);
+        headers.set(spec.header_key, spec.wire_key);
       }
       for (const verb of spec.verbs === "universal" ? allVerbs : spec.verbs) {
-        expect(seenFlags.has(`${verb}:${spec.cliFlag}`)).toBe(false);
-        expect(seenWire.has(`${verb}:${spec.wireKey}`)).toBe(false);
-        seenFlags.add(`${verb}:${spec.cliFlag}`);
-        seenWire.add(`${verb}:${spec.wireKey}`);
+        expect(seenFlags.has(`${verb}:${spec.cli_flag}`)).toBe(false);
+        expect(seenWire.has(`${verb}:${spec.wire_key}`)).toBe(false);
+        seenFlags.add(`${verb}:${spec.cli_flag}`);
+        seenWire.add(`${verb}:${spec.wire_key}`);
       }
     }
   });

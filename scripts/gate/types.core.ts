@@ -247,7 +247,7 @@ export const SINGLE_OWNER_IMPORTS: Readonly<Record<string, readonly string[]>> =
   "node:dns": ["packages/runtime/src/http-client.adapter.ts"],
   "node:dns/promises": ["packages/runtime/src/http-client.adapter.ts"],
   "node:module": ["packages/runtime/src/module-loader.adapter.ts"],
-  "node:tls": ["packages/runtime/src/tls.adapter.ts"],
+  "node:tls": ["packages/runtime/src/tls.wire.ts"],
   "node:url": ["packages/runtime/src/module-loader.adapter.ts"],
   "node:zlib": ["packages/runtime/src/compress.adapter.ts"],
   zlib: ["packages/runtime/src/compress.adapter.ts"],

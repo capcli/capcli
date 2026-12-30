@@ -4,15 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, canonicalizeJcs } from "@capcli/protocol";
 import { restoreSnapshotFile } from "../src/backup-snapshot.wire.js";
+import { createKernelBus } from "../src/bus-router.wire.js";
+import { readBusToken, writeBusToken } from "../src/bus-token.wire.js";
 import { busSocketPath, busTokenPath } from "../src/bus.core.js";
-import { createKernelBus, readBusToken, writeBusToken } from "../src/bus.wire.js";
 import { repairQuarantinedCell } from "../src/cell-repair.wire.js";
-import { admitSignalWithoutVaultScanSync } from "../src/dispatch-admit.wire.js";
+import { admitSignal } from "../src/dispatch-admit.wire.js";
 import type { MirrorBinding } from "../src/driver.types.js";
 import { assertInstanceConfigNoDrift, syncInstanceConfigFromFile } from "../src/instance-sync.wire.js";
 import { encodeMirrorHeadCore } from "../src/mirror.core.js";
 import { assertMirrorFreshForWrite, verifyMirrorHeadFreshness } from "../src/mirror.wire.js";
-import { authorizeOutbox } from "../src/outbox.wire.js";
+import { authorizeOutbox } from "../src/outbox-ops.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { inImmediateTxn, withEngineDb } from "../src/store-txn.wire.js";
 import { initRuntimeMeta, readInstanceConfig } from "../src/store.wire.js";
@@ -50,7 +51,7 @@ const configJson = (over: Record<string, unknown> = {}): string =>
   });
 const openLive = (dir: string, over: Record<string, unknown> = {}) => {
   mkdirSync(join(dir, "private"), { recursive: true });
-  const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_dedup4", configJson(over));
   return store;
 };
@@ -60,7 +61,7 @@ describe("dedup-4 engine", () => {
     const dir = makeDir("lock");
     const store = openLive(dir);
     try {
-      const copy = openEngineStore({ dbPath: join(dir, "private", "supervisor-scratch.db"), policy: { kind: "bootstrap" } });
+      const copy = openEngineStore(join(dir, "private", "supervisor-scratch.db"), { kind: "bootstrap" });
       copy.close();
       expect(codeOf(() => restoreSnapshotFile(join(dir, "private", "capcli.db"), join(dir, "private", "supervisor-scratch.db")))).toBe(
         DiagCode.E_TXN_TIMEOUT,
@@ -84,11 +85,11 @@ describe("dedup-4 engine", () => {
     } finally {
       store.close();
     }
-    expect(codeOf(() => openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "existing", stateDir: dir } }))).toBe(
+    expect(codeOf(() => openEngineStore(join(dir, "private", "capcli.db"), { kind: "existing", stateDir: dir }))).toBe(
       DiagCode.E_ENV_MISMATCH,
     );
     writeFileSync(join(dir, "private", "instance.json"), configJson({ max_workers: 4 }));
-    const reopened = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "existing", stateDir: dir } });
+    const reopened = openEngineStore(join(dir, "private", "capcli.db"), { kind: "existing", stateDir: dir });
     reopened.close();
   });
 
@@ -97,7 +98,7 @@ describe("dedup-4 engine", () => {
     const store = openLive(dir);
     try {
       writeFileSync(join(dir, "private", "instance.json"), configJson());
-      const ro = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "readonly", stateDir: dir } });
+      const ro = openEngineStore(join(dir, "private", "capcli.db"), { kind: "readonly", stateDir: dir });
       try {
         expect(readInstanceConfig(ro).max_workers).toBe(2);
         expect(codeOf(() => withEngineDb(ro, "rw", (db) => db.run("UPDATE runtime_meta SET write_seq = 1 WHERE id = 1")))).toBe(
@@ -107,12 +108,13 @@ describe("dedup-4 engine", () => {
         ro.close();
       }
       writeFileSync(join(dir, "private", "instance.json"), configJson({ max_workers: 9 }));
-      expect(
-        codeOf(() => openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "readonly", stateDir: dir } })),
-      ).toBe(DiagCode.E_ENV_MISMATCH);
-      const probe = openEngineStore({
-        dbPath: join(dir, "private", "capcli.db"),
-        policy: { kind: "readonly", stateDir: dir, allowDrift: true },
+      expect(codeOf(() => openEngineStore(join(dir, "private", "capcli.db"), { kind: "readonly", stateDir: dir }))).toBe(
+        DiagCode.E_ENV_MISMATCH,
+      );
+      const probe = openEngineStore(join(dir, "private", "capcli.db"), {
+        kind: "readonly",
+        stateDir: dir,
+        allowDrift: true,
       });
       expect(readInstanceConfig(probe).max_workers).toBe(2);
       probe.close();
@@ -198,24 +200,23 @@ describe("dedup-4 engine", () => {
         diagnostic: { code: DiagCode.E_MIRROR_FENCED },
       });
       expect(codeOf(() => repairQuarantinedCell(store, "tenant", "order:ord1", false, 1_000))).toBe(DiagCode.E_MIRROR_FENCED);
-      expect(
-        codeOf(() =>
-          admitSignalWithoutVaultScanSync(
-            store,
-            {
-              target: "order.create",
-              payload: {},
-              schema: { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} },
-              permit_id: "perm1",
-              signal_id: "sig1",
-              taint: "clean",
-              require_clean: false,
-              scope_key: "tenant",
-            },
-            1_000,
-          ),
+      await expect(
+        admitSignal(
+          store,
+          {
+            target: "order.create",
+            payload: {},
+            schema: { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} },
+            permit_id: "perm1",
+            signal_id: "sig1",
+            taint: "clean",
+            require_clean: false,
+            scope_key: "tenant",
+          },
+          1_000,
+          { vaultScan: null },
         ),
-      ).toBe(DiagCode.E_MIRROR_FENCED);
+      ).rejects.toMatchObject({ diagnostic: { code: DiagCode.E_MIRROR_FENCED } });
     } finally {
       store.close();
     }

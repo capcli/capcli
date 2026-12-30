@@ -38,7 +38,7 @@ describe("apply vault ordering", () => {
     mkdirSync(join(stateDir, "private", "keys"), { recursive: true });
     writeFileSync(join(stateDir, "private", "keys", "bundle-signing.key"), generateEd25519KeyPairSync().privateKeyPem, { mode: 0o600 });
     writeFileSync(join(stateDir, "private", "instance.json"), INSTANCE_CONFIG);
-    const store = openEngineStore({ dbPath: join(stateDir, "private", "state.db"), policy: { kind: "bootstrap" } });
+    const store = openEngineStore(join(stateDir, "private", "state.db"), { kind: "bootstrap" });
     try {
       initRuntimeMeta(store, "inst_vault_ordering", INSTANCE_CONFIG);
       withEngineDb(store, "rw", (db) =>

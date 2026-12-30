@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { projectInspectCorr } from "../src/inspect-projection.core.js";
+import { projectInspectCorr } from "../src/inspect.core.js";
 import { mergeBoundaryPaginationCore } from "../src/jcs-payload.core.js";
 import { openSyncCacheDb } from "../src/sync-cache.wire.js";
 import type { SurfaceSyncDbConfig } from "../src/transport.types.js";

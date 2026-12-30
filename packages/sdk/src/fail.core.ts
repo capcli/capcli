@@ -10,7 +10,17 @@ export const assertPosIntCore = (n: number, label: string): number =>
 
 type UnknownFn = (...args: readonly unknown[]) => unknown;
 
-export const isUnknownFn = (value: unknown): value is UnknownFn => typeof value === "function";
+export const isFn = <T = UnknownFn>(value: unknown): value is T => typeof value === "function";
+
+export const strictStringArray = (values: readonly string[], label: string): readonly string[] => {
+  const out: string[] = [];
+  for (const item of values) {
+    if (item.length === 0) return contractFail(`${label} must be an array of non-empty strings`);
+    if (out.includes(item)) return contractFail(`${label} must not contain duplicates`);
+    out.push(item);
+  }
+  return Object.freeze(out);
+};
 
 const isSchemaValue = <TValue>(_value: JcsValue, errs: readonly string[]): _value is TValue & JcsValue => errs.length === 0;
 

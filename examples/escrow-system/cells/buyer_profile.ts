@@ -22,7 +22,7 @@ export const { manifest, handle, fixtures } = cell("buyer_profile")
   .messages({
     upsert: {
       schema: s.object(buyerFields()),
-      requireClean: true,
+      require_clean: true,
     },
   })
   .handlers({

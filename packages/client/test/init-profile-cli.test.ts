@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { CapsResult } from "@capcli/protocol";
-import { buildCliHelpText } from "../src/cli-help.core.js";
+import type { CapcliVerb } from "@capcli/protocol";
+import { renderHelpTextCore } from "@capcli/protocol";
 import { parseShellInvocation } from "../src/cli-parse.core.js";
+import { HELP_ENV_LINES } from "../src/control-emit.wire.js";
 import { formatCapsResult } from "../src/format.core.js";
+
+const buildCliHelpText = (verb?: CapcliVerb): string => renderHelpTextCore({ verb, envLines: HELP_ENV_LINES });
 
 describe("init --profile/--template cli", () => {
   test("parses profile and template as init wire args", () => {

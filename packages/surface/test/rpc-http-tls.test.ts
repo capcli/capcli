@@ -3,7 +3,8 @@ import { createConnection } from "node:net";
 import { startRpcHttpServer } from "../src/rpc-http.wire.js";
 import { resolveTransportAuthTokenCore } from "../src/surface-policy.core.js";
 
-const formatError = (msg: string, code?: string): string => JSON.stringify({ error: msg, code: code ?? null });
+const formatError = (error: { readonly code: string; readonly message: string }): string =>
+  JSON.stringify({ error: error.message, code: error.code });
 
 const postJson = (url: string, body: string, headers: Readonly<Record<string, string>> = {}): Promise<Response> =>
   fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
@@ -99,7 +100,7 @@ describe("rpc http bind policy", () => {
       await loopback.stop();
     }
     const allowed = await startRpcHttpServer("http://0.0.0.0:0/rpc", async (line) => line, formatError, {
-      allowPlaintextNonLoopback: true,
+      allow_plaintext_non_loopback: true,
     });
     try {
       const port = Number(new URL(allowed.endpoint).port);
@@ -197,7 +198,7 @@ describe("rpc bearer binding and host hardening", () => {
         return line;
       },
       formatError,
-      { allowPlaintextNonLoopback: true },
+      { allow_plaintext_non_loopback: true },
     );
     try {
       const port = Number(new URL(server.endpoint).port);

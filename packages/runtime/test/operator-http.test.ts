@@ -366,7 +366,7 @@ qdQHvgXeXlVUMLKQO8GZa7oV
 -----END PRIVATE KEY-----`;
 
 describe("operatorHttpRequest TLS material", () => {
-  test("verification is on by default; ca and client cert/key pass through; rejectUnauthorized opts out", async () => {
+  test("verification is on by default; ca and client cert/key pass through; reject_unauthorized opts out", async () => {
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -392,7 +392,7 @@ describe("operatorHttpRequest TLS material", () => {
       });
       expect(mtls.status).toBe(200);
 
-      const optedOut = await operatorHttpRequest({ url, method: "POST", body: "{}", maxBytes: 1024, tls: { rejectUnauthorized: false } });
+      const optedOut = await operatorHttpRequest({ url, method: "POST", body: "{}", maxBytes: 1024, tls: { reject_unauthorized: false } });
       expect(optedOut.status).toBe(200);
     } finally {
       await server.stop(true);

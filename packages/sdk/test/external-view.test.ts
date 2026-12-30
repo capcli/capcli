@@ -33,7 +33,7 @@ describe("s.opaque and .meta", () => {
       .partitioned("id")
       .state(s.object({ id: s.string(), props: s.opaque() }))
       .rights(["view:probe_view"])
-      .messages({ upsert: { schema: s.object({ id: s.string(), props: s.opaque() }), requireClean: true } })
+      .messages({ upsert: { schema: s.object({ id: s.string(), props: s.opaque() }), require_clean: true } })
       .handlers({ upsert: ({ payload, ctx }) => [ctx.mutate({ ...payload })] })
       .fixtures((f) => [
         f.turn({
@@ -76,7 +76,7 @@ describe("externalView builder", () => {
       .doc("impact traversal")
       .params(s.object({ root: s.string(), max_depth: s.int().optional() }))
       .row(s.object({ id: s.string(), depth: s.int(), title: s.string() }))
-      .simMock([{ id: "n2", depth: int(1), title: "Downstream" }])
+      .sim_mock([{ id: "n2", depth: int(1), title: "Downstream" }])
       .build();
     expect(spec.provider).toBe("graph");
     expect(spec.view).toBe("impact");
@@ -89,10 +89,10 @@ describe("externalView builder", () => {
   test("clean_only policy and validation failures", () => {
     const spec = externalView("graph", "clean_impact")
       .doc("clean impact")
-      .taintPolicy("clean_only")
+      .taint_policy("clean_only")
       .params(s.object({ root: s.string() }))
       .row(s.object({ id: s.string() }))
-      .simMock([])
+      .sim_mock([])
       .build();
     expect(spec.taint_policy).toBe("clean_only");
     expect(() => externalView("bad provider", "impact")).toThrow("invalid");
@@ -101,7 +101,7 @@ describe("externalView builder", () => {
         .doc("x")
         .params(s.object({ root: s.string() }))
         .row(s.object({ id: s.string() }))
-        .simMock([{ id: 3 }])
+        .sim_mock([{ id: 3 }])
         .build(),
     ).toThrow("does not match row schema");
     expect(() => externalView("graph", "impact").doc("x").params(s.string())).toThrow("object schema");

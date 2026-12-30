@@ -1,6 +1,6 @@
 import { cmpLex } from "@capcli/protocol";
 import ts from "typescript";
-import { parseTsSource, strLit, unwrapExprCore } from "./ast-util.core.js";
+import { strLit, unwrapExprCore } from "./ast-util.core.js";
 
 const propNameText = (name: ts.PropertyName): string | null =>
   ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : null;
@@ -64,7 +64,6 @@ const collectRights = (sf: ts.SourceFile, node: ts.Node): readonly string[] => [
   ...node.getChildren(sf).flatMap((child) => collectRights(sf, child)),
 ];
 
-export function inferCellRightsCore(sourceText: string): readonly string[] {
-  const sf = parseTsSource("module.ts", sourceText);
+export function inferCellRightsCore(sf: ts.SourceFile): readonly string[] {
   return [...new Set(collectRights(sf, sf))].sort(cmpLex);
 }

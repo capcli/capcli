@@ -55,17 +55,13 @@ const commonFields = (verb: string, payload: JcsObject): LogControlParams => {
 
 export function parseLogSnapshotPayloadCore(payload: JcsObject): LogSnapshotControlParams {
   const verb = "log.snapshot";
-  assertClosedKeys(payload, ["mode", "scope_key", "cell_types", "limit", "max_taint", "after_key"], `${verb} payload`, {
-    style: "key-suggest",
-  });
+  assertClosedKeys(payload, ["mode", "scope_key", "cell_types", "limit", "max_taint", "after_key"], `${verb} payload`, {});
   const afterKey = optStr(payload, "after_key", { label: `${verb} payload after_key`, nonEmpty: true });
   return { ...commonFields(verb, payload), ...(afterKey !== undefined ? { afterKey } : {}) };
 }
 
 export function parseLogTailPayloadCore(payload: JcsObject): LogTailControlParams {
   const verb = "log.tail";
-  assertClosedKeys(payload, ["mode", "scope_key", "cell_types", "limit", "max_taint", "after_seq"], `${verb} payload`, {
-    style: "key-suggest",
-  });
+  assertClosedKeys(payload, ["mode", "scope_key", "cell_types", "limit", "max_taint", "after_seq"], `${verb} payload`, {});
   return { ...commonFields(verb, payload), afterSeq: optInt(payload, "after_seq", { label: `${verb} payload after_seq`, min: 0 }) ?? 0 };
 }

@@ -9,33 +9,33 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import {
-  dirname,
   ensureDir,
-  existsSync,
-  join,
+  joinPath,
   newTraceId,
+  parentDir,
+  pathExists,
   readFileBytes,
   readOptionalTextFile,
   removeTree,
   rename,
-  stderrLog,
   walkWorktreeEntries,
   writeAtomicBytes,
+  writeStderrJsonLog,
 } from "@capcli/runtime";
 
 const PUBLIC_FILE_MODE = 0o644;
 
 const bundleDirMatches = (dir: string, staged: StagedBundleArtifact): boolean => {
   try {
-    const regText = readOptionalTextFile(join(dir, "registry.json"));
-    const dtsText = readOptionalTextFile(join(dir, "contracts.d.ts"));
-    const vaultRefsText = readOptionalTextFile(join(dir, "vault_refs.json"));
+    const regText = readOptionalTextFile(joinPath(dir, "registry.json"));
+    const dtsText = readOptionalTextFile(joinPath(dir, "contracts.d.ts"));
+    const vaultRefsText = readOptionalTextFile(joinPath(dir, "vault_refs.json"));
     if (regText === null || dtsText === null || vaultRefsText === null) return false;
     if (regText !== canonicalizeJcs(staged.registry)) return false;
     if (dtsText !== staged.contracts_dts) return false;
     if (vaultRefsText !== canonicalizeJcs(staged.vault_refs)) return false;
     for (const [rel, bytes] of objectEntries(staged.cell_js_files)) {
-      const existing = readFileBytes(join(dir, rel), { maxBytes: bytes.byteLength + 1 });
+      const existing = readFileBytes(joinPath(dir, rel), { maxBytes: bytes.byteLength + 1 });
       if (existing.byteLength !== bytes.byteLength) return false;
       for (let i = 0; i < bytes.byteLength; i += 1) if (existing[i] !== bytes[i]) return false;
     }
@@ -54,22 +54,22 @@ const bundleDirMatches = (dir: string, staged: StagedBundleArtifact): boolean =>
 
 export function materializeBundleDir(bundlesDir: string, staged: StagedBundleArtifact): void {
   assertBundleSha64(staged.bundle_sha256, "engine");
-  const finalDir = join(bundlesDir, staged.bundle_sha256);
-  if (existsSync(finalDir) && bundleDirMatches(finalDir, staged)) return;
+  const finalDir = joinPath(bundlesDir, staged.bundle_sha256);
+  if (pathExists(finalDir) && bundleDirMatches(finalDir, staged)) return;
   ensureDir(bundlesDir);
-  const tmpDir = join(bundlesDir, `.${staged.bundle_sha256}.tmp-${newTraceId()}`);
+  const tmpDir = joinPath(bundlesDir, `.${staged.bundle_sha256}.tmp-${newTraceId()}`);
   ensureDir(tmpDir);
   try {
-    writeAtomicBytes(join(tmpDir, "registry.json"), utf8Bytes(canonicalizeJcs(staged.registry)), { mode: PUBLIC_FILE_MODE });
-    writeAtomicBytes(join(tmpDir, "contracts.d.ts"), utf8Bytes(staged.contracts_dts), { mode: PUBLIC_FILE_MODE });
-    writeAtomicBytes(join(tmpDir, "vault_refs.json"), utf8Bytes(canonicalizeJcs(staged.vault_refs)), { mode: PUBLIC_FILE_MODE });
+    writeAtomicBytes(joinPath(tmpDir, "registry.json"), utf8Bytes(canonicalizeJcs(staged.registry)), { mode: PUBLIC_FILE_MODE });
+    writeAtomicBytes(joinPath(tmpDir, "contracts.d.ts"), utf8Bytes(staged.contracts_dts), { mode: PUBLIC_FILE_MODE });
+    writeAtomicBytes(joinPath(tmpDir, "vault_refs.json"), utf8Bytes(canonicalizeJcs(staged.vault_refs)), { mode: PUBLIC_FILE_MODE });
     for (const [rel, bytes] of objectEntries(staged.cell_js_files)) {
-      const dest = join(tmpDir, rel);
-      ensureDir(dirname(dest));
+      const dest = joinPath(tmpDir, rel);
+      ensureDir(parentDir(dest));
       writeAtomicBytes(dest, bytes, { mode: PUBLIC_FILE_MODE });
     }
-    if (existsSync(finalDir)) {
-      const staleDir = join(bundlesDir, `.${staged.bundle_sha256}.stale-${newTraceId()}`);
+    if (pathExists(finalDir)) {
+      const staleDir = joinPath(bundlesDir, `.${staged.bundle_sha256}.stale-${newTraceId()}`);
       rename(finalDir, staleDir);
       try {
         rename(tmpDir, finalDir);
@@ -80,7 +80,7 @@ export function materializeBundleDir(bundlesDir: string, staged: StagedBundleArt
       try {
         removeTree(staleDir);
       } catch (cleanupErr) {
-        stderrLog("bundle_stale_cleanup_failed", { dir: staleDir, error: String(cleanupErr) });
+        writeStderrJsonLog("bundle_stale_cleanup_failed", { dir: staleDir, error: String(cleanupErr) });
       }
     } else {
       rename(tmpDir, finalDir);
@@ -89,7 +89,7 @@ export function materializeBundleDir(bundlesDir: string, staged: StagedBundleArt
     try {
       removeTree(tmpDir);
     } catch (cleanupErr) {
-      stderrLog("bundle_tmp_cleanup_failed", { dir: tmpDir, error: String(cleanupErr) });
+      writeStderrJsonLog("bundle_tmp_cleanup_failed", { dir: tmpDir, error: String(cleanupErr) });
     }
     throw err;
   }
@@ -106,15 +106,15 @@ interface StagedBundleDirBytes {
 
 export function readStagedBundleDir(bundlesDir: string, bundleSha: string): StagedBundleDirBytes {
   assertBundleSha64(bundleSha, "caller");
-  const dir = join(bundlesDir, bundleSha);
-  if (!existsSync(dir)) {
+  const dir = joinPath(bundlesDir, bundleSha);
+  if (!pathExists(dir)) {
     throw createCapcliError({
       code: DiagCode.E_NEEDS_INPUT,
       remedy: `staged bundle ${bundleSha} missing: ${dir} does not exist; run capcli verify first`,
       culprit: "caller",
     });
   }
-  const registryText = readOptionalTextFile(join(dir, "registry.json"));
+  const registryText = readOptionalTextFile(joinPath(dir, "registry.json"));
   if (registryText === null) {
     throw createCapcliError({
       code: DiagCode.E_NEEDS_INPUT,
@@ -122,7 +122,7 @@ export function readStagedBundleDir(bundlesDir: string, bundleSha: string): Stag
       culprit: "caller",
     });
   }
-  const contractsDts = readOptionalTextFile(join(dir, "contracts.d.ts"));
+  const contractsDts = readOptionalTextFile(joinPath(dir, "contracts.d.ts"));
   if (contractsDts === null) {
     throw createCapcliError({
       code: DiagCode.E_NEEDS_INPUT,
@@ -149,8 +149,8 @@ export function readStagedBundleDir(bundlesDir: string, bundleSha: string): Stag
     dir,
     registryText,
     contractsDts,
-    vaultRefsText: readOptionalTextFile(join(dir, "vault_refs.json")),
-    sigText: readOptionalTextFile(join(dir, BUNDLE_SIG_FILENAME)),
+    vaultRefsText: readOptionalTextFile(joinPath(dir, "vault_refs.json")),
+    sigText: readOptionalTextFile(joinPath(dir, BUNDLE_SIG_FILENAME)),
     cellJsFiles,
   };
 }
@@ -159,7 +159,7 @@ export const writeContractsDts = (destFile: string, contractsDts: string): void 
   writeAtomicBytes(destFile, utf8Bytes(contractsDts), { mode: 0o600 });
 
 export const promotePublicSdkContracts = (bundlesDir: string, contractsDts: string): void =>
-  writeContractsDts(join(dirname(bundlesDir), "sdk", "contracts.d.ts"), contractsDts);
+  writeContractsDts(joinPath(parentDir(bundlesDir), "sdk", "contracts.d.ts"), contractsDts);
 
 export function readBundleDirFiles(bundleDir: string): Readonly<Record<string, Uint8Array>> {
   const out: Record<string, Uint8Array> = {};
@@ -167,4 +167,10 @@ export function readBundleDirFiles(bundleDir: string): Readonly<Record<string, U
   return out;
 }
 
-export const stateDirFromBundlesDir = (bundlesDir: string): string => dirname(dirname(bundlesDir));
+export const stateDirFromBundlesDir = (bundlesDir: string): string => parentDir(parentDir(bundlesDir));
+
+export function writeBundleSig(bundleDir: string, sigJson: string): void {
+  writeAtomicBytes(joinPath(bundleDir, BUNDLE_SIG_FILENAME), utf8Bytes(sigJson), { mode: PUBLIC_FILE_MODE });
+}
+
+export const readBundleSigText = (bundleDir: string): string | null => readOptionalTextFile(joinPath(bundleDir, BUNDLE_SIG_FILENAME));

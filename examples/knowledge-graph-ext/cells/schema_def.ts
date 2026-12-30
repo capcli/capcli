@@ -18,7 +18,7 @@ export const { manifest, handle, fixtures } = cell("schema_def")
   .state(schemaDefSchema)
   .rights([])
   .messages({
-    define: { schema: schemaDefSchema, requireClean: true },
+    define: { schema: schemaDefSchema, require_clean: true },
   })
   .handlers({
     define: ({ payload, ctx }) => (payload.kind !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })]),

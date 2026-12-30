@@ -23,15 +23,15 @@ export default viewExtension("graph")
     outcomes: ["committed"],
     cells: ["node"],
     meta: { role: "node" },
-    batchSize: 128,
-    pollMs: 25,
+    batch_size: 128,
+    poll_ms: 25,
     poison: "quarantine",
   })
   .limits({
-    maxQueryMs: 250,
-    maxViewRows: 200,
-    checkpointEveryOps: 1_000,
-    checkpointEveryMs: 30_000,
+    max_query_ms: 250,
+    max_view_rows: 200,
+    checkpoint_every_ops: 1_000,
+    checkpoint_every_ms: 30_000,
   })
   .lifecycle({
     open: createGraphStore,
@@ -65,7 +65,7 @@ export default viewExtension("graph")
   .views({
     impact: {
       doc: "Transitive outbound graph impact traversal",
-      taintPolicy: "aggregate",
+      taint_policy: "aggregate",
       key: "id",
       params: s.object({ root: s.string(), max_depth: s.int().optional() }),
       row: s.object({ id: s.string(), depth: s.number(), title: s.string() }),
@@ -75,7 +75,7 @@ export default viewExtension("graph")
         const queue: { readonly id: string; readonly depth: number }[] = [{ id: params.root, depth: 0 }];
         const items: { readonly id: string; readonly depth: number; readonly title: string }[] = [];
         let taint: "clean" | "untrusted" = "clean";
-        while (queue.length > 0 && items.length < ctx.fetchLimit) {
+        while (queue.length > 0 && items.length < ctx.fetch_limit) {
           const current = queue.shift();
           if (current === undefined || seen.has(current.id)) continue;
           seen.add(current.id);

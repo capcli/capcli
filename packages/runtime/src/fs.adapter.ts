@@ -38,9 +38,9 @@ import {
   isEnoent,
   relativePathEscapes,
   retryOnWindowsBusyCore,
+  sleepSyncCore,
   utf8Bytes,
 } from "@capcli/protocol";
-import type { SleepSyncFn } from "./runtime.types.js";
 
 const IS_WIN32 = process.platform === "win32";
 
@@ -67,7 +67,7 @@ function confinedJoin(rootDir: string, rawRelPath: string): string {
   return target;
 }
 
-export interface FileStat {
+interface FileStat {
   readonly size: number;
   readonly mode: number;
   readonly uid: number;
@@ -80,14 +80,14 @@ export interface FileStat {
   readonly isSocket: boolean;
 }
 
-export interface DirEntry {
+interface DirEntry {
   readonly name: string;
   readonly isFile: boolean;
   readonly isDirectory: boolean;
   readonly isSymbolicLink: boolean;
 }
 
-export interface WrapFsErrOptions {
+interface WrapFsErrOptions {
   readonly missingCode?: DiagnosticCode | undefined;
   readonly missingMessage?: string | undefined;
 }
@@ -155,7 +155,17 @@ export function lstat(path: string): FileStat {
   return toFileStat(lstatSync(path, { bigint: true }));
 }
 
-export { existsSync, mkdtempSync, readdirSync };
+export function pathExists(path: string): boolean {
+  return existsSync(path);
+}
+
+export function makeTempDir(prefix: string): string {
+  return mkdtempSync(prefix);
+}
+
+export function readDirNames(path: string): string[] {
+  return readdirSync(path);
+}
 
 export function makeSocketSafeTempDir(prefix: string, shortPrefix: string): string {
   const socketPathFits = (dir: string): boolean => join(dir, ".capcli", "public", "capcli.sock").length <= 100;
@@ -182,12 +192,12 @@ export function removeTree(path: string): void {
   rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }
 
-function renameWithRetry(sleepSync: SleepSyncFn, fromPath: string, toPath: string): void {
-  retryOnWindowsBusyCore(() => renameSync(fromPath, toPath), sleepSync, IS_WIN32);
+function renameWithRetry(fromPath: string, toPath: string): void {
+  retryOnWindowsBusyCore(() => renameSync(fromPath, toPath), sleepSyncCore, IS_WIN32);
 }
 
-export function renameWithDeps(sleepSync: SleepSyncFn, fromPath: string, toPath: string): void {
-  renameWithRetry(sleepSync, fromPath, toPath);
+export function rename(fromPath: string, toPath: string): void {
+  renameWithRetry(fromPath, toPath);
 }
 
 export function chmodPath(path: string, mode: number): void {
@@ -226,7 +236,7 @@ function walkEntryKind(st: {
   return st.isFile() ? "file" : "other";
 }
 
-export interface WalkDirEntry {
+interface WalkDirEntry {
   readonly relPath: string;
   readonly absPath: string;
   readonly name: string;
@@ -260,7 +270,7 @@ const O_NOFOLLOW_RDONLY = constants.O_RDONLY | constants.O_NOFOLLOW | constants.
 
 const DEFAULT_READ_MAX_BYTES = 64 * 1024 * 1024;
 
-export interface ReadFileBytesOptions {
+interface ReadFileBytesOptions {
   readonly noFollow?: boolean | undefined;
   readonly maxBytes?: number | undefined;
 }
@@ -424,7 +434,7 @@ function assertRegularOrMissing(filePath: string): void {
   ignoreEnoentCore(() => assertRegularFile(filePath, `refusing to overwrite non-regular file ${filePath}`, "engine"));
 }
 
-export interface AtomicWriteOptions {
+interface AtomicWriteOptions {
   readonly mode: number;
   readonly dirMode?: number | undefined;
 }
@@ -440,14 +450,14 @@ function writeBytesFsyncClose(fd: number, bytes: Uint8Array, mode: number): void
   }
 }
 
-export function writeAtomicBytesWithDeps(sleepSync: SleepSyncFn, filePath: string, bytes: Uint8Array, opts: AtomicWriteOptions): void {
+export function writeAtomicBytes(filePath: string, bytes: Uint8Array, opts: AtomicWriteOptions): void {
   const target = resolve(filePath);
   ensureDir(dirname(target), { mode: opts.dirMode ?? 0o700 });
   assertRegularOrMissing(target);
   const tmp = `${target}.${crypto.randomUUID()}.tmp`;
   writeBytesFsyncClose(openSync(tmp, O_ATOMIC_CREATE, opts.mode), bytes, opts.mode);
   try {
-    renameWithRetry(sleepSync, tmp, target);
+    renameWithRetry(tmp, target);
     fsyncDirSync(dirname(target));
   } catch (err) {
     try {
@@ -460,7 +470,7 @@ export function writeAtomicBytesWithDeps(sleepSync: SleepSyncFn, filePath: strin
   }
 }
 
-export function appendBytesFile(filePath: string, bytes: Uint8Array): void {
+function appendBytesFile(filePath: string, bytes: Uint8Array): void {
   ensureDir(dirname(resolve(filePath)), { mode: 0o700 });
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW;
   writeBytesFsyncClose(openSync(filePath, flags, 0o600), bytes, 0o600);
@@ -470,12 +480,12 @@ export function appendTextFile(filePath: string, content: string): void {
   appendBytesFile(filePath, utf8Bytes(content));
 }
 
-export function writeBinaryFileWithDeps(sleepSync: SleepSyncFn, outPath: string, bytes: Uint8Array): void {
-  writeAtomicBytesWithDeps(sleepSync, outPath, bytes, { mode: privateAwareFileMode(outPath), dirMode: privateAwareDirMode(outPath) });
+export function writeBinaryFile(outPath: string, bytes: Uint8Array): void {
+  writeAtomicBytes(outPath, bytes, { mode: privateAwareFileMode(outPath), dirMode: privateAwareDirMode(outPath) });
 }
 
-export function writeTextFileWithDeps(sleepSync: SleepSyncFn, filePath: string, content: string): void {
-  writeBinaryFileWithDeps(sleepSync, filePath, utf8Bytes(content));
+export function writeTextFile(filePath: string, content: string): void {
+  writeBinaryFile(filePath, utf8Bytes(content));
 }
 
 export function writeNewFile(filePath: string, data: string | Uint8Array, opts: { readonly mode: number }): void {
@@ -489,21 +499,15 @@ export function overwriteFileBytes(filePath: string, bytes: Uint8Array, opts: { 
   writeBytesFsyncClose(openSync(filePath, flags, opts.mode), bytes, opts.mode);
 }
 
-export interface ConfinedWriteOptions {
+interface ConfinedWriteOptions {
   readonly mode?: number | undefined;
   readonly dirMode?: number | undefined;
 }
 
-export function writeConfinedFileWithDeps(
-  sleepSync: SleepSyncFn,
-  rootDir: string,
-  rawRelPath: string,
-  bytes: Uint8Array,
-  opts?: ConfinedWriteOptions,
-): void {
+export function writeConfinedFile(rootDir: string, rawRelPath: string, bytes: Uint8Array, opts?: ConfinedWriteOptions): void {
   const target = confinedJoin(rootDir, rawRelPath);
   ignoreEnoentCore(() => assertNoSymlinkEscape(target, realpathSync(resolve(rootDir)), rawRelPath));
-  writeAtomicBytesWithDeps(sleepSync, target, bytes, { mode: opts?.mode ?? 0o600, dirMode: opts?.dirMode ?? 0o700 });
+  writeAtomicBytes(target, bytes, { mode: opts?.mode ?? 0o600, dirMode: opts?.dirMode ?? 0o700 });
 }
 
 function assertNoSymlinkEscape(target: string, realBase: string, rawPath: string): void {
@@ -535,13 +539,7 @@ function assertNoSymlinkEscape(target: string, realBase: string, rawPath: string
   }
 }
 
-export function writeConfinedClientFileWithDeps(
-  sleepSync: SleepSyncFn,
-  rawPath: string,
-  bytes: Uint8Array,
-  baseDir: string,
-  opts?: ConfinedWriteOptions,
-): void {
+export function writeConfinedClientFile(rawPath: string, bytes: Uint8Array, baseDir: string, opts?: ConfinedWriteOptions): void {
   const clean = assertSafeRelativePath(rawPath);
   assertWindowsSafeRelative(clean, rawPath);
   const realBase = realpathSync(baseDir);
@@ -553,7 +551,7 @@ export function writeConfinedClientFileWithDeps(
       culprit: "caller",
     });
   assertNoSymlinkEscape(target, realBase, rawPath);
-  writeAtomicBytesWithDeps(sleepSync, target, bytes, { mode: opts?.mode ?? 0o644, dirMode: opts?.dirMode ?? 0o755 });
+  writeAtomicBytes(target, bytes, { mode: opts?.mode ?? 0o644, dirMode: opts?.dirMode ?? 0o755 });
 }
 
 export function assertPrivateKeyFileMode(keyPath: string, label: string): void {
@@ -579,4 +577,9 @@ export function assertPrivateKeyFileMode(keyPath: string, label: string): void {
       culprit: "caller",
     });
   }
+}
+
+export function writePrivateKeyFileAtomic(keyPath: string, pem: string): void {
+  writeAtomicBytes(keyPath, utf8Bytes(pem), { mode: 0o600, dirMode: 0o700 });
+  assertPrivateKeyFileMode(keyPath, "private key");
 }

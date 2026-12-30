@@ -1,9 +1,11 @@
-import type { InspectCommandOptions, ParsedCommand, VerbResult } from "@capcli/protocol";
 import {
   type CapcliVerb,
   type CliCommandSpec,
   DiagCode,
   FROZEN_LIMITS,
+  type InspectCommandOptions,
+  type ParsedCommand,
+  type VerbResult,
   createCapcliError,
   parseRootConfig,
   resolveCommandSpec,
@@ -56,9 +58,9 @@ export function assertInspectFlagApplicabilityCore(
   opts: InspectCommandOptions,
   sync?: AxisFlags,
 ): void {
-  if (opts.forPermit !== undefined && kind !== "cell")
+  if (opts.for_permit !== undefined && kind !== "cell")
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "--for is only valid on inspect <cell>" });
-  if (opts.forPermit !== undefined && opts.turns)
+  if (opts.for_permit !== undefined && opts.turns)
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
       remedy: "--for is invalid with --turns; --for applies to inspect <cell>",

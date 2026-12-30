@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { buildBundleMetadata, materializeStagedBundle } from "@capcli/governance";
 import { DiagCode, parseSystemManifest } from "@capcli/protocol";
 import { readExportedBundleDir } from "../src/bundle.wire.js";
-import { ensureBundleSigningKey } from "../src/init-workspace.wire.js";
+import { ensureBundleSigningKey } from "../src/init.wire.js";
 import { exportVerifyClientFiles } from "../src/surface-verify.wire.js";
 
 const enc = new TextEncoder();

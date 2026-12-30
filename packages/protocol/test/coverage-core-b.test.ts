@@ -66,11 +66,11 @@ describe("errors projections", () => {
   test("buildDivergenceConflict with and without token/divergence", () => {
     const withToken = buildDivergenceConflict("E_CAS_DRIFT", "state drifted", "diff line", "tok123", "trace1");
     expect(withToken.outcome).toBe("CONFLICT");
-    expect(withToken.error?.hint).toContain("--if-state tok123");
+    expect(withToken.error?.message).toContain("--if-state tok123");
     expect(withToken.error?.retryable).toBe(true);
     expect(withToken.frame?.text).toContain("diff line");
     const bare = buildDivergenceConflict("E_CONTRACT_VIOLATION", "bad", "", null, "trace2");
-    expect(bare.error?.hint).toBe("bad");
+    expect(bare.error?.message).toBe("bad");
     expect(bare.error?.retryable).toBe(false);
     expect(bare.frame?.text).toStartWith("! err=");
   });

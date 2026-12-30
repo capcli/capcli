@@ -5,8 +5,9 @@ import { findApprovalGateCandidatesCore } from "./approval-gate.core.js";
 import { readActiveCells } from "./cell.wire.js";
 import type { ApprovalGateCandidateFact, MirrorBinding } from "./driver.types.js";
 import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
-import { grantPermitFromGrantorRow, insertPermit, readPermitByHash, revokePermitRow } from "./permit-table.wire.js";
+import { grantPermitFromGrantorRow, insertPermit, readPermitByHash, revokePermitRowInTxn } from "./permit-table.wire.js";
 import { assertActivePermitCore, assertAgentIntentCore, buildNewPermitRecordCore, narrowScopeKey } from "./permit.core.js";
+import { cancelQueuedSignalsForPermitInTxn } from "./signal-store.wire.js";
 import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 
 import type { EngineStore } from "./store.types.js";
@@ -37,6 +38,17 @@ export function grantPermitFromGrantor(store: EngineStore, grantorPermitId: stri
   assertMirrorSyncVerifiableSync(store);
   const built = buildGrantRecord(input);
   return grantPermitFromGrantorRow(store, grantorPermitId, built);
+}
+
+export function revokePermitRow(store: EngineStore, permitId: string, nowMs: number): boolean {
+  return store.txn.inImmediate((db) => {
+    const revoked = revokePermitRowInTxn(db, permitId, nowMs);
+    if (revoked) {
+      cancelQueuedSignalsForPermitInTxn(db, permitId);
+      store.txn.bumpSeq(db, "meta");
+    }
+    return revoked;
+  });
 }
 
 export async function revokePermit(store: EngineStore, permitId: string, nowMs: number, mirror?: MirrorBinding): Promise<boolean> {

@@ -5,6 +5,7 @@ import {
   DiagCode,
   type JcsValue,
   type SchemaMetaMap,
+  type Taint,
   canonicalizeJcs,
   cmpLex,
   createCapcliError,
@@ -18,7 +19,7 @@ export const BUNDLE_CHANGED_TARGET = "bundle.swap";
 
 export const isBundleChangedRowCore = (row: JournalRow): boolean => row.target === BUNDLE_CHANGED_TARGET && row.cell_type === "";
 
-export const isCursorExpiredCore = (afterSeq: number, minRetainedSeq: number | null, highWaterSeq: number): boolean => {
+const isCursorExpiredCore = (afterSeq: number, minRetainedSeq: number | null, highWaterSeq: number): boolean => {
   if (afterSeq <= 0) return false;
   if (afterSeq > highWaterSeq) return true;
   return minRetainedSeq !== null && afterSeq < minRetainedSeq - 1;
@@ -36,12 +37,10 @@ export const assertCursorLiveCore = (afterSeq: number, minRetainedSeq: number | 
 export const highWaterCore = (kernelCommitSeq: number, lastScannedSeq: number | null, exhausted: boolean): number =>
   exhausted || lastScannedSeq === null ? kernelCommitSeq : lastScannedSeq;
 
-type RowEntrySource = Pick<CellRow, "state_epoch" | "schema_ver" | "cell_type" | "partition_key" | "scope_key" | "taint" | "deleted_at">;
-
 const buildRowEntryCore = (
   commitSeq: number,
   seq: number,
-  source: RowEntrySource,
+  source: Pick<ChangefeedRowEntry, "state_epoch" | "schema_ver" | "cell_type" | "partition_key" | "scope_key" | "taint" | "deleted_at">,
   ctxTs: number,
   postState: JcsValue | null,
   meta: SchemaMetaMap | undefined,
@@ -61,7 +60,7 @@ const buildRowEntryCore = (
   ...(meta !== undefined ? { meta } : {}),
 });
 
-export const rowEntryCore = (row: JournalRow, postState: JcsValue | null, meta: SchemaMetaMap | undefined): ChangefeedRowEntry =>
+const rowEntryCore = (row: JournalRow, postState: JcsValue | null, meta: SchemaMetaMap | undefined): ChangefeedRowEntry =>
   buildRowEntryCore(row.commit_seq ?? 0, row.seq, row, row.ctx_ts, postState, meta);
 
 export const cellSnapshotEntryCore = (
@@ -88,9 +87,7 @@ export const bundleChangedEntryCore = (row: JournalRow): ChangefeedBundleChanged
 export const changefeedEntryCore = (row: JournalRow, postState: JcsValue | null, meta: SchemaMetaMap | undefined): ChangefeedEntry =>
   isBundleChangedRowCore(row) ? bundleChangedEntryCore(row) : rowEntryCore(row, postState, meta);
 
-type LogMaxTaint = "clean" | "untrusted";
-
-export const assertMaxTaintCore = (maxTaint: LogMaxTaint | undefined): void => {
+export const assertMaxTaintCore = (maxTaint: Taint | undefined): void => {
   if (maxTaint !== undefined && maxTaint !== "clean" && maxTaint !== "untrusted")
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
@@ -110,7 +107,7 @@ export const assertSnapshotLimitCore = (limit: number | undefined): void => {
     });
 };
 
-export const evictUntrustedEntryCore = (entry: ChangefeedEntry, maxTaint: LogMaxTaint | undefined): ChangefeedEntry =>
+export const evictUntrustedEntryCore = (entry: ChangefeedEntry, maxTaint: Taint | undefined): ChangefeedEntry =>
   maxTaint === "clean" && entry.kind === "row" && entry.taint === "untrusted" ? { ...entry, post_state: null } : entry;
 
 type SnapshotCursorKey = readonly [string, string, string, number, number];
@@ -125,14 +122,6 @@ const snapshotKeyOf = (entry: ChangefeedRowEntry): SnapshotCursorKey => [
 
 const compareSnapshotKeys = (a: SnapshotCursorKey, b: SnapshotCursorKey): number =>
   cmpLex(a[0], b[0]) || cmpLex(a[1], b[1]) || cmpLex(a[2], b[2]) || a[3] - b[3] || a[4] - b[4];
-
-const malformedCursor = (): never => {
-  throw createCapcliError({
-    code: DiagCode.E_CONTRACT_VIOLATION,
-    remedy: "log.snapshot after_key is not a valid snapshot cursor; restart pagination without after_key",
-    culprit: "caller",
-  });
-};
 
 const isNonNegativeInt = (value: JcsValue | undefined): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0;
@@ -157,11 +146,25 @@ const parseSnapshotCursorCore = (afterKey: string): SnapshotCursorKey => {
   try {
     parsed = parseJcs(afterKey);
   } catch {
-    return malformedCursor();
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: "log.snapshot after_key is not a valid snapshot cursor; restart pagination without after_key",
+      culprit: "caller",
+    });
   }
-  if (!isArrayOf(parsed) || parsed.length !== 5) return malformedCursor();
+  if (!isArrayOf(parsed) || parsed.length !== 5)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: "log.snapshot after_key is not a valid snapshot cursor; restart pagination without after_key",
+      culprit: "caller",
+    });
   const key = cursorKeyOf(parsed[0], parsed[1], parsed[2], parsed[3], parsed[4]);
-  if (key === null || canonicalizeJcs(parsed) !== afterKey) return malformedCursor();
+  if (key === null || canonicalizeJcs(parsed) !== afterKey)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: "log.snapshot after_key is not a valid snapshot cursor; restart pagination without after_key",
+      culprit: "caller",
+    });
   return key;
 };
 

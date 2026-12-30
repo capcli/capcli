@@ -8,9 +8,9 @@ const candidates = [
   join(rootDir, "node_modules", "@biomejs", `cli-${process.platform}-${process.arch}`, exeName),
   join(rootDir, "node_modules", ".bin", exeName),
 ];
-const biome = candidates.find((candidate) => existsSync(candidate));
+const biome = candidates.find((candidate) => existsSync(candidate)) ?? Bun.which(exeName) ?? Bun.which("biome") ?? undefined;
 if (!biome) {
-  console.error(`lint:biome: no biome executable found (looked in ${candidates.join(", ")}); run bun install --force`);
+  console.error(`lint:biome: no biome executable found (looked in ${candidates.join(", ")} and PATH); run bun install --force`);
   process.exit(1);
 }
 

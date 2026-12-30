@@ -1,19 +1,14 @@
-import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import {
-  type CapcliDomainError,
   DiagCode,
-  type IsolationLevel,
   type IsolationProfile,
+  type WorkerSandboxMode,
   bunExecutableNotFoundError,
   createCapcliError,
-  extractErrCode,
   utf8Bytes,
 } from "@capcli/protocol";
-import type { AfterMsFn, RemoveTreeFn } from "./runtime.types.js";
-
-export type WorkerSandboxMode = "required" | "cooperative";
 
 interface SpawnCore {
   readonly cmd: readonly string[];
@@ -26,71 +21,7 @@ export interface WorkerSpawnPlan extends SpawnCore {
   readonly cleanup: () => void;
 }
 
-export interface SandboxDeps {
-  readonly afterMs: AfterMsFn;
-  readonly removeTree: RemoveTreeFn;
-}
-
-export interface StoreIsolationDeps {
-  readonly platform?: string | undefined;
-  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
-  readonly exists?: ((path: string) => boolean) | undefined;
-  readonly readText?: ((path: string) => string) | undefined;
-  readonly statUid?: ((path: string) => number) | undefined;
-  readonly getuid?: (() => number) | undefined;
-}
-
-interface ResolvedStoreIsolationDeps {
-  readonly platform: string;
-  readonly env: Readonly<Record<string, string | undefined>>;
-  readonly exists: (path: string) => boolean;
-  readonly readText: (path: string) => string;
-  readonly statUid: (path: string) => number;
-  readonly getuid: (() => number) | undefined;
-}
-
-const resolveStoreIsolationDeps = (deps: StoreIsolationDeps): ResolvedStoreIsolationDeps => {
-  const platform = deps.platform ?? process.platform;
-  const processGetuid = typeof process.getuid === "function" ? process.getuid.bind(process) : undefined;
-  return {
-    platform,
-    env: deps.env ?? process.env,
-    exists: deps.exists ?? ((path: string): boolean => existsSync(path)),
-    readText: deps.readText ?? ((path: string): string => readFileSync(path, "utf8")),
-    statUid: deps.statUid ?? ((path: string): number => statSync(path).uid),
-    getuid: platform === "win32" ? undefined : (deps.getuid ?? processGetuid),
-  };
-};
-
-const linuxContainerConfined = (deps: ResolvedStoreIsolationDeps): boolean =>
-  deps.platform === "linux" &&
-  (deps.exists("/.dockerenv") ||
-    (deps.exists("/proc/1/cgroup") && /(docker|containerd|kubepods|lxc)/.test(deps.readText("/proc/1/cgroup"))));
-
-const foreignOwnedStore = (dbPath: string, deps: ResolvedStoreIsolationDeps): boolean =>
-  deps.getuid !== undefined && deps.exists(dbPath) && deps.statUid(dbPath) !== deps.getuid();
-
-export function detectStoreIsolationWithDeps(dbPath: string, deps: StoreIsolationDeps): IsolationLevel {
-  const resolved = resolveStoreIsolationDeps(deps);
-  if (resolved.env["CAPCLI_CONFINED"] === "1") return "host-confined";
-  try {
-    if (linuxContainerConfined(resolved) || foreignOwnedStore(dbPath, resolved)) return "host-confined";
-  } catch (err) {
-    if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") return "host-confined";
-  }
-  return "cooperative";
-}
-
-export function detectStoreIsolation(dbPath: string): IsolationLevel {
-  return detectStoreIsolationWithDeps(dbPath, {});
-}
-
-const sandboxUnavailable = (reason: string): CapcliDomainError =>
-  createCapcliError({
-    code: DiagCode.E_SANDBOX_UNAVAILABLE,
-    remedy: `worker sandbox required but unavailable (${reason})`,
-    culprit: "engine",
-  });
+const RM_TREE_OPTS = { recursive: true, force: true, maxRetries: 10, retryDelay: 50 } as const;
 
 const IS_WIN32 = process.platform === "win32";
 
@@ -147,9 +78,8 @@ const cooperativeCmd = (workerFile: string, mode: "turn" | "upcast", timeoutMs: 
 };
 
 export type SandboxProcMode = "fresh" | "bind";
-type ProcMode = SandboxProcMode;
 
-const procArgs = (procMode: ProcMode): readonly string[] =>
+const procArgs = (procMode: SandboxProcMode): readonly string[] =>
   existsSync("/proc") ? (procMode === "fresh" ? ["--proc", "/proc"] : ["--ro-bind", "/proc", "/proc"]) : [];
 
 const linuxLibBinds = (): readonly string[] =>
@@ -166,80 +96,98 @@ const linuxLibLinks = (): readonly string[] =>
     ] as const
   ).flatMap(([path, target]) => (existsSync(path) && lstatSync(path).isSymbolicLink() ? ["--symlink", target, path] : []));
 
-const linuxSandboxCmd = (
-  workerFile: string,
-  mode: "turn" | "upcast",
-  timeoutMs: number,
-  procMode: ProcMode = "fresh",
-): readonly string[] => {
-  const bwrap = Bun.which("bwrap");
-  if (bwrap === null) throw sandboxUnavailable("bwrap not found");
-  const bun = resolveBunExecutable();
-  if (bun === null) throw sandboxUnavailable("bun executable not found");
-  const prlimit = Bun.which("prlimit");
-  const inner = [
-    ...(prlimit !== null ? ["/prlimit", ...prlimitArgs(timeoutMs)] : []),
-    "/bun",
-    "--smol",
-    "--no-install",
-    "run",
-    "/cell.js",
-    ...(mode === "upcast" ? ["--upcast"] : []),
-  ];
-  const libBinds = linuxLibBinds();
-  const libLinks = linuxLibLinks();
-  return [
-    bwrap,
-    "--unshare-all",
-    "--die-with-parent",
-    "--new-session",
-    "--clearenv",
-    "--setenv",
-    "BUN_BE_BUN",
-    "1",
-    "--setenv",
-    "HOME",
-    "/tmp",
-    "--setenv",
-    "TMPDIR",
-    "/tmp",
-    ...libBinds,
-    ...libLinks,
-    ...procArgs(procMode),
-    "--ro-bind",
-    bun,
-    "/bun",
-    ...(prlimit !== null ? ["--ro-bind", prlimit, "/prlimit"] : []),
-    "--ro-bind",
-    workerFile,
-    "/cell.js",
-    "--tmpfs",
-    "/tmp",
-    "--dev",
-    "/dev",
-    "--chdir",
-    "/tmp",
-    ...inner,
-  ];
-};
+const macQuote = (path: string): string => `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 
-const macSandboxCmd = (workerFile: string, mode: "turn" | "upcast", cwd: string): readonly string[] => {
-  const sandboxExec = Bun.which("sandbox-exec");
-  if (sandboxExec === null) throw sandboxUnavailable("sandbox-exec not found");
-  const bun = resolveBunExecutable();
-  if (bun === null) throw sandboxUnavailable("bun executable not found");
-  const quote = (path: string): string => `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
-  const profile = [
-    "(version 1)",
-    "(deny default)",
-    `(allow process-exec (literal ${quote(bun)}))`,
-    "(allow process-fork)",
-    `(allow file-read* (literal ${quote(bun)}) (literal ${quote(workerFile)}) (subpath "/usr/lib") (subpath "/System/Library") (subpath "/Library/Apple"))`,
-    `(allow file-write* (subpath ${quote(cwd)}))`,
-    "(allow mach-lookup)",
-    "(deny network*)",
-  ].join(" ");
-  return [sandboxExec, "-p", profile, bun, "--smol", "--no-install", "run", workerFile, ...(mode === "upcast" ? ["--upcast"] : [])];
+const macSubpathRule = (kind: string, paths: readonly string[]): string =>
+  `(allow ${kind} ${paths.map((path) => `(subpath ${macQuote(path)})`).join(" ")})`;
+
+interface OsSandboxSpec {
+  readonly platform: string;
+  readonly which: (name: string) => string | null;
+  readonly procMode: SandboxProcMode;
+  readonly networkHost: boolean;
+  readonly env: Readonly<Record<string, string>>;
+  readonly chdir: string;
+  readonly linuxPreProcBinds: readonly string[];
+  readonly linuxBindsBeforeTmpfs: readonly string[];
+  readonly linuxBindsAfterDev: readonly string[];
+  readonly linuxUid?: number | undefined;
+  readonly linuxGid?: number | undefined;
+  readonly inner: readonly string[];
+  readonly macExec: string;
+  readonly macReadRule: string;
+  readonly macWriteRule: string;
+  readonly macExtraRules: readonly string[];
+  readonly macInner: readonly string[];
+}
+
+const buildOsSandboxCmd = (spec: OsSandboxSpec): readonly string[] => {
+  if (spec.platform === "linux") {
+    const bwrap = spec.which("bwrap");
+    if (bwrap === null)
+      throw createCapcliError({
+        code: DiagCode.E_SANDBOX_UNAVAILABLE,
+        remedy: "worker sandbox required but unavailable (bwrap not found)",
+        culprit: "engine",
+      });
+    const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
+    if (spec.linuxUid !== undefined && currentUid !== undefined && currentUid !== 0 && spec.linuxUid !== currentUid)
+      throw createCapcliError({
+        code: DiagCode.E_SANDBOX_UNAVAILABLE,
+        remedy: `worker sandbox required but unavailable (cannot map separate uid ${spec.linuxUid} as unprivileged uid ${currentUid})`,
+        culprit: "engine",
+      });
+    return [
+      bwrap,
+      "--unshare-all",
+      ...(spec.networkHost ? ["--share-net"] : []),
+      "--die-with-parent",
+      "--new-session",
+      ...(spec.linuxUid !== undefined ? ["--uid", String(spec.linuxUid)] : []),
+      ...(spec.linuxGid !== undefined ? ["--gid", String(spec.linuxGid)] : []),
+      "--clearenv",
+      ...Object.entries(spec.env).flatMap(([key, value]) => ["--setenv", key, value]),
+      ...spec.linuxPreProcBinds,
+      ...procArgs(spec.procMode),
+      ...spec.linuxBindsBeforeTmpfs,
+      "--tmpfs",
+      "/tmp",
+      "--dev",
+      "/dev",
+      ...spec.linuxBindsAfterDev,
+      "--chdir",
+      spec.chdir,
+      ...spec.inner,
+    ];
+  }
+  if (spec.platform === "darwin") {
+    const sandboxExec = spec.which("sandbox-exec");
+    if (sandboxExec === null)
+      throw createCapcliError({
+        code: DiagCode.E_SANDBOX_UNAVAILABLE,
+        remedy: "worker sandbox required but unavailable (sandbox-exec not found)",
+        culprit: "engine",
+      });
+    const profile = [
+      "(version 1)",
+      "(deny default)",
+      `(allow process-exec (literal ${macQuote(spec.macExec)}))`,
+      "(allow process-fork)",
+      spec.macReadRule,
+      spec.macWriteRule,
+      ...spec.macExtraRules,
+      "(allow mach-lookup)",
+      spec.networkHost ? "(allow network*)" : "(deny network*)",
+    ]
+      .filter((part) => part.length > 0)
+      .join(" ");
+    return [sandboxExec, "-p", profile, ...spec.macInner];
+  }
+  throw createCapcliError({
+    code: DiagCode.E_SANDBOX_UNAVAILABLE,
+    remedy: `worker sandbox required but unavailable (unsupported platform ${spec.platform})`,
+    culprit: "engine",
+  });
 };
 
 const sandboxCmd = (
@@ -247,11 +195,50 @@ const sandboxCmd = (
   mode: "turn" | "upcast",
   timeoutMs: number,
   cwd: string,
-  procMode: ProcMode = "fresh",
+  procMode: SandboxProcMode = "fresh",
 ): readonly string[] => {
-  if (process.platform === "linux") return linuxSandboxCmd(workerFile, mode, timeoutMs, procMode);
-  if (process.platform === "darwin") return macSandboxCmd(workerFile, mode, cwd);
-  throw sandboxUnavailable(`unsupported platform ${process.platform}`);
+  const bun = resolveBunExecutable();
+  if (bun === null)
+    throw createCapcliError({
+      code: DiagCode.E_SANDBOX_UNAVAILABLE,
+      remedy: "worker sandbox required but unavailable (bun executable not found)",
+      culprit: "engine",
+    });
+  const prlimit = process.platform === "linux" ? Bun.which("prlimit") : null;
+  const upcast = mode === "upcast" ? ["--upcast"] : [];
+  return buildOsSandboxCmd({
+    platform: process.platform,
+    which: (name: string) => Bun.which(name),
+    procMode,
+    networkHost: false,
+    env: { BUN_BE_BUN: "1", HOME: "/tmp", TMPDIR: "/tmp" },
+    chdir: "/tmp",
+    linuxPreProcBinds: [...linuxLibBinds(), ...linuxLibLinks()],
+    linuxBindsBeforeTmpfs: [
+      "--ro-bind",
+      bun,
+      "/bun",
+      ...(prlimit !== null ? ["--ro-bind", prlimit, "/prlimit"] : []),
+      "--ro-bind",
+      workerFile,
+      "/cell.js",
+    ],
+    linuxBindsAfterDev: [],
+    inner: [
+      ...(prlimit !== null ? ["/prlimit", ...prlimitArgs(timeoutMs)] : []),
+      "/bun",
+      "--smol",
+      "--no-install",
+      "run",
+      "/cell.js",
+      ...upcast,
+    ],
+    macExec: bun,
+    macReadRule: `(allow file-read* (literal ${macQuote(bun)}) (literal ${macQuote(workerFile)}) (subpath "/usr/lib") (subpath "/System/Library") (subpath "/Library/Apple"))`,
+    macWriteRule: macSubpathRule("file-write*", [cwd]),
+    macExtraRules: [],
+    macInner: [bun, "--smol", "--no-install", "run", workerFile, ...upcast],
+  });
 };
 
 const probeScript = (sentinelPath: string): string =>
@@ -266,15 +253,15 @@ const probeScript = (sentinelPath: string): string =>
     "console.log(JSON.stringify({ ok: true, read, net }));",
   ].join("\n");
 
-const runSandboxProbe = async (deps: SandboxDeps): Promise<ProcMode | null> => {
-  if (await runSandboxProbeOnce(deps, "fresh")) return "fresh";
-  if (process.platform === "linux" && (await runSandboxProbeOnce(deps, "bind"))) return "bind";
+const runSandboxProbe = async (): Promise<SandboxProcMode | null> => {
+  if (await runSandboxProbeOnce("fresh")) return "fresh";
+  if (process.platform === "linux" && (await runSandboxProbeOnce("bind"))) return "bind";
   return null;
 };
 
-const PROBE_CACHE = new Map<string, Promise<ProcMode | null>>();
+const PROBE_CACHE = new Map<string, Promise<SandboxProcMode | null>>();
 
-const runSandboxProbeOnce = async (deps: SandboxDeps, procMode: ProcMode): Promise<boolean> => {
+const runSandboxProbeOnce = async (procMode: SandboxProcMode): Promise<boolean> => {
   const root = makeTempCwd();
   const cwd = makeTempCwd();
   try {
@@ -290,7 +277,7 @@ const runSandboxProbeOnce = async (deps: SandboxDeps, procMode: ProcMode): Promi
       cwd,
       env: workerEnv(cwd),
     });
-    const timer = deps.afterMs(5_000, () => proc.kill(9));
+    const timer = setTimeout(() => proc.kill(9), 5_000);
     try {
       const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
       if (code !== 0) return false;
@@ -299,41 +286,44 @@ const runSandboxProbeOnce = async (deps: SandboxDeps, procMode: ProcMode): Promi
     } catch {
       return false;
     } finally {
-      timer.cancel();
+      clearTimeout(timer);
     }
   } catch {
     return false;
   } finally {
-    deps.removeTree(root);
-    deps.removeTree(cwd);
+    rmSync(root, RM_TREE_OPTS);
+    rmSync(cwd, RM_TREE_OPTS);
   }
 };
 
-const probeSandboxProcMode = (deps: SandboxDeps): Promise<ProcMode | null> => {
+const probeSandboxProcMode = (): Promise<SandboxProcMode | null> => {
   const cached = PROBE_CACHE.get("probe");
   if (cached !== undefined) return cached;
-  const started = runSandboxProbe(deps);
+  const started = runSandboxProbe();
   PROBE_CACHE.set("probe", started);
   return started;
 };
 
-export async function probeWorkerSandboxWithDeps(deps: SandboxDeps): Promise<boolean> {
-  return (await probeSandboxProcMode(deps)) !== null;
+export async function probeWorkerSandbox(): Promise<boolean> {
+  return (await probeSandboxProcMode()) !== null;
 }
 
-export async function prepareWorkerSpawnWithDeps(
-  deps: SandboxDeps,
+export async function prepareWorkerSpawn(
   workerFile: string,
   mode: "turn" | "upcast",
   timeoutMs: number,
   sandboxMode: WorkerSandboxMode,
 ): Promise<WorkerSpawnPlan> {
   const cwd = makeTempCwd();
-  const cleanup = (): void => deps.removeTree(cwd);
+  const cleanup = (): void => rmSync(cwd, RM_TREE_OPTS);
   try {
-    const procMode = sandboxMode === "required" ? await probeSandboxProcMode(deps) : null;
+    const procMode = sandboxMode === "required" ? await probeSandboxProcMode() : null;
     if (sandboxMode === "required" && procMode === null) {
-      throw sandboxUnavailable("canary probe failed: sandbox could not prove filesystem and network denial");
+      throw createCapcliError({
+        code: DiagCode.E_SANDBOX_UNAVAILABLE,
+        remedy: "worker sandbox required but unavailable (canary probe failed: sandbox could not prove filesystem and network denial)",
+        culprit: "engine",
+      });
     }
     const cmd =
       sandboxMode === "required" && procMode !== null
@@ -370,11 +360,11 @@ interface ResolvedServerSpawnDeps {
   readonly warn: (line: string) => void;
 }
 
-const resolveServerSpawnDeps = (sandboxDeps: SandboxDeps, deps: ServerSpawnDeps | undefined): ResolvedServerSpawnDeps => ({
+const resolveServerSpawnDeps = (deps: ServerSpawnDeps | undefined): ResolvedServerSpawnDeps => ({
   platform: deps?.platform ?? process.platform,
   which: deps?.which ?? ((name: string) => Bun.which(name)),
   exists: deps?.exists ?? ((path: string) => existsSync(path)),
-  probe: deps?.probe ?? (() => probeSandboxProcMode(sandboxDeps)),
+  probe: deps?.probe ?? probeSandboxProcMode,
   warn: deps?.warn ?? ((line: string) => process.stderr.write(`${line}\n`)),
 });
 
@@ -459,21 +449,17 @@ const assertServerSpawnInput = (input: ServerSpawnInput): void => {
 const serverEnv = (input: ServerSpawnInput): Readonly<Record<string, string>> =>
   Object.freeze({ HOME: input.dataDir, TMPDIR: input.dataDir, ...input.env });
 
-const assertLinuxUidMappable = (input: ServerSpawnInput): void => {
-  const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
-  if (input.uid !== undefined && currentUid !== undefined && currentUid !== 0 && input.uid !== currentUid)
-    throw sandboxUnavailable(`cannot map separate uid ${input.uid} as unprivileged uid ${currentUid}`);
-};
-
 const memCapBytes = (input: ServerSpawnInput): number | undefined =>
   input.maxMemMb === undefined ? undefined : input.maxMemMb * 1_048_576;
 
 const prlimitOrThrow = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): string => {
   const prlimit = deps.which("prlimit");
   if (prlimit === null)
-    throw sandboxUnavailable(
-      `prlimit not found; cannot enforce max_mem_mb=${input.maxMemMb} for server ${input.serverId} under isolated profile`,
-    );
+    throw createCapcliError({
+      code: DiagCode.E_SANDBOX_UNAVAILABLE,
+      remedy: `worker sandbox required but unavailable (prlimit not found; cannot enforce max_mem_mb=${input.maxMemMb} for server ${input.serverId} under isolated profile)`,
+      culprit: "engine",
+    });
   return prlimit;
 };
 
@@ -562,32 +548,41 @@ const linuxBindArgs = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): 
   ];
 };
 
-const linuxServerCmd = (input: ServerSpawnInput, procMode: ProcMode, deps: ResolvedServerSpawnDeps): readonly string[] => {
-  const bwrap = deps.which("bwrap");
-  if (bwrap === null) throw sandboxUnavailable("bwrap not found");
-  assertLinuxUidMappable(input);
-  const env = serverEnv(input);
-  const inner = linuxInnerCmd(input, deps);
-  return [
-    bwrap,
-    "--unshare-all",
-    ...(input.network === "host" ? ["--share-net"] : []),
-    "--die-with-parent",
-    "--new-session",
-    ...(input.uid !== undefined ? ["--uid", String(input.uid)] : []),
-    ...(input.gid !== undefined ? ["--gid", String(input.gid)] : []),
-    "--clearenv",
-    ...Object.entries(env).flatMap(([key, value]) => ["--setenv", key, value]),
-    ...procArgs(procMode),
-    "--tmpfs",
-    "/tmp",
-    "--dev",
-    "/dev",
-    ...linuxBindArgs(input, deps),
-    "--chdir",
-    input.cwd,
-    ...inner,
-  ];
+const serverSandboxCmd = (input: ServerSpawnInput, procMode: SandboxProcMode, deps: ResolvedServerSpawnDeps): readonly string[] => {
+  const bin = input.cmd[0] ?? "";
+  const script = input.cmd[1] !== undefined && /\.(?:js|mjs)$/i.test(input.cmd[1]) ? [input.cmd[1]] : [];
+  return buildOsSandboxCmd({
+    platform: deps.platform,
+    which: deps.which,
+    procMode,
+    networkHost: input.network === "host",
+    env: serverEnv(input),
+    chdir: input.cwd,
+    linuxPreProcBinds: [],
+    linuxBindsBeforeTmpfs: [],
+    linuxBindsAfterDev: deps.platform === "linux" ? linuxBindArgs(input, deps) : [],
+    ...(input.uid !== undefined ? { linuxUid: input.uid } : {}),
+    ...(input.gid !== undefined ? { linuxGid: input.gid } : {}),
+    inner: deps.platform === "linux" ? linuxInnerCmd(input, deps) : input.cmd,
+    macExec: bin,
+    macReadRule: macSubpathRule("file-read*", [
+      bin,
+      ...script,
+      "/usr/lib",
+      "/System/Library",
+      "/Library/Apple",
+      ...(input.readOnlyPaths ?? []),
+    ]),
+    macWriteRule: macSubpathRule("file-write*", [input.dataDir, input.cwd, ...(input.writePaths ?? [])]),
+    macExtraRules: [
+      ...(input.readOnlyPaths ?? []).map((path) => `(allow file-map-executable (subpath ${macQuote(path)}))`),
+      ...(input.socketPaths ?? []).flatMap((path) => [
+        `(allow file-read* file-write* (literal ${macQuote(path)}))`,
+        `(allow network-bind network-outbound (literal ${macQuote(path)}))`,
+      ]),
+    ],
+    macInner: input.cmd,
+  });
 };
 
 const linuxSetprivCmd = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): readonly string[] | null => {
@@ -607,40 +602,6 @@ const linuxSetprivCmd = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps)
   ];
 };
 
-const macServerCmd = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): readonly string[] => {
-  const sandboxExec = deps.which("sandbox-exec");
-  if (sandboxExec === null) throw sandboxUnavailable("sandbox-exec not found");
-  const bin = input.cmd[0] ?? "";
-  const quote = (path: string): string => `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
-  const script = input.cmd[1] !== undefined && /\.(?:js|mjs)$/i.test(input.cmd[1]) ? [input.cmd[1]] : [];
-  const readPaths = [bin, ...script, "/usr/lib", "/System/Library", "/Library/Apple", ...(input.readOnlyPaths ?? [])]
-    .map((path) => `(subpath ${quote(path)})`)
-    .join(" ");
-  const writePaths = [input.dataDir, input.cwd, ...(input.writePaths ?? [])].map((path) => `(subpath ${quote(path)})`).join(" ");
-  const mapExecutableRules = (input.readOnlyPaths ?? []).map((path) => `(allow file-map-executable (subpath ${quote(path)}))`).join(" ");
-  const socketRules = (input.socketPaths ?? [])
-    .flatMap((path) => [
-      `(allow file-read* file-write* (literal ${quote(path)}))`,
-      `(allow network-bind network-outbound (literal ${quote(path)}))`,
-    ])
-    .join(" ");
-  const profile = [
-    "(version 1)",
-    "(deny default)",
-    `(allow process-exec (literal ${quote(bin)}))`,
-    "(allow process-fork)",
-    `(allow file-read* ${readPaths})`,
-    `(allow file-write* ${writePaths})`,
-    mapExecutableRules,
-    socketRules,
-    "(allow mach-lookup)",
-    input.network === "host" ? "(allow network*)" : "(deny network*)",
-  ]
-    .filter((part) => part.length > 0)
-    .join(" ");
-  return [sandboxExec, "-p", profile, ...input.cmd];
-};
-
 const serverPlan = (
   input: ServerSpawnInput,
   env: Readonly<Record<string, string>>,
@@ -655,10 +616,10 @@ const serverPlan = (
   cleanup: () => undefined,
 });
 
-export async function prepareServerSpawnWithDeps(sandboxDeps: SandboxDeps, input: ServerSpawnInput): Promise<ServerSpawnPlan> {
+export async function prepareServerSpawn(input: ServerSpawnInput): Promise<ServerSpawnPlan> {
   assertServerSpawnInput(input);
   const env = serverEnv(input);
-  const deps = resolveServerSpawnDeps(sandboxDeps, input.deps);
+  const deps = resolveServerSpawnDeps(input.deps);
   if (input.profile === "embedded") {
     const capBytes = memCapBytes(input);
     let cmd: readonly string[] = [...input.cmd];
@@ -674,19 +635,27 @@ export async function prepareServerSpawnWithDeps(sandboxDeps: SandboxDeps, input
   if (deps.platform === "linux") {
     const procMode = await deps.probe();
     if (procMode !== null) {
-      return serverPlan(input, env, linuxServerCmd(input, procMode, deps), true);
+      return serverPlan(input, env, serverSandboxCmd(input, procMode, deps), true);
     }
     const setprivCmd = linuxSetprivCmd(input, deps);
     if (setprivCmd !== null) return serverPlan(input, env, setprivCmd, true);
-    throw sandboxUnavailable("bwrap canary probe failed and no separate-uid setpriv path is available");
+    throw createCapcliError({
+      code: DiagCode.E_SANDBOX_UNAVAILABLE,
+      remedy: "worker sandbox required but unavailable (bwrap canary probe failed and no separate-uid setpriv path is available)",
+      culprit: "engine",
+    });
   }
   if (deps.platform === "darwin") {
     warnMemCapUnenforced(input, deps);
-    return serverPlan(input, env, macServerCmd(input, deps), true);
+    return serverPlan(input, env, serverSandboxCmd(input, "fresh", deps), true);
   }
-  throw sandboxUnavailable(
-    deps.platform === "win32"
-      ? "windows restricted token + Job Objects isolation requires a native launcher"
-      : `unsupported platform ${deps.platform}`,
-  );
+  throw createCapcliError({
+    code: DiagCode.E_SANDBOX_UNAVAILABLE,
+    remedy: `worker sandbox required but unavailable (${
+      deps.platform === "win32"
+        ? "windows restricted token + Job Objects isolation requires a native launcher"
+        : `unsupported platform ${deps.platform}`
+    })`,
+    culprit: "engine",
+  });
 }

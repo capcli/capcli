@@ -27,7 +27,7 @@ describe("webhook and metrics host validation", () => {
       onMetrics: () => "capcli_test 1\n",
       getMaxWebhookBytes: () => 1_048_576,
       deps: { nowMs: () => 1_700_000_000_000 },
-      opts: { metricsBearerToken: "metrics-token" },
+      opts: { metrics_token: "metrics-token" },
     });
     try {
       const port = Number(server.addr.split(":").pop());
@@ -83,7 +83,7 @@ describe("webhook and metrics host validation", () => {
         onMetrics: () => "",
         getMaxWebhookBytes: () => 1_048_576,
         deps: { nowMs: () => 0 },
-        opts: { metricsBearerToken: "metrics-token" },
+        opts: { metrics_token: "metrics-token" },
       }),
     ).rejects.toThrow("does not authorize a non-loopback webhook bind");
   });

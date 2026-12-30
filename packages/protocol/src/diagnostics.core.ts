@@ -1,6 +1,6 @@
 import type { DiagnosticInput } from "./diagnostics.types.js";
 import { frozen } from "./object.core.js";
-import type { Diagnostic, DiagnosticCode, DiagnosticDomain, ExitCode } from "./wire.types.js";
+import type { Culprit, Diagnostic, DiagnosticCode, DiagnosticDomain, ExitCode } from "./wire.types.js";
 
 export class CapcliDomainError extends Error {
   public override readonly name: string;
@@ -239,6 +239,12 @@ export function contractFail(message: string): never {
   throw contractError(message);
 }
 
+export function decodeFail(code: DiagnosticCode, culprit: Culprit, prefix = ""): (remedy: string) => never {
+  return (remedy: string): never => {
+    throw createCapcliError({ code, remedy: `${prefix}${remedy}`, culprit });
+  };
+}
+
 export function ignoreEnoentCore<T>(fn: () => T): T | undefined {
   try {
     return fn();
@@ -288,4 +294,75 @@ export function retryOnWindowsBusyCore<T>(fn: () => T, sleep: (ms: number) => vo
       sleep(25);
     }
   }
+}
+
+export function guardCallCore<T>(fn: () => T, mapErr: (err: Error | null) => Error): T {
+  try {
+    return fn();
+  } catch (err) {
+    throw mapErr(err instanceof Error ? err : null);
+  }
+}
+
+export function ioUpstreamRetryableError(remedy: string): CapcliDomainError {
+  return createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy, culprit: "engine", retryable: true });
+}
+
+export function needsInputError(remedy: string, nextCommand?: string): CapcliDomainError {
+  return createCapcliError({
+    code: DiagCode.E_NEEDS_INPUT,
+    remedy,
+    culprit: "caller",
+    ...(nextCommand !== undefined ? { nextCommand } : {}),
+  });
+}
+
+export function sandboxUnavailableError(remedy: string): CapcliDomainError {
+  return createCapcliError({ code: DiagCode.E_SANDBOX_UNAVAILABLE, remedy, culprit: "engine" });
+}
+
+export function egressOverflowError(remedy: string, measured: number, ceiling: number): CapcliDomainError {
+  return createCapcliError({ code: DiagCode.E_EGRESS_OVERFLOW, remedy, culprit: "engine", measured, ceiling });
+}
+
+export function txnTimeoutError(remedy: string): CapcliDomainError {
+  return createCapcliError({ code: DiagCode.E_TXN_TIMEOUT, remedy, culprit: "engine", retryable: true });
+}
+
+export function ioAmbiguousError(remedy: string): CapcliDomainError {
+  return createCapcliError({ code: DiagCode.E_IO_AMBIGUOUS, remedy, culprit: "engine" });
+}
+
+export const isDomainErrorLike = (err: unknown): boolean => err instanceof Error && err.name === "CapcliDomainError";
+
+export const isTxnTimeoutError = (err: unknown): boolean =>
+  err instanceof CapcliDomainError && err.diagnostic.code === DiagCode.E_TXN_TIMEOUT;
+
+export function sleepSyncCore(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+export function mirrorChunkMissingError(offset: number): CapcliDomainError {
+  return createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: `mirror wal chunk missing at offset ${offset}`, culprit: "engine" });
+}
+
+export function vaultScanUnavailableError(): CapcliDomainError {
+  return createCapcliError({
+    code: DiagCode.E_SECRET_LEAK,
+    remedy:
+      "vault secret scan unavailable: active registry declares vault refs but no io-server vault.scan callback is wired; refusing to proceed (fail-closed)",
+    culprit: "engine",
+  });
+}
+
+export function vaultLeakDetectedError(confidence: string | undefined, kind: string | undefined): CapcliDomainError {
+  return createCapcliError({
+    code: DiagCode.E_SECRET_LEAK,
+    remedy: `vault secret detected in payload (confidence=${confidence ?? "high"} kind=${kind ?? "raw"})`,
+    culprit: "cell",
+  });
+}
+
+export function rethrowDomainOrError(err: unknown, fallback: CapcliDomainError): never {
+  throw err instanceof CapcliDomainError ? err : fallback;
 }

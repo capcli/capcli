@@ -1,4 +1,4 @@
-import { DiagCode, createCapcliError, decodeUtf8, formatAmzDateCore } from "@capcli/protocol";
+import { DiagCode, assertSafeEgressUrl, createCapcliError, decodeUtf8, formatAmzDateCore } from "@capcli/protocol";
 import { type PinnedHttpResponse, hmacSha256Bytes, pinnedHttpRequest, readEnvVar, sha256Bytes, sha256Hex } from "@capcli/runtime";
 import type { S3Credentials, S3Deps, S3GetObjectResult, S3TransportFn } from "./driver.types.js";
 import {
@@ -8,7 +8,6 @@ import {
   S3_MAX_LIST_PAGES,
   S3_SMALL_RESPONSE_BYTES,
   S3_TIMEOUT_MS,
-  assertS3HttpUrlAllowedCore,
   assertS3StatusOkCore,
   parseS3ListXmlCore,
   resolveS3UrlCore,
@@ -39,7 +38,7 @@ const signingCredsOf = (deps: S3Deps): S3SigningCreds => ({
   amzDate: formatAmzDateCore(deps.nowMs()),
 });
 
-const transportOf = (deps: S3Deps): S3TransportFn => deps.transport ?? ((req) => pinnedHttpRequest(req, { allowLoopback: true }));
+const transportOf = (deps: S3Deps): S3TransportFn => deps.transport ?? ((req) => pinnedHttpRequest(req, { allow_loopback: true }));
 
 interface SignedFetchInput {
   readonly method: string;
@@ -52,7 +51,7 @@ interface SignedFetchInput {
 
 const signedFetch = async (input: SignedFetchInput): Promise<PinnedHttpResponse> => {
   const { method, httpUrl, headers, deps, maxBytes, body } = input;
-  const url = assertS3HttpUrlAllowedCore(httpUrl);
+  const url = assertSafeEgressUrl(httpUrl, { s3: true });
   const payloadHash = body !== undefined && body.byteLength > 0 ? sha256Bytes(body) : "";
   const signed = signS3RequestCore({
     method,
@@ -67,7 +66,7 @@ const signedFetch = async (input: SignedFetchInput): Promise<PinnedHttpResponse>
     method,
     headers: signed,
     body: body !== undefined && method !== "GET" && method !== "HEAD" ? body : undefined,
-    httpsOnly: url.protocol === "https:",
+    https_only: url.protocol === "https:",
     maxBytes,
     timeoutMs: S3_TIMEOUT_MS,
   });
@@ -111,11 +110,14 @@ export async function s3ListKeys(prefixUrl: string, deps: S3Deps): Promise<reado
   const keys: string[] = [];
   let token: string | undefined;
   for (let page = 0; page < S3_MAX_LIST_PAGES; page += 1) {
-    const listUrl = new URL(baseUrl);
-    listUrl.searchParams.set("list-type", "2");
-    listUrl.searchParams.set("prefix", prefix);
-    if (token !== undefined) listUrl.searchParams.set("continuation-token", token);
-    const res = await signedFetch({ method: "GET", httpUrl: listUrl.toString(), headers: {}, deps, maxBytes: S3_LIST_RESPONSE_BYTES });
+    const listQuery = `list-type=2&prefix=${encodeURIComponent(prefix)}${token !== undefined ? `&continuation-token=${encodeURIComponent(token)}` : ""}`;
+    const res = await signedFetch({
+      method: "GET",
+      httpUrl: `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}${listQuery}`,
+      headers: {},
+      deps,
+      maxBytes: S3_LIST_RESPONSE_BYTES,
+    });
     assertS3StatusOkCore(res.status, "LIST");
     const parsed = parseS3ListXmlCore(decodeUtf8(res.body));
     for (const k of parsed.keys) keys.push(`${schemePrefix}${k}`);

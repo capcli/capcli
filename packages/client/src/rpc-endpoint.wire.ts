@@ -1,6 +1,13 @@
-import { CapcliDomainError, DiagCode, createCapcliError, isJcsObject, parseJcs, parseRootConfig } from "@capcli/protocol";
+import {
+  CapcliDomainError,
+  DiagCode,
+  createCapcliError,
+  isJcsObject,
+  normalizeRpcAddrCore,
+  parseJcs,
+  parseRootConfig,
+} from "@capcli/protocol";
 import { readEnvVar, readOptionalTextFile } from "@capcli/runtime";
-import { normalizeRpcAddr } from "./addr.core.js";
 
 function readWorkspaceEndpoint(workspaceDir?: string, envName?: string): string | undefined {
   if (workspaceDir === undefined) return undefined;
@@ -12,7 +19,7 @@ function readWorkspaceEndpoint(workspaceDir?: string, envName?: string): string 
 
 const validatedEndpoint = (raw: string, source: string): string => {
   try {
-    return normalizeRpcAddr(raw, "init");
+    return normalizeRpcAddrCore(raw, { allowHttps: true });
   } catch (err) {
     if (raw.startsWith("ssh://")) throw err;
     const detail = err instanceof CapcliDomainError ? err.diagnostic.remedy : String(err);

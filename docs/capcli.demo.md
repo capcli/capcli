@@ -84,32 +84,33 @@ escrow-system/
 }
 ```
 
-### `.capcli/private/instance.json`
+### `instance.json` (materialized at `.capcli/private/instance.json`)
 
 ```json
 {
-  "env": "sim",
-  "profile": "embedded",
-  "mirror_sync": false,
-  "topology_mode": "standalone",
-  "journal_archive_mode": "disabled",
-  "sim": {
-    "mode": "mock"
-  },
   "endpoints": {
-    "stripe_api": {
-      "base_url": "https://api.stripe.com/v1",
-      "egress_hosts": ["api.stripe.com"]
-    },
     "slack_api": {
       "base_url": "https://slack.com/api",
       "egress_hosts": ["slack.com"]
+    },
+    "stripe_api": {
+      "base_url": "https://api.stripe.com/v1",
+      "egress_hosts": ["api.stripe.com"]
     }
   },
+  "env": "sim",
+  "journal_archive_mode": "disabled",
+  "max_workers": 8,
+  "mirror_sync": false,
+  "profile": "embedded",
+  "servers": [],
+  "sim": {
+    "mode": "mock"
+  },
+  "topology_mode": "standalone",
   "vault": {
     "backend": "aes256gcm"
-  },
-  "max_workers": 8
+  }
 }
 ```
 
@@ -225,12 +226,12 @@ import { resource, s } from "@capcli/sdk";
 
 export default resource("stripe")
   .http({
-    baseUrlRef: "endpoint://stripe_api",
-    auth: { type: "bearer", vaultRef: "vault://stripe_sk" },
-    rateLimit: { callsPerMin: 300, callsPerMonth: 500_000 },
+    base_url_ref: "endpoint://stripe_api",
+    auth: { type: "bearer", vault_ref: "vault://stripe_sk" },
+    rate_limit: { calls_per_min: 300, calls_per_month: 500_000 },
   })
-  .openapiLock({
-    specSha256: "7b91c4e28a10f543d98120ce47ab3f618902dc41e89204ab11f37a89c2e410d3",
+  .openapi_lock({
+    spec_sha256: "7b91c4e28a10f543d98120ce47ab3f618902dc41e89204ab11f37a89c2e410d3",
     ops: ["create_intent", "capture", "cancel_intent", "refund"],
   })
   .operations({
@@ -238,48 +239,48 @@ export default resource("stripe")
       method: "POST",
       path: "/payment_intents",
       delivery: "at_most_once",
-      idempotencyHeader: "Idempotency-Key",
+      idempotency_header: "Idempotency-Key",
       req: s.object({ amount: s.int(), currency: s.literal("USD") }),
       res: s.object({ id: s.string(), client_secret: s.string().secret() }),
-      simMock: { id: "pi_sim_100", client_secret: "sk_test_sim_secret" },
+      sim_mock: { id: "pi_sim_100", client_secret: "sk_test_sim_secret" },
     },
     capture: {
       method: "POST",
       path: "/payment_intents/:id/capture",
       delivery: "idempotent",
-      idempotencyHeader: "Idempotency-Key",
+      idempotency_header: "Idempotency-Key",
       req: s.object({ id: s.string(), amount_to_capture: s.int() }),
       res: s.object({ id: s.string(), status: s.string() }),
-      simMock: { id: "pi_sim_100", status: "succeeded" },
+      sim_mock: { id: "pi_sim_100", status: "succeeded" },
     },
     cancel_intent: {
       method: "POST",
       path: "/payment_intents/:id/cancel",
       delivery: "idempotent",
-      idempotencyHeader: "Idempotency-Key",
+      idempotency_header: "Idempotency-Key",
       req: s.object({ id: s.string() }),
       res: s.object({ id: s.string(), status: s.string() }),
-      simMock: { id: "pi_sim_100", status: "canceled" },
+      sim_mock: { id: "pi_sim_100", status: "canceled" },
     },
     refund: {
       method: "POST",
       path: "/refunds",
       delivery: "at_most_once",
-      idempotencyHeader: "Idempotency-Key",
+      idempotency_header: "Idempotency-Key",
       req: s.object({ payment_intent: s.string() }),
       res: s.object({ id: s.string(), status: s.string() }),
-      simMock: { id: "re_sim_100", status: "succeeded" },
+      sim_mock: { id: "re_sim_100", status: "succeeded" },
     },
   })
   .webhook({
-    signatureHeader: "stripe-signature",
+    signature_header: "stripe-signature",
     scheme: "stripe_v1",
-    vaultRef: ["vault://stripe_whsec", "vault://stripe_whsec_next"],
-    toleranceSeconds: 300,
+    vault_ref: ["vault://stripe_whsec", "vault://stripe_whsec_next"],
+    tolerance_seconds: 300,
     target: "escrow_order.stripe_webhook_captured",
-    scopeKeyFrom: "$.data.object.metadata.scope_key",
-    partitionKeyFrom: "$.data.object.metadata.order_id",
-    payloadMap: {
+    scope_key_from: "$.data.object.metadata.scope_key",
+    partition_key_from: "$.data.object.metadata.order_id",
+    payload_map: {
       order_id: "$.data.object.metadata.order_id",
       psp_intent_id: "$.data.object.id",
       captured_cents: "$.data.object.amount_received",
@@ -296,19 +297,19 @@ import { resource, s } from "@capcli/sdk";
 
 export default resource("slack")
   .http({
-    baseUrlRef: "endpoint://slack_api",
-    auth: { type: "bearer", vaultRef: "vault://slack_bot_token" },
-    rateLimit: { callsPerMin: 60, callsPerMonth: 50_000 },
+    base_url_ref: "endpoint://slack_api",
+    auth: { type: "bearer", vault_ref: "vault://slack_bot_token" },
+    rate_limit: { calls_per_min: 60, calls_per_month: 50_000 },
   })
   .operations({
     post_message: {
       method: "POST",
       path: "/chat.postMessage",
       delivery: "idempotent",
-      idempotencyHeader: "Idempotency-Key",
+      idempotency_header: "Idempotency-Key",
       req: s.object({ channel: s.string(), text: s.string() }),
       res: s.object({ ok: s.boolean(), ts: s.string().optional() }),
-      simMock: { ok: true, ts: "1700000000.000100" },
+      sim_mock: { ok: true, ts: "1700000000.000100" },
     },
   })
   .build();
@@ -407,7 +408,7 @@ export const { manifest, handle, fixtures } = cell("buyer_profile")
   .messages({
     upsert: {
       schema: s.object(buyerFields()),
-      requireClean: true,
+      require_clean: true,
     },
   })
   .handlers({
@@ -436,7 +437,7 @@ const ZERO_CENTS = int(0);
 
 const orderOnlyMessage = (transitions: readonly (readonly [string, string])[]) => ({
   schema: s.object({ order_id: s.string() }),
-  requireClean: true,
+  require_clean: true,
   transitions,
 });
 
@@ -455,7 +456,7 @@ export const { manifest, handle, fixtures } = cell("ledger")
   .messages({
     reserve: {
       schema: s.object({ order_id: s.string(), amount_cents: s.int() }),
-      requireClean: true,
+      require_clean: true,
       transitions: [
         ["null", "reserved"],
         ["open", "reserved"],
@@ -464,7 +465,7 @@ export const { manifest, handle, fixtures } = cell("ledger")
     },
     commit: {
       schema: s.object({ order_id: s.string(), settled_cents: s.int() }),
-      requireClean: true,
+      require_clean: true,
       transitions: [["reserved", "committed"]],
     },
     release: orderOnlyMessage([["reserved", "released"]]),
@@ -517,7 +518,7 @@ export const { manifest, handle, fixtures } = cell("ledger")
   .build();
 ```
 
-### `cells/notify.ts` (`stateless`, `subscribes`, `s.ioReply`)
+### `cells/notify.ts` (`stateless`, `subscribes`, `s.io_reply`)
 
 ```ts
 import { cell, s } from "@capcli/sdk";
@@ -527,7 +528,7 @@ export const { manifest, handle, fixtures } = cell("notify")
   .summary("Stateless Slack alert dispatcher")
   .stateless()
   .rights(["io:slack.post_message"])
-  .messages({ slack_ack: { schema: s.ioReply("slack", "post_message"), requireClean: false } })
+  .messages({ slack_ack: { schema: s.io_reply("slack", "post_message"), require_clean: false } })
   .handlers({
     slack_ack: ({ payload, ctx }) => {
       if (!payload.ok) return [ctx.fail(payload.error_code)];
@@ -537,7 +538,7 @@ export const { manifest, handle, fixtures } = cell("notify")
   .subscribes({
     "topic.escrow_event": {
       schema: s.object({ account_id: s.string(), kind: s.string(), gate_id: s.string().optional() }),
-      requireClean: true,
+      require_clean: true,
       handle: ({ payload, ctx }) => {
         const channel = payload.kind === "steward_approval_needed" ? "#ops-approvals" : "#escrow-events";
         const text = payload.gate_id
@@ -576,10 +577,10 @@ export const { manifest, handle, fixtures } = cell("risk_policy")
   .messages({
     configure: {
       schema: riskPolicySchema,
-      requireClean: true,
-      requireRight: "approve:escrow.policy",
+      require_clean: true,
+      require_right: "approve:escrow.policy",
     },
-    reset: { schema: s.object({}), requireClean: true, requireRight: "approve:escrow.policy" },
+    reset: { schema: s.object({}), require_clean: true, require_right: "approve:escrow.policy" },
   })
   .handlers({
     configure: ({ payload, ctx }) => [ctx.mutate({ ...payload })],
@@ -617,7 +618,7 @@ export const { manifest, handle, fixtures } = cell("legacy_fee_calc")
   .stateless()
   .retired()
   .rights([])
-  .messages({ noop: { schema: s.object({}), requireClean: true } })
+  .messages({ noop: { schema: s.object({}), require_clean: true } })
   .handlers({ noop: () => [] })
   .fixtures(() => [])
   .build();
@@ -672,13 +673,13 @@ export const checkoutSubmittedSchema = s.object({
 
 export const checkoutSubmittedV1Schema = s.object({ order_id: str, buyer_id: str, gross_cents: intS });
 export const ledgerReservedSchema = s.object({ hold_id: str, ok: s.boolean() });
-export const stripeIntentReadySchema = s.ioReply("stripe", "create_intent");
+export const stripeIntentReadySchema = s.io_reply("stripe", "create_intent");
 export const stewardApprovedSchema = s.object({
   gate_id: str,
   decision: s.enum(["approve", "reject"]),
   note: str.optional(),
 });
-export const stripeCapturedSchema = s.ioReply("stripe", "capture");
+export const stripeCapturedSchema = s.io_reply("stripe", "capture");
 export const stripeWebhookCapturedSchema = s.object({
   order_id: str,
   psp_intent_id: str,
@@ -686,7 +687,7 @@ export const stripeWebhookCapturedSchema = s.object({
   webhook_ts: intS,
 });
 export const reconcileWebhookSchema = s.object({ psp_intent_id: str, decision: s.enum(["commit", "release"]) });
-export const stripeTerminalReplySchema = s.ioReply("stripe", "refund");
+export const stripeTerminalReplySchema = s.io_reply("stripe", "refund");
 export const sagaTimeoutSchema = s.object({ phase: s.enum(["reserve", "intent", "approval", "capture"]) });
 export const fraudFlaggedSchema = s.object({ order_id: str, reason: str });
 ```
@@ -738,7 +739,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
   .doc("Durable multi-step escrow order saga with human high-value gate")
   .summary("Escrow saga: high-value gate")
   .partitioned("order_id")
-  .limits({ turnBudget: 14 })
+  .limits({ turn_budget_ceiling: 14 })
   .state(escrowStateSchema, (st) => st.index(["status", "buyer.account_id"]).upcast(1, escrowStateV1Schema, upcastV1State))
   .rights([
     "io:stripe.create_intent",
@@ -759,7 +760,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
       prefetch: {
         risk: ["buyer_risk_profile", { account_id: bind.payload("buyer_account_id") }],
       },
-      requireClean: true,
+      require_clean: true,
       transitions: [
         ["null", "awaiting_payment"],
         ["awaiting_payment", "awaiting_payment"],
@@ -769,7 +770,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
     },
     ledger_reserved: {
       schema: ledgerReservedSchema,
-      requireClean: true,
+      require_clean: true,
       transitions: pr("awaiting_payment", ["reserved", "failed"]),
     },
     stripe_intent_ready: {
@@ -778,40 +779,40 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
         risk: ["buyer_risk_profile", { account_id: bind.state("buyer.account_id", "") }],
         policy: ["risk_policy_current", {}],
       },
-      requireClean: false,
+      require_clean: false,
       transitions: tr("awaiting_approval", ["reserved"]).concat(tr("failed", ["reserved"])),
     },
     steward_approved: {
       schema: stewardApprovedSchema,
-      requireClean: true,
-      requireRight: "approve:escrow.high_value",
+      require_clean: true,
+      require_right: "approve:escrow.high_value",
       transitions: pr("awaiting_approval", ["reserved", "failed"]),
     },
     stripe_captured: {
       schema: stripeCapturedSchema,
-      requireClean: false,
+      require_clean: false,
       transitions: [...pr("reserved", ["captured", "failed"]), ["webhook_received", "webhook_received"]],
     },
     stripe_webhook_captured: {
       schema: stripeWebhookCapturedSchema,
-      requireClean: false,
+      require_clean: false,
       transitions: [["reserved", "webhook_received"]],
     },
     reconcile_webhook: {
       schema: reconcileWebhookSchema,
-      requireClean: true,
+      require_clean: true,
       transitions: pr("webhook_received", ["captured", "failed"]),
     },
-    stripe_terminal_reply: { schema: stripeTerminalReplySchema, requireClean: false, transitions: [] },
+    stripe_terminal_reply: { schema: stripeTerminalReplySchema, require_clean: false, transitions: [] },
     saga_timeout: {
       schema: sagaTimeoutSchema,
-      requireClean: true,
+      require_clean: true,
       transitions: tr("failed", ["awaiting_payment", "reserved", "awaiting_approval"]),
     },
     fraud_flagged: {
       schema: fraudFlaggedSchema,
-      requireClean: true,
-      requireRight: "approve:escrow.fraud",
+      require_clean: true,
+      require_right: "approve:escrow.fraud",
       transitions: tr("disputed", ["awaiting_payment", "reserved", "awaiting_approval", "webhook_received", "captured"]),
     },
   })
@@ -900,7 +901,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
   .subscribes({
     "topic.fraud_flagged": {
       schema: fraudFlaggedSchema,
-      requireClean: true,
+      require_clean: true,
       handle: ({ state, payload, ctx }) => fraudFlaggedEffects(ctx, state, payload.order_id),
     },
   })
@@ -998,7 +999,7 @@ export const fraudRefundFixture = () => ({
 
 ## 7. Deterministic E2E Scenario (`scenarios/escrow_e2e.ts`)
 
-Covers happy path, timeout, `429 Retry-After`, `ambiguous` `Io` + `reconcileIo`, untrusted webhook taint + `requireClean` sanitization, `singleton` + `Mutate(delete)`, and cross-tenant isolation across both `View`s.
+Covers happy path, timeout, `429 Retry-After`, `ambiguous` `Io` + `reconcileIo`, untrusted webhook taint + `require_clean` sanitization, `singleton` + `Mutate(delete)`, and cross-tenant isolation across both `View`s.
 
 ```ts
 import { int, scenario } from "@capcli/sdk";
@@ -1019,7 +1020,7 @@ const checkoutOrder = (orderId: string, grossCents: number) => ({
 export default scenario("escrow_lifecycle_full")
   .scope("tenant_acme")
   .run(async (t) => {
-    t.emit("buyer_profile:acct_1.upsert", {
+    await t.emit("buyer_profile:acct_1.upsert", {
       account_id: "acct_1",
       blocked: false,
       manual_review: false,
@@ -1029,12 +1030,12 @@ export default scenario("escrow_lifecycle_full")
 
     t.mockIo("slack", "post_message", { ok: true, ts: "1700000000.1" });
 
-    t.emit("escrow_order:ord_low.checkout_submitted", checkoutOrder("ord_low", 25_000));
+    await t.emit("escrow_order:ord_low.checkout_submitted", checkoutOrder("ord_low", 25_000));
     await t.drain();
     t.assertCell("escrow_order", "ord_low", (st) => st?.status === "captured");
     t.assertCell("ledger", "ord_low", (st) => st?.status === "committed" && st.amount_cents === 25_000);
 
-    t.emit("escrow_order:ord_high.checkout_submitted", checkoutOrder("ord_high", 150_000));
+    await t.emit("escrow_order:ord_high.checkout_submitted", checkoutOrder("ord_high", 150_000));
     await t.drain();
     t.assertCell("escrow_order", "ord_high", (st) => st?.status === "awaiting_approval");
     t.advanceClockMs(86_400_001);
@@ -1046,7 +1047,7 @@ export default scenario("escrow_lifecycle_full")
       { status: 429, headers: { "retry-after": "5" } },
       { status: 200, body: STRIPE_CAPTURE_OK },
     ]);
-    t.emit("escrow_order:ord_429.checkout_submitted", checkoutOrder("ord_429", 18_000));
+    await t.emit("escrow_order:ord_429.checkout_submitted", checkoutOrder("ord_429", 18_000));
     await t.drain();
     t.assertCell("escrow_order", "ord_429", (st) => st?.status === "reserved");
     t.advanceClockMs(5_001);
@@ -1055,7 +1056,7 @@ export default scenario("escrow_lifecycle_full")
     t.mockIo("stripe", "capture", STRIPE_CAPTURE_OK);
 
     t.mockIoFault("stripe", "create_intent", { kind: "timeout_post_egress" });
-    t.emit("escrow_order:ord_amb.checkout_submitted", checkoutOrder("ord_amb", 19_000));
+    await t.emit("escrow_order:ord_amb.checkout_submitted", checkoutOrder("ord_amb", 19_000));
     await t.drain();
     t.advanceClockMs(30_000);
     await t.drain();
@@ -1066,7 +1067,7 @@ export default scenario("escrow_lifecycle_full")
     t.mockIo("stripe", "create_intent", STRIPE_INTENT_OK);
 
     t.mockIo("stripe", "create_intent", { id: "pi_wh_1", client_secret: "sk_test_wh" });
-    t.emit("escrow_order:ord_wh.checkout_submitted", checkoutOrder("ord_wh", 12_000));
+    await t.emit("escrow_order:ord_wh.checkout_submitted", checkoutOrder("ord_wh", 12_000));
     await t.drain({ holdIo: [["stripe", "capture"]] });
     const webhookBody = {
       id: "evt_wh_1",
@@ -1079,31 +1080,31 @@ export default scenario("escrow_lifecycle_full")
         },
       },
     };
-    t.injectWebhook("stripe", webhookBody);
-    t.injectWebhook("stripe", webhookBody);
+    await t.injectWebhook("stripe", webhookBody);
+    await t.injectWebhook("stripe", webhookBody);
     await t.drain();
     t.advanceClockMs(25_000);
     await t.drain();
     t.assertCell("escrow_order", "ord_wh", (st) => st?.status === "webhook_received");
-    t.assertDenied(
+    await t.assertDenied(
       () => t.emitUntrusted("escrow_order:ord_wh.reconcile_webhook", { psp_intent_id: "pi_wh_1", decision: "commit" }),
       "E_TAINT_REJECTED",
     );
-    t.emit("escrow_order:ord_wh.reconcile_webhook", { psp_intent_id: "pi_wh_1", decision: "commit" });
+    await t.emit("escrow_order:ord_wh.reconcile_webhook", { psp_intent_id: "pi_wh_1", decision: "commit" });
     await t.drain();
     t.assertCell("escrow_order", "ord_wh", (st) => st?.status === "captured");
 
-    t.emit("risk_policy.configure", { high_value_cents: int(50_000), freeze_captures: false });
+    await t.emit("risk_policy.configure", { high_value_cents: int(50_000), freeze_captures: false });
     await t.drain();
     t.assertCell("risk_policy", "_singleton", (st) => st?.high_value_cents === 50_000);
-    t.emit("escrow_order:ord_policy.checkout_submitted", checkoutOrder("ord_policy", 60_000));
+    await t.emit("escrow_order:ord_policy.checkout_submitted", checkoutOrder("ord_policy", 60_000));
     await t.drain();
     t.assertCell("escrow_order", "ord_policy", (st) => st?.status === "awaiting_approval");
-    t.emit("risk_policy.reset", {});
+    await t.emit("risk_policy.reset", {});
     await t.drain();
     t.assertCell("risk_policy", "_singleton", (st) => st === null);
 
-    t.emit("escrow_order:ord_low.fraud_flagged", { order_id: "ord_low", reason: "chargeback" });
+    await t.emit("escrow_order:ord_low.fraud_flagged", { order_id: "ord_low", reason: "chargeback" });
     await t.drain();
     t.assertCell("escrow_order", "ord_low", (st) => st?.status === "disputed");
     t.assertCell("ledger", "ord_low", (st) => st?.status === "refunded" && st.amount_cents === 0);
@@ -1122,7 +1123,7 @@ export default scenario("escrow_lifecycle_full")
 
 ## 8. Generated Ontology & Contracts
 
-### `.capcli/public/bundles/<bundle_sha256>/registry.json` (Excerpt)
+### Generated registry excerpt (.capcli/public/bundles/<bundle_sha256>/registry.json)
 
 ```json
 {
@@ -1139,14 +1140,15 @@ export default scenario("escrow_lifecycle_full")
         "ledger"
       ],
       "transitions": {
-        "checkout_submitted": [["null", "awaiting_payment"]],
+        "checkout_submitted": [["null", "awaiting_payment"], ["awaiting_payment", "awaiting_payment"], ["reserved", "reserved"]],
         "ledger_reserved": [["awaiting_payment", "reserved"], ["awaiting_payment", "failed"]],
         "stripe_intent_ready": [["reserved", "awaiting_approval"], ["reserved", "reserved"], ["reserved", "failed"]],
         "steward_approved": [["awaiting_approval", "reserved"], ["awaiting_approval", "failed"]],
         "stripe_captured": [["reserved", "captured"], ["reserved", "failed"], ["webhook_received", "webhook_received"]],
         "stripe_webhook_captured": [["reserved", "webhook_received"]],
         "reconcile_webhook": [["webhook_received", "captured"], ["webhook_received", "failed"]],
-        "stripe_refunded": [],
+        "stripe_terminal_reply": [],
+        "fraud_flagged": [["awaiting_payment", "disputed"], ["reserved", "disputed"], ["awaiting_approval", "disputed"], ["webhook_received", "disputed"], ["captured", "disputed"]],
         "saga_timeout": [["awaiting_payment", "failed"], ["reserved", "failed"], ["awaiting_approval", "failed"]]
       },
       "fixtures": [
@@ -1158,71 +1160,152 @@ export default scenario("escrow_lifecycle_full")
 }
 ```
 
-### `.capcli/public/sdk/contracts.d.ts` (Generated Eden Type Surface)
+### `contracts.d.ts` (generated Eden type surface, promoted to `.capcli/public/sdk/contracts.d.ts`)
 
 Generated `contracts.d.ts` augments `@capcli/sdk` (the six Eden interfaces live in `@capcli/sdk`); cells import `CellMessages`/`CellStates`/`TopicMessages`/`IoOperations`/`Views` from `@capcli/sdk` (`ExternalViews` holds `ViewServer` overlays and is banned from `Cell.prefetch[]`).
 
 ```ts
+import type { Int, IoReply } from "@capcli/protocol";
+
 declare module "@capcli/sdk" {
   interface CellMessages {
-    'buyer_profile.upsert': { account_id: string; blocked: boolean; manual_review: boolean; tier: 'standard' | 'vip' };
-    'ledger.reserve': { order_id: string; amount_cents: number };
-    'ledger.commit': { order_id: string; settled_cents: number };
-    'ledger.release': { order_id: string };
-    'risk_policy.configure': { high_value_cents: number; freeze_captures: boolean };
-    'risk_policy.reset': Record<string, never>;
-    'escrow_order.ledger_reserved': { hold_id: string; ok: boolean };
-    'escrow_order.stripe_webhook_captured': { order_id: string; psp_intent_id: string; captured_cents: number; webhook_ts: number };
-    'escrow_order.stripe_refunded': { ok: boolean; data?: { id: string; status: string }; error_code?: string; http_status?: number };
-  }
-  interface CellStates {
-    buyer_profile: { account_id: string; blocked: boolean; manual_review: boolean; tier: 'standard' | 'vip' };
-    ledger: { status: 'open' | 'reserved' | 'committed' | 'released'; amount_cents: number; hold_id: string | null };
-    risk_policy: { high_value_cents: number; freeze_captures: boolean };
-    escrow_order: {
-      status: 'awaiting_payment' | 'reserved' | 'awaiting_approval' | 'webhook_received' | 'captured' | 'disputed' | 'failed';
-      buyer: { account_id: string; email: string; tax_ref: string };
-      escrow: {
-        psp_intent_id: string;
-        currency: 'USD';
-        gross_cents: number;
-        splits: { merchant_id: string; share_cents: number; fee_bps: number; settled_at?: number }[];
-        receipt_blob: string | null;
-      } | null;
-      approval_gate: { gate_id: string; reason: 'high_value' | 'risk_flag' } | null;
-      meta: { last_corr_id: string; turn_seq: number };
+    readonly "buyer_profile.upsert": {
+      readonly account_id: string;
+      readonly blocked: boolean;
+      readonly manual_review: boolean;
+      readonly tier: "standard" | "vip";
     };
-  }
-  interface TopicMessages {
-    'topic.escrow_event': { account_id: string; kind: string; gate_id?: string };
-    'topic.fraud_flagged': Record<string, never>;
-  }
-  interface IoOperations {
-    stripe: {
-      create_intent: { req: { amount: number; currency: 'USD' }; res: { id: string; client_secret: string } };
-      capture: { req: { id: string; amount_to_capture: number }; res: { id: string; status: string } };
-      refund: { req: { payment_intent: string }; res: { id: string; status: string } };
+    readonly "escrow_order.checkout_submitted": {
+      readonly buyer_account_id: string;
+      readonly buyer_email: string;
+      readonly buyer_tax_ref: string;
+      readonly gross_cents: Int;
+      readonly invoice_pdf_blob: string | null;
+      readonly merchants: readonly { readonly bps: Int; readonly merchant_id: string }[];
+      readonly order_id: string;
     };
-    slack: {
-      post_message: { req: { channel: string; text: string }; res: { ok: boolean; ts?: string } };
+    readonly "escrow_order.fraud_flagged": { readonly order_id: string; readonly reason: string };
+    readonly "escrow_order.ledger_reserved": { readonly hold_id: string; readonly ok: boolean };
+    readonly "escrow_order.reconcile_webhook": { readonly decision: "commit" | "release"; readonly psp_intent_id: string };
+    readonly "escrow_order.saga_timeout": { readonly phase: "reserve" | "intent" | "approval" | "capture" };
+    readonly "escrow_order.steward_approved": {
+      readonly decision: "approve" | "reject";
+      readonly gate_id: string;
+      readonly note?: string | undefined;
     };
-  }
-  interface Views {
-    buyer_risk_profile: {
-      params: { account_id?: string; cursor?: string | null; limit?: number };
-      row: { account_id: string; blocked: number; manual_review: number; tier: string; row_epoch: number };
+    readonly "escrow_order.stripe_captured": IoReply<{ readonly id: string; readonly status: string }>;
+    readonly "escrow_order.stripe_intent_ready": IoReply<{ readonly client_secret: string; readonly id: string }>;
+    readonly "escrow_order.stripe_terminal_reply": IoReply<{ readonly id: string; readonly status: string }>;
+    readonly "escrow_order.stripe_webhook_captured": {
+      readonly captured_cents: Int;
+      readonly order_id: string;
+      readonly psp_intent_id: string;
+      readonly webhook_ts: Int;
     };
-    escrow_queue: {
-      params: { status_filter?: string; cursor_priority?: number | null; cursor?: string | null; limit?: number };
-      row: { order_id: string; risk_rank: number; status: string; buyer_account_id: string; gross_cents: number; row_epoch: number };
-    };
+    readonly "ledger.commit": { readonly order_id: string; readonly settled_cents: Int };
+    readonly "ledger.refund": { readonly order_id: string };
+    readonly "ledger.release": { readonly order_id: string };
+    readonly "ledger.reserve": { readonly amount_cents: Int; readonly order_id: string };
+    readonly "legacy_fee_calc.noop": Record<string, never>;
+    readonly "notify.slack_ack": IoReply<{ readonly ok: boolean; readonly ts?: string | undefined }>;
+    readonly "risk_policy.configure": { readonly freeze_captures: boolean; readonly high_value_cents: Int };
+    readonly "risk_policy.reset": Record<string, never>;
   }
-  interface ExternalViews {
-    // Empty when no contracts/views/*.ts descriptors are declared
-  }
-}
 
-export {};
+  interface CellStates {
+    readonly buyer_profile: {
+      readonly account_id: string;
+      readonly blocked: boolean;
+      readonly manual_review: boolean;
+      readonly tier: "standard" | "vip";
+    };
+    readonly escrow_order: {
+      readonly approval_gate: { readonly gate_id: string; readonly reason: "high_value" | "risk_flag" } | null;
+      readonly buyer: { readonly account_id: string; readonly email: string; readonly tax_ref: string };
+      readonly escrow: {
+        readonly currency: "USD";
+        readonly gross_cents: Int;
+        readonly psp_intent_id: string;
+        readonly receipt_blob: string | null;
+        readonly splits: readonly {
+          readonly fee_bps: Int;
+          readonly merchant_id: string;
+          readonly settled_at?: Int | undefined;
+          readonly share_cents: Int;
+        }[];
+      } | null;
+      readonly meta: { readonly last_corr_id: string; readonly turn_seq: Int };
+      readonly status: "awaiting_payment" | "reserved" | "awaiting_approval" | "webhook_received" | "captured" | "disputed" | "failed";
+    };
+    readonly ledger: {
+      readonly amount_cents: Int;
+      readonly hold_id: string | null;
+      readonly status: "open" | "reserved" | "committed" | "released" | "refunded";
+    };
+    readonly legacy_fee_calc: null;
+    readonly notify: null;
+    readonly risk_policy: { readonly freeze_captures: boolean; readonly high_value_cents: Int };
+  }
+
+  interface TopicMessages {
+    readonly "topic.escrow_event": { readonly account_id: string; readonly gate_id?: string | undefined; readonly kind: string };
+    readonly "topic.fraud_flagged": { readonly order_id: string; readonly reason: string };
+  }
+
+  interface IoOperations {
+    readonly slack: {
+      readonly post_message: {
+        readonly req: { readonly channel: string; readonly text: string };
+        readonly res: { readonly ok: boolean; readonly ts?: string | undefined };
+      };
+    };
+    readonly stripe: {
+      readonly cancel_intent: { readonly req: { readonly id: string }; readonly res: { readonly id: string; readonly status: string } };
+      readonly capture: {
+        readonly req: { readonly amount_to_capture: Int; readonly id: string };
+        readonly res: { readonly id: string; readonly status: string };
+      };
+      readonly create_intent: {
+        readonly req: { readonly amount: Int; readonly currency: "USD" };
+        readonly res: { readonly client_secret: string; readonly id: string };
+      };
+      readonly refund: {
+        readonly req: { readonly payment_intent: string };
+        readonly res: { readonly id: string; readonly status: string };
+      };
+    };
+  }
+
+  interface Views {
+    readonly buyer_risk_profile: {
+      readonly params: { readonly account_id?: string | null | undefined };
+      readonly row: {
+        readonly account_id: string;
+        readonly blocked: Int;
+        readonly manual_review: Int;
+        readonly tier: "standard" | "vip";
+        readonly row_epoch: Int;
+      };
+    };
+    readonly escrow_queue: {
+      readonly params: { readonly status_filter?: string | null | undefined };
+      readonly row: {
+        readonly order_id: string;
+        readonly risk_rank: Int;
+        readonly status: "awaiting_payment" | "reserved" | "awaiting_approval" | "webhook_received" | "captured" | "disputed" | "failed";
+        readonly buyer_account_id: string;
+        readonly gross_cents: Int | null;
+        readonly row_epoch: Int;
+      };
+    };
+    readonly risk_policy_current: {
+      readonly params: Record<string, never>;
+      readonly row: { readonly policy_key: string; readonly high_value_cents: Int; readonly freeze_captures: Int; readonly row_epoch: Int };
+    };
+  }
+
+  interface ExternalViews {}
+}
 ```
 
 ---
@@ -1412,7 +1495,7 @@ capcli apply --env sim --intent "cutover v2 escrow saga" --format json
   "retryable": false,
   "trace_id": "trace_77b1",
   "op_id": "pend_77b1",
-  "hint": "Human steward must run: capcli apply --approve pend_77b1"
+  "message": "human steward must run capcli apply --approve pend_77b1"
 }
 ```
 
@@ -1464,7 +1547,7 @@ capcli inspect corr_ord_900 --scope-key tenant_acme | cat
 capcli inspect resource:stripe --format json
 # {
 #   "resource_id": "stripe",
-#   "static": { "ops": ["create_intent","capture","refund"],
+#   "static": { "ops": ["create_intent","capture","cancel_intent","refund"],
 #               "openapi_lock_sha": "7b91c4e2…",
 #               "vault_refs": ["vault://stripe_sk","vault://stripe_whsec","vault://stripe_whsec_next"] },
 #   "live": { "ambiguous": 1 }
@@ -1479,7 +1562,7 @@ capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decisi
 # -> exit 1, stdout: {"code":"E_BANNED_FLAG",...}, stderr empty (--format json)
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' --format json
 # -> exit 1, stdout: {"code":"E_PERMISSION_DENIED","trace_id":"trace_88c2",
-#                     "hint":"inspect trace_88c2 for full trace"}, stderr empty
+#                     "message":"missing right approve:escrow.high_value; inspect trace_88c2 for full trace"}, stderr empty
 capcli inspect escrow_order --turns --within 1h --outcome denied --limit 5
 # 1733417890123  trace_88c2  denied  E_PERMISSION_DENIED  steward_approved  perm_agt_81f2
 # > next: inspect trace_88c2

@@ -10,14 +10,16 @@ import {
   canonicalizeJcs,
   createCapcliError,
   decodeUtf8Lossy,
+  errorMessageOfCore,
   parseJcs,
+  rethrowDomainOrError,
   utf8Bytes,
+  vaultLeakDetectedError,
 } from "@capcli/protocol";
-import type { SecretLeakConfidence } from "@capcli/protocol";
-import { type WorkerSpawnPlan, afterMs, existsSync, prepareWorkerSpawn, readCappedStream, spawnProcess } from "@capcli/runtime";
+import type { VaultScanResponse } from "@capcli/protocol";
+import { type WorkerSpawnPlan, afterMs, fileExists, prepareWorkerSpawn, readCappedStream, spawnProcess } from "@capcli/runtime";
 import type { VaultScanFn, WorkerMode, WorkerRunOptions } from "./driver.types.js";
 import { resolveWorkerSandboxMode } from "./env-policy.wire.js";
-import { domainOrWrapCore, errMessageCore, secretLeakErrorCore } from "./fault.core.js";
 import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core.js";
 
 export type { WorkerRunOptions } from "./driver.types.js";
@@ -28,16 +30,16 @@ export function cellWorkerPath(bundleDir: string, cellId: string): string {
   return `${bundleDir}/cells/${assertEntityId(cellId, "cell id")}.js`;
 }
 
-const assertScanClean = async (vaultScan: VaultScanFn | undefined, text: string): Promise<void> => {
-  if (vaultScan === undefined) return;
+const assertScanClean = async (vaultScan: VaultScanFn | null | undefined, text: string): Promise<void> => {
+  if (vaultScan === undefined || vaultScan === null) return;
   const result = await vaultScan(text);
-  if (result.leaked) throw secretLeakErrorCore(result);
+  if (result.leaked) throw vaultLeakDetectedError(result.confidence, result.kind);
 };
 
 async function encodeTurnWorkerInput(
   input: TurnInputEnvelope,
   maxEgressBytes: number,
-  vaultScan: VaultScanFn | undefined,
+  vaultScan: VaultScanFn | null | undefined,
 ): Promise<string> {
   const encoded = canonicalizeJcs(input);
   validateWorkerEgressCore(utf8Bytes(encoded).byteLength, maxEgressBytes);
@@ -45,7 +47,7 @@ async function encodeTurnWorkerInput(
   return encoded;
 }
 
-async function decodeTurnWorkerOutput(rawOut: string, vaultScan: VaultScanFn | undefined): Promise<TurnOutputEnvelope> {
+async function decodeTurnWorkerOutput(rawOut: string, vaultScan: VaultScanFn | null | undefined): Promise<TurnOutputEnvelope> {
   await assertScanClean(vaultScan, rawOut);
   return decodeTurnOutputCore(parseJcs(rawOut));
 }
@@ -59,13 +61,13 @@ interface SpawnBunWorkerInput {
   readonly plan: WorkerSpawnPlan;
   readonly redactStderr: (text: string) => Promise<{
     readonly text: string;
-    readonly match: { readonly confidence: SecretLeakConfidence; readonly kind: string } | null;
+    readonly match: Required<Pick<VaultScanResponse, "confidence" | "kind">> | null;
   }>;
 }
 
 async function spawnBunWorker(input: SpawnBunWorkerInput): Promise<string> {
   const { workerFile, mode, stdinJson, timeoutMs, maxEgressBytes, plan, redactStderr } = input;
-  if (!existsSync(workerFile))
+  if (!fileExists(workerFile))
     throw createCapcliError({ code: DiagCode.E_WORKER_CRASH, remedy: `missing worker ${workerFile}`, culprit: "engine" });
   let proc: ReturnType<typeof spawnProcess>;
   try {
@@ -76,11 +78,11 @@ async function spawnBunWorker(input: SpawnBunWorkerInput): Promise<string> {
       env: { ...plan.env, CAPCLI_WORKER_MODE: mode },
     });
   } catch (err) {
-    throw domainOrWrapCore(
+    rethrowDomainOrError(
       err,
       createCapcliError({
         code: DiagCode.E_WORKER_CRASH,
-        remedy: `worker spawn failed for ${workerFile}: ${errMessageCore(err)}`,
+        remedy: `worker spawn failed for ${workerFile}: ${errorMessageOfCore(err)}`,
         culprit: "engine",
       }),
     );
@@ -142,7 +144,7 @@ interface SpawnWorkerInput {
   readonly encoded: string;
   readonly timeoutMs: number;
   readonly maxEgressBytes: number;
-  readonly vaultScan?: VaultScanFn | undefined;
+  readonly vaultScan?: VaultScanFn | null | undefined;
   readonly opts: WorkerRunOptions;
 }
 
@@ -162,7 +164,7 @@ export async function spawnPreparedWorker(
       maxEgressBytes,
       plan,
       redactStderr: async (text) => {
-        if (vaultScan === undefined) return { text, match: null };
+        if (vaultScan === undefined || vaultScan === null) return { text, match: null };
         const result = await vaultScan(text);
         return result.leaked
           ? {
@@ -177,14 +179,31 @@ export async function spawnPreparedWorker(
   }
 }
 
-export async function runColdCellWorker(args: {
+interface ColdCellWorkerArgs {
   readonly workerFile: string;
   readonly input: TurnInputEnvelope;
   readonly timeoutMs: number;
   readonly maxEgressBytes: number;
-  readonly vaultScan?: VaultScanFn | undefined;
+  readonly vaultScan?: VaultScanFn | null | undefined;
   readonly opts?: WorkerRunOptions | undefined;
-}): Promise<TurnOutputEnvelope> {
+}
+
+export const coldWorkerArgs = (
+  prep: { readonly turnCtx: { readonly wireBytesCeiling: number }; readonly workerOpts: WorkerRunOptions },
+  workerFile: string,
+  input: TurnInputEnvelope,
+  timeoutMs: number,
+  vaultScan: VaultScanFn | null | undefined,
+): ColdCellWorkerArgs => ({
+  workerFile,
+  input,
+  timeoutMs,
+  maxEgressBytes: prep.turnCtx.wireBytesCeiling,
+  vaultScan,
+  opts: prep.workerOpts,
+});
+
+export async function runColdCellWorker(args: ColdCellWorkerArgs): Promise<TurnOutputEnvelope> {
   const { workerFile, input, timeoutMs, maxEgressBytes, vaultScan, opts = {} } = args;
   const encoded = await encodeTurnWorkerInput(input, maxEgressBytes, vaultScan);
   const rawOut = await spawnPreparedWorker({ workerFile, mode: "turn", encoded, timeoutMs, maxEgressBytes, vaultScan, opts });
@@ -210,7 +229,7 @@ export async function runColdUpcastWorker(
   return decodeUpcastOutputCore(parseJcs(rawOut));
 }
 
-export interface UpcastFixtureInput {
+interface UpcastFixtureInput {
   readonly workerFile: string;
   readonly fromVer: number;
   readonly toVer: number;

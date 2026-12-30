@@ -1,12 +1,11 @@
-import { readActiveRegistry } from "@capcli/engine";
-import { readInstanceConfig, readRuntimeMeta, redactSecrets } from "@capcli/engine";
-import type { VerbResult } from "@capcli/protocol";
+import { readActiveRegistry, readInstanceConfig, readRuntimeMeta, redactSecrets } from "@capcli/engine";
 import {
   DiagCode,
   type ExternalViewSpec,
   type JcsObject,
   type QueryRouteRequest,
   type QueryRouteResult,
+  type VerbResult,
   canonicalizeJcs,
   createCapcliError,
   extractErrCode,
@@ -19,8 +18,8 @@ import type { JsonObject } from "@dyffr/contracts";
 import { assertFieldsKnownCore } from "./args.core.js";
 import { createSurfaceBusClient } from "./bus-client.wire.js";
 
-import { externalViewEntryCore, resolveExternalViewSpecCore } from "./sync-entity-policy.core.js";
-import { runQueryEntitySyncCycle } from "./sync-entity.wire.js";
+import { runQueryEntitySyncCycle } from "./sync-read.wire.js";
+import { externalViewEntryCore, resolveExternalViewSpecCore } from "./sync.core.js";
 import type { CapcliTransportDeps, SyncCycleActor } from "./transport.types.js";
 
 interface ExternalQueryInput extends SyncCycleActor {

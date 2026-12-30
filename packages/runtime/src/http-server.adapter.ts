@@ -8,7 +8,7 @@ import {
   concatBytes,
   utf8Bytes,
 } from "@capcli/protocol";
-import type { AfterMsFn, TimerHandle } from "./runtime.types.js";
+import type { TimerHandle } from "./runtime.types.js";
 
 interface ConnState {
   buffer: Uint8Array;
@@ -27,7 +27,7 @@ export interface SocketWriter {
   readonly pendingBytes: () => number;
 }
 
-export interface SocketWriterOptions {
+interface SocketWriterOptions {
   readonly maxPendingBytes?: number | undefined;
   readonly onOverflow?: (() => void) | undefined;
   readonly onWriteError?: ((err: Error) => void) | undefined;
@@ -68,6 +68,10 @@ export function createSocketWriter(sock: WritableSocket, opts?: SocketWriterOpti
 
 const HEADER_SLACK = 131_072;
 
+export const flushDrainedWriter = (state: { readonly writer: SocketWriter } | undefined): void => {
+  if (state !== undefined) state.writer.flush();
+};
+
 const writeAndClose = (state: ConnState, bytes: Uint8Array): void => {
   if (state.done) return;
   state.done = true;
@@ -76,8 +80,7 @@ const writeAndClose = (state: ConnState, bytes: Uint8Array): void => {
   state.writer.write(bytes);
 };
 
-export function startRawHttpServerWithDeps(
-  afterMs: AfterMsFn,
+export function startRawHttpServer(
   options: RawHttpServerOptions,
   handler: RawHttpHandler,
   formatError: RawHttpErrorFormatter,
@@ -99,7 +102,11 @@ export function startRawHttpServerWithDeps(
             cert: options.tls.cert,
             key: options.tls.key,
             ...(options.tls.ca !== undefined
-              ? { ca: options.tls.ca, requestCert: options.tls.requestCert === true, rejectUnauthorized: options.tls.requestCert === true }
+              ? {
+                  ca: options.tls.ca,
+                  requestCert: options.tls.request_cert === true,
+                  rejectUnauthorized: options.tls.request_cert === true,
+                }
               : {}),
           },
         }
@@ -121,7 +128,8 @@ export function startRawHttpServerWithDeps(
           respondError(state, 503, "server saturated");
           return;
         }
-        state.timer = afterMs(idleTimeoutMs, () => respondError(state, 408, "request timeout"));
+        const idleTimer = setTimeout(() => respondError(state, 408, "request timeout"), idleTimeoutMs);
+        state.timer = { cancel: () => clearTimeout(idleTimer) };
       },
       data(sock, chunk) {
         const state = states.get(sock);
@@ -151,7 +159,8 @@ export function startRawHttpServerWithDeps(
         }
         state.readingDone = true;
         if (state.timer !== undefined) state.timer.cancel();
-        state.timer = afterMs(120_000, () => respondError(state, 500, "internal server error"));
+        const handlerTimer = setTimeout(() => respondError(state, 500, "internal server error"), 120_000);
+        state.timer = { cancel: () => clearTimeout(handlerTimer) };
         const task = (async () => {
           try {
             const res = await handler(parsed.request, listener.port);
@@ -164,8 +173,7 @@ export function startRawHttpServerWithDeps(
         void task.finally(() => active.delete(task));
       },
       drain(sock) {
-        const state = states.get(sock);
-        if (state !== undefined) state.writer.flush();
+        flushDrainedWriter(states.get(sock));
       },
       error(sock) {
         const state = states.get(sock);
@@ -189,7 +197,8 @@ export function startRawHttpServerWithDeps(
         await Promise.race([
           Promise.allSettled([...active]),
           new Promise<void>((resolve) => {
-            timer = afterMs(5_000, resolve);
+            const stopTimer = setTimeout(resolve, 5_000);
+            timer = { cancel: () => clearTimeout(stopTimer) };
           }),
         ]);
       } finally {

@@ -50,7 +50,7 @@ describe("worker c ext-sdk regressions", () => {
       .doc("slow")
       .mode("state")
       .source({ cells: ["note"], poison: "quarantine" })
-      .limits({ maxQueryMs: 10 })
+      .limits({ max_query_ms: 10 })
       .lifecycle({ open: () => null, onBatch: () => undefined })
       .views({
         search: {
@@ -98,7 +98,7 @@ describe("worker c ext-sdk regressions", () => {
       .views({
         search: {
           doc: "search",
-          taintPolicy: "clean_only",
+          taint_policy: "clean_only",
           key: "id",
           params: s.object({}),
           row: s.object({ id: s.string() }),
@@ -133,8 +133,8 @@ describe("worker c ext-sdk regressions", () => {
     const cursorAtCheckpoint: (string | null)[] = [];
     const spec = sinkExtension("checkpoint_sink")
       .doc("checkpoint")
-      .source({ startFrom: "beginning", poison: "quarantine" })
-      .limits({ checkpointEveryOps: 100 })
+      .source({ start_from: "beginning", poison: "quarantine" })
+      .limits({ checkpoint_every_ops: 100 })
       .lifecycle({
         open: () => null,
         onBatch: () => undefined,
@@ -143,7 +143,7 @@ describe("worker c ext-sdk regressions", () => {
         },
       })
       .build();
-    const runner = await runExtension(spec, { transport, autoPoll: false, now: () => 0 });
+    const runner = await runExtension(spec, { transport, auto_poll: false, now: () => 0 });
     try {
       transport.pushRows([{ cell_type: "note", partition_key: "a", post_state: { title: "Alpha" } }]);
       await runner.step();
@@ -176,7 +176,7 @@ describe("worker c ext-sdk regressions", () => {
         },
       })
       .build();
-    const runner = await runExtension(spec, { transport, autoPoll: false, now: () => 0 });
+    const runner = await runExtension(spec, { transport, auto_poll: false, now: () => 0 });
     try {
       transport.pushBundleChanged({ to_sha: "bundle-2", schema_hash: "schema-1" });
       await runner.step();

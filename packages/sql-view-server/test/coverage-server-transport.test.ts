@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodeIpcFrame } from "@capcli/protocol";
 import type { SqlScalar } from "@capcli/protocol";
-import { type SqliteSession, createIpcSocketTransport, kernelSocketTransport, openSqliteDatabase } from "@capcli/runtime";
+import { type SqliteSession, createIpcSocketTransport, encodeBase64, openSqliteDatabase } from "@capcli/runtime";
 import { createWireClient } from "@capcli/wire";
 import { openSqlViewHandle, startSqlViewServer } from "../src/server.wire.js";
 import { bindViewScopeParamsCore, buildViewDefinitionCore, buildViewPaginationCore, sanitizeViewRowCore } from "../src/view.core.js";
@@ -87,10 +87,10 @@ describe("socket wire transport", () => {
       encodeIpcFrame({ id: "1", ok: true, result: { ok: true, status: "up", high_water_commit_seq: 3, lag_commit_seq: 0 } }),
     );
     try {
-      const client = createWireClient(kernelSocketTransport({ kernelSocketPath: sock, dataDir: dir, token: "tok1" }));
+      const client = createWireClient(createIpcSocketTransport({ kernelSocketPath: sock, dataDir: dir, token: "tok1" }));
       const health = await client.health();
       expect(health.ok).toBe(true);
-      const bare = createWireClient(kernelSocketTransport({ kernelSocketPath: sock, dataDir: dir }));
+      const bare = createWireClient(createIpcSocketTransport({ kernelSocketPath: sock, dataDir: dir }));
       expect((await bare.health()).status).toBe("up");
     } finally {
       await server.stop();
@@ -130,12 +130,15 @@ describe("view core helpers", () => {
     expect(() => buildViewPaginationCore([], 0, "id")).toThrow("positive int");
     expect(() => buildViewPaginationCore([], 1.5, "id")).toThrow("positive int");
     const scalars: Record<string, SqlScalar> = JSON.parse('{"s":"x","n":5,"b":true,"z":null}');
-    const row = sanitizeViewRowCore({
-      ...scalars,
-      blob: new Uint8Array([104, 105]),
-      big: 42n,
-      huge: 9_007_199_254_740_993n,
-    });
+    const row = sanitizeViewRowCore(
+      {
+        ...scalars,
+        blob: new Uint8Array([104, 105]),
+        big: 42n,
+        huge: 9_007_199_254_740_993n,
+      },
+      encodeBase64,
+    );
     expect(row["s"]).toBe("x");
     expect(row["n"]).toBe(5);
     expect(row["b"]).toBe(true);

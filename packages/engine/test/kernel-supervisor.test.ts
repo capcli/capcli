@@ -14,7 +14,7 @@ import {
   encodeIpcFrame,
 } from "@capcli/protocol";
 import { sleepMs } from "@capcli/runtime";
-import { createKernelBus } from "../src/bus.wire.js";
+import { createKernelBus } from "../src/bus-router.wire.js";
 import { admitSignal } from "../src/dispatch-admit.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
@@ -45,7 +45,7 @@ const CONFIG = JSON.stringify({
   servers: [],
 });
 const openStore = (dir: string): EngineStore => {
-  const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_sup", CONFIG);
   return store;
 };

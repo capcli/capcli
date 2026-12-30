@@ -1,12 +1,12 @@
-import { objectEntries } from "@capcli/protocol";
-import type {
-  CellConcurrency,
-  InspectCellResult,
-  InspectCorrResult,
-  InspectHandleEntry,
-  InspectResourceResult,
-  InspectSessionResult,
-  InspectTurnResult,
+import {
+  type CellConcurrency,
+  type InspectCellResult,
+  type InspectCorrResult,
+  type InspectHandleEntry,
+  type InspectResourceResult,
+  type InspectSessionResult,
+  type InspectTurnResult,
+  objectEntries,
 } from "@capcli/protocol";
 import { formatLine, formatTreeLines, joinWithNext } from "./format-line.core.js";
 

@@ -1,5 +1,5 @@
-import type { EngineStore } from "@capcli/engine";
 import {
+  type EngineStore,
   type MirrorBinding,
   type ServerSupervisor,
   admitSignal,
@@ -33,33 +33,34 @@ import {
   startIoServer,
   startWebhookServer,
 } from "@capcli/io-server";
-import { DEFAULT_SYSTEM_LIMITS, assertMirrorUri, utf8Bytes } from "@capcli/protocol";
 import {
   CapcliDomainError,
+  DEFAULT_SYSTEM_LIMITS,
   DiagCode,
   type InstanceConfig,
   type JcsObject,
   type SourceArchive,
   type WebhookServerHandle,
+  assertMirrorUri,
   createCapcliError,
   quotaRecordOfLeaseCore,
   resolveCommandSpec,
+  utf8Bytes,
 } from "@capcli/protocol";
-import { currentPid, nowMs, readEnvVar, sleepMs, unlinkFile, writeAtomicBytes, writeStderrJsonLog } from "@capcli/runtime";
+import { createAsyncLock, currentPid, nowMs, readEnvVar, sleepMs, unlinkFile, writeAtomicBytes, writeStderrJsonLog } from "@capcli/runtime";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import { startDaemonLoop } from "./daemon-loop.wire.js";
 import {
   bootDaemonStore,
   closeDaemonStoreQuietly,
   createDaemonHandle,
-  loadDaemonRuntime,
+  loadRuntimeSnapshot,
   prepareDaemonBoot,
 } from "./daemon-runtime.wire.js";
 import { engineOptionsFor } from "./engine-options.wire.js";
 import { renderPrometheusMetrics } from "./metrics.core.js";
 import { type MirrorController, createMirrorController } from "./mirror-controller.wire.js";
-import { createMirrorLock, syncMirrorOnCommit } from "./mirror-sync.wire.js";
-import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
+import { resolveWorkspaceMirror, syncMirrorOnCommit } from "./mirror-sync.wire.js";
 import {
   type RpcControlHandler,
   type RpcTransportHandler,
@@ -69,7 +70,8 @@ import {
   startDaemonRpcListener,
 } from "./rpc-server.wire.js";
 
-import type { DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
+import type { Semaphore, WebhookEntry } from "@capcli/protocol";
+import type { DaemonHandle, DaemonStartOptions } from "./surface.types.js";
 
 type DaemonTransportHandler = RpcTransportHandler<
   readonly [activeStore: EngineStore | undefined, supervisor: ServerSupervisor | undefined, mirror: MirrorBinding | undefined]
@@ -128,7 +130,7 @@ interface DaemonCallbackEnv {
   readonly activeStore: EngineStore;
   readonly mirrorUri: string | undefined;
   readonly mirror: MirrorController;
-  readonly withMirrorLock: MirrorLock;
+  readonly withMirrorLock: Semaphore["run"];
   readonly supervisorRef: { readonly current: ServerSupervisor | undefined };
 }
 
@@ -160,7 +162,7 @@ async function runFirstDaemonTicks(input: {
   readonly stateDir: string;
   readonly bundlesDir: string;
   readonly activeBundleSha: string | null;
-  readonly resources: Readonly<Record<string, ReturnType<typeof loadDaemonRuntime>["resources"][string]>>;
+  readonly resources: Readonly<Record<string, ReturnType<typeof loadRuntimeSnapshot>["resources"][string]>>;
   readonly mirror: MirrorController;
   readonly mirrorUri: string | undefined;
   readonly prevHeartbeatTs: number;
@@ -228,8 +230,8 @@ async function startIsolatedSupervisor(
     spawnDefaults: true,
     webhook: {
       addr: opts.webhookAddr,
-      ...(metricsToken !== undefined ? { metricsToken } : {}),
-      ...(opts.allowPlaintextNonLoopback !== undefined ? { allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback } : {}),
+      ...(metricsToken !== undefined ? { metrics_token: metricsToken } : {}),
+      ...(opts.allow_plaintext_non_loopback !== undefined ? { allow_plaintext_non_loopback: opts.allow_plaintext_non_loopback } : {}),
     },
     store: activeStore,
     bundlePublicKey: resolveBundlePublicKeyPin(opts.stateDir),
@@ -248,7 +250,7 @@ export async function runUpDaemon(
   const { prevHeartbeatTs, mirrorUri, effectiveOpts } = prepareDaemonBoot(store, opts, validateDaemonBootAddrs(opts));
   const { activeStore, mirrorLease } = await bootDaemonStore(store, effectiveOpts);
   const mirror = createMirrorController(mirrorLease);
-  const withMirrorLock = createMirrorLock();
+  const withMirrorLock = createAsyncLock().run;
   const supervisorRef: { current: ServerSupervisor | undefined } = { current: undefined };
   const callbackEnv: DaemonCallbackEnv = { activeStore, mirrorUri, mirror, withMirrorLock, supervisorRef };
   const transportCb = buildTransportCallback(onTransport, callbackEnv);
@@ -264,7 +266,7 @@ export async function runUpDaemon(
     isolated = instanceConfig.profile === "isolated";
     assertIsolatedBootAllowed(opts, isolated);
     assertVaultBackendReady(opts.stateDir, instanceConfig.vault.backend);
-    const { activeBundleSha, journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, opts.stateDir);
+    const { activeBundleSha, journalArchiveDir, resources, webhooks } = loadRuntimeSnapshot(activeStore, opts.stateDir);
     verifyActiveBundleSignature(activeStore, bundlesDir, activeBundleSha);
     const liveResources: { current: typeof resources } = { current: resources };
     let reloadWebhooks: (entries: readonly WebhookEntry[]) => Promise<void> = async () => undefined;
@@ -293,8 +295,8 @@ export async function runUpDaemon(
           entries,
           {
             tls: opts.tls,
-            allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
-            metricsBearerToken: readEnvVar("CAPCLI_METRICS_TOKEN"),
+            allow_plaintext_non_loopback: opts.allow_plaintext_non_loopback,
+            metrics_token: readEnvVar("CAPCLI_METRICS_TOKEN"),
             renderMetrics: () => renderPrometheusMetrics(readEngineMetricsSnapshot(activeStore)),
           },
         );
@@ -387,7 +389,7 @@ export async function runUpDaemon(
       opts.rpcAddr !== undefined && /^https?:\/\//.test(opts.rpcAddr)
         ? await startDaemonRpcHttpListener(opts.rpcAddr, createDaemonRpcLineHandler(transportCb, controlCb), {
             tls: opts.tls,
-            allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
+            allow_plaintext_non_loopback: opts.allow_plaintext_non_loopback,
           })
         : await startDaemonRpcListener(resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr), transportCb, controlCb);
     writeDaemonDiscovery(opts.stateDir, rpc.endpoint);
@@ -402,7 +404,7 @@ export async function runUpDaemon(
       mirror,
       withMirrorLock,
       reloadRuntime: () => {
-        const runtime = loadDaemonRuntime(activeStore, opts.stateDir);
+        const runtime = loadRuntimeSnapshot(activeStore, opts.stateDir);
         liveResources.current = runtime.resources;
         return runtime;
       },

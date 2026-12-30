@@ -1,22 +1,24 @@
-import type { EngineStore } from "@capcli/engine";
-import { readActiveRegistry } from "@capcli/engine";
 import {
+  type EngineStore,
   type ServerSupervisor,
   deriveStateDirFromDbPathCore,
   inspectPermitRow,
   matchPermitRightCore,
+  readActiveRegistry,
   readAmbiguousIoCountsByResource,
   readCellCounts,
   readInstanceConfig,
   readRuntimeMeta,
 } from "@capcli/engine";
 import { loadStagedBundle } from "@capcli/governance";
-import type { ServerProjection, StatusCommandOptions, VerbResult } from "@capcli/protocol";
 import {
   type AuthenticatedPermit,
   CapcliDomainError,
   type CapsResult,
   DiagCode,
+  type ServerProjection,
+  type StatusCommandOptions,
+  type VerbResult,
   createCapcliError,
   extractErrCode,
 } from "@capcli/protocol";
@@ -130,7 +132,7 @@ export async function buildCapsSnapshot(
     ambiguousByResource: ambiguousByRes,
     pendingApplies: pending,
     servers,
-    opts: { attentionOnly: Boolean(opts.attention), sliceCell: opts.sliceCell, sessionId: opts.session, scopeKey, limit },
+    opts: { attentionOnly: Boolean(opts.attention), slice: opts.slice, sessionId: opts.session, scopeKey, limit },
     matchRight: matchPermitRightCore,
   });
   return { caps, writeSeq: meta.write_seq, activeBundleSha: meta.active_bundle_sha ?? "" };

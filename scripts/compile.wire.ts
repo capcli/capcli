@@ -1,22 +1,14 @@
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { IS_WINDOWS, ROOT_DIR, walkEntries } from "./shared.wire.js";
+import { IS_WINDOWS, ROOT_DIR, copyTree, listPackageNames, packageBuildOrder, removeTree, walkEntries } from "./shared.wire.js";
 
 const rootDir = ROOT_DIR;
 const distDir = join(rootDir, "dist");
 const assetsDir = join(distDir, "assets");
-const STAGED_PACKAGES: readonly string[] = [
-  "sdk",
-  "protocol",
-  "runtime",
-  "wire",
-  "ext-sdk",
-  "client",
-  "engine",
-  "io-server",
-  "sql-view-server",
-  "governance",
-];
+const UNSTAGED_PACKAGES: ReadonlySet<string> = new Set(["cli", "surface"]);
+const STAGED_PACKAGES: readonly string[] = packageBuildOrder(rootDir).filter(
+  (pkg) => listPackageNames(rootDir).includes(pkg) && !UNSTAGED_PACKAGES.has(pkg),
+);
 
 function requirePath(path: string): string {
   if (!existsSync(path)) throw new Error(`compile: missing ${path}; run bun run build first`);
@@ -25,13 +17,13 @@ function requirePath(path: string): string {
 
 function copyInto(src: string, destDir: string, name: string): void {
   mkdirSync(destDir, { recursive: true });
-  cpSync(requirePath(src), join(destDir, name), { recursive: true, dereference: true });
+  copyTree(requirePath(src), join(destDir, name));
 }
 
 function copyContents(srcDir: string, destDir: string): void {
   mkdirSync(destDir, { recursive: true });
   for (const entry of readdirSync(requirePath(srcDir))) {
-    cpSync(join(srcDir, entry), join(destDir, entry), { recursive: true, dereference: true });
+    copyTree(join(srcDir, entry), join(destDir, entry));
   }
 }
 
@@ -88,7 +80,7 @@ function main(): number {
     { cwd: rootDir, stdout: "inherit", stderr: "inherit" },
   );
   if (build.exitCode !== 0) return build.exitCode;
-  rmSync(assetsDir, { recursive: true, force: true });
+  removeTree(assetsDir);
   mkdirSync(join(assetsDir, "packages"), { recursive: true });
   copyContents(join(rootDir, "packages", "surface", "assets"), join(assetsDir, "surface"));
   copyInto(join(rootDir, "packages", "governance", "assets", "ts-lib"), assetsDir, "ts-lib");

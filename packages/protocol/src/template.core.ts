@@ -193,7 +193,7 @@ const parseServerLimits = (raw: JcsObject, label: string): TemplateServerLimits 
 const parseServer = (raw: JcsValue, idx: number): TemplateServerSpec => {
   const label = `template manifest servers[${idx}]`;
   if (!isJcsObject(raw)) return contractFail(`${label} must be an object`);
-  assertClosedKeys(raw, SERVER_KEYS, label, { style: "key-suggest" });
+  assertClosedKeys(raw, SERVER_KEYS, label);
   const { id, kind } = parseServerIdentity(raw, label);
   const binSpec = parseServerBinSpec(raw, { id, kind, label, requireExtensionBin: true });
   const bin = binSpec.bin ?? contractFail(`${label}.bin is required for kind ${kind}`);
@@ -224,7 +224,7 @@ const parseServers = (rec: JcsObject): readonly TemplateServerSpec[] | undefined
 
 export function parseTemplateManifestCore(raw: unknown): InitTemplateManifest {
   if (!isJcsObject(raw)) return contractFail("template manifest must be a JSON object");
-  assertClosedKeys(raw, MANIFEST_KEYS, "template manifest", { style: "key-suggest" });
+  assertClosedKeys(raw, MANIFEST_KEYS, "template manifest");
   if (raw["version"] !== 1) return contractFail("template manifest version must be 1");
   const name = reqManifestStr(raw, "name", "template manifest name");
   if (!ENTITY_ID_RE.test(name)) return contractFail("template manifest name must be an id");

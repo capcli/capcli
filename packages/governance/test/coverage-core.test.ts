@@ -6,6 +6,7 @@ import {
   type RegistryCellEntry,
   type RegistryJson,
   type SchemaNode,
+  sortRecord,
 } from "@capcli/protocol";
 import {
   assertBaseBundleCasCore,
@@ -34,7 +35,6 @@ import {
 } from "../src/openapi-parse.core.js";
 import { toRegistryCell } from "../src/registry-mapper.core.js";
 import { classifySchemaChangeCore, classifyViewChangeCore, diffTransitions, setDelta } from "../src/schema-diff.core.js";
-import { sortRecordCore } from "../src/sorted-entries.core.js";
 import { countCodeLoc, externalViewSourceId, isExternalViewSourcePath, parseCellPath } from "../src/staging.core.js";
 import { assertViewTenantIsolationCore, buildViewTestParamsCore } from "../src/view-isolation.core.js";
 
@@ -92,7 +92,7 @@ describe("staging and bundler cores", () => {
     );
     expect(loaded.rawCells.length).toBe(1);
     expect(loaded.errors).toEqual({ "a.ts": "boom" });
-    expect(() => parseLoadResult('["x"]')).toThrow("not an object");
+    expect(() => parseLoadResult('["x"]')).toThrow("descriptor loader output must be a plain object");
     expect(() => parseLoadResult('{"cells":{},"resources":[],"externalViews":[]}')).toThrow("cells must be an array");
     expect(() => parseLoadResult('{"cells":[],"resources":{},"externalViews":[]}')).toThrow("resources must be an array");
     expect(() => parseLoadResult('{"cells":[],"resources":[],"externalViews":{}}')).toThrow("externalViews must be an array");
@@ -246,7 +246,7 @@ describe("diff delta and graph checks", () => {
     const reg = registry({ order: richCell });
     const dts = emitContractsDtsCore(reg);
     expect(dts).toContain("order");
-    expect(sortRecordCore({ b: 1, a: 2 })).toEqual({ a: 2, b: 1 });
+    expect(sortRecord({ b: 1, a: 2 })).toEqual({ a: 2, b: 1 });
     const mapped = toRegistryCell({
       manifest: {
         id: "order",

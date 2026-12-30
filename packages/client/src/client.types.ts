@@ -1,4 +1,5 @@
-import type { JcsObject } from "@capcli/protocol";
+import type { JcsObject, TransportApp as ProtocolTransportApp } from "@capcli/protocol";
+import type { TransportInvocationInput, TransportProgressEvent } from "@dyffr/contracts";
 
 export interface BlobPutResult {
   readonly data: JcsObject;
@@ -6,8 +7,4 @@ export interface BlobPutResult {
   readonly nextCommand: string;
 }
 
-export interface TransportProgressEvent {
-  readonly progress: number;
-  readonly total?: number | undefined;
-  readonly message: string;
-}
+export type TransportApp = ProtocolTransportApp<TransportInvocationInput, TransportProgressEvent>;

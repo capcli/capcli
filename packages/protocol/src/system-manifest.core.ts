@@ -1,10 +1,10 @@
-import { assertClosedKeys, reqObjValue } from "./decode.core.js";
-import { contractFail } from "./diagnostics.core.js";
+import { assertClosedKeys, decodeStruct, reqObjValue } from "./decode.core.js";
+import { DiagCode, contractFail, createCapcliError } from "./diagnostics.core.js";
 import { assertEntityId } from "./ids.core.js";
 import { parseJcsObjectCore } from "./jcs.core.js";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, FROZEN_LIMITS, SYSTEM_MANIFEST_VERSION } from "./limits.core.js";
 import { isArrayOf } from "./object.core.js";
-import type { SystemBlobConfig, SystemLimits, SystemManifest } from "./system.types.js";
+import type { CapcliRootConfig, SystemBlobConfig, SystemLimits, SystemManifest, VaultBackend } from "./system.types.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
 export const STARTER_CONTRACTS_DTS: string = `declare module "@capcli/sdk" {
@@ -21,19 +21,15 @@ export {};
 
 const RFC_MIME_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
 
-const expectPosNum = (raw: JcsObject, key: string): number => {
+const expectPos = (raw: JcsObject, key: string, kind: "number" | "integer"): number => {
   const value = raw[key];
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0)
-    contractFail(`system.manifest limits.${key} must be a positive number`);
+  const valid = typeof value === "number" && value > 0 && (kind === "integer" ? Number.isSafeInteger(value) : Number.isFinite(value));
+  if (!valid) contractFail(`system.manifest limits.${key} must be a positive ${kind}`);
   return value;
 };
 
-const expectPosInt = (raw: JcsObject, key: string): number => {
-  const value = raw[key];
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0)
-    contractFail(`system.manifest limits.${key} must be a positive integer`);
-  return value;
-};
+const expectPosNum = (raw: JcsObject, key: string): number => expectPos(raw, key, "number");
+const expectPosInt = (raw: JcsObject, key: string): number => expectPos(raw, key, "integer");
 
 const expectBoundedBytes = (raw: JcsObject, section: string, key: string): number => {
   const value = raw[key];
@@ -136,5 +132,35 @@ export function parseSystemManifest(rawJson: string | null): SystemManifest {
     ...(viewProviders !== undefined ? { view_providers: viewProviders } : {}),
     limits: parseLimits(limitsRaw),
     blobs: parseBlobs(blobsRaw),
+  });
+}
+
+export function parseRootConfig(rawJson: string | null): CapcliRootConfig | null {
+  if (rawJson === null) return null;
+  const doc = parseJcsObjectCore(rawJson, ".capcli-root");
+  const decoded = decodeStruct(
+    doc,
+    {
+      instance_id: { kind: "string" },
+      mirror: { kind: "string", optional: true, non_empty: true },
+      endpoint: { kind: "string", optional: true, non_empty: true },
+      profiles: { kind: "record", optional: true, label: ".capcli-root profiles", values: { kind: "string", non_empty: true } },
+    },
+    { label: ".capcli-root" },
+  );
+  assertEntityId(decoded.instance_id, ".capcli-root instance_id");
+  return Object.freeze({
+    ...decoded,
+    ...(decoded.profiles !== undefined ? { profiles: Object.freeze(decoded.profiles) } : {}),
+  });
+}
+
+export function normalizeVaultBackendCore(raw: string, source: string): VaultBackend {
+  if (raw === "aes256gcm") return "aes256gcm";
+  if (raw === "plaintext") return "plaintext";
+  throw createCapcliError({
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    remedy: `invalid vault backend in ${source}: ${JSON.stringify(raw)}; valid backends: aes256gcm, plaintext`,
+    culprit: "caller",
   });
 }

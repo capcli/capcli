@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type JcsValue, type SqlScalar, canonicalizeJcs } from "@capcli/protocol";
-import { simulateTurn } from "../src/dispatch-simulate.wire.js";
+import { simulateTurn } from "../src/dispatch-exec.wire.js";
 import { runDispatchTick } from "../src/dispatch.wire.js";
 import type { EngineHandleOptions } from "../src/driver.types.js";
 import { grantPermit } from "../src/permit.wire.js";
@@ -120,7 +120,7 @@ const makeFixture = (): Fixture => {
   const bundleDir = join(dir, "bundle");
   mkdirSync(join(bundleDir, "cells"), { recursive: true });
   writeFileSync(join(bundleDir, "cells", "order.js"), WORKER_JS);
-  const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_cov", CONFIG);
   withEngineDb(store, "rw", (db) => {
     db.run(

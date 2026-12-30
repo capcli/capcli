@@ -12,9 +12,18 @@ import {
   reqObj,
   reqStr,
 } from "./decode.core.js";
-import { contractFail } from "./diagnostics.core.js";
+import { DiagCode, contractFail } from "./diagnostics.core.js";
 import type { IoExecutionResult, IoOutboxQuotaRecord } from "./engine.types.js";
-import type { IpcMethod, IpcOutboxLease, IpcRequestFrame, IpcResponseFrame, OutboxCompleteRequest, ServerHealth } from "./ipc.types.js";
+import { decodeRpcErrorPayload } from "./errors.core.js";
+import type {
+  IpcMethod,
+  IpcOutboxLease,
+  IpcRequestFrame,
+  IpcResponseFrame,
+  OutboxCompleteRequest,
+  OutboxGeneration,
+  ServerHealth,
+} from "./ipc.types.js";
 import { canonicalizeJcs, parseJcs } from "./jcs.core.js";
 import { FROZEN_LIMITS } from "./limits.core.js";
 import { isJcsObject, pickOneOf } from "./object.core.js";
@@ -152,14 +161,12 @@ export function decodeIpcResponseFrame(value: unknown): IpcResponseFrame {
     return Object.freeze({ id, ok: true, result: value["result"] ?? null });
   }
   if (Object.hasOwn(value, "result")) return contractFail("ipc response frame ok:false must not carry result");
-  const error = reqObj(value, "error");
-  assertClosedKeys(error, ["code", "message", "retryable"], "ipc response error");
-  const code = reqNonEmptyStr(error, "code", { label: "ipc response error code" });
-  return Object.freeze({
-    id,
-    ok: false,
-    error: Object.freeze({ code, message: reqStr(error, "message"), retryable: reqBool(error, "retryable") }),
+  const error = decodeRpcErrorPayload(value["error"], {
+    label: "ipc response error",
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    culprit: "caller",
   });
+  return Object.freeze({ id, ok: false, error: Object.freeze(error) });
 }
 
 export const quotaRecordOfLeaseCore = (lease: IpcOutboxLease): IoOutboxQuotaRecord => ({
@@ -179,11 +186,6 @@ export const quotaRecordOfLeaseCore = (lease: IpcOutboxLease): IoOutboxQuotaReco
   minCount: 0,
   monthCount: 0,
 });
-
-export interface OutboxGeneration {
-  readonly attempts: number;
-  readonly leased_until: number;
-}
 
 export const outboxCompleteRequestCore = (
   ioId: string,

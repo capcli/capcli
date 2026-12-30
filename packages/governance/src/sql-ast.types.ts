@@ -1,7 +1,6 @@
 import type { RegistryViewColumn, RegistryViewParam, ViewSpec } from "@capcli/protocol";
 
 export type ColType = RegistryViewColumn["type"];
-export type FieldClass = RegistryViewColumn["field_class"];
 export type TokKind = "ident" | "param" | "str" | "num" | "op" | "punct";
 
 export interface Tok {

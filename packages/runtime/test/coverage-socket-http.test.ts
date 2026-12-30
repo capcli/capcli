@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { formatRawHttpResponse, parseRawHttpRequest, utf8Bytes } from "@capcli/protocol";
+import { decodeUtf8, formatRawHttpResponse, parseManifestAnchorCore, parseRawHttpRequest, utf8Bytes } from "@capcli/protocol";
 
 import {
   connectSocket,
@@ -10,13 +10,11 @@ import {
   ensureDir,
   ensurePrivateSocketDir,
   fileUrlToPath,
-  fileUrlToPathWithPlatform,
   listenSocket,
-  parseAnchoredManifest,
   pinnedHttpRequest,
   pkgRootFromEntry,
   probeUnixSocket,
-  readConfinedText,
+  readConfinedBytes,
   readHostUid,
   resolveEntryPath,
   resolvePkgRoot,
@@ -300,7 +298,7 @@ describe("policy http server", () => {
     }
     expect(() =>
       startPolicyHttpServer(
-        { hostname: "0.0.0.0", port: 0, allowPlaintextNonLoopback: true },
+        { hostname: "0.0.0.0", port: 0, allow_plaintext_non_loopback: true },
         async () => ({ status: 200, headers: {}, body: utf8Bytes("") }),
         formatRawHttpErrorJson,
       ),
@@ -327,24 +325,24 @@ describe("pinned http request", () => {
           method: "POST",
           headers: { "content-type": "application/json", host: "evil.example" },
           body: utf8Bytes("{}"),
-          httpsOnly: false,
+          https_only: false,
           maxBytes: 4096,
           timeoutMs: 5000,
         },
-        { allowLoopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
+        { allow_loopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
       );
       expect(res.status).toBe(201);
       expect(new TextDecoder().decode(res.body)).toBe("body={}");
       await expect(
         pinnedHttpRequest(
-          { url: "not a url", method: "GET", headers: {}, httpsOnly: false, maxBytes: 100, timeoutMs: 1000 },
-          { allowLoopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
+          { url: "not a url", method: "GET", headers: {}, https_only: false, maxBytes: 100, timeoutMs: 1000 },
+          { allow_loopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
         ),
       ).rejects.toThrow();
       await expect(
         pinnedHttpRequest(
-          { url: `http://localhost:${server.port}/rpc`, method: "GET", headers: {}, httpsOnly: true, maxBytes: 100, timeoutMs: 1000 },
-          { allowLoopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
+          { url: `http://localhost:${server.port}/rpc`, method: "GET", headers: {}, https_only: true, maxBytes: 100, timeoutMs: 1000 },
+          { allow_loopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
         ),
       ).rejects.toThrow("blocked egress protocol");
       await expect(
@@ -353,30 +351,30 @@ describe("pinned http request", () => {
             url: `http://localhost:${server.port}/rpc`,
             method: "GET",
             headers: {},
-            httpsOnly: false,
-            egressHosts: ["example.com"],
+            https_only: false,
+            egress_hosts: ["example.com"],
             maxBytes: 100,
             timeoutMs: 1000,
           },
-          { allowLoopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
+          { allow_loopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
         ),
       ).rejects.toThrow("not allowlisted");
       await expect(
         pinnedHttpRequest(
-          { url: `http://localhost:${server.port}/rpc`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 100, timeoutMs: 1000 },
-          { allowLoopback: true, lookupFn: async () => [] },
+          { url: `http://localhost:${server.port}/rpc`, method: "GET", headers: {}, https_only: false, maxBytes: 100, timeoutMs: 1000 },
+          { allow_loopback: true, lookupFn: async () => [] },
         ),
       ).rejects.toThrow("dns empty");
       await expect(
         pinnedHttpRequest(
-          { url: `http://localhost:${server.port}/rpc`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 100, timeoutMs: 1000 },
-          { allowLoopback: true, lookupFn: async () => [{ address: "8.8.8.8", family: 4 }] },
+          { url: `http://localhost:${server.port}/rpc`, method: "GET", headers: {}, https_only: false, maxBytes: 100, timeoutMs: 1000 },
+          { allow_loopback: true, lookupFn: async () => [{ address: "8.8.8.8", family: 4 }] },
         ),
       ).rejects.toThrow("non-loopback");
       await expect(
         pinnedHttpRequest(
-          { url: `http://localhost:${server.port}/rpc`, method: "POST", headers: {}, httpsOnly: false, maxBytes: 2, timeoutMs: 5000 },
-          { allowLoopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
+          { url: `http://localhost:${server.port}/rpc`, method: "POST", headers: {}, https_only: false, maxBytes: 2, timeoutMs: 5000 },
+          { allow_loopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
         ),
       ).rejects.toThrow("exceeded");
     } finally {
@@ -402,7 +400,7 @@ describe("manifest anchor, module loader, worktree", () => {
     writeFileSync(join(dir, "manifest.json"), manifestText);
     const manifestSha = sha256Bytes(utf8Bytes(manifestText));
     expect(verifyAnchoredDirectory(dir, manifestSha, "1.0.0")).toEqual(manifest.files);
-    expect(parseAnchoredManifest(manifestText, "1.0.0").version).toBe("1.0.0");
+    expect(parseManifestAnchorCore(manifestText, { label: "anchored directory", expectedVersion: "1.0.0" }).version).toBe("1.0.0");
     expect(() => verifyAnchoredDirectory(dir, "0".repeat(64))).toThrow("mismatch");
     const empty = makeDir();
     expect(() => verifyAnchoredDirectory(empty, manifestSha)).toThrow("manifest.json missing");
@@ -413,10 +411,10 @@ describe("manifest anchor, module loader, worktree", () => {
   test("module loader helpers", () => {
     expect(fileUrlToPath("file:///tmp/x.js")).toBe(process.platform === "win32" ? "\\tmp\\x.js" : "/tmp/x.js");
     expect(fileUrlToPath("/tmp/x.js")).toBe("/tmp/x.js");
-    expect(fileUrlToPathWithPlatform("file:///tmp/x.js", "win32")).toBe("\\tmp\\x.js");
-    expect(fileUrlToPathWithPlatform("file:///C:/a%20b/x.js", "win32")).toBe("C:\\a b\\x.js");
-    expect(fileUrlToPathWithPlatform("file://host/share/x.js", "win32")).toBe("\\\\host\\share\\x.js");
-    expect(fileUrlToPathWithPlatform("file:///tmp/x.js", "darwin")).toBe("/tmp/x.js");
+    expect(fileUrlToPath("file:///tmp/x.js", "win32")).toBe("\\tmp\\x.js");
+    expect(fileUrlToPath("file:///C:/a%20b/x.js", "win32")).toBe("C:\\a b\\x.js");
+    expect(fileUrlToPath("file://host/share/x.js", "win32")).toBe("\\\\host\\share\\x.js");
+    expect(fileUrlToPath("file:///tmp/x.js", "darwin")).toBe("/tmp/x.js");
     expect(resolveEntryPath("node:path")).not.toBeNull();
     expect(resolveEntryPath("capcli-missing-pkg-xyz")).toBeNull();
     const dir = makeDir();
@@ -438,6 +436,6 @@ describe("manifest anchor, module loader, worktree", () => {
     expect(entries.map((e) => e.path).sort()).toEqual(["a.txt", "b.txt"]);
     expect(walkWorktreeEntries(dir, { maxFiles: 1 }).length).toBe(1);
     expect(() => walkWorktreeEntries(dir, { maxBytes: 6 })).toThrow("exceeded 6 bytes");
-    expect(readConfinedText(dir, "a.txt", 100)).toBe("alpha");
+    expect(decodeUtf8(readConfinedBytes(dir, "a.txt", 100))).toBe("alpha");
   });
 });

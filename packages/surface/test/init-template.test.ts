@@ -10,8 +10,9 @@ import {
   classifyTemplateFileCore,
   mergeSystemManifestCore,
   planInitTemplateCore,
-} from "../src/init-template.core.js";
-import { resolveInitTemplatePlan, templateDryRunResult } from "../src/init-template.wire.js";
+  resolveInitTemplatePlan,
+  templateDryRunResult,
+} from "../src/init-template.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
 import type { LocalSurfaceContext, RemoteControlRpc } from "../src/surface.types.js";
 
@@ -151,7 +152,7 @@ describe("init --template wire", () => {
     const entry = "export default 3;\n";
     const { manifest, files } = sinkTemplate(entry);
     writeTemplate(join(root, "tpl"), manifest, files);
-    const result = templateDryRunResult(ctxFor(workspace), { template: join(root, "tpl"), dryRun: true });
+    const result = templateDryRunResult(ctxFor(workspace), { template: join(root, "tpl"), dry_run: true });
     expect(result.stateModified).toBe(false);
     expect(result.data["dry_run"]).toBe(true);
     const servers = result.data["servers"];

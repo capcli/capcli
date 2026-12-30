@@ -1,5 +1,6 @@
 import { canonicalizeJcs, cmpLex, decodeUtf8, fromEntries, hmacSha256HexPure, utf8Bytes } from "@capcli/protocol";
 import type { JcsObject, SchemaNode } from "@capcli/protocol";
+import type { BundleCellSchema, BundleSchema, BundleViewSchema } from "@capcli/protocol";
 import { nowMs, randomBytes } from "@capcli/runtime";
 import { jsonCodec } from "./codec-json.core.js";
 import { jsonlCodec } from "./codec-jsonl.core.js";
@@ -9,7 +10,6 @@ import { NFS3ERR_IO, NFS3ERR_ISDIR, NFS3ERR_NOENT, NFS3ERR_NOTDIR, NFS3ERR_STALE
 import type { FsStateIndex, IndexRow } from "./index-state.wire.js";
 import { isRwMount, validateMountConfig } from "./mount-config.core.js";
 import type { MountConfig } from "./mount-config.core.js";
-import type { BundleCellSchema, BundleSchema, BundleViewSchema } from "./schema.core.js";
 import { asTransportError } from "./transport.core.js";
 
 export class FsNamespaceError extends Error {
@@ -83,10 +83,12 @@ const MAX_HANDLE = 64;
 
 const sortedNodes = (entries: FsNode[]): readonly FsNode[] => entries.sort((a, b) => cmpLex(a.name, b.name));
 
-const requireField = (value: string | undefined, field: string, path: string): string => {
-  if (value === undefined) throw new FsNamespaceError(NFS3ERR_STALE, `stale node ${path}: missing ${field}`);
+const requireField = <T>(value: T | undefined, message: string): T => {
+  if (value === undefined) throw new FsNamespaceError(NFS3ERR_STALE, message);
   return value;
 };
+const nodeField = (value: string | undefined, field: string, path: string): string =>
+  requireField(value, `stale node ${path}: missing ${field}`);
 
 const lastErrorNode = (): FsNode => ({
   path: "/.last_error",
@@ -279,10 +281,6 @@ export class FsNamespace {
 
   attachWriteStore(store: WriteBufferStore): void {
     this.writeStore = store;
-  }
-
-  isRwCell(cellType: string | undefined): boolean {
-    return isRwMount(this.mounts, cellType);
   }
 
   hasRwMounts(): boolean {
@@ -537,7 +535,7 @@ export class FsNamespace {
   }
 
   private rowForNode(node: FsNode): IndexRow | undefined {
-    return this.index.get(requireField(node.cellType, "cellType", node.path), requireField(node.partitionKey, "partitionKey", node.path));
+    return this.index.get(nodeField(node.cellType, "cellType", node.path), nodeField(node.partitionKey, "partitionKey", node.path));
   }
 
   private rowFileChange(node: FsNode): bigint {
@@ -554,14 +552,14 @@ export class FsNamespace {
       case "root":
         return this.rootChange();
       case "cell_dir":
-        return this.dirChange(requireField(node.cellType, "cellType", node.path));
+        return this.dirChange(nodeField(node.cellType, "cellType", node.path));
       case "row_file":
         return this.rowFileChange(node);
       case "all_jsonl":
       case "all_toon":
-        return this.dirChange(requireField(node.cellType, "cellType", node.path));
+        return this.dirChange(nodeField(node.cellType, "cellType", node.path));
       case "view_file":
-        return BigInt(this.index.cursor) + (fnv1a64(requireField(node.viewId, "viewId", node.path)) % 1000003n);
+        return BigInt(this.index.cursor) + (fnv1a64(nodeField(node.viewId, "viewId", node.path)) % 1000003n);
       case "buffer_file":
         return this.bufferChange(node);
       case "last_error":
@@ -575,7 +573,7 @@ export class FsNamespace {
       if (row !== undefined) return this.startSec + row.commitSeq;
     }
     if (node.kind === "cell_dir" || node.kind === "all_jsonl" || node.kind === "all_toon") {
-      const rows = this.liveRows(requireField(node.cellType, "cellType", node.path));
+      const rows = this.liveRows(nodeField(node.cellType, "cellType", node.path));
       const maxCommit = rows.reduce((max, row) => Math.max(max, row.commitSeq), 0);
       return this.startSec + maxCommit;
     }
@@ -583,15 +581,11 @@ export class FsNamespace {
   }
 
   private cellSchemaFor(cellType: string): BundleCellSchema {
-    const cell = this.index.schema?.cells[cellType];
-    if (cell === undefined) throw new FsNamespaceError(NFS3ERR_STALE, `stale cell ${cellType}`);
-    return cell;
+    return requireField(this.index.schema?.cells[cellType], `stale cell ${cellType}`);
   }
 
   private viewSchemaFor(viewId: string): BundleViewSchema {
-    const view = this.index.schema?.views[viewId];
-    if (view === undefined) throw new FsNamespaceError(NFS3ERR_STALE, `stale view ${viewId}`);
-    return view;
+    return requireField(this.index.schema?.views[viewId], `stale view ${viewId}`);
   }
 
   private encodeRow(cellType: string, row: IndexRow): Uint8Array {
@@ -645,7 +639,7 @@ export class FsNamespace {
   }
 
   private async readViewContent(node: FsNode): Promise<Uint8Array> {
-    const viewId = requireField(node.viewId, "viewId", node.path);
+    const viewId = nodeField(node.viewId, "viewId", node.path);
     const cached = this.viewCache.get(viewId);
     if (
       cached !== undefined &&
@@ -674,13 +668,13 @@ export class FsNamespace {
 
   private encodeNodeContent(node: FsNode): Uint8Array {
     if (node.kind === "row_file") {
-      const cellType = requireField(node.cellType, "cellType", node.path);
+      const cellType = nodeField(node.cellType, "cellType", node.path);
       const row = this.rowForNode(node);
       if (row === undefined || row.doc === null) throw new FsNamespaceError(NFS3ERR_STALE, `stale row file ${node.path}`);
       return this.encodeRow(cellType, row);
     }
     if (node.kind === "all_jsonl" || node.kind === "all_toon")
-      return this.encodeAll(requireField(node.cellType, "cellType", node.path), node.kind);
+      return this.encodeAll(nodeField(node.cellType, "cellType", node.path), node.kind);
     throw new FsNamespaceError(NFS3ERR_STALE, `stale node ${node.path}`);
   }
 
@@ -706,7 +700,7 @@ export class FsNamespace {
   async stat(node: FsNode): Promise<FsNodeStat> {
     let size = 0;
     if (!node.isDir) size = (await this.contentBytes(node)).length;
-    const rw = this.isRwCell(node.cellType);
+    const rw = isRwMount(this.mounts, node.cellType);
     return this.statOf(node, size, this.modeFor(node, rw), node.isDir ? 2 : 1);
   }
 
@@ -737,7 +731,7 @@ export class FsNamespace {
       return await this.stat(node);
     } catch (error) {
       if (node.kind !== "view_file") throw error;
-      return this.statOf(node, this.cachedViewSize(node), this.isRwCell(node.cellType) ? 0o644 : 0o444, 1);
+      return this.statOf(node, this.cachedViewSize(node), isRwMount(this.mounts, node.cellType) ? 0o644 : 0o444, 1);
     }
   }
 

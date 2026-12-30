@@ -1,12 +1,19 @@
-import type { SqlViewQueryInput } from "@capcli/engine";
-import { busSocketPath, busTokenPath, readBusToken } from "@capcli/engine";
-import type { VaultRef, ViewEnvelope } from "@capcli/protocol";
-import { CapcliDomainError, DiagCode, createCapcliError, extractErrCode, viewEnvelopeOfQueryResultCore } from "@capcli/protocol";
-import { createIpcSocketTransport, join } from "@capcli/runtime";
-import type { WireClient } from "@capcli/wire";
-import { createWireClient } from "@capcli/wire";
+import { type SqlViewQueryInput, busSocketPath, busTokenPath, readBusToken } from "@capcli/engine";
+import {
+  CapcliDomainError,
+  DiagCode,
+  type VaultRef,
+  type ViewEnvelope,
+  createCapcliError,
+  extractErrCode,
+  viewEnvelopeOfQueryResultCore,
+} from "@capcli/protocol";
+import { createIpcSocketTransport, joinPath } from "@capcli/runtime";
+import { type WireClient, createWireClient } from "@capcli/wire";
 
-function throwIoUpstream(err: unknown, remedy: string): never {
+function throwPeerUnavailable(err: unknown, remedy: string, rethrowDomain = false): never {
+  const code = extractErrCode(err);
+  if (err instanceof CapcliDomainError && (rethrowDomain || (code !== undefined && code !== DiagCode.E_IO_UPSTREAM))) throw err;
   throw createCapcliError({
     code: DiagCode.E_IO_UPSTREAM,
     remedy: `${remedy}: ${err instanceof Error ? err.message : String(err)}; run capcli up`,
@@ -20,23 +27,16 @@ export function createSurfaceBusClient(stateDir: string, timeoutMs?: number): Wi
   try {
     token = readBusToken(stateDir);
   } catch (err) {
-    if (err instanceof CapcliDomainError) throw err;
-    throwIoUpstream(err, `bus token unreadable at ${busTokenPath(stateDir)}`);
+    throwPeerUnavailable(err, `bus token unreadable at ${busTokenPath(stateDir)}`, true);
   }
   return createWireClient(
     createIpcSocketTransport({
       kernelSocketPath: busSocketPath(stateDir),
-      dataDir: join(stateDir, "private", "servers", "surface"),
+      dataDir: joinPath(stateDir, "private", "servers", "surface"),
       ...(token !== undefined ? { token } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     }),
   );
-}
-
-function throwPeerUnavailable(err: unknown, remedy: string): never {
-  const code = extractErrCode(err);
-  if (code !== undefined && code !== DiagCode.E_IO_UPSTREAM && err instanceof CapcliDomainError) throw err;
-  throwIoUpstream(err, remedy);
 }
 
 export function createBusVaultCheck(stateDir: string): (refs: readonly VaultRef[]) => Promise<void> {

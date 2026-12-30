@@ -1,7 +1,7 @@
 import { DiagCode } from "@capcli/protocol";
 import type { JcsValue } from "@capcli/protocol";
+import type { BundleCellSchema, BundleSchema } from "@capcli/protocol";
 import { isSnakeName } from "./schema.core.js";
-import type { BundleCellSchema, BundleSchema } from "./schema.core.js";
 import { FsTransportError } from "./transport.core.js";
 
 export type MountMode = "ro" | "rw";
