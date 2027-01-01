@@ -58,7 +58,6 @@ export async function serveMcpHttp(app: TransportApp, options: McpHttpServeOptio
     async (ctx) => {
       const req: RawHttpRequest = ctx.req;
       if (req.path !== path) return mcpJsonRpcError(404, "unknown mcp path");
-      if (req.headers["origin"] !== undefined) return mcpJsonRpcError(403, "browser origin rejected");
       if (req.method !== "POST") return mcpJsonRpcError(405, "mcp requires POST");
       if (req.headers["content-type"]?.toLowerCase().split(";", 1)[0]?.trim() !== "application/json")
         return mcpJsonRpcError(415, "mcp requires application/json");

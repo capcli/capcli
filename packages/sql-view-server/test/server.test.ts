@@ -55,7 +55,15 @@ describe("sql-view-server readonly handle", () => {
     const view = openSqlViewHandle({ dbPath });
     try {
       expect(view.commitSeq()).toBe(7);
-      expect(view.health()).toMatchObject({ ok: true, status: "up", high_water_commit_seq: 7 });
+      expect(view.health()).toEqual({
+        ok: true,
+        status: "up",
+        high_water_commit_seq: 7,
+        lag_commit_seq: 0,
+        quarantined_count: 0,
+        degraded: false,
+        rebuilding: false,
+      });
       const envelope = view.execute(ordersView, { scope_key: "tenant", params: {} });
       expect(envelope.items).toHaveLength(2);
       expect(envelope.read_epoch).toBe(7);
@@ -124,7 +132,20 @@ describe("startSqlViewServer query route", () => {
     });
     try {
       expect(registered).toHaveLength(1);
-      expect(registered[0]).toMatchObject({ id: "view", kind: "sql_view", views: ["orders"] });
+      expect(registered[0]).toMatchObject({
+        id: "view",
+        kind: "sql_view",
+        views: ["orders"],
+        health: {
+          ok: true,
+          status: "up",
+          high_water_commit_seq: 7,
+          lag_commit_seq: 0,
+          quarantined_count: 0,
+          degraded: false,
+          rebuilding: false,
+        },
+      });
       const fresh = await server.query({ provider: "view", view: "orders", scope_key: "tenant", params: {}, min_commit_seq: 7 });
       expect(fresh.items).toHaveLength(2);
       expect(fresh.read_epoch).toBe(7);
@@ -134,7 +155,20 @@ describe("startSqlViewServer query route", () => {
       expect(stale.degraded).toBe(true);
       expect(stale.stale_snapshot).toBe(true);
       const health = await server.handleMethod("health", {});
-      expect(health).toMatchObject({ ok: true, high_water_commit_seq: 7 });
+      expect(health).toMatchObject({
+        id: "view",
+        ok: true,
+        status: "up",
+        high_water_commit_seq: 7,
+        lag_commit_seq: 0,
+        quarantined_count: 0,
+        degraded: false,
+        rebuilding: false,
+      });
+      const routed = await server.handleMethod("query.route", { provider: "view", view: "orders", scope_key: "tenant", params: {} });
+      expect(routed.items).toHaveLength(2);
+      expect(routed.read_epoch).toBe(7);
+      expect(routed.taint).toBe("untrusted");
       await expect(server.query({ provider: "view", view: "nope", scope_key: "tenant", params: {} })).rejects.toThrow();
     } finally {
       await server.stop();
@@ -174,7 +208,20 @@ describe("startSqlViewServer chan socket", () => {
       });
     try {
       const health = await rpc(encodeIpcFrame({ id: "h1", method: "health", token: "chan-token-2", params: {} }));
-      expect(health).toMatchObject({ id: "h1", ok: true, result: { ok: true, high_water_commit_seq: 7 } });
+      expect(health).toMatchObject({
+        id: "h1",
+        ok: true,
+        result: {
+          id: "view",
+          ok: true,
+          status: "up",
+          high_water_commit_seq: 7,
+          lag_commit_seq: 0,
+          quarantined_count: 0,
+          degraded: false,
+          rebuilding: false,
+        },
+      });
       const query = await rpc(
         encodeIpcFrame({
           id: "q1",
@@ -188,6 +235,12 @@ describe("startSqlViewServer chan socket", () => {
       expect(repair).toMatchObject({ id: "r1", ok: true, result: { rebuilt: true } });
       const denied = await rpc(encodeIpcFrame({ id: "d1", method: "health", token: "wrong", params: {} }));
       expect(denied).toMatchObject({ id: "d1", ok: false, error: { code: "E_PERMISSION_DENIED" } });
+      const unserved = await rpc(encodeIpcFrame({ id: "u1", method: "log.snapshot", token: "chan-token-2", params: { mode: "state" } }));
+      expect(unserved).toMatchObject({ id: "u1", ok: false, error: { code: "E_CONTRACT_VIOLATION" } });
+      const evilHealth = await rpc(encodeIpcFrame({ id: "e1", method: "health", token: "chan-token-2", params: { evil: true } }));
+      expect(evilHealth).toMatchObject({ id: "e1", ok: false, error: { code: "E_CONTRACT_VIOLATION" } });
+      const wrongRepair = await rpc(encodeIpcFrame({ id: "w1", method: "repair", token: "chan-token-2", params: { provider: "other" } }));
+      expect(wrongRepair).toMatchObject({ id: "w1", ok: false, error: { code: "E_CONTRACT_VIOLATION" } });
     } finally {
       await server.stop();
     }
@@ -270,7 +323,16 @@ describe("sql-view-server read txn lifecycle", () => {
     });
     try {
       const health = await server.handleMethod("health", {});
-      expect(health).toMatchObject({ ok: true, high_water_commit_seq: 7 });
+      expect(health).toMatchObject({
+        id: "view",
+        ok: true,
+        status: "up",
+        high_water_commit_seq: 7,
+        lag_commit_seq: 0,
+        quarantined_count: 0,
+        degraded: false,
+        rebuilding: false,
+      });
     } finally {
       await server.stop();
     }

@@ -146,9 +146,9 @@ describe("skill.md and CLI flags stay aligned", () => {
     expect(checkSkillDriftCore("stale content", md).length).toBeGreaterThan(0);
   });
 
-  test("sync cache putState/getBaseline round-trips entity array intact", () => {
+  test("sync cache putState/getBaseline round-trips entity array intact", async () => {
     const dir = mkdtempSync(join(tmpdir(), "capcli-sync-rt-"));
-    const db = openSyncCacheDb(buildSyncDbConfig(dir));
+    const db = await openSyncCacheDb(buildSyncDbConfig(dir));
     try {
       db.putState(
         { scope: "sc1", command: "inbox", canonical_filters: {}, authz_identity: "human:*", schema_hash: "h1" },

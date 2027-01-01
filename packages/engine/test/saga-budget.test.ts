@@ -42,12 +42,8 @@ describe("budget continuation law", () => {
     );
     return {
       ...base,
-      permitRevoked: false,
-      rootRevoked: false,
-      permitScopeKey: "tenant_acme",
-      permitBudget,
-      rootBudget,
-      permitExpiresAt,
+      permit: { ...base.permit, revoked: false, scopeKey: "tenant_acme", budget: permitBudget, expiresAt: permitExpiresAt },
+      root: { revoked: false, budget: rootBudget },
     };
   };
 

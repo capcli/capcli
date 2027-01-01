@@ -20,9 +20,9 @@ import {
 import {
   assertAdmissionTurnCeilingCore,
   assertCellTurnBudgetCore,
-  assertPreTurnPolicyCore,
   buildAdmissionContextCore,
   collectPreTurnDenialsCore,
+  evaluateAdmissionFenceCore,
 } from "./dispatch-admit.core.js";
 import { readAdmissionRowsStore } from "./dispatch-admit.wire.js";
 import {
@@ -39,11 +39,10 @@ import {
   buildSyntheticDryRunSignalCore,
   buildTurnInputCore,
   evaluateDryRunWouldDenyCore,
-  preTurnPolicyInputCore,
   resolveDryRunMessageMetaCore,
   validateTurnOutputEffects,
 } from "./dispatch-exec.core.js";
-import type { ClaimedTurnContext, EngineHandleOptions, PreparedTurnContext, RawAdmissionRows, WorkerRunOptions } from "./driver.types.js";
+import type { ClaimedTurnContext, EngineExecDeps, PreparedTurnContext, RawAdmissionRows, WorkerRunOptions } from "./driver.types.js";
 import { type ExecutionContext, assertVaultScanAvailable, loadExecutionContext } from "./execution-context.wire.js";
 import type { EngineStore, SignalRow } from "./store.types.js";
 import { stageIoProbeOutbox } from "./turn-commit.wire.js";
@@ -77,7 +76,7 @@ type PrepareTurnExecutionInput =
       readonly turnStart: number;
       readonly limits: SystemLimits;
       readonly markDebited: () => void;
-      readonly options?: EngineHandleOptions | undefined;
+      readonly deps: EngineExecDeps;
     }
   | {
       readonly mode: "dry_run";
@@ -86,11 +85,11 @@ type PrepareTurnExecutionInput =
       readonly input: SimulateTurnInput;
       readonly now: number;
       readonly limits?: SystemLimits | undefined;
-      readonly options?: EngineHandleOptions | undefined;
+      readonly deps: EngineExecDeps;
     };
 
-const loadExecRegistry = (store: EngineStore, options: EngineHandleOptions) => {
-  const exec = loadExecutionContext(store, options);
+const loadExecRegistry = (store: EngineStore, deps: EngineExecDeps) => {
+  const exec = loadExecutionContext(store, deps);
   return { exec, registry: exec.registry() };
 };
 
@@ -98,9 +97,8 @@ export function prepareTurnExecution(input: Extract<PrepareTurnExecutionInput, {
 export function prepareTurnExecution(input: Extract<PrepareTurnExecutionInput, { mode: "dry_run" }>): Promise<PreparedDryRunTurn>;
 export async function prepareTurnExecution(input: PrepareTurnExecutionInput): Promise<PreparedLiveTurn | PreparedDryRunTurn> {
   if (input.mode === "dry_run") return prepareDryRunTurn(input);
-  const { store, bundleDir, sig, turnStart, limits, markDebited } = input;
-  const options = input.options ?? {};
-  const { exec, registry } = loadExecRegistry(store, options);
+  const { store, bundleDir, sig, turnStart, limits, markDebited, deps } = input;
+  const { exec, registry } = loadExecRegistry(store, deps);
   const turnCtx = buildClaimedTurnContextCore(
     sig,
     registry,
@@ -109,22 +107,25 @@ export async function prepareTurnExecution(input: PrepareTurnExecutionInput): Pr
     resolveViewDefFromBundle(bundleDir, registry),
   );
   assertPreTurnPermitCore(turnCtx, sig, turnStart);
-  assertCellTurnBudgetCore(sig.attempts, turnCtx.maxAttempts);
-  assertAdmissionTurnCeilingCore(turnCtx.corrTurnCount, turnCtx.turnBudgetCeiling);
+  assertCellTurnBudgetCore(sig.attempts, turnCtx.budget.maxAttempts);
+  assertAdmissionTurnCeilingCore(turnCtx.budget.corrTurnCount, turnCtx.budget.turnBudgetCeiling);
   if (!sig.target.startsWith("io.")) {
-    const fenceSha = turnCtx.fence !== null ? await resolveFenceViewSha(options, bundleDir, turnCtx.fence, sig.scope_key, registry) : "";
-    assertPreTurnPolicyCore(
-      {
-        ...preTurnPolicyInputCore(turnCtx, sig, turnStart),
-        fenceMatch: turnCtx.fence === null || turnCtx.fence.expected_result_sha256 === fenceSha,
-      },
-      "fence",
-    );
+    const fenceSha =
+      turnCtx.fence.spec !== null ? await resolveFenceViewSha(deps, bundleDir, turnCtx.fence.spec, sig.scope_key, registry) : null;
+    const fenceDenial =
+      evaluateAdmissionFenceCore({
+        kind: "epoch",
+        expectedEpoch: turnCtx.fence.expectedEpoch,
+        liveEpoch: turnCtx.fence.liveEpoch,
+        targetKey: sig.target,
+        fenceCols: [],
+      }) ?? evaluateAdmissionFenceCore({ kind: "view", viewFence: turnCtx.fence.spec, actualResultSha256: fenceSha });
+    if (fenceDenial !== null) throw fenceDenial.error;
   }
   preDebitPermitBudget(store, sig.permit_id, sig.root_id, 1, sig.causation_id === null || sig.permit_id === sig.root_id);
   markDebited();
   if (sig.target.startsWith("io.")) return { kind: "staged", result: stageIoProbeOutbox(store, sig, turnStart) };
-  const prefetched = await executeTurnPrefetches(options, sig.scope_key, turnCtx.prefetchDefs, limits.max_prefetch_bytes);
+  const prefetched = await executeTurnPrefetches(deps, sig.scope_key, turnCtx.routing.prefetchDefs, limits.max_prefetch_bytes);
   return {
     kind: "worker",
     turnCtx,
@@ -136,9 +137,8 @@ export async function prepareTurnExecution(input: PrepareTurnExecutionInput): Pr
 }
 
 async function prepareDryRunTurn(args: Extract<PrepareTurnExecutionInput, { mode: "dry_run" }>): Promise<PreparedDryRunTurn> {
-  const { store, bundleDir, input, now } = args;
-  const options = args.options ?? {};
-  const { exec, registry } = loadExecRegistry(store, options);
+  const { store, bundleDir, input, now, deps } = args;
+  const { exec, registry } = loadExecRegistry(store, deps);
   const effectiveLimits = args.limits ?? registry?.limits ?? DEFAULT_SYSTEM_LIMITS;
   if (input.target.startsWith("io.")) return { kind: "dry_run_io", result: simulateIoDryRun(store, input, registry, now, exec) };
   assertVaultScanAvailable(exec);
@@ -168,7 +168,7 @@ async function prepareDryRunTurn(args: Extract<PrepareTurnExecutionInput, { mode
     limits: effectiveLimits,
     resolveViewDef: resolveViewDefFromBundle(bundleDir, registry),
   });
-  const rawPreState = turnCtx.preStateJson !== null ? parseJcs(turnCtx.preStateJson) : null;
+  const rawPreState = turnCtx.cell.preStateJson !== null ? parseJcs(turnCtx.cell.preStateJson) : null;
   const workerFile = cellWorkerPath(bundleDir, cellId);
   const upcasted = await upcastFixtureInput({
     workerFile,
@@ -184,18 +184,16 @@ async function prepareDryRunTurn(args: Extract<PrepareTurnExecutionInput, { mode
     validateSchemaNode(meta.schema, upcasted.payload, (rid, op) => registry?.resources[rid]?.operations[op]?.res).length > 0;
   const prefetched =
     input.prefetched_override ??
-    (await executeTurnPrefetches(options, input.scope_key, turnCtx.prefetchDefs, effectiveLimits.max_prefetch_bytes));
-  const fenceOk =
-    input.view_fence === undefined ||
-    (await resolveFenceViewSha(options, bundleDir, input.view_fence, input.scope_key, registry)) ===
-      input.view_fence.expected_result_sha256;
+    (await executeTurnPrefetches(deps, input.scope_key, turnCtx.routing.prefetchDefs, effectiveLimits.max_prefetch_bytes));
+  const actualViewFenceSha256 =
+    input.view_fence === undefined ? null : await resolveFenceViewSha(deps, bundleDir, input.view_fence, input.scope_key, registry);
   const baseWouldDeny = evaluateDryRunWouldDenyCore({
     input,
     adm,
     turnCtx,
     signal: syntheticSig,
     rawCell: rawTurn.cell,
-    fenceMatch: fenceOk,
+    actualViewFenceSha256,
     nowMs: now,
   });
   const wouldDeny =
@@ -285,18 +283,18 @@ export async function simulateTurn(
   bundleDir: string,
   input: SimulateTurnInput,
   now: number,
-  limits?: SystemLimits,
-  options: EngineHandleOptions = {},
+  limits: SystemLimits | undefined,
+  deps: EngineExecDeps,
 ): Promise<SimulateTurnResult> {
-  const prep = await prepareTurnExecution({ mode: "dry_run", store, bundleDir, input, now, limits, options });
+  const prep = await prepareTurnExecution({ mode: "dry_run", store, bundleDir, input, now, limits, deps });
   if (prep.kind === "dry_run_io") return prep.result;
   const output = await runColdCellWorker(
-    coldWorkerArgs(prep, prep.workerFile, prep.turnInput, prep.effectiveLimits.timeout_ms, options.vaultScan),
+    coldWorkerArgs(prep, prep.workerFile, prep.turnInput, prep.effectiveLimits.timeout_ms, deps.vaultScan),
   );
   return {
     pre_state: prep.preState,
     pre_state_source: prep.preStateSource,
-    pre_status: prep.turnCtx.preStateStatus,
+    pre_status: prep.turnCtx.cell.preStateStatus,
     next_status: validateTurnOutputEffects(prep.turnCtx, output, prep.registry),
     effects: output.effects,
     logs: output.logs,

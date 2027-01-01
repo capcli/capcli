@@ -1,101 +1,132 @@
 import {
+  CapcliDomainError,
+  DiagCode,
   type RawHttpErrorFormatter,
   type RawHttpHandler,
-  type RawHttpServerDeps,
+  type RawHttpRequest,
+  type RawHttpResponse,
   type RawHttpServerHandle,
   type RawHttpServerOptions,
-  type WritableSocket,
-  concatBytes,
-  utf8Bytes,
+  createCapcliError,
+  parseUrl,
 } from "@capcli/protocol";
-import type { TimerHandle } from "./runtime.types.js";
+import type { CollectCappedBytesFn, TimerHandle } from "./runtime.types.js";
 
-interface ConnState {
-  buffer: Uint8Array;
-  buffered: number;
-  writer: SocketWriter;
-  sentContinue: boolean;
-  done: boolean;
-  readingDone: boolean;
-  timer: TimerHandle | undefined;
-}
+const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
+const HANDLER_TIMEOUT_MS = 120_000;
+const STOP_GRACE_MS = 5_000;
+const BODY_SIZE_SLACK_BYTES = 65_536;
+const MAX_IDLE_TIMEOUT_SECONDS = 255;
 
-export interface SocketWriter {
-  readonly write: (bytes: Uint8Array) => boolean;
-  readonly flush: () => void;
-  readonly markCloseAfterDrain: () => void;
-  readonly pendingBytes: () => number;
-}
+type RaceOutcome<T> = { readonly kind: "done"; readonly value: T } | { readonly kind: "timeout" };
 
-interface SocketWriterOptions {
-  readonly maxPendingBytes?: number | undefined;
-  readonly onOverflow?: (() => void) | undefined;
-  readonly onWriteError?: ((err: Error) => void) | undefined;
-}
-
-export function createSocketWriter(sock: WritableSocket, opts?: SocketWriterOptions): SocketWriter {
-  let pendingWrite: Uint8Array = new Uint8Array();
-  let closeAfterDrain = false;
-  const flush = (): void => {
-    if (pendingWrite.byteLength === 0) return;
-    try {
-      const written = sock.write(pendingWrite);
-      pendingWrite = written >= pendingWrite.byteLength ? new Uint8Array() : pendingWrite.subarray(written);
-    } catch (err) {
-      if (opts?.onWriteError === undefined) throw err;
-      opts.onWriteError(err instanceof Error ? err : new Error(String(err)));
-      return;
-    }
-    if (pendingWrite.byteLength === 0 && closeAfterDrain) sock.end();
-  };
-  return {
-    write: (bytes) => {
-      if (opts?.maxPendingBytes !== undefined && pendingWrite.byteLength + bytes.byteLength > opts.maxPendingBytes) {
-        opts.onOverflow?.();
-        return false;
-      }
-      pendingWrite = pendingWrite.byteLength === 0 ? bytes : concatBytes([pendingWrite, bytes]);
-      flush();
-      return true;
-    },
-    flush,
-    markCloseAfterDrain: () => {
-      closeAfterDrain = true;
-    },
-    pendingBytes: () => pendingWrite.byteLength,
-  };
-}
-
-const HEADER_SLACK = 131_072;
-
-export const flushDrainedWriter = (state: { readonly writer: SocketWriter } | undefined): void => {
-  if (state !== undefined) state.writer.flush();
+const raceTimeout = async <T>(task: Promise<T>, timeoutMs: number, onTimeout: () => void): Promise<RaceOutcome<T>> => {
+  let timer: TimerHandle | undefined;
+  try {
+    return await Promise.race([
+      task.then((value): RaceOutcome<T> => ({ kind: "done", value })),
+      new Promise<RaceOutcome<T>>((resolveRace) => {
+        const handle = setTimeout(() => {
+          onTimeout();
+          resolveRace({ kind: "timeout" });
+        }, timeoutMs);
+        timer = { cancel: () => clearTimeout(handle) };
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) timer.cancel();
+  }
 };
 
-const writeAndClose = (state: ConnState, bytes: Uint8Array): void => {
-  if (state.done) return;
-  state.done = true;
-  if (state.timer !== undefined) state.timer.cancel();
-  state.writer.markCloseAfterDrain();
-  state.writer.write(bytes);
+const toResponse = (res: RawHttpResponse): Response =>
+  new Response(res.body instanceof Uint8Array ? new Uint8Array(res.body) : (res.body ?? null), {
+    status: res.status,
+    ...(res.headers !== undefined ? { headers: { ...res.headers } } : {}),
+  });
+
+const headersRecord = (headers: Headers): Readonly<Record<string, string>> => {
+  const record: Record<string, string> = {};
+  headers.forEach((value, name) => {
+    record[name] = value;
+  });
+  return record;
 };
 
-export function startRawHttpServer(
+const declaredBodyTooLarge = (headers: Readonly<Record<string, string>>, maxBodyBytes: number): boolean => {
+  const raw = headers["content-length"];
+  if (raw === undefined || !/^\d+$/.test(raw)) return false;
+  const length = Number(raw);
+  return Number.isSafeInteger(length) && length > maxBodyBytes;
+};
+
+const isOverflowError = (err: unknown): boolean => err instanceof CapcliDomainError && err.diagnostic.code === DiagCode.E_EGRESS_OVERFLOW;
+
+export function startHttpServerWithDeps(
+  collectCappedBytes: CollectCappedBytesFn,
   options: RawHttpServerOptions,
   handler: RawHttpHandler,
   formatError: RawHttpErrorFormatter,
-  deps: RawHttpServerDeps,
 ): RawHttpServerHandle {
-  const states = new WeakMap<WritableSocket, ConnState>();
-  const active = new Set<Promise<void>>();
-  let connections = 0;
-  const maxConnections = options.maxConnections ?? 64;
-  const idleTimeoutMs = options.idleTimeoutMs ?? 30_000;
-  const respondError = (state: ConnState, status: number, message: string): void =>
-    writeAndClose(state, deps.format(formatError(status, message), false));
-  const listener = Bun.listen({
+  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const idleTimeoutSeconds = Math.min(MAX_IDLE_TIMEOUT_SECONDS, Math.max(1, Math.ceil(idleTimeoutMs / 1000)));
+  const errorResponse = (status: number, message: string): Response => toResponse(formatError(status, message));
+  const readBody = async (req: Request, headers: Readonly<Record<string, string>>): Promise<Uint8Array | Response> => {
+    if (declaredBodyTooLarge(headers, options.maxBodyBytes)) {
+      await req.body?.cancel().catch(() => undefined);
+      return errorResponse(413, "request body too large");
+    }
+    if (req.body === null) return new Uint8Array();
+    const reader = req.body.getReader();
+    let outcome: RaceOutcome<Uint8Array>;
+    try {
+      outcome = await raceTimeout(collectCappedBytes(reader, options.maxBodyBytes, "request body too large"), idleTimeoutMs, () => {
+        void reader.cancel().catch(() => undefined);
+      });
+    } catch (err) {
+      if (isOverflowError(err)) return errorResponse(413, "request body too large");
+      if (err instanceof Error && err.message.includes("maxRequestBodySize")) return errorResponse(413, "request body too large");
+      return errorResponse(400, "malformed request body");
+    }
+    if (outcome.kind === "timeout") return errorResponse(408, "request timeout");
+    return outcome.value;
+  };
+  const serveRequest = async (req: Request, serverPort: number): Promise<Response> => {
+    const headers = headersRecord(req.headers);
+    const body = await readBody(req, headers);
+    if (body instanceof Response) return body;
+    let url: ReturnType<typeof parseUrl>;
+    try {
+      url = parseUrl(req.url, "http://127.0.0.1");
+    } catch {
+      return errorResponse(400, "malformed request target");
+    }
+    const request: RawHttpRequest = {
+      method: req.method,
+      target: `${url.pathname}${url.search}`,
+      path: url.pathname,
+      version: "",
+      headers,
+      body,
+    };
+    let outcome: RaceOutcome<RawHttpResponse>;
+    try {
+      outcome = await raceTimeout(handler(request, serverPort), HANDLER_TIMEOUT_MS, () => undefined);
+    } catch {
+      return errorResponse(500, "internal server error");
+    }
+    if (outcome.kind === "timeout") return errorResponse(500, "internal server error");
+    try {
+      return toResponse(outcome.value);
+    } catch {
+      return errorResponse(500, "internal server error");
+    }
+  };
+  const server = Bun.serve({
     hostname: options.hostname,
     port: options.port,
+    development: false,
+    idleTimeout: idleTimeoutSeconds,
+    maxRequestBodySize: options.maxBodyBytes + BODY_SIZE_SLACK_BYTES,
     ...(options.tls !== undefined
       ? {
           tls: {
@@ -111,100 +142,25 @@ export function startRawHttpServer(
           },
         }
       : {}),
-    socket: {
-      open(sock) {
-        connections += 1;
-        const state: ConnState = {
-          buffer: new Uint8Array(16_384),
-          buffered: 0,
-          writer: createSocketWriter(sock),
-          sentContinue: false,
-          done: false,
-          readingDone: false,
-          timer: undefined,
-        };
-        states.set(sock, state);
-        if (connections > maxConnections) {
-          respondError(state, 503, "server saturated");
-          return;
-        }
-        const idleTimer = setTimeout(() => respondError(state, 408, "request timeout"), idleTimeoutMs);
-        state.timer = { cancel: () => clearTimeout(idleTimer) };
-      },
-      data(sock, chunk) {
-        const state = states.get(sock);
-        if (state === undefined || state.done || state.readingDone) return;
-        if (state.buffered + chunk.byteLength > options.maxBodyBytes + HEADER_SLACK) {
-          respondError(state, 413, "request body too large");
-          return;
-        }
-        if (state.buffered + chunk.byteLength > state.buffer.byteLength) {
-          const grown = new Uint8Array(Math.max(state.buffer.byteLength * 2, state.buffered + chunk.byteLength));
-          grown.set(state.buffer.subarray(0, state.buffered));
-          state.buffer = grown;
-        }
-        state.buffer.set(chunk, state.buffered);
-        state.buffered += chunk.byteLength;
-        const parsed = deps.parse(state.buffer.subarray(0, state.buffered), options.maxBodyBytes);
-        if (parsed.kind === "incomplete") {
-          if (parsed.expectContinue && !state.sentContinue) {
-            state.sentContinue = true;
-            state.writer.write(utf8Bytes("HTTP/1.1 100 Continue\r\n\r\n"));
-          }
-          return;
-        }
-        if (parsed.kind === "error") {
-          respondError(state, parsed.status, parsed.message);
-          return;
-        }
-        state.readingDone = true;
-        if (state.timer !== undefined) state.timer.cancel();
-        const handlerTimer = setTimeout(() => respondError(state, 500, "internal server error"), 120_000);
-        state.timer = { cancel: () => clearTimeout(handlerTimer) };
-        const task = (async () => {
-          try {
-            const res = await handler(parsed.request, listener.port);
-            writeAndClose(state, deps.format(res, parsed.request.method === "HEAD"));
-          } catch {
-            respondError(state, 500, "internal server error");
-          }
-        })();
-        active.add(task);
-        void task.finally(() => active.delete(task));
-      },
-      drain(sock) {
-        flushDrainedWriter(states.get(sock));
-      },
-      error(sock) {
-        const state = states.get(sock);
-        if (state?.timer !== undefined) state.timer.cancel();
-      },
-      close(sock) {
-        connections -= 1;
-        const state = states.get(sock);
-        if (state?.timer !== undefined) state.timer.cancel();
-        states.delete(sock);
-      },
-    },
+    fetch: (req, bunServer) => serveRequest(req, bunServer.port ?? options.port),
+    error: () => errorResponse(500, "internal server error"),
   });
+  if (server.hostname === undefined || server.port === undefined) {
+    void server.stop(true).catch(() => undefined);
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `http server failed to bind ${options.hostname}:${options.port}`,
+      culprit: "engine",
+    });
+  }
   return {
-    hostname: listener.hostname,
-    port: listener.port,
+    hostname: server.hostname,
+    port: server.port,
     stop: async () => {
-      await listener.stop(false);
-      let timer: TimerHandle | undefined;
-      try {
-        await Promise.race([
-          Promise.allSettled([...active]),
-          new Promise<void>((resolve) => {
-            const stopTimer = setTimeout(resolve, 5_000);
-            timer = { cancel: () => clearTimeout(stopTimer) };
-          }),
-        ]);
-      } finally {
-        if (timer !== undefined) timer.cancel();
-      }
-      await listener.stop(true);
+      const graceful = server.stop(false).catch(() => undefined);
+      const outcome = await raceTimeout(graceful, STOP_GRACE_MS, () => undefined);
+      if (outcome.kind === "timeout") await server.stop(true);
+      await graceful;
     },
   };
 }

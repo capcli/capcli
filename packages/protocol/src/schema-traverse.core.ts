@@ -124,6 +124,12 @@ export function unwrapSchemaMeta(node: SchemaNode): UnwrappedSchemaMeta {
   return { node: cur, meta, optional, nullable, wrapped: optional || nullable };
 }
 
+export function objectSchemaPropertiesCore(stateSchema: SchemaNode | null): Readonly<Record<string, SchemaNode>> | null {
+  if (stateSchema === null) return null;
+  const root = unwrapSchemaMeta(stateSchema).node;
+  return root.kind === "object" ? root.properties : null;
+}
+
 export interface ClassifySchemaFieldOpts {
   readonly is_key?: boolean | undefined;
   readonly ancestor_secret?: boolean | undefined;

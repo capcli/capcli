@@ -301,65 +301,57 @@ describe("init --profile/--template command contract", () => {
   });
 });
 
-describe("serverHealthOfRawCore last_exit_code/last_crash_at", () => {
-  test("decodes valid crash fields", () => {
-    const health = serverHealthOfRawCore("graph", {
-      ok: false,
-      high_water_commit_seq: 7,
-      quarantined_count: 2,
-      degraded: true,
-      last_exit_code: 137,
-      last_crash_at: 1_700_000_000_000,
-    });
-    expect(health).toEqual({
-      id: "graph",
-      ok: false,
-      high_water_commit_seq: 7,
-      quarantined_count: 2,
-      degraded: true,
-      last_exit_code: 137,
-      last_crash_at: 1_700_000_000_000,
-    });
-  });
-
-  test("omits absent crash fields and accepts zero/negative exit codes", () => {
-    expect(serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0 })).toEqual({
-      id: "graph",
-      ok: true,
-      high_water_commit_seq: 0,
-    });
-    expect(serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_exit_code: 0, last_crash_at: 0 }).last_exit_code).toBe(
-      0,
+describe("serverHealthOfRawCore closed union", () => {
+  const down = {
+    status: "down",
+    ok: false,
+    high_water_commit_seq: 7,
+    quarantined_count: 2,
+    degraded: true,
+    last_exit_code: 137,
+    last_crash_at: 1_700_000_000_000,
+  } as const;
+  const up = {
+    status: "up",
+    ok: true,
+    high_water_commit_seq: 0,
+    lag_commit_seq: 0,
+    quarantined_count: 0,
+    degraded: false,
+    rebuilding: false,
+  } as const;
+  test("decodes down crash fields and live states", () => {
+    expect(serverHealthOfRawCore("graph", { ...down })).toEqual({ id: "graph", ...down });
+    expect(serverHealthOfRawCore("graph", { ...up })).toEqual({ id: "graph", ...up });
+    expect(serverHealthOfRawCore("graph", { ...up, status: "degraded", degraded: true }).status).toBe("degraded");
+    expect(serverHealthOfRawCore("graph", { ...up, status: "rebuilding", rebuilding: true }).status).toBe("rebuilding");
+    expect(serverHealthOfRawCore("graph", { status: "down", ok: false, high_water_commit_seq: 0, last_exit_code: -9 })).toEqual(
+      expect.objectContaining({ last_exit_code: -9 }),
     );
-    expect(serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_exit_code: -9 }).last_exit_code).toBe(-9);
-    expect(() => serverHealthOfRawCore("graph", {})).toThrow("ok must be a boolean");
-    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, degraded: "yes" })).toThrow(
-      "degraded must be a boolean",
-    );
-    expect(serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, degraded: false }).degraded).toBe(false);
+    expect(
+      serverHealthOfRawCore("graph", { status: "down", ok: false, high_water_commit_seq: 0, last_exit_code: 0, last_crash_at: 0 }),
+    ).toEqual(expect.objectContaining({ last_exit_code: 0 }));
   });
-
+  test("rejects optional-field soup and incoherent states", () => {
+    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0 })).toThrow("status");
+    expect(() => serverHealthOfRawCore("graph", {})).toThrow("status");
+    expect(() => serverHealthOfRawCore("graph", { status: "up", ok: true, high_water_commit_seq: 0 })).toThrow("lag_commit_seq");
+    expect(() => serverHealthOfRawCore("graph", { ...up, degraded: "yes" })).toThrow("degraded must be a boolean");
+    expect(() => serverHealthOfRawCore("graph", { ...up, degraded: true })).toThrow("status up requires");
+    expect(() => serverHealthOfRawCore("graph", { ...up, status: "degraded" })).toThrow("status degraded requires");
+    expect(() => serverHealthOfRawCore("graph", { ...up, status: "rebuilding" })).toThrow("status rebuilding requires");
+    expect(() => serverHealthOfRawCore("graph", { ...down, ok: true })).toThrow("status down requires ok:false");
+    expect(() => serverHealthOfRawCore("graph", { ...up, last_exit_code: 1 })).toThrow("only valid on status down");
+    expect(() => serverHealthOfRawCore("graph", { ...up, bogus: 1 })).toThrow("unknown server health key");
+    expect(() => serverHealthOfRawCore("other", { id: "graph", ...up })).toThrow("does not match");
+  });
   test("fails closed on malformed crash fields", () => {
-    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_exit_code: "137" })).toThrow(
-      "last_exit_code must be an integer",
-    );
-    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_exit_code: 1.5 })).toThrow(
-      "last_exit_code must be an integer",
-    );
-    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_exit_code: null })).toThrow(
-      "last_exit_code must be an integer",
-    );
-    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_exit_code: true })).toThrow(
-      "last_exit_code must be an integer",
-    );
-    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_crash_at: -1 })).toThrow(
-      "last_crash_at must be an integer >= 0",
-    );
-    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_crash_at: "now" })).toThrow(
-      "last_crash_at must be an integer",
-    );
-    expect(() => serverHealthOfRawCore("graph", { ok: true, high_water_commit_seq: 0, last_crash_at: null })).toThrow(
-      "last_crash_at must be an integer",
-    );
+    expect(() => serverHealthOfRawCore("graph", { ...down, last_exit_code: "137" })).toThrow("last_exit_code must be an integer");
+    expect(() => serverHealthOfRawCore("graph", { ...down, last_exit_code: 1.5 })).toThrow("last_exit_code must be an integer");
+    expect(() => serverHealthOfRawCore("graph", { ...down, last_exit_code: null })).toThrow("last_exit_code must be an integer");
+    expect(() => serverHealthOfRawCore("graph", { ...down, last_exit_code: true })).toThrow("last_exit_code must be an integer");
+    expect(() => serverHealthOfRawCore("graph", { ...down, last_crash_at: -1 })).toThrow("last_crash_at must be an integer >= 0");
+    expect(() => serverHealthOfRawCore("graph", { ...down, last_crash_at: "now" })).toThrow("last_crash_at must be an integer");
+    expect(() => serverHealthOfRawCore("graph", { ...down, last_crash_at: null })).toThrow("last_crash_at must be an integer");
   });
 });

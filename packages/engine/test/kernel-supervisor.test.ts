@@ -18,7 +18,7 @@ import { createKernelBus } from "../src/bus-router.wire.js";
 import { admitSignal } from "../src/dispatch-admit.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { withEngineDb } from "../src/store-txn.wire.js";
+import { inImmediateTxn } from "../src/store-txn.wire.js";
 import type { EngineStore } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 
@@ -87,7 +87,7 @@ Bun.listen({
           socket.write(frame({ id: req.id, ok: false, error: { code: "E_PERMISSION_DENIED", message: "bad token", retryable: false } }));
           continue;
         }
-        if (req.method === "health") socket.write(frame({ id: req.id, ok: true, result: { ok: true, high_water_commit_seq: 0 } }));
+        if (req.method === "health") socket.write(frame({ id: req.id, ok: true, result: { ok: true, status: "up", high_water_commit_seq: 0, lag_commit_seq: 0, quarantined_count: 0, degraded: false, rebuilding: false } }));
         else if (req.method === "query.route")
           socket.write(frame({ id: req.id, ok: true, result: { items: [{ id: "n1" }], pagination: { has_more: false, next_cursor: null }, read_epoch: 0, taint: "clean" } }));
         else if (req.method === "repair")
@@ -102,7 +102,7 @@ const register = await Bun.connect({
   unix: kernel,
   socket: { data() {}, error() {}, close() {} },
 });
-register.write(frame({ id: "reg1", method: "server.register", token, params: { id: "graph", kind: "view", views: ["nodes"], health: { ok: true, high_water_commit_seq: 0 } } }));
+register.write(frame({ id: "reg1", method: "server.register", token, params: { id: "graph", kind: "view", views: ["nodes"], health: { ok: true, status: "up", high_water_commit_seq: 0, lag_commit_seq: 0, quarantined_count: 0, degraded: false, rebuilding: false } } }));
 setInterval(() => {}, 60_000);
 `;
 
@@ -181,6 +181,7 @@ describe("supervisor external view server", () => {
           scope_key: "tenant",
         },
         Date.now(),
+        { mode: "isolated", mirror: null, vaultScan: async () => ({ leaked: false }), sqlViewQuery: null, requireVaultScan: false },
       );
       expect(admitted.deduplicated).toBe(false);
 
@@ -245,7 +246,7 @@ describe("bus handle surface", () => {
     const dir = makeDir();
     const store = openStore(dir);
     const sha = "d".repeat(64);
-    withEngineDb(store, "immediate", (db) => {
+    inImmediateTxn(store, (db) => {
       const registryJson = canonicalizeJcs({
         bundle_sha256: sha,
         limits: DEFAULT_SYSTEM_LIMITS,
@@ -263,7 +264,22 @@ describe("bus handle surface", () => {
       stateDir: dir,
       profile: "embedded",
       servers: [{ id: "graph", kind: "view", data_dir: "private/servers/graph", read_after_write: false, max_restart_attempts: 1 }],
-      vaultHandler: async (method, params) => ({ method, leaked: params["text"] === "secret" }),
+      vaultHandler: {
+        health: async () => ({
+          ok: true,
+          status: "up",
+          high_water_commit_seq: 0,
+          lag_commit_seq: 0,
+          quarantined_count: 0,
+          degraded: false,
+          rebuilding: false,
+        }),
+        "vault.scan": async (req) =>
+          req.text === "secret" ? { leaked: true, redacted: "[REDACTED]", confidence: "high", kind: "raw" } : { leaked: false },
+        "vault.secret_set": async (req) => ({ vault_ref: req.vault_ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+        "vault.reload": async () => ({ reloaded_count: 0, vault_backend: "plaintext", env_sourced_refs: [] }),
+        "vault.check": async (req) => ({ ok: true, checked_count: req.vault_refs.length }),
+      },
     });
     try {
       const swap = await bus.handle("bundle.swap", { bundle_sha256: sha, direction: "forward", schema_hash: "e".repeat(64) });
@@ -273,7 +289,20 @@ describe("bus handle surface", () => {
       const scan = await bus.handle("vault.scan", { text: "secret" });
       expect(scan).toMatchObject({ leaked: true });
       const mismatch = await bus
-        .handle("server.register", { id: "graph", kind: "io", views: [], health: { ok: true, high_water_commit_seq: 0 } })
+        .handle("server.register", {
+          id: "graph",
+          kind: "io",
+          views: [],
+          health: {
+            ok: true,
+            status: "up",
+            high_water_commit_seq: 0,
+            lag_commit_seq: 0,
+            quarantined_count: 0,
+            degraded: false,
+            rebuilding: false,
+          },
+        })
         .then(
           () => "NO_ERROR",
           (err: unknown) => (err instanceof CapcliDomainError ? err.diagnostic.code : "RAW"),

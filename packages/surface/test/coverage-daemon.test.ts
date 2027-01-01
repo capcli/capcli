@@ -13,7 +13,7 @@ import {
   startServerSupervisor,
   writeBusToken,
 } from "@capcli/engine";
-import { type JcsObject, type QueryRouteResult, extractErrCode } from "@capcli/protocol";
+import { type QueryRouteResult, extractErrCode } from "@capcli/protocol";
 import { createIpcSocketTransport, createSemaphore } from "@capcli/runtime";
 import { createWireClient } from "@capcli/wire";
 import { resolveRequestPermit } from "../src/auth.wire.js";
@@ -82,9 +82,9 @@ const fakeSupervisor = (stateDir: string, over: Partial<ServerSupervisor> = {}):
   }),
   repair: async () => ({ rebuilt: true, high_water_commit_seq: 0, quarantined_count: 0 }),
   vaultScan: async () => ({ leaked: false }),
-  vaultSecretSet: async () => ({}),
-  vaultReload: async () => ({}),
-  vaultCheck: async () => undefined,
+  vaultSecretSet: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+  vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+  vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
   serverConfig: () => undefined,
   profile: "embedded",
   sqlViewQuery: async () => ({
@@ -344,11 +344,11 @@ describe("daemon control + permit-secret seams", () => {
       supervisor: fakeSupervisor(secretStateDir, {
         vaultSecretSet: async (ref) => {
           calls.push(`set:${ref}`);
-          return { vault_ref: ref, stored: true };
+          return { vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" };
         },
         vaultReload: async (refs) => {
           calls.push(`reload:${refs.join(",")}`);
-          return { reloaded: [...refs], env_sourced_refs: [] };
+          return { reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] };
         },
       }),
     };
@@ -459,16 +459,38 @@ describe("server supervisor (engine) with injected vault handler", () => {
       servers: [],
       spawnDefaults: false,
       commitSeq: () => 42,
-      vaultHandler: async (method, params) => {
-        seen.push(method);
-        if (method === "vault.scan")
-          return String(params["text"] ?? "").includes("secret")
+      vaultHandler: {
+        health: async (req) => {
+          seen.push("health");
+          return {
+            ...(req.server_id !== undefined ? { id: req.server_id } : {}),
+            status: "up",
+            ok: true,
+            high_water_commit_seq: 0,
+            lag_commit_seq: 0,
+            quarantined_count: 0,
+            degraded: false,
+            rebuilding: false,
+          };
+        },
+        "vault.scan": async (req) => {
+          seen.push("vault.scan");
+          return req.text.includes("secret")
             ? { leaked: true, redacted: "[redacted]", confidence: "high", kind: "raw" }
             : { leaked: false };
-        if (method === "vault.secret_set")
-          return { vault_ref: String(params["vault_ref"] ?? ""), set: true, vault_backend: "plaintext", source: "vault_file" };
-        if (method === "vault.reload") return { reloaded_count: 1, vault_backend: "plaintext", env_sourced_refs: [] };
-        return { ok: true, checked_count: 1 };
+        },
+        "vault.secret_set": async (req) => {
+          seen.push("vault.secret_set");
+          return { vault_ref: req.vault_ref, set: true, vault_backend: "plaintext", source: "vault_file" };
+        },
+        "vault.reload": async () => {
+          seen.push("vault.reload");
+          return { reloaded_count: 1, vault_backend: "plaintext", env_sourced_refs: [] };
+        },
+        "vault.check": async (req) => {
+          seen.push("vault.check");
+          return { ok: true, checked_count: req.vault_refs.length };
+        },
       },
     });
     try {
@@ -507,8 +529,8 @@ describe("server supervisor (engine) with injected vault handler", () => {
       );
       expect(await codeOf(supervisor.repair({ provider: "graph" }))).toContain("unknown view provider");
       expect((await supervisor.vaultScan("clean")).leaked).toBe(false);
-      expect((await supervisor.vaultSecretSet("vault://api_sk", "x"))["set"]).toBe(true);
-      expect((await supervisor.vaultReload(["vault://api_sk"]))["reloaded_count"]).toBe(1);
+      expect((await supervisor.vaultSecretSet("vault://api_sk", "x")).set).toBe(true);
+      expect((await supervisor.vaultReload(["vault://api_sk"])).reloaded_count).toBe(1);
       await supervisor.vaultCheck(["vault://api_sk"]);
       expect(seen).toContain("vault.scan");
       expect(seen).toContain("vault.check");
@@ -656,7 +678,7 @@ const server = createServer((socket) => {
       const frame = JSON.parse(buf.subarray(4, 4 + len).toString("utf8"));
       buf = buf.subarray(4 + len);
       let result = { ok: true };
-      if (frame.method === "health") result = { ok: true, high_water_commit_seq: 9, quarantined_count: 0 };
+      if (frame.method === "health") result = { status: "up", ok: true, high_water_commit_seq: 9, lag_commit_seq: 0, quarantined_count: 0, degraded: false, rebuilding: false };
       if (frame.method === "query.route") result = { items: [{ id: "n2", depth: 1, title: "Downstream" }], pagination: { has_more: false, next_cursor: null }, read_epoch: 9, taint: "clean" };
       if (frame.method === "repair") result = { rebuilt: true, high_water_commit_seq: 9, quarantined_count: 0 };
       const payload = Buffer.from(JSON.stringify({ id: frame.id, ok: true, result }), "utf8");
@@ -717,12 +739,37 @@ setInterval(() => undefined, 60_000);
     mkdirSync(join(stateB, "private"), { recursive: true });
     const seenA: string[] = [];
     const seenB: string[] = [];
-    const vaultHandlerFor =
-      (seen: string[]) =>
-      async (method: string): Promise<JcsObject> => {
-        seen.push(method);
-        return { ok: true, leaked: false };
-      };
+    const vaultHandlerFor = (seen: string[]) => ({
+      health: async (req: { readonly server_id?: string | undefined }) => {
+        seen.push("health");
+        return {
+          ...(req.server_id !== undefined ? { id: req.server_id } : {}),
+          status: "up" as const,
+          ok: true as const,
+          high_water_commit_seq: 0,
+          lag_commit_seq: 0,
+          quarantined_count: 0,
+          degraded: false as const,
+          rebuilding: false as const,
+        };
+      },
+      "vault.scan": async () => {
+        seen.push("vault.scan");
+        return { leaked: false };
+      },
+      "vault.secret_set": async (req: { readonly vault_ref: `vault://${string}`; readonly secret: string }) => {
+        seen.push("vault.secret_set");
+        return { vault_ref: req.vault_ref, set: true as const, vault_backend: "plaintext" as const, source: "vault_file" as const };
+      },
+      "vault.reload": async () => {
+        seen.push("vault.reload");
+        return { reloaded_count: 0, vault_backend: "plaintext" as const, env_sourced_refs: [] };
+      },
+      "vault.check": async (req: { readonly vault_refs: readonly string[] }) => {
+        seen.push("vault.check");
+        return { ok: true as const, checked_count: req.vault_refs.length };
+      },
+    });
     const [supA, supB] = await Promise.all([
       startServerSupervisor({
         stateDir: stateA,
@@ -763,10 +810,10 @@ setInterval(() => undefined, 60_000);
 });
 
 describe("sync cache db + hmac key", () => {
-  test("put/get baseline + scope meta, prefix lookup, crypto provider", () => {
+  test("put/get baseline + scope meta, prefix lookup, crypto provider", async () => {
     const dir = tempWs();
     const config = buildSyncDbConfig(dir);
-    const db = openSyncCacheDb(config);
+    const db = await openSyncCacheDb(config);
     try {
       expect(db.consumeRebuildOutcome()).toBeNull();
       expect(db.hmacKey().length).toBeGreaterThan(0);
@@ -795,12 +842,12 @@ describe("sync cache db + hmac key", () => {
     }
   });
 
-  test("corrupt cache file rebuilds; allowRebuild false refuses", () => {
+  test("corrupt cache file rebuilds; allowRebuild false refuses", async () => {
     const dir = tempWs();
     const config = buildSyncDbConfig(dir);
     mkdirSync(join(dir, "private"), { recursive: true });
     writeFileSync(config.dbPath, "not a sqlite database at all, just junk bytes........");
-    const db = openSyncCacheDb(config);
+    const db = await openSyncCacheDb(config);
     try {
       expect(db.getBaseline("scope_x", "state_y")).toBeNull();
     } finally {
@@ -810,7 +857,7 @@ describe("sync cache db + hmac key", () => {
     const config2 = buildSyncDbConfig(dir2);
     mkdirSync(join(dir2, "private"), { recursive: true });
     writeFileSync(config2.dbPath, "junk junk junk junk junk junk junk junk");
-    const refusing = openSyncCacheDb(config2, { allowRebuild: false });
+    const refusing = await openSyncCacheDb(config2, { allowRebuild: false });
     expect(() => refusing.getBaseline("scope_x", "state_y")).toThrow();
     refusing.close();
   });

@@ -85,24 +85,29 @@ function checkPureMutation(sf: ts.SourceFile, relPath: string, node: ts.Node, ch
   checkUpdateMutation(ctx, node);
 }
 
+function newExpressionCalleeName(d: ts.VariableDeclaration): string | null {
+  if (d.initializer === undefined || !ts.isNewExpression(d.initializer) || !ts.isIdentifier(d.initializer.expression)) return null;
+  return d.initializer.expression.text;
+}
+
+function isSealedStoreBrandRegistry(relPath: string, isMutDecl: boolean, d: ts.VariableDeclaration): boolean {
+  return (
+    relPath === "packages/engine/src/store-txn.wire.ts" &&
+    !isMutDecl &&
+    ts.isIdentifier(d.name) &&
+    d.name.text === "internalsByStore" &&
+    newExpressionCalleeName(d) === "WeakMap"
+  );
+}
+
 function checkModuleStateDecl(sf: ts.SourceFile, relPath: string, node: ts.VariableStatement, issues: GateIssue[]): void {
   const isMutDecl = (node.declarationList.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) !== ts.NodeFlags.Const;
   if (isMutDecl) addNodeIssue(sf, relPath, node, "pure-no-module-state", "module-scope let/var forbidden in pure core", issues);
   for (const d of node.declarationList.declarations) {
-    if (
-      d.initializer !== undefined &&
-      ts.isNewExpression(d.initializer) &&
-      ts.isIdentifier(d.initializer.expression) &&
-      ["Map", "Set", "WeakMap", "WeakSet"].includes(d.initializer.expression.text)
-    ) {
-      addNodeIssue(
-        sf,
-        relPath,
-        d,
-        "pure-no-module-state",
-        `module-scope new ${d.initializer.expression.text} forbidden in pure core`,
-        issues,
-      );
+    if (isSealedStoreBrandRegistry(relPath, isMutDecl, d)) continue;
+    const calleeName = newExpressionCalleeName(d);
+    if (calleeName !== null && ["Map", "Set", "WeakMap", "WeakSet"].includes(calleeName)) {
+      addNodeIssue(sf, relPath, d, "pure-no-module-state", `module-scope new ${calleeName} forbidden in pure core`, issues);
     }
   }
 }

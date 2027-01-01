@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import ts from "typescript";
 import { ROOT_DIR, packageBuildOrder } from "../shared.wire.js";
+import { moduleSpecifierOf } from "./ast-shared.core.js";
 import { listFilesByExtension } from "./types.core.js";
 
 const ROLES: readonly string[] = ["types", "core", "adapter", "wire", "index", "other"];
@@ -26,31 +27,13 @@ function roleOf(file: string): string {
   return "other";
 }
 
-function callSpecifierOf(node: ts.CallExpression): string | null {
-  const isImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
-  const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
-  if (!isImport && !isRequire) return null;
-  const arg = node.arguments[0];
-  return arg !== undefined && ts.isStringLiteral(arg) ? arg.text : null;
-}
-
-function specifierOf(node: ts.Node): string | null {
-  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-    return node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : null;
-  }
-  if (ts.isCallExpression(node)) return callSpecifierOf(node);
-  if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal))
-    return node.argument.literal.text;
-  return null;
-}
-
 function importEdgesOf(rootDir: string, files: readonly string[], programSfs?: ReadonlyMap<string, ts.SourceFile>): Map<string, number> {
   const edges = new Map<string, number>();
   for (const file of files) {
     const rel = file.startsWith(rootDir) ? file.slice(rootDir.length + 1).replaceAll("\\", "/") : file;
     const sf = programSfs?.get(rel) ?? ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext, true);
     const visit = (node: ts.Node): void => {
-      const spec = specifierOf(node);
+      const spec = moduleSpecifierOf(node, "literal", true);
       if (spec !== null && !spec.startsWith(".") && !spec.startsWith("node:") && !spec.startsWith("bun:")) {
         const pkg = spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : (spec.split("/")[0] ?? spec);
         edges.set(pkg, (edges.get(pkg) ?? 0) + 1);

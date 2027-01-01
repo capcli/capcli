@@ -189,7 +189,7 @@ function pruneQuarantines(dbPath: string): void {
   }
 }
 
-function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): OpenCacheResult {
+async function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): Promise<OpenCacheResult> {
   const first = attemptOpenCacheDb(dbPath, ddl);
   if (first.db !== null) return { db: first.db, rebuiltFromCorruption: null };
   if (!allowRebuild)
@@ -206,13 +206,13 @@ function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): OpenCa
   });
 }
 
-export function openRawSyncCacheDb(
+export async function openRawSyncCacheDb(
   dbPath: string,
   ddl: string,
   allowRebuild = true,
-): { readonly connection: SqliteSession; readonly rebuiltFromCorruption: SyncRebuildOutcome | null; readonly close: () => void } {
+): Promise<{ readonly connection: SqliteSession; readonly rebuiltFromCorruption: SyncRebuildOutcome | null; readonly close: () => void }> {
   ensureDir(parentDir(dbPath), { mode: 0o700 });
-  const { db, rebuiltFromCorruption } = openCacheDb(dbPath, ddl, allowRebuild);
+  const { db, rebuiltFromCorruption } = await openCacheDb(dbPath, ddl, allowRebuild);
   return { connection: db.session, rebuiltFromCorruption, close: () => db.close() };
 }
 
@@ -281,14 +281,32 @@ const SYNC_CACHE_DDL = [
   "CREATE TABLE IF NOT EXISTS scope_meta (scope TEXT PRIMARY KEY, meta_json TEXT NOT NULL)",
 ].join("; ");
 
-export function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { readonly allowRebuild?: boolean }): SyncDbHandle {
-  let opened: ReturnType<typeof openRawSyncCacheDb> | undefined;
+export async function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { readonly allowRebuild?: boolean }): Promise<SyncDbHandle> {
+  const allowRebuild = options?.allowRebuild ?? config.allowRebuild ?? true;
+  let opened: Awaited<ReturnType<typeof openRawSyncCacheDb>> | undefined;
+  let openError: Error | undefined;
+  if (pathExists(config.dbPath) || pathExists(`${config.dbPath}-wal`)) {
+    try {
+      opened = await openRawSyncCacheDb(config.dbPath, SYNC_CACHE_DDL, allowRebuild);
+    } catch (err) {
+      openError = err instanceof Error ? err : new Error(String(err));
+    }
+  }
   let hmacKey: string | undefined;
   let rebuildReported = false;
-  const raw = (): ReturnType<typeof openRawSyncCacheDb> => {
-    if (opened === undefined) {
-      opened = openRawSyncCacheDb(config.dbPath, SYNC_CACHE_DDL, options?.allowRebuild ?? config.allowRebuild ?? true);
-    }
+  const raw = (): Awaited<ReturnType<typeof openRawSyncCacheDb>> => {
+    if (opened !== undefined) return opened;
+    if (openError !== undefined) throw openError;
+    ensureDir(parentDir(config.dbPath), { mode: 0o700 });
+    const attempt = attemptOpenCacheDb(config.dbPath, SYNC_CACHE_DDL);
+    const db = attempt.db;
+    if (db === null)
+      throw createCapcliError({
+        code: DiagCode.E_SCHEMA_DRIFT,
+        remedy: `sync cache rebuild required (${attempt.reason}); reopen the sync cache to rebuild under the async rebuild lock`,
+        culprit: "engine",
+      });
+    opened = { connection: db.session, rebuiltFromCorruption: null, close: () => db.close() };
     return opened;
   };
   return {

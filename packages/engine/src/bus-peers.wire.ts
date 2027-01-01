@@ -4,10 +4,10 @@ import {
   DiagCode,
   type DiagnosticCode,
   type IpcMethod,
+  type IpcRequestMap,
+  type IpcResponseMap,
   type IsolationProfile,
-  type JcsObject,
   type JcsValue,
-  QUERY_RESULT_SPEC,
   type QueryRouteRequest,
   type QueryRouteResult,
   type RepairRequest,
@@ -15,21 +15,15 @@ import {
   SOCKET_PATH_MAX_BYTES,
   type ServerConfig,
   type ServerHealth,
-  type ServerStatus,
   contractError,
   createCapcliError,
   decodeIpcFrames,
-  decodeStruct,
   decodeUtf8Lossy,
   encodeIpcFrame,
   errorMessageOfCore,
   ioUpstreamRetryableError,
   isJcsObject,
-  optField,
-  queryResultMetaCore,
   registeredViewKeyCore,
-  serverHealthOfRawCore,
-  stripUndefined,
   toJcsValue,
 } from "@capcli/protocol";
 import {
@@ -38,18 +32,27 @@ import {
   ensurePrivateSocketDir,
   ipcSocketRequest,
   lstat,
+  nowMs,
   prepareServerSpawn,
   randomBytes,
-  nowMs as runtimeNowMs,
   serveIpcSocket,
   sleepMs,
   spawnProcess,
   writeStderrJsonLog,
 } from "@capcli/runtime";
-import { assertSocketPathFitsCore, busSocketPath, chanSocketPath } from "./bus.core.js";
 import {
+  type BusLifecycle,
+  type EmbeddedServerHandler,
+  aggregateHealthCore,
+  assertSocketPathFitsCore,
+  busSocketPath,
+  chanSocketPath,
   checkQueryResultCore,
+  decodeIpcResponseOrUpstreamCore,
+  downHealthOfCore,
+  healthAtKernelSeqCore,
   initialServerEntryCore,
+  ipcParamsOfCore,
   markServerDownCore,
   markServerRegisteredCore,
   propagateMinCommitSeqCore,
@@ -59,10 +62,6 @@ import { resolveServerCmd } from "./server-bin.wire.js";
 import { assertServerDataDirCore, envForServerKind, serverDataDirCore, spawnPolicyForServerKind } from "./server-launch.core.js";
 import type { EngineStore, ServerEntry } from "./store.types.js";
 import { readStoreCommitSeq } from "./store.wire.js";
-
-import type { EmbeddedServerHandler, PeerOps } from "./driver.types.js";
-
-export type { EmbeddedServerHandler } from "./driver.types.js";
 
 export interface BusPeersOptions {
   readonly stateDir: string;
@@ -75,13 +74,14 @@ export interface BusPeersOptions {
   readonly selfExe?: string | undefined;
 }
 
-interface BusPeers extends PeerOps {
+interface BusPeers extends BusLifecycle {
   readonly entries: Map<string, ServerEntry>;
   readonly embedded: Map<string, EmbeddedServerHandler>;
   readonly tokens: Map<string, string>;
+  readonly kernelSocketPath: string;
   readonly now: () => number;
   readonly entryOf: (serverId: string) => ServerEntry;
-  readonly peerRequest: (server: ServerConfig, method: IpcMethod, params: JcsObject) => Promise<JcsValue>;
+  readonly peerRequest: <M extends IpcMethod>(server: ServerConfig, method: M, req: IpcRequestMap[M]) => Promise<IpcResponseMap[M]>;
   readonly start: (handleFrame: (frame: Uint8Array) => Promise<Uint8Array>) => Promise<void>;
 }
 
@@ -94,13 +94,8 @@ interface PeerProcess {
 
 const STABLE_UPTIME_MS = 60_000;
 
-export function healthStatusOf(raw: JcsObject): ServerStatus {
-  if (raw["rebuilding"] === true) return "rebuilding";
-  return raw["degraded"] === true || raw["ok"] === false ? "degraded" : "up";
-}
-
 export function createBusPeers(store: EngineStore, options: BusPeersOptions): BusPeers {
-  const now = options.nowMs ?? runtimeNowMs;
+  const now = options.nowMs ?? nowMs;
   const timeoutMs = options.requestTimeoutMs ?? 10_000;
   const entries = new Map<string, ServerEntry>();
   const embedded = new Map<string, EmbeddedServerHandler>();
@@ -185,9 +180,23 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
     }
   };
 
-  const peerRequest = async (server: ServerConfig, method: IpcMethod, params: JcsObject): Promise<JcsValue> => {
+  const decodePeerResponse = <M extends IpcMethod>(server: ServerConfig, method: M, raw: JcsValue): IpcResponseMap[M] =>
+    decodeIpcResponseOrUpstreamCore(method, raw, `server ${server.id} ${method}`);
+
+  const peerRequest = async <M extends IpcMethod>(server: ServerConfig, method: M, req: IpcRequestMap[M]): Promise<IpcResponseMap[M]> => {
     const handler = options.profile === "isolated" ? undefined : embedded.get(server.id);
-    if (handler !== undefined) return guardPeerCall(`server ${server.id} ${method} failed`, () => handler(method, params));
+    if (handler !== undefined) {
+      const fn = handler[method];
+      if (fn === undefined)
+        throw createCapcliError({
+          code: DiagCode.E_IO_UPSTREAM,
+          remedy: `server ${server.id} embedded handler does not serve ${method}`,
+          culprit: "engine",
+          retryable: true,
+        });
+      const result = await guardPeerCall(`server ${server.id} ${method} failed`, () => fn(req, []));
+      return decodePeerResponse(server, method, toJcsValue(result));
+    }
     if (server.kind === "sink")
       throw createCapcliError({
         code: DiagCode.E_IO_UPSTREAM,
@@ -197,118 +206,63 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
       });
     const peer = processes.get(server.id);
     nextFrameId += 1;
+    const frameId = String(nextFrameId);
     const frame = encodeIpcFrame({
-      id: String(nextFrameId),
+      id: frameId,
       method,
       ...(peer !== undefined ? { token: peer.token } : {}),
-      params,
+      params: ipcParamsOfCore(method, req),
     });
     const raw = await guardPeerCall(`server ${server.id} unreachable`, () => ipcSocketRequest(chanSocketOf(server), frame, timeoutMs));
-    const value = decodeIpcFrames(raw).values[0];
-    if (!isJcsObject(value))
+    const decoded = decodeIpcFrames(raw);
+    const value = decoded.values[0];
+    if (!isJcsObject(value) || decoded.values.length !== 1 || decoded.rest.byteLength > 0 || value["id"] !== frameId)
       throw createCapcliError({
         code: DiagCode.E_IO_UPSTREAM,
-        remedy: `server ${server.id} returned a non-object frame`,
+        remedy: `server ${server.id} returned a malformed frame`,
         culprit: "engine",
         retryable: true,
       });
-    if (value["ok"] === true) return value["result"] ?? null;
-    throw peerError(server, method, value["error"]);
+    if (value["ok"] === true) return decodePeerResponse(server, method, value["result"] ?? null);
+    if (value["ok"] === false) throw peerError(server, method, value["error"]);
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `server ${server.id} returned a frame without boolean ok`,
+      culprit: "engine",
+      retryable: true,
+    });
   };
 
   const queryRoute = async (req: QueryRouteRequest): Promise<QueryRouteResult> => {
     const entry = findProvider(req.provider, req.view);
     const propagated = propagateMinCommitSeqCore(req, entry.config, readStoreCommitSeq(store));
-    const raw = await peerRequest(
-      entry.config,
-      "query.route",
-      stripUndefined({ ...propagated, ...(propagated.def !== undefined ? { def: toJcsValue(propagated.def) } : {}) }),
-    );
-    const result = decodeStruct(
-      raw,
-      {
-        ...QUERY_RESULT_SPEC,
-        items: {
-          kind: "array",
-          items: {
-            kind: "custom",
-            decode: (value) => {
-              if (!isJcsObject(value)) throw ioUpstreamRetryableError(`server ${entry.config.id} query.route returned a malformed result`);
-              return value;
-            },
-          },
-        },
-        taint: { kind: "enum", values: ["clean", "untrusted"] as const, optional: true },
-      },
-      {
-        label: `server ${entry.config.id} query.route result`,
-        fail: () => {
-          throw ioUpstreamRetryableError(`server ${entry.config.id} query.route returned a malformed result`);
-        },
-      },
-    );
-    return checkQueryResultCore(propagated, {
-      items: result.items,
-      pagination: result.pagination,
-      ...optField("view_sha256", result.view_sha256),
-      ...optField("result_sha256", result.result_sha256),
-      ...queryResultMetaCore(result),
-      taint: result.taint ?? "clean",
-    });
+    const result = await peerRequest(entry.config, "query.route", propagated);
+    return checkQueryResultCore(propagated, result);
   };
-
-  const crashFieldsOf = (entry: ServerEntry): { readonly last_exit_code?: number; readonly last_crash_at?: number } => ({
-    ...(entry.lastExitCode !== null ? { last_exit_code: entry.lastExitCode } : {}),
-    ...(entry.lastCrashAt !== null ? { last_crash_at: entry.lastCrashAt } : {}),
-  });
-
-  const downHealthOf = (entry: ServerEntry, kernelSeq: number): ServerHealth => ({
-    id: entry.config.id,
-    status: "down",
-    ok: false,
-    high_water_commit_seq: entry.health?.high_water_commit_seq ?? 0,
-    lag_commit_seq: Math.max(0, kernelSeq - (entry.health?.high_water_commit_seq ?? 0)),
-    ...(entry.health?.quarantined_count !== undefined ? { quarantined_count: entry.health.quarantined_count } : {}),
-    degraded: true,
-    ...crashFieldsOf(entry),
-  });
 
   const healthOf = async (entry: ServerEntry): Promise<ServerHealth> => {
     const kernelSeq = readStoreCommitSeq(store);
     const current = entryOf(entry.config.id);
     if (current.config.kind === "sink") {
-      if (current.status === "down" || current.health === null) return downHealthOf(current, kernelSeq);
-      const heartbeat = current.health;
-      return {
-        ...heartbeat,
-        id: current.config.id,
-        status: heartbeat.status ?? "up",
-        lag_commit_seq: Math.max(0, kernelSeq - heartbeat.high_water_commit_seq),
-        ...crashFieldsOf(current),
-      };
+      if (current.status === "down" || current.health === null) return downHealthOfCore(current, kernelSeq);
+      return healthAtKernelSeqCore(current.health, current.config.id, kernelSeq, current);
     }
     try {
-      const raw = await peerRequest(current.config, "health", { server_id: current.config.id });
-      if (!isJcsObject(raw))
+      const reported = await peerRequest(current.config, "health", { server_id: current.config.id });
+      if (reported.id !== undefined && reported.id !== current.config.id)
         throw createCapcliError({
           code: DiagCode.E_IO_UPSTREAM,
-          remedy: `server ${current.config.id} health malformed`,
+          remedy: `server ${current.config.id} health id ${reported.id} does not match`,
           culprit: "engine",
           retryable: true,
         });
-      const highWater = typeof raw["high_water_commit_seq"] === "number" ? raw["high_water_commit_seq"] : 0;
       const latest = entryOf(current.config.id);
-      const health: ServerHealth = {
-        ...serverHealthOfRawCore(current.config.id, raw),
-        status: healthStatusOf(raw),
-        lag_commit_seq: Math.max(0, kernelSeq - highWater),
-        ...crashFieldsOf(latest),
-      };
-      entries.set(current.config.id, { ...latest, status: health.status ?? "up", health });
+      const health = healthAtKernelSeqCore(reported, current.config.id, kernelSeq, latest);
+      entries.set(current.config.id, { ...latest, status: health.status, health });
       return health;
     } catch {
       const latest = entryOf(current.config.id);
-      const health = downHealthOf(latest, kernelSeq);
+      const health = downHealthOfCore(latest, kernelSeq);
       entries.set(current.config.id, { ...markServerDownCore(latest), health });
       return health;
     }
@@ -317,31 +271,12 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
   const health = async (serverId?: string): Promise<ServerHealth> => {
     if (serverId !== undefined) return healthOf(entryOf(serverId));
     const all = await Promise.all([...entries.values()].map(healthOf));
-    return {
-      ok: all.every((h) => h.ok),
-      status: all.some((h) => h.status === "down") ? "degraded" : "up",
-      high_water_commit_seq: readStoreCommitSeq(store),
-      lag_commit_seq: all.reduce((max, h) => Math.max(max, h.lag_commit_seq ?? 0), 0),
-      quarantined_count: all.reduce((sum, h) => sum + (h.quarantined_count ?? 0), 0),
-      degraded: all.some((h) => h.degraded === true || h.status === "down"),
-    };
+    return aggregateHealthCore(all, readStoreCommitSeq(store));
   };
 
   const repair = async (req: RepairRequest): Promise<RepairResponse> => {
     const entry = findProvider(req.provider, "");
-    const raw = await peerRequest(entry.config, "repair", stripUndefined({ ...req }));
-    if (!isJcsObject(raw))
-      throw createCapcliError({
-        code: DiagCode.E_IO_UPSTREAM,
-        remedy: `server ${entry.config.id} repair returned a non-object result`,
-        culprit: "engine",
-        retryable: true,
-      });
-    return {
-      rebuilt: raw["rebuilt"] === true,
-      high_water_commit_seq: typeof raw["high_water_commit_seq"] === "number" ? raw["high_water_commit_seq"] : 0,
-      quarantined_count: typeof raw["quarantined_count"] === "number" ? raw["quarantined_count"] : 0,
-    };
+    return peerRequest(entry.config, "repair", req);
   };
 
   const ensureServerDirs = (server: ServerConfig): void => {
@@ -457,7 +392,7 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
     const deadline = now() + 10_000;
     for (;;) {
       const current = await healthOf(entryOf(serverId));
-      if (current.ok && current.status !== "down") return;
+      if (current.ok) return;
       if (now() >= deadline)
         throw createCapcliError({
           code: DiagCode.E_IO_UPSTREAM,
@@ -483,9 +418,9 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
     registerEmbedded: (serverId, handler) => {
       if (options.profile === "isolated")
         throw contractError(`registerEmbedded(${serverId}) is embedded-only; profile isolated spawns a peer process for every server`);
+      const entry = entryOf(serverId);
       embedded.set(serverId, handler);
-      const entry = entries.get(serverId);
-      if (entry !== undefined) entries.set(serverId, markServerRegisteredCore(entry, undefined, now()));
+      entries.set(serverId, markServerRegisteredCore(entry, undefined, now()));
     },
     restartServer,
     start: async (handleFrame) => {

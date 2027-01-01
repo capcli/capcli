@@ -15,42 +15,17 @@ import {
   canonicalizeJcs,
   cmpLex,
   objectEntries,
+  projectServerHealthCore,
   viewColCore,
 } from "@capcli/protocol";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import type { CellCoverageSummary, CoveragePermitInput } from "./projection.types.js";
 
-export function serverHealthFlagsCore(health: Pick<ServerHealth, "quarantined_count" | "degraded">): {
-  readonly quarantined: number;
-  readonly degraded: boolean;
-} {
-  const quarantined = health.quarantined_count ?? 0;
-  return { quarantined, degraded: health.degraded === true || quarantined > 0 };
-}
-
 export function projectServersCore(
-  health: readonly (Pick<
-    ServerHealth,
-    "ok" | "high_water_commit_seq" | "quarantined_count" | "degraded" | "rebuilding" | "last_exit_code" | "last_crash_at"
-  > & { readonly id: string })[],
+  health: readonly (ServerHealth & { readonly id: string })[],
   commitSeq: number,
 ): readonly ServerProjection[] {
-  return health.map((entry) => {
-    const { quarantined, degraded } = serverHealthFlagsCore(entry);
-    let status: ServerProjection["status"] = "up";
-    if (!entry.ok) status = "down";
-    else if (entry.rebuilding === true) status = "rebuilding";
-    else if (degraded) status = "degraded";
-    return {
-      id: entry.id,
-      status,
-      lag_commit_seq: Math.max(0, commitSeq - entry.high_water_commit_seq),
-      quarantined_count: quarantined,
-      degraded,
-      ...(status === "down" && entry.last_exit_code !== undefined ? { last_exit_code: entry.last_exit_code } : {}),
-      ...(status === "down" && entry.last_crash_at !== undefined ? { last_crash_at: entry.last_crash_at } : {}),
-    };
-  });
+  return health.map((entry) => projectServerHealthCore(entry.id, entry, commitSeq));
 }
 
 function firstSentenceCore(doc: string): string {

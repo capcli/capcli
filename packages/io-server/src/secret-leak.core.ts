@@ -1,40 +1,17 @@
-import { DiagCode, type SecretLeakConfidence, createCapcliError, hexOfBytesCore, utf8Bytes } from "@capcli/protocol";
+import { DiagCode, type SecretLeakConfidence, createCapcliError, encodeBase64Pure, hexOfBytesCore, utf8Bytes } from "@capcli/protocol";
+import type { SecretLeakForm, SecretLeakForms, SecretLeakKind } from "./driver.types.js";
 
 const MIN_SECRET_SCAN_LEN = 1;
 const HIGH_CONFIDENCE_SECRET_LEN = 16;
 const SHORT_SECRET_SCAN_LEN = 8;
 
-type SecretLeakKind =
-  | "raw"
-  | "reversed"
-  | "split"
-  | "json_escaped"
-  | "hex"
-  | "base64"
-  | "base64url"
-  | "base64_offset"
-  | "url_encoded"
-  | "form_encoded"
-  | "unicode_escaped"
-  | "html_entity"
-  | "utf16le_hex"
-  | "utf16le_base64";
-
-interface SecretLeakMatch {
+export interface SecretLeakMatch {
   readonly kind: SecretLeakKind;
   readonly confidence: SecretLeakConfidence;
 }
 
-type EncodeBase64Fn = (bytes: Uint8Array) => string;
-
 interface FindVaultLeakOptions {
-  readonly encodeBase64: EncodeBase64Fn;
   readonly shortSecrets?: "anywhere" | "contextual" | undefined;
-}
-
-interface SecretForm {
-  readonly kind: SecretLeakKind;
-  readonly text: string;
 }
 
 const utf16leBytes = (sec: string): Uint8Array => {
@@ -47,14 +24,13 @@ const utf16leBytes = (sec: string): Uint8Array => {
   return out;
 };
 
-const base64UrlOf = (bytes: Uint8Array, encodeBase64: EncodeBase64Fn): string =>
-  encodeBase64(bytes).replaceAll("+", "-").replaceAll("/", "_");
+const base64UrlOf = (bytes: Uint8Array): string => encodeBase64Pure(bytes).replaceAll("+", "-").replaceAll("/", "_");
 
-const offsetBase64Forms = (bytes: Uint8Array, encodeBase64: EncodeBase64Fn): readonly string[] =>
+const offsetBase64Forms = (bytes: Uint8Array): readonly string[] =>
   [1, 2].flatMap((prefixLen) => {
     const padded = new Uint8Array(prefixLen + bytes.byteLength);
     padded.set(bytes, prefixLen);
-    const encoded = encodeBase64(padded);
+    const encoded = encodeBase64Pure(padded);
     const start = prefixLen === 1 ? 2 : 3;
     const end = Math.floor(((prefixLen + bytes.byteLength) * 8) / 6);
     const slice = encoded.slice(start, end);
@@ -84,9 +60,9 @@ const htmlEntityForms = (sec: string): readonly string[] => {
   return [decimal, hex, named, numericQuote];
 };
 
-const encodedForms = (sec: string, bytes: Uint8Array, encodeBase64: EncodeBase64Fn): readonly SecretForm[] => {
-  const b64 = encodeBase64(bytes);
-  const b64Url = base64UrlOf(bytes, encodeBase64);
+const encodedForms = (sec: string, bytes: Uint8Array): readonly SecretLeakForm[] => {
+  const b64 = encodeBase64Pure(bytes);
+  const b64Url = base64UrlOf(bytes);
   const utf16 = utf16leBytes(sec);
   return [
     { kind: "reversed", text: [...sec].reverse().join("") },
@@ -97,22 +73,22 @@ const encodedForms = (sec: string, bytes: Uint8Array, encodeBase64: EncodeBase64
     { kind: "base64", text: b64.replace(/=+$/, "") },
     { kind: "base64url", text: b64Url },
     { kind: "base64url", text: b64Url.replace(/=+$/, "") },
-    ...offsetBase64Forms(bytes, encodeBase64).map((text): SecretForm => ({ kind: "base64_offset", text })),
+    ...offsetBase64Forms(bytes).map((text): SecretLeakForm => ({ kind: "base64_offset", text })),
     { kind: "url_encoded", text: encodeURIComponent(sec) },
     { kind: "form_encoded", text: new URLSearchParams([["x", sec]]).toString().slice(2) },
-    ...unicodeEscapedForms(sec).map((text): SecretForm => ({ kind: "unicode_escaped", text })),
-    ...htmlEntityForms(sec).map((text): SecretForm => ({ kind: "html_entity", text })),
+    ...unicodeEscapedForms(sec).map((text): SecretLeakForm => ({ kind: "unicode_escaped", text })),
+    ...htmlEntityForms(sec).map((text): SecretLeakForm => ({ kind: "html_entity", text })),
     { kind: "utf16le_hex", text: hexOfBytesCore(utf16) },
     { kind: "utf16le_hex", text: hexOfBytesCore(utf16, true) },
-    { kind: "utf16le_base64", text: encodeBase64(utf16) },
-    { kind: "utf16le_base64", text: base64UrlOf(utf16, encodeBase64) },
+    { kind: "utf16le_base64", text: encodeBase64Pure(utf16) },
+    { kind: "utf16le_base64", text: base64UrlOf(utf16) },
   ];
 };
 
-const secretForms = (sec: string, encodeBase64: EncodeBase64Fn): readonly SecretForm[] => {
+const secretForms = (sec: string): readonly SecretLeakForm[] => {
   const seen = new Set<string>([sec]);
-  const out: SecretForm[] = [{ kind: "raw", text: sec }];
-  for (const form of encodedForms(sec, utf8Bytes(sec), encodeBase64)) {
+  const out: SecretLeakForm[] = [{ kind: "raw", text: sec }];
+  for (const form of encodedForms(sec, utf8Bytes(sec))) {
     if (form.text.length < MIN_SECRET_SCAN_LEN || seen.has(form.text)) continue;
     seen.add(form.text);
     out.push(form);
@@ -120,54 +96,62 @@ const secretForms = (sec: string, encodeBase64: EncodeBase64Fn): readonly Secret
   return out;
 };
 
-const matchOf = (sec: string, form: SecretForm): SecretLeakMatch => ({
-  kind: form.kind,
-  confidence:
-    sec.length >= HIGH_CONFIDENCE_SECRET_LEN ||
-    (sec.length >= 8 && form.kind !== "raw" && form.kind !== "reversed" && form.kind !== "split")
-      ? "high"
-      : "low",
-});
-
 const SEPARATOR_RE = /(?:[\s\-_.,;:/\\|'\"\[\]{}()<>\u200b\ufeff]|\u200c|\u200d)+/g;
 const WHITESPACE_RE = /\s+/g;
 
 const stripSeparators = (text: string): string => text.replace(SEPARATOR_RE, "");
 
-const splitLeakMatch = (payloadText: string, sec: string): SecretLeakMatch | null => {
-  const strippedSecret = stripSeparators(sec);
-  if (strippedSecret.length < MIN_SECRET_SCAN_LEN) return null;
-  if (!stripSeparators(payloadText).includes(strippedSecret)) return null;
-  return { kind: "split", confidence: sec.length >= HIGH_CONFIDENCE_SECRET_LEN ? "high" : "low" };
+export function buildSecretLeakFormsCore(secret: string): SecretLeakForms {
+  if (secret.length < MIN_SECRET_SCAN_LEN) return { secret, forms: [], strippedSecret: "", wrappedForms: [] };
+  const bytes = utf8Bytes(secret);
+  return {
+    secret,
+    forms: secretForms(secret),
+    strippedSecret: stripSeparators(secret),
+    wrappedForms: [
+      { kind: "hex", text: hexOfBytesCore(bytes) },
+      { kind: "hex", text: hexOfBytesCore(bytes, true) },
+      { kind: "base64", text: encodeBase64Pure(bytes).replace(/=+$/, "") },
+      { kind: "base64url", text: base64UrlOf(bytes).replace(/=+$/, "") },
+    ],
+  };
+}
+
+const matchOf = (sec: string, form: SecretLeakForm): SecretLeakMatch => ({
+  kind: form.kind,
+  confidence:
+    sec.length >= HIGH_CONFIDENCE_SECRET_LEN ||
+    (sec.length >= SHORT_SECRET_SCAN_LEN && form.kind !== "raw" && form.kind !== "reversed" && form.kind !== "split")
+      ? "high"
+      : "low",
+});
+
+const splitLeakMatch = (payloadText: string, bundle: SecretLeakForms): SecretLeakMatch | null => {
+  if (bundle.strippedSecret.length < MIN_SECRET_SCAN_LEN) return null;
+  if (!stripSeparators(payloadText).includes(bundle.strippedSecret)) return null;
+  return { kind: "split", confidence: bundle.secret.length >= HIGH_CONFIDENCE_SECRET_LEN ? "high" : "low" };
 };
 
-const wrappedEncodingMatch = (payloadText: string, sec: string, encodeBase64: EncodeBase64Fn): SecretLeakMatch | null => {
+const wrappedEncodingMatch = (payloadText: string, bundle: SecretLeakForms): SecretLeakMatch | null => {
   const compact = payloadText.replace(WHITESPACE_RE, "");
   if (compact === payloadText) return null;
-  const bytes = utf8Bytes(sec);
-  const forms: readonly SecretForm[] = [
-    { kind: "hex", text: hexOfBytesCore(bytes) },
-    { kind: "hex", text: hexOfBytesCore(bytes, true) },
-    { kind: "base64", text: encodeBase64(bytes).replace(/=+$/, "") },
-    { kind: "base64url", text: base64UrlOf(bytes, encodeBase64).replace(/=+$/, "") },
-  ];
-  for (const form of forms) {
+  for (const form of bundle.wrappedForms) {
     if (form.text.length >= MIN_SECRET_SCAN_LEN && compact.includes(form.text)) return { kind: form.kind, confidence: "high" };
   }
   return null;
 };
 
-const scanVaultLiterals = (payloadText: string, vaultLiterals: readonly string[], encodeBase64: EncodeBase64Fn): SecretLeakMatch | null => {
+const scanBundles = (payloadText: string, bundles: readonly SecretLeakForms[]): SecretLeakMatch | null => {
   let low: SecretLeakMatch | null = null;
-  for (const sec of vaultLiterals) {
-    if (sec.length < MIN_SECRET_SCAN_LEN) continue;
-    for (const form of secretForms(sec, encodeBase64)) {
+  for (const bundle of bundles) {
+    if (bundle.secret.length < MIN_SECRET_SCAN_LEN) continue;
+    for (const form of bundle.forms) {
       if (!payloadText.includes(form.text)) continue;
-      const match = matchOf(sec, form);
+      const match = matchOf(bundle.secret, form);
       if (match.confidence === "high") return match;
       low ??= match;
     }
-    for (const match of [splitLeakMatch(payloadText, sec), wrappedEncodingMatch(payloadText, sec, encodeBase64)]) {
+    for (const match of [splitLeakMatch(payloadText, bundle), wrappedEncodingMatch(payloadText, bundle)]) {
       if (match === null) continue;
       if (match.confidence === "high") return match;
       low ??= match;
@@ -176,23 +160,27 @@ const scanVaultLiterals = (payloadText: string, vaultLiterals: readonly string[]
   return low;
 };
 
-export function findVaultLeak(payloadText: string, vaultLiterals: readonly string[], opts: FindVaultLeakOptions): SecretLeakMatch | null {
-  if (opts.shortSecrets !== "contextual") return scanVaultLiterals(payloadText, vaultLiterals, opts.encodeBase64);
-  const match = scanVaultLiterals(
+export function findVaultLeak(
+  payloadText: string,
+  bundles: readonly SecretLeakForms[],
+  opts: FindVaultLeakOptions = {},
+): SecretLeakMatch | null {
+  if (opts.shortSecrets !== "contextual") return scanBundles(payloadText, bundles);
+  const match = scanBundles(
     payloadText,
-    vaultLiterals.filter((sec) => sec.length >= SHORT_SECRET_SCAN_LEN),
-    opts.encodeBase64,
+    bundles.filter((bundle) => bundle.secret.length >= SHORT_SECRET_SCAN_LEN),
   );
   if (match !== null) return match;
-  for (const sec of vaultLiterals) {
+  for (const bundle of bundles) {
+    const sec = bundle.secret;
     if (sec.length >= MIN_SECRET_SCAN_LEN && sec.length < SHORT_SECRET_SCAN_LEN && shortSecretContextual(payloadText, sec))
       return { kind: "raw", confidence: "low" };
   }
   return null;
 }
 
-const redactSplitSecret = (text: string, sec: string): string => {
-  const strippedSecret = stripSeparators(sec);
+const redactSplitSecret = (text: string, bundle: SecretLeakForms): string => {
+  const strippedSecret = bundle.strippedSecret;
   if (strippedSecret.length < MIN_SECRET_SCAN_LEN) return text;
   let stripped = "";
   const indexMap: number[] = [];
@@ -202,16 +190,11 @@ const redactSplitSecret = (text: string, sec: string): string => {
     stripped += char;
     indexMap.push(i);
   }
-  let out = text;
-  const searchFrom = 0;
-  for (;;) {
-    const at = stripped.indexOf(strippedSecret, searchFrom);
-    if (at < 0) return out;
-    const start = indexMap[at] ?? 0;
-    const end = (indexMap[at + strippedSecret.length - 1] ?? start) + 1;
-    out = `${out.slice(0, start)}[REDACTED]${out.slice(end)}`;
-    return redactSplitSecret(out, sec);
-  }
+  const at = stripped.indexOf(strippedSecret);
+  if (at < 0) return text;
+  const start = indexMap[at] ?? 0;
+  const end = (indexMap[at + strippedSecret.length - 1] ?? start) + 1;
+  return redactSplitSecret(`${text.slice(0, start)}[REDACTED]${text.slice(end)}`, bundle);
 };
 
 const SECRET_CONTEXT_KEYS: readonly string[] = [
@@ -267,8 +250,8 @@ const shortSecretContextual = (payloadText: string, sec: string): boolean => {
   return false;
 };
 
-export function assertNoVaultLeak(payloadText: string, vaultLiterals: readonly string[], encodeBase64: EncodeBase64Fn): void {
-  const match = findVaultLeak(payloadText, vaultLiterals, { encodeBase64 });
+export function assertNoVaultLeak(payloadText: string, bundles: readonly SecretLeakForms[]): void {
+  const match = findVaultLeak(payloadText, bundles);
   if (match !== null) {
     throw createCapcliError({
       code: DiagCode.E_SECRET_LEAK,
@@ -278,19 +261,18 @@ export function assertNoVaultLeak(payloadText: string, vaultLiterals: readonly s
   }
 }
 
-export function redactVaultLiteralsCore(
+export function redactVaultFormsCore(
   text: string,
-  vaultLiterals: readonly string[],
-  encodeBase64: EncodeBase64Fn,
+  bundles: readonly SecretLeakForms[],
 ): { readonly text: string; readonly match: SecretLeakMatch | null } {
-  const match = findVaultLeak(text, vaultLiterals, { encodeBase64 });
+  const match = findVaultLeak(text, bundles);
   if (match === null) return { text, match };
-  const forms = vaultLiterals
-    .filter((sec) => sec.length >= MIN_SECRET_SCAN_LEN)
-    .flatMap((sec) => secretForms(sec, encodeBase64).map((form) => form.text))
+  const forms = bundles
+    .filter((bundle) => bundle.secret.length >= MIN_SECRET_SCAN_LEN)
+    .flatMap((bundle) => bundle.forms.map((form) => form.text))
     .sort((a, b) => b.length - a.length);
   let redacted = text;
   for (const form of forms) redacted = redacted.replaceAll(form, "[REDACTED]");
-  for (const sec of vaultLiterals) redacted = redactSplitSecret(redacted, sec);
+  for (const bundle of bundles) redacted = redactSplitSecret(redacted, bundle);
   return { text: redacted, match };
 }

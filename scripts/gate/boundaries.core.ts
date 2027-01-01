@@ -1,7 +1,6 @@
 import { dirname, resolve } from "node:path";
 import ts from "typescript";
-import { findAncestor } from "./ast-shared.core.js";
-import { foldStringExpr } from "./law-checks.core.js";
+import { findAncestor, foldStringExpr } from "./ast-shared.core.js";
 import { resolveLocalTarget, resolvePackageContext } from "./resolve.wire.js";
 import { isPropertyOrDeclName } from "./type-core.core.js";
 import {

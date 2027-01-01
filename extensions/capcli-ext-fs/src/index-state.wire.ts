@@ -191,7 +191,7 @@ function rowProjection(
   if (isEviction(entry)) return { doc: null, evicted: true, orphan: false };
   if (entry.taint === "untrusted" && maxTaint === "clean") return { doc: null, evicted: true, orphan: false };
   if (cell === undefined) return { doc: null, evicted: true, orphan: false };
-  return { doc: projectDoc(cell.field_classes, entry.post_state), evicted: false, orphan: false };
+  return { doc: projectDoc(cell, entry.post_state), evicted: false, orphan: false };
 }
 
 function decideRow(

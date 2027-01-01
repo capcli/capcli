@@ -88,7 +88,7 @@ describe("wire client decoders", () => {
         state,
       ),
     );
-    await expect(unknownKey.logSnapshot({ mode: "state" })).rejects.toThrow("unknown log row entry key");
+    await expect(unknownKey.logSnapshot({ mode: "state" })).rejects.toThrow("unknown log.snapshot result entries[0] key");
     expect(captured[0]?.method).toBe("log.snapshot");
     expect(captured[0]?.token).toBe("boot-token");
     expect(captured[0]?.params).toEqual({ mode: "state", cell_types: ["order"] });
@@ -99,7 +99,7 @@ describe("wire client decoders", () => {
     const client = createWireClient(
       makeTransport({ "log.snapshot": { entries: [rowEntry, "junk", 7], snapshot_commit_seq: 11, bundle_sha: null } }, captured, state),
     );
-    await expect(client.logSnapshot({ mode: "state" })).rejects.toThrow("log row entry must be a plain object");
+    await expect(client.logSnapshot({ mode: "state" })).rejects.toThrow("entries[1] must be a plain object");
   });
   test("outboxAuthorize frames io_id and strictly decodes authorized/error_code", async () => {
     const captured: Captured[] = [];
@@ -117,7 +117,7 @@ describe("wire client decoders", () => {
     const bogusClient = createWireClient(
       makeTransport({ "outbox.authorize": { authorized: false, error_code: "E_BOGUS" } }, captured, state),
     );
-    await expect(bogusClient.outboxAuthorize({ io_id: "io4" })).rejects.toThrow("is not a diagnostic code");
+    await expect(bogusClient.outboxAuthorize({ io_id: "io4" })).rejects.toThrow("must be a diagnostic code");
   });
   test("logTail decodes bundle_changed and row entries", async () => {
     const captured: Captured[] = [];

@@ -69,9 +69,9 @@ const fakeSupervisor = (over: Partial<ServerSupervisor>): ServerSupervisor => ({
   queryRoute: async () => ({ items: [], pagination: { has_more: false, next_cursor: null }, read_epoch: 0, taint: "clean" }),
   repair: async () => ({ rebuilt: true, high_water_commit_seq: 0, quarantined_count: 0 }),
   vaultScan: async () => ({ leaked: false }),
-  vaultSecretSet: async () => ({}),
-  vaultReload: async () => ({}),
-  vaultCheck: async () => undefined,
+  vaultSecretSet: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+  vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+  vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
   serverConfig: () => undefined,
   profile: "embedded",
   sqlViewQuery: async () => ({
@@ -95,7 +95,7 @@ describe("permit secret verbs", () => {
       supervisor: fakeSupervisor({
         vaultReload: async (refs) => {
           seen.push(refs);
-          return { reloaded_count: 1, vault_backend: "plaintext", env_sourced_refs: ["vault://api_sk", 42] };
+          return { reloaded_count: 1, vault_backend: "plaintext", env_sourced_refs: ["vault://api_sk"] };
         },
       }),
     };
@@ -109,8 +109,13 @@ describe("permit secret verbs", () => {
     expect(prefixed.data["sources"]).toEqual({ "vault://other_key": "vault_file" });
     expect(seen).toEqual([["vault://api_sk"], ["vault://other_key"]]);
   });
-  test("reload defaults count and backend when supervisor omits them", async () => {
-    const secretCtx = { ...ctx, supervisor: fakeSupervisor({ vaultReload: async () => ({}) }) };
+  test("reload surfaces typed count and backend from supervisor", async () => {
+    const secretCtx = {
+      ...ctx,
+      supervisor: fakeSupervisor({
+        vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "aes256gcm", env_sourced_refs: [] }),
+      }),
+    };
     const result = await runPermitSecretReloadVerb(store, rootAuth, secretCtx, "api_sk");
     expect(result.data["reloaded_count"]).toBe(1);
     expect(result.data["vault_backend"]).toBe("aes256gcm");
@@ -128,7 +133,7 @@ describe("permit secret verbs", () => {
       supervisor: fakeSupervisor({
         vaultSecretSet: async (ref, secret) => {
           carried.push(`${ref}:${secret}`);
-          return {};
+          return { vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" };
         },
       }),
     };

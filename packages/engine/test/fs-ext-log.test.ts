@@ -12,7 +12,7 @@ import { bundleChangedEntryCore } from "../src/log.core.js";
 import { handleLogSnapshot, handleLogTail } from "../src/log.wire.js";
 import { insertSignalInTxn } from "../src/signal-store.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { bumpMutationSeq, inImmediateTxn, withEngineDb } from "../src/store-txn.wire.js";
+import { bumpMutationSeq, inImmediateTxn, withReadonlyViewDb, withStoreDb } from "../src/store-txn.wire.js";
 import type { EngineStore, JournalInsert, JournalRow, SignalRow } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { commitTurnPlan } from "../src/turn-commit.wire.js";
@@ -439,7 +439,7 @@ describe("fs-ext secret masking, tombstones, isolation, cursor expiry", () => {
       commitCell(store, { turn_id: "t2" }, "{}");
       commitCell(store, { turn_id: "t3" }, "{}");
       expect(codeOf(() => handleLogTail(store, { after_seq: 99, limit: 10, mode: "state" }))).toBe(DiagCode.E_CURSOR_EXPIRED);
-      withEngineDb(store, "immediate", (db) => db.run("DELETE FROM journal WHERE commit_seq < 3"));
+      withStoreDb(store, "immediate", (db) => db.run("DELETE FROM journal WHERE commit_seq < 3"));
       expect(codeOf(() => handleLogTail(store, { after_seq: 1, limit: 10, mode: "state" }))).toBe(DiagCode.E_CURSOR_EXPIRED);
       expect(handleLogTail(store, { after_seq: 2, limit: 10, mode: "state" }).entries).toHaveLength(1);
     } finally {
@@ -497,41 +497,32 @@ describe("fs-ext log core helpers", () => {
 
 describe("fs-ext real delete turn tombstone", () => {
   const turnCtx = (liveEpoch: number): ClaimedTurnContext => ({
-    cellType: "order",
-    cellMode: "partitioned",
-    partitionKey: "ord_1",
-    requiredRights: [],
-    requireClean: false,
-    cellTaint: "clean",
-    cellLastTs: 0,
-    preStateJson: null,
-    stateSchema: null,
-    inputSchema: null,
-    outboundSchemas: {},
-    ioRequestSchemas: {},
-    signalTaint: "clean",
-    signalScopeKey: "tenant_a",
-    permitScopeKey: "tenant_a",
-    permitRights: ["*"],
-    permitRevoked: false,
-    permitPausedUntil: null,
-    permitBudget: 100,
-    permitExpiresAt: null,
-    rootRevoked: false,
-    rootBudget: 100,
-    corrTurnCount: 0,
-    turnBudgetCeiling: null,
-    maxAttempts: 3,
-    wireBytesCeiling: 65_536,
-    fence: null,
-    liveEpoch,
-    preStateStatus: null,
-    allowedTransitions: [],
-    prefetchDefs: [],
-    topicSubscribers: {},
-    partitionedByCell: {},
-    cellSchemaVers: {},
-    vaultRefs: [],
+    cell: {
+      cellType: "order",
+      cellMode: "partitioned",
+      partitionKey: "ord_1",
+      taint: "clean",
+      lastTs: 0,
+      preStateJson: null,
+      preStateStatus: null,
+      allowedTransitions: [],
+    },
+    permit: { scopeKey: "tenant_a", rights: ["*"], revoked: false, pausedUntil: null, budget: 100, expiresAt: null },
+    root: { revoked: false, budget: 100 },
+    budget: { corrTurnCount: 0, turnBudgetCeiling: null, maxAttempts: 3, wireBytesCeiling: 65_536 },
+    fence: { spec: null, liveEpoch },
+    schemas: { state: null, input: null, outbound: {}, ioRequest: {} },
+    routing: {
+      requiredRights: [],
+      requireClean: false,
+      signalTaint: "clean",
+      signalScopeKey: "tenant_a",
+      prefetchDefs: [],
+      topicSubscribers: {},
+      partitionedByCell: {},
+      cellSchemaVers: {},
+      vaultRefs: [],
+    },
   });
   const runTurn = (store: EngineStore, signalId: string, mode: "set" | "delete", liveEpoch: number, nowMs: number): void => {
     const signal: SignalRow = {
@@ -571,6 +562,7 @@ describe("fs-ext real delete turn tombstone", () => {
       redactedInputJson: "{}",
       redactedPrefetchedJson: null,
       redactedPreStateJson: mode === "set" ? null : canonicalizeJcs({ n: 1 }),
+      redactedLogs: [],
       nowMs,
       durationMs: 1,
       hmac: hmacSha256Hex,
@@ -584,7 +576,7 @@ describe("fs-ext real delete turn tombstone", () => {
       runTurn(store, "sig_set", "set", 0, 1_000);
       runTurn(store, "sig_delete", "delete", 1, 2_000);
 
-      const journal = withEngineDb(store, "ro", (db) => [
+      const journal = withReadonlyViewDb(store, (db) => [
         ...db.all<{ outcome: string; deleted_at: number | null }>("SELECT outcome, deleted_at FROM journal ORDER BY seq"),
       ]);
       expect(journal).toEqual([

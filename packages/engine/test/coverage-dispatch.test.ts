@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type JcsValue, type SqlScalar, canonicalizeJcs } from "@capcli/protocol";
 import { simulateTurn } from "../src/dispatch-exec.wire.js";
 import { runDispatchTick } from "../src/dispatch.wire.js";
-import type { EngineHandleOptions } from "../src/driver.types.js";
+import type { EngineExecDeps } from "../src/driver.types.js";
 import { grantPermit } from "../src/permit.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { withEngineDb } from "../src/store-txn.wire.js";
+import { withReadonlyViewDb, withStoreDb } from "../src/store-txn.wire.js";
 import type { EngineStore } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 
@@ -122,7 +122,7 @@ const makeFixture = (): Fixture => {
   writeFileSync(join(bundleDir, "cells", "order.js"), WORKER_JS);
   const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_cov", CONFIG);
-  withEngineDb(store, "rw", (db) => {
+  withStoreDb(store, "rw", (db) => {
     db.run(
       "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', X'', 1000)",
       [sha64, registryJson()],
@@ -144,7 +144,7 @@ let signalSeq = 0;
 const insertSignal = (fx: Fixture, target: string, payload: JcsValue, overrides?: { cancel_key?: string | null }): string => {
   signalSeq += 1;
   const id = `sig_${signalSeq}`;
-  withEngineDb(fx.store, "rw", (db) => {
+  withStoreDb(fx.store, "rw", (db) => {
     db.run(
       `INSERT INTO signals (id, target, target_cell, payload_ref, permit_id, root_id, scope_key, corr_id, causation_id, cancel_key,
         deliver_at, idempotency_key, priority, schema_ver, precondition_json, taint, attempts, leased_until, status, audit_meta_json, partition_key)
@@ -155,10 +155,18 @@ const insertSignal = (fx: Fixture, target: string, payload: JcsValue, overrides?
   return id;
 };
 
-const OPTIONS: EngineHandleOptions = { vaultScan: async () => ({ leaked: false }) };
-const tick = (fx: Fixture, now: number) => runDispatchTick(fx.store, fx.bundleDir, now, undefined, undefined, OPTIONS);
+const DEPS: EngineExecDeps = {
+  mode: "embedded",
+  mirror: null,
+  vaultScan: async () => ({ leaked: false }),
+  sqlViewQuery: async () => {
+    throw new Error("no sql view in dispatch fixture");
+  },
+  requireVaultScan: false,
+};
+const tick = (fx: Fixture, now: number) => runDispatchTick(fx.store, fx.bundleDir, now, undefined, DEPS);
 const query = <T>(fx: Fixture, sql: string, params: SqlScalar[] = []): T[] =>
-  withEngineDb(fx.store, "ro", (db) => [...db.all<T>(sql, params)]);
+  withReadonlyViewDb(fx.store, (db) => [...db.all<T>(sql, params)]);
 
 describe("dispatch tick real turns", () => {
   test("mutate commit, send+cancel fanout, fail, io staging, worker crash", async () => {
@@ -217,7 +225,7 @@ describe("dispatch tick real turns", () => {
         },
         2000,
         undefined,
-        OPTIONS,
+        DEPS,
       );
       expect(sim.next_status).toBe("open");
       expect(sim.effects).toEqual([{ kind: "Mutate", mode: "set", next_state: { total: 7, status: "open" } }]);

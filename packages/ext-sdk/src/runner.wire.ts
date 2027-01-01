@@ -156,23 +156,26 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     return run;
   };
 
-  const healthStatus = (): ServerHealth["status"] => {
-    if (state.rebuilding) return "rebuilding";
-    if (!state.ok || state.halted) return "down";
-    if (state.degraded) return "degraded";
-    return "up";
+  const health = (): ServerHealth => {
+    const live = {
+      id: spec.id,
+      high_water_commit_seq: state.cursor.after_seq,
+      lag_commit_seq: Math.max(0, state.knownHighWater - state.cursor.after_seq),
+      quarantined_count: state.quarantinedCount,
+    };
+    if (state.rebuilding)
+      return { ...live, status: "rebuilding", ok: state.ok && !state.halted, degraded: state.degraded, rebuilding: true };
+    if (!state.ok || state.halted)
+      return {
+        ...live,
+        status: "down",
+        ok: false,
+        ...(state.degraded ? { degraded: true as const } : {}),
+        rebuilding: false,
+      };
+    if (state.degraded) return { ...live, status: "degraded", ok: true, degraded: true, rebuilding: false };
+    return { ...live, status: "up", ok: true, degraded: false, rebuilding: false };
   };
-
-  const health = (): ServerHealth => ({
-    id: spec.id,
-    status: healthStatus(),
-    ok: state.ok && !state.halted,
-    high_water_commit_seq: state.cursor.after_seq,
-    lag_commit_seq: Math.max(0, state.knownHighWater - state.cursor.after_seq),
-    quarantined_count: state.quarantinedCount,
-    degraded: state.degraded,
-    rebuilding: state.rebuilding,
-  });
 
   const wakeWaiters = (): void => {
     const waiters = [...state.waiters];

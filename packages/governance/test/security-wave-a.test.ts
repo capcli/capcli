@@ -4,14 +4,14 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { admitSignal } from "@capcli/engine";
-import type { EngineHandleOptions } from "@capcli/engine";
+import type { EngineExecDeps } from "@capcli/engine";
 import { assertVaultScanClean, loadExecutionContext } from "@capcli/engine";
 import { authorizeOutbox, claimPendingIoOutboxIds, penalizePermit, readIoOutboxItem } from "@capcli/engine";
 import { assertPermitRowActiveCore } from "@capcli/engine";
 import { readWebhookPermit, revokePermitRow } from "@capcli/engine";
 import { grantPermit } from "@capcli/engine";
 import { openEngineStore } from "@capcli/engine";
-import { withEngineDb } from "@capcli/engine";
+import { inImmediateTxn, inspectPermitRow, withReadonlyViewDb } from "@capcli/engine";
 import { initRuntimeMeta } from "@capcli/engine";
 import { markIoOutboxResult } from "@capcli/engine";
 import { runIoOutboxTick } from "@capcli/io-server";
@@ -98,9 +98,15 @@ const grant = (store: ReturnType<typeof openStore>, over: Partial<PermitGrantInp
     ...over,
   }).permit_id;
 
-const scanOptions = (dir: string, refs: readonly `vault://${string}`[]): EngineHandleOptions => {
+const scanOptions = (dir: string, refs: readonly `vault://${string}`[]): EngineExecDeps => {
   const ctx = createIoVaultContext({ stateDir: dir, backend: "plaintext", vaultRefs: () => refs });
-  return { vaultScan: async (text: string) => vaultScanText(ctx, text), requireVaultScan: true };
+  return {
+    mode: "governance_snapshot",
+    mirror: null,
+    vaultScan: async (text: string) => vaultScanText(ctx, text),
+    sqlViewQuery: null,
+    requireVaultScan: true,
+  };
 };
 
 describe("vault leak scan on cell admission", () => {
@@ -152,10 +158,7 @@ describe("vault leak scan on cell admission", () => {
         }
         expect(thrown?.diagnostic.code ?? "NO_ERROR").toBe("E_SECRET_LEAK");
         expect(thrown?.exitCode ?? 0).toBe(5);
-        const revoked = withEngineDb(store, "ro", (db) =>
-          db.get<{ revoked_at: number | null }>("SELECT revoked_at FROM permits WHERE id = ?", [permitId]),
-        );
-        expect(revoked?.revoked_at).not.toBeNull();
+        expect(inspectPermitRow(store, permitId)?.revoked_at).not.toBeNull();
       }
       const permitId = grant(store);
       const normal = await admitSignal(
@@ -191,7 +194,7 @@ describe("vault leak scan on cell admission", () => {
         options,
       );
       expect(short.deduplicated).toBe(false);
-      const persisted = withEngineDb(store, "ro", (db) => ({
+      const persisted = withReadonlyViewDb(store, (db) => ({
         signals: db.all<{ payload_ref: string }>("SELECT payload_ref FROM signals"),
         journal: db.all<{ input_json: string }>("SELECT input_json FROM journal"),
       }));
@@ -248,7 +251,7 @@ describe("endpoint bindings reach io egress", () => {
     writeVaultSecret(dir, "vault://probe/api_key", "upstream-api-key-value", { backend: "plaintext" }, createVaultCacheCore());
     const permitId = grant(store);
     const now = 1_700_000_000_000;
-    withEngineDb(store, "immediate", (db) => {
+    inImmediateTxn(store, (db) => {
       db.run(
         "INSERT INTO signals (id,target,payload_ref,permit_id,root_id,scope_key,corr_id,idempotency_key,priority,schema_ver,taint,attempts,status,partition_key,deliver_at) VALUES ('sig1','io.probe.echo','{}',?,'root','tenant','corr1','idem1','WORK',1,'clean',0,'queued','',?)",
         [permitId, now],
@@ -261,7 +264,7 @@ describe("endpoint bindings reach io egress", () => {
     return { store, now, dir, permitId };
   };
   const outboxRow = (store: ReturnType<typeof openStore>) =>
-    withEngineDb(store, "ro", (db) =>
+    withReadonlyViewDb(store, (db) =>
       db.get<{ status: string; error_code: string | null; http_status: number | null }>(
         "SELECT status,error_code,http_status FROM io_outbox WHERE id='out1'",
       ),
@@ -283,6 +286,7 @@ describe("endpoint bindings reach io egress", () => {
           revokePermitRow(seeded.store, permitId, revokeNow);
         },
         vaultSecrets: (refs) => resolveVaultSecrets(refs, seeded.dir, { backend: "plaintext" }, cache),
+        leakFormsCache: new Map(),
         authorizeOutbox: async (outboxId) => {
           const auth = authorizeOutbox(seeded.store, outboxId, nowMs);
           return auth.authorized ? { authorized: true } : { authorized: false, error_code: auth.error_code };
@@ -456,7 +460,14 @@ describe("webhook dedup precedence", () => {
           host: {
             resolveWebhookPermit: async (resourceId, permitNow) =>
               assertPermitRowActiveCore(readWebhookPermit(store, resourceId), "webhook permit", permitNow).id,
-            admit: async (input, admitNow) => admitSignal(store, input, admitNow),
+            admit: async (input, admitNow) =>
+              admitSignal(store, input, admitNow, {
+                mode: "governance_snapshot",
+                mirror: null,
+                vaultScan: null,
+                sqlViewQuery: null,
+                requireVaultScan: false,
+              }),
             vaultSecrets: () => ({}),
             maxWebhookBytes: () => DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
           },
@@ -482,7 +493,7 @@ describe("webhook dedup precedence", () => {
       expect(second.http_status).toBe(202);
       expect(second.deduplicated).toBe(true);
       expect(second.signal_id).toBe(first.signal_id);
-      const rows = withEngineDb(store, "ro", (db) => db.all<{ id: string }>("SELECT id FROM signals"));
+      const rows = withReadonlyViewDb(store, (db) => db.all<{ id: string }>("SELECT id FROM signals"));
       expect(rows).toHaveLength(1);
     } finally {
       store.close();

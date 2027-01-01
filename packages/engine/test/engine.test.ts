@@ -18,7 +18,7 @@ import { readIoOutboxItem } from "../src/outbox.wire.js";
 import { insertSignalInTxn } from "../src/signal-store.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
-import { inImmediateTxn, withEngineDb } from "../src/store-txn.wire.js";
+import { inImmediateTxn, withReadonlyViewDb, withStoreDb } from "../src/store-txn.wire.js";
 import type { EngineStore, JournalInsert, SignalRow } from "../src/store.types.js";
 import { commitTurnFaultPlan } from "../src/turn-commit.wire.js";
 
@@ -28,8 +28,23 @@ const makeStore = (label: string): EngineStore => {
   const dir = mkdtempSync(join(tmpdir(), `capcli-engine-${label}-`));
   tmpRoots.push(dir);
   const store = openEngineStore(join(dir, "capcli.db"), { kind: "bootstrap" });
-  for (const ddl of [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()]) withEngineDb(store, "rw", (db) => void db.exec(ddl));
-  withEngineDb(store, "rw", (db) => db.run("INSERT INTO runtime_meta (id, instance_id, instance_config_json) VALUES (1, 'itest', '{}')"));
+  for (const ddl of [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()]) withStoreDb(store, "rw", (db) => void db.exec(ddl));
+  withStoreDb(store, "rw", (db) =>
+    db.run("INSERT INTO runtime_meta (id, instance_id, instance_config_json) VALUES (1, 'itest', ?)", [
+      JSON.stringify({
+        env: "sim",
+        mirror_sync: false,
+        topology_mode: "standalone",
+        journal_archive_mode: "disabled",
+        sim: { mode: "mock" },
+        endpoints: {},
+        vault: { backend: "plaintext" },
+        max_workers: 2,
+        profile: "embedded",
+        servers: [],
+      }),
+    ]),
+  );
   return store;
 };
 
@@ -143,12 +158,12 @@ describe("topic fan-out dispatch", () => {
       { cell: null, permit: null, rootPermit: null, corrTurnCount: 0, registryJson: registryWithSubscriber() },
       { max_attempts: 3, max_call_egress_bytes: 65_536 },
     );
-    expect(ctx.requireClean).toBe(true);
-    expect(ctx.cellMode).toBe("singleton");
-    expect(ctx.partitionKey).toBe("_singleton");
-    expect(ctx.inputSchema).toEqual({ kind: "primitive", primitive: "string", meta: {} });
-    expect(ctx.topicSubscribers["topic.order.created"]).toEqual(["subscriber"]);
-    expect(ctx.cellSchemaVers["subscriber"]).toBe(3);
+    expect(ctx.routing.requireClean).toBe(true);
+    expect(ctx.cell.cellMode).toBe("singleton");
+    expect(ctx.cell.partitionKey).toBe("_singleton");
+    expect(ctx.schemas.input).toEqual({ kind: "primitive", primitive: "string", meta: {} });
+    expect(ctx.routing.topicSubscribers["topic.order.created"]).toEqual(["subscriber"]);
+    expect(ctx.routing.cellSchemaVers["subscriber"]).toBe(3);
     const turnInput = buildTurnInputCore(signal, 1_000, ctx, {});
     expect(turnInput.message).toBe("topic.order.created");
     const plan = planTurnCommitCore({
@@ -158,6 +173,7 @@ describe("topic fan-out dispatch", () => {
       redactedInputJson: "{}",
       redactedPrefetchedJson: null,
       redactedPreStateJson: null,
+      redactedLogs: [],
       nowMs: 1_000,
       durationMs: 1,
       hmac: hmacSha256Hex,
@@ -170,6 +186,7 @@ describe("topic fan-out dispatch", () => {
       redactedInputJson: "{}",
       redactedPrefetchedJson: null,
       redactedPreStateJson: null,
+      redactedLogs: [],
       nowMs: 1_000,
       durationMs: 1,
       hmac: hmacSha256Hex,
@@ -246,7 +263,7 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
       );
     });
     reclaimExpiredLeases(store, 2_000);
-    const status = withEngineDb(store, "ro", (db) => db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'io1'")?.status);
+    const status = withReadonlyViewDb(store, (db) => db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'io1'")?.status);
     expect(status).toBe("ambiguous");
     store.close();
   });
@@ -327,7 +344,7 @@ describe("admission deny path atomicity", () => {
     expect(rows.length).toBe(1);
     expect(rows[0]?.outcome).toBe("denied");
     expect(rows[0]?.error_code).toBe(DiagCode.E_PERMISSION_DENIED);
-    const seq = withEngineDb(store, "ro", (db) => db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1"));
+    const seq = withReadonlyViewDb(store, (db) => db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1"));
     expect(seq?.write_seq).toBe(1);
     store.close();
   });

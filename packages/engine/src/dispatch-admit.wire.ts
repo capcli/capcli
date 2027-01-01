@@ -20,7 +20,7 @@ import {
   buildDeniedJournalCore,
   validateAdmissionChecks,
 } from "./dispatch-admit.core.js";
-import type { AdmittedSignalInput, DedupSignalInput, EngineHandleOptions, RawAdmissionRows } from "./driver.types.js";
+import type { AdmittedSignalInput, DedupSignalInput, EngineExecDeps, RawAdmissionRows } from "./driver.types.js";
 import { assertVaultScanClean, loadExecutionContext, redactVaultText } from "./execution-context.wire.js";
 import { insertJournalInTxn } from "./journal.wire.js";
 import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
@@ -28,8 +28,8 @@ import { revokePermitRowInTxn } from "./permit-table.wire.js";
 import { decodePermitRow } from "./row-decode.core.js";
 import { redactSecrets, secretLeakConfidenceOfReasonCore } from "./schema-redact.core.js";
 import { cancelQueuedSignalsForPermitInTxn, findDedupSignalInTxn, insertSignalInTxn, readLiveEpochInTxn } from "./signal-store.wire.js";
-import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import { assertDiskMarginCore } from "./store-policy.core.js";
+import { withStoreDb } from "./store-txn.wire.js";
 import type { EngineStore, JournalInsert, PermitSqlRow } from "./store.types.js";
 
 import { cachedRegistry } from "./registry.core.js";
@@ -97,10 +97,10 @@ function planAdmission(
   input: AdmissionEmitInput,
   auditPayloadJson: string,
   now: number,
-  options: EngineHandleOptions,
+  deps: EngineExecDeps,
 ): AdmissionEmitResult {
   assertDiskMarginCore(readFreeDiskPct(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
-  const exec = loadExecutionContext(store, options);
+  const exec = loadExecutionContext(store, deps);
   const config = exec.config();
   if (config.topology_mode === "sharded" && input.scope_key === "*") {
     throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "wildcard scope_key disabled in sharded mode", culprit: "caller" });
@@ -189,13 +189,12 @@ export async function admitSignal(
   store: EngineStore,
   input: AdmissionEmitInput,
   now: number,
-  options: EngineHandleOptions = {},
+  deps: EngineExecDeps,
 ): Promise<AdmissionEmitResult> {
-  if (options.vaultScan === null) {
-    assertMirrorSyncVerifiableSync(store);
+  if (deps.vaultScan === null) {
     const rawPayloadJson = canonicalizeJcs(input.payload);
     try {
-      return planAdmission(store, input, rawPayloadJson, now, options);
+      return planAdmission(store, input, rawPayloadJson, now, deps);
     } catch (err) {
       return throwDeniedOrRethrow(
         store,
@@ -206,13 +205,13 @@ export async function admitSignal(
       );
     }
   }
-  const lease = await assertMirrorFreshForWrite(store, options.mirror, now);
+  const lease = await assertMirrorFreshForWrite(store, deps.mirror ?? undefined, now);
   const rawPayloadJson = canonicalizeJcs(input.payload);
-  const exec = loadExecutionContext(store, options);
+  const exec = loadExecutionContext(store, deps);
   try {
     await assertVaultScanClean(exec, leakScanTextOf(input, rawPayloadJson));
-    const admitted = planAdmission(store, input, rawPayloadJson, now, options);
-    if (admitted.state_modified) await shipMirrorForWrite(store, options.mirror, now, lease);
+    const admitted = planAdmission(store, input, rawPayloadJson, now, deps);
+    if (admitted.state_modified) await shipMirrorForWrite(store, deps.mirror ?? undefined, now, lease);
     return admitted;
   } catch (err) {
     if (err instanceof CapcliDomainError) {
@@ -235,7 +234,7 @@ export async function admitSignal(
       try {
         throwDeniedOrRethrow(store, input, now, err, { target, scopeKey, corrId, signalId, inputJson, auditMetaJson });
       } catch (denied) {
-        await shipMirrorForWrite(store, options.mirror, now, lease);
+        await shipMirrorForWrite(store, deps.mirror ?? undefined, now, lease);
         throw denied;
       }
     }
@@ -327,5 +326,5 @@ function readAdmissionRowsInTxn(
 }
 
 export function readAdmissionRowsStore(store: EngineStore, cell: string, pk: string, scope: string, permit: string): RawAdmissionRows {
-  return store.txn.withDb("ro", (db) => readAdmissionRowsInTxn(store, { db, cell, pk, scope, permit }));
+  return withStoreDb(store, "ro", (db) => readAdmissionRowsInTxn(store, { db, cell, pk, scope, permit }));
 }

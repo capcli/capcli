@@ -9,7 +9,7 @@ import { FsTransportError } from "../src/transport.core.js";
 import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
 import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.wire.js";
 
-const prim = (primitive: string): unknown => ({ kind: "primitive", primitive, meta: {} });
+const prim = (primitive: string, meta: Record<string, unknown> = {}): unknown => ({ kind: "primitive", primitive, meta });
 const optPrim = (primitive: string): unknown => ({ kind: "optional", inner: prim(primitive), meta: {} });
 
 const stringField = (record: JcsObject, key: string): string => {
@@ -58,7 +58,7 @@ const bundleSchema = (): unknown => ({
     buyer: {
       schema_ver: 1,
       concurrency: { mode: "partitioned", partition_by: "id" },
-      state_schema: objSchema({ id: prim("string"), name: prim("string"), secret_key: prim("string") }),
+      state_schema: objSchema({ id: prim("string"), name: prim("string"), secret_key: prim("string", { secret: true }) }),
       meta: {},
       retired: false,
       field_classes: { id: "key", name: "semantic", secret_key: "secret" },

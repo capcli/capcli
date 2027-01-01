@@ -11,7 +11,6 @@ import {
   type WebhookIngressResult,
   type WebhookServerHandle,
   decodeUtf8,
-  hostHeaderOk,
   isLoopbackHost,
   parseBindAddr,
   strictBearerToken,
@@ -84,9 +83,7 @@ export async function startWebhookHttpServer(input: {
       maxBodyBytes: FROZEN_LIMITS.MAX_RPC_BYTES,
       maxConnections: 32,
     },
-    async ({ req, serverPort }) => {
-      if (!hostHeaderOk(req.headers["host"], hostname, serverPort)) return formatTypedHttpError(403, "host header rejected");
-      if (req.headers["origin"] !== undefined) return formatTypedHttpError(403, "browser origin rejected");
+    async ({ req }) => {
       if (req.method === "GET" && req.path === "/metrics") {
         if (!metricsAuthorized(req, loopbackBind, opts)) return formatTypedHttpError(401, "unauthorized");
         return { status: 200, headers: { "content-type": "text/plain; version=0.0.4" }, body: onMetrics() };

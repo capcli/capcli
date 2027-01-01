@@ -1,5 +1,6 @@
 import {
   type EngineStore,
+  type KernelBusHandler,
   type MirrorBinding,
   type ServerSupervisor,
   admitSignal,
@@ -9,6 +10,7 @@ import {
   assertWorkspaceSystemManifest,
   authorizeOutbox,
   claimOutboxLeases,
+  ipcParamsOfCore,
   markIoOutboxResult,
   mirrorSyncEnabledForStore,
   readActiveBundle,
@@ -176,7 +178,6 @@ async function runFirstDaemonTicks(input: {
     activeBundleSha !== null ? `${bundlesDir}/${activeBundleSha}` : bundlesDir,
     nowMs(),
     undefined,
-    mirror.activeMirror(mirrorUri),
     engineOptionsFor(activeStore, stateDir, supervisor, mirror.activeMirror(mirrorUri)),
   );
   mirror.adoptLease(firstDisp.mirror);
@@ -342,6 +343,13 @@ export async function runUpDaemon(
         },
       });
       stopIoRef.current = () => ioServer.stop();
+      const vaultHandler: KernelBusHandler = {
+        health: (req) => ioServer.handleVault("health", ipcParamsOfCore("health", req)),
+        "vault.scan": (req) => ioServer.handleVault("vault.scan", ipcParamsOfCore("vault.scan", req)),
+        "vault.secret_set": (req) => ioServer.handleVault("vault.secret_set", ipcParamsOfCore("vault.secret_set", req)),
+        "vault.reload": (req) => ioServer.handleVault("vault.reload", ipcParamsOfCore("vault.reload", req)),
+        "vault.check": (req) => ioServer.handleVault("vault.check", ipcParamsOfCore("vault.check", req)),
+      };
       supervisorRef.current = await startServerSupervisor({
         stateDir: opts.stateDir,
         workspaceDir: opts.workspaceDir,
@@ -350,7 +358,7 @@ export async function runUpDaemon(
         spawnDefaults: false,
         store: activeStore,
         commitSeq: () => readRuntimeMeta(activeStore).commit_seq,
-        vaultHandler: (method, params) => ioServer.handleVault(method, params),
+        vaultHandler,
         bundlePublicKey: resolveBundlePublicKeyPin(opts.stateDir),
         ...(opts.selfExe !== undefined ? { selfExe: opts.selfExe } : {}),
       });

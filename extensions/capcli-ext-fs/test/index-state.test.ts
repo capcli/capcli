@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { isPlainRecord } from "@capcli/protocol";
-import type { JcsObject } from "@capcli/protocol";
+import type { BundleCellSchema, JcsObject, SchemaNode } from "@capcli/protocol";
 import { FsStateIndex } from "../src/index-state.wire.js";
 import { createRpcInvoker } from "../src/rpc-client.wire.js";
 import { decodeBundleSchema, projectDoc } from "../src/schema.core.js";
@@ -46,7 +46,7 @@ const schemaNode = (properties: Record<string, unknown>): unknown => ({
   meta: {},
 });
 
-const prim = (primitive: string): unknown => ({ kind: "primitive", primitive, meta: {} });
+const prim = (primitive: string, meta: Record<string, unknown> = {}): unknown => ({ kind: "primitive", primitive, meta });
 
 const bundleSchema = (sha = "a".repeat(64)): unknown => ({
   bundle_sha256: sha,
@@ -57,10 +57,10 @@ const bundleSchema = (sha = "a".repeat(64)): unknown => ({
       state_schema: schemaNode({
         id: prim("string"),
         name: prim("string"),
-        secret_key: prim("string"),
-        noise_ts: prim("int"),
-        volatile_rank: prim("number"),
-        profile: schemaNode({ city: prim("string"), token: prim("string") }),
+        secret_key: prim("string", { secret: true }),
+        noise_ts: prim("int", { noise: true }),
+        volatile_rank: prim("number", { volatile: true }),
+        profile: schemaNode({ city: prim("string"), token: prim("string", { secret: true }) }),
       }),
       meta: { fs: "rw" },
       retired: false,
@@ -155,13 +155,33 @@ const baseFake = (): FakeInvoker =>
     .on("log.snapshot", () => snapshotPage([row()], 10))
     .on("log.tail", () => tailBatch([], 10));
 
+const objNode = (properties: Record<string, SchemaNode>, meta: SchemaNode["meta"] = {}): SchemaNode => ({
+  kind: "object",
+  properties,
+  required: Object.keys(properties),
+  additional_properties: false,
+  meta,
+});
+
+const strNode = (meta: SchemaNode["meta"] = {}): SchemaNode => ({ kind: "primitive", primitive: "string", meta });
+
+const cellOf = (stateSchema: SchemaNode | null): BundleCellSchema => ({
+  schema_ver: 1,
+  concurrency: { mode: "partitioned", partition_by: "id" },
+  state_schema: stateSchema,
+  retired: false,
+  field_classes: {},
+  messages: {},
+});
+
 describe("bundle.schema decode and projection", () => {
   test("decodes the wire shape and strips secret, noise, volatile at any depth", () => {
     const schema = decodeBundleSchema(bundleSchema());
     const cell = schema.cells["buyer"];
     expect(cell?.meta).toEqual({ fs: "rw" });
     expect(cell?.messages["configure"]?.transitions).toEqual([["new", "active"]]);
-    const projected = projectDoc(cell?.field_classes ?? {}, {
+    if (cell === undefined) throw new Error("buyer cell missing");
+    const projected = projectDoc(cell, {
       id: "acct_1",
       name: "Ada",
       secret_key: "shh",
@@ -173,56 +193,99 @@ describe("bundle.schema decode and projection", () => {
     expect(projected).toEqual({ id: "acct_1", name: "Ada", profile: { city: "Jakarta" } });
   });
 
-  test("projection strips by exact dotted path, array-transparent, never by leaf name", () => {
-    const classes = {
-      id: "key",
-      credentials: "identity",
-      "credentials.token": "secret",
-      "credentials.user": "semantic",
-      profile: "semantic",
-      "profile.token": "semantic",
-      "profile.meta": "semantic",
-      "profile.meta.token": "secret",
-      items: "semantic",
-      "items.token": "secret",
-      "items.name": "semantic",
-      vault: "secret",
-      "vault.label": "semantic",
-    } as const;
-    const projected = projectDoc(classes, {
+  test("projection strips by schema path, array items included, never by leaf name", () => {
+    const cell = cellOf(
+      objNode({
+        id: strNode(),
+        credentials: objNode({ token: strNode({ secret: true }), user: strNode() }, { ref_cell: "buyer" }),
+        profile: objNode({ token: strNode(), meta: objNode({ token: strNode({ secret: true }), city: strNode() }) }),
+        items: { kind: "array", items: objNode({ token: strNode({ secret: true }), name: strNode() }), meta: {} },
+        vault: objNode({ label: strNode() }, { secret: true }),
+      }),
+    );
+    const projected = projectDoc(cell, {
       id: "acct_1",
-      credentials: { token: "shh", user: "ada", extra: "drop-or-keep-by-ancestor" },
+      credentials: { token: "shh", user: "ada", extra: "keep-by-ancestor" },
       profile: { token: "public-token", meta: { token: "shh2", city: "Jakarta" } },
       items: [
         { token: "shh3", name: "one" },
         { token: "shh4", name: "two" },
       ],
       vault: { label: "hidden" },
-      token: "top-level-unclassified",
+      token: "top-level-unknown",
     });
     expect(projected).toEqual({
       id: "acct_1",
-      credentials: { user: "ada", extra: "drop-or-keep-by-ancestor" },
+      credentials: { user: "ada", extra: "keep-by-ancestor" },
       profile: { token: "public-token", meta: { city: "Jakarta" } },
       items: [{ name: "one" }, { name: "two" }],
     });
   });
 
-  test("projection keeps unclassified containers only for classified descendants", () => {
-    const classes = {
-      "credentials.token": "secret",
-      "credentials.user": "semantic",
-      "profile.token": "semantic",
-      "sessions.token": "secret",
-    } as const;
-    expect(
-      projectDoc(classes, {
-        credentials: { token: "shh", user: "ada", other: "drop" },
-        profile: { token: "keep", other: "drop" },
-        sessions: [{ token: "shh" }],
-        unknown: { nested: "drop" },
+  test("projection unwraps optional/nullable layers and merges wrapper meta", () => {
+    const cell = cellOf(
+      objNode({
+        id: strNode(),
+        wrapped_secret: { kind: "optional", inner: strNode(), meta: { secret: true } },
+        inner_secret: { kind: "nullable", inner: { kind: "optional", inner: strNode({ secret: true }), meta: {} }, meta: {} },
+        maybe_profile: {
+          kind: "optional",
+          inner: { kind: "nullable", inner: objNode({ city: strNode(), token: strNode({ secret: true }) }), meta: {} },
+          meta: {},
+        },
+        nickname: { kind: "nullable", inner: strNode(), meta: {} },
+        tags: { kind: "array", items: { kind: "nullable", inner: strNode(), meta: {} }, meta: {} },
+        secret_tags: { kind: "array", items: strNode({ secret: true }), meta: {} },
       }),
-    ).toEqual({ credentials: { user: "ada" }, profile: { token: "keep" } });
+    );
+    expect(
+      projectDoc(cell, {
+        id: "acct_1",
+        wrapped_secret: "shh",
+        inner_secret: "shh2",
+        maybe_profile: { city: "Jakarta", token: "shh3" },
+        nickname: null,
+        tags: ["a", null, "b"],
+        secret_tags: ["shh4", "shh5"],
+      }),
+    ).toEqual({ id: "acct_1", maybe_profile: { city: "Jakarta" }, nickname: null, tags: ["a", null, "b"], secret_tags: [] });
+    expect(projectDoc(cell, { id: "acct_1", maybe_profile: null })).toEqual({ id: "acct_1", maybe_profile: null });
+  });
+
+  test("projection derives classes from state_schema alone; null or non-object schema projects empty", () => {
+    const cell = cellOf(objNode({ id: strNode(), secret_key: strNode({ secret: true }) }));
+    expect(cell.field_classes).toEqual({});
+    expect(projectDoc(cell, { id: "acct_1", secret_key: "shh", stray: { nested: "drop" } })).toEqual({ id: "acct_1" });
+    expect(projectDoc(cellOf(null), { id: "acct_1" })).toEqual({});
+    expect(projectDoc(cellOf(strNode()), { id: "acct_1" })).toEqual({});
+    expect(projectDoc(cell, "scalar")).toBe("scalar");
+    const wrappedRoot = cellOf({ kind: "nullable", inner: objNode({ id: strNode(), secret_key: strNode({ secret: true }) }), meta: {} });
+    expect(projectDoc(wrappedRoot, { id: "acct_1", secret_key: "shh" })).toEqual({ id: "acct_1" });
+  });
+
+  test("projection strips noise/volatile subtrees and survives type-mismatched values", () => {
+    const cell = cellOf(
+      objNode({
+        id: strNode(),
+        cache: objNode({ label: strNode() }, { volatile: true }),
+        profile: objNode({ city: strNode(), token: strNode({ secret: true }) }),
+        blob: { kind: "opaque", meta: {} },
+        matrix: {
+          kind: "array",
+          items: { kind: "array", items: objNode({ token: strNode({ secret: true }), n: strNode() }), meta: {} },
+          meta: {},
+        },
+      }),
+    );
+    expect(
+      projectDoc(cell, {
+        id: "acct_1",
+        cache: { label: "drop-whole-subtree" },
+        profile: [{ city: "Jakarta", token: "shh" }],
+        blob: { token: "opaque-verbatim" },
+        matrix: [[{ token: "shh2", n: "one" }]],
+      }),
+    ).toEqual({ id: "acct_1", profile: [{ city: "Jakarta" }], blob: { token: "opaque-verbatim" }, matrix: [[{ n: "one" }]] });
   });
 
   test("rejects malformed payloads with typed errors", () => {

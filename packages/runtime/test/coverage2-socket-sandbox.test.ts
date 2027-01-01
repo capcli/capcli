@@ -15,12 +15,13 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SOCKET_PATH_MAX_BYTES } from "@capcli/protocol";
+import { CapcliDomainError, DiagCode, SOCKET_PATH_MAX_BYTES } from "@capcli/protocol";
 import { detectStoreIsolation, prepareServerSpawn, prepareWorkerSpawn, probeUnixSocket, probeWorkerSandbox } from "../src/index.js";
 import {
   type PipeSecurityLib,
   type RuntimeSocket,
   applyOwnerOnlyPipeDacl,
+  assertPipeFfiAbiSupported,
   connectSocket,
   ensurePrivateSocketDir,
   listenSocket,
@@ -594,6 +595,68 @@ describe("windows named pipe owner-only DACL FFI", () => {
   test("SetSecurityInfo failure is typed, never a default-DACL serve", () => {
     const { lib } = fakeLib({ setSecurityInfo: () => 5 });
     expect(() => applyOwnerOnlyPipeDacl(lib, "\\\\.\\pipe\\capcli-test")).toThrow("SetSecurityInfo rc=5");
+  });
+
+  test("closeHandle throwing still frees the descriptor and keeps the primary failure", () => {
+    const { lib, calls } = fakeLib({
+      setSecurityInfo: () => 5,
+      closeHandle: () => {
+        throw new Error("close boom");
+      },
+    });
+    expect(() => applyOwnerOnlyPipeDacl(lib, "\\\\.\\pipe\\capcli-test")).toThrow("SetSecurityInfo rc=5");
+    expect(calls).toContainEqual(["localFree", 0x1234n]);
+  });
+
+  test("localFree throwing during readback cleanup still frees the outer descriptor", () => {
+    const freed: bigint[] = [];
+    const { lib } = fakeLib({
+      localFree: (value) => {
+        freed.push(value);
+        if (value === 0x4321n) throw new Error("free boom");
+        return 0n;
+      },
+    });
+    applyOwnerOnlyPipeDacl(lib, "\\\\.\\pipe\\capcli-test");
+    expect(freed).toEqual([0x4321n, 0x1234n]);
+  });
+
+  test("conversion failure with an allocated descriptor frees it before failing closed", () => {
+    const { lib, calls } = fakeLib({
+      convertStringSecurityDescriptor: (_sddl, _revision, sdOut) => {
+        sdOut[0] = 0x7777n;
+        return 0;
+      },
+    });
+    expect(() => applyOwnerOnlyPipeDacl(lib, "\\\\.\\pipe\\capcli-test")).toThrow("SDDL conversion failed error=5");
+    expect(calls).toContainEqual(["localFree", 0x7777n]);
+    expect(calls.some((call) => call[0] === "createFile")).toBe(false);
+  });
+
+  test("readback GetSecurityInfo failure frees a partially allocated descriptor", () => {
+    const { lib, calls } = fakeLib({
+      getSecurityInfo: (_handle, _objectType, _securityInfo, sdOut) => {
+        sdOut[0] = 0x4321n;
+        return 5;
+      },
+    });
+    expect(() => applyOwnerOnlyPipeDacl(lib, "\\\\.\\pipe\\capcli-test")).toThrow("GetSecurityInfo rc=5");
+    expect(calls).toContainEqual(["localFree", 0x4321n]);
+    expect(calls).toContainEqual(["localFree", 0x1234n]);
+    expect(calls).toContainEqual(["closeHandle", 0x9abcn]);
+  });
+
+  test("unsupported pointer-width ABI fails typed E_SANDBOX_UNAVAILABLE", () => {
+    expect(() => assertPipeFfiAbiSupported("ia32")).toThrow("unsupported pointer-width ABI");
+    let code = "";
+    try {
+      assertPipeFfiAbiSupported("arm");
+    } catch (err) {
+      if (err instanceof CapcliDomainError) code = err.diagnostic.code;
+    }
+    expect(code).toBe(DiagCode.E_SANDBOX_UNAVAILABLE);
+    assertPipeFfiAbiSupported("x64");
+    assertPipeFfiAbiSupported("arm64");
   });
 
   test("readback with Everyone granted fails closed", () => {

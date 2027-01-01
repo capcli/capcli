@@ -1,20 +1,17 @@
 import {
   CapcliDomainError,
   DiagCode,
-  type IpcMethod,
   type IpcRequestFrame,
-  type JcsObject,
   type JcsValue,
   type RpcErrorPayload,
   assertStrictJcs,
   createCapcliError,
   decodeIpcFrame,
+  decodeIpcRequest,
   decodeIpcRequestFrame,
-  decodeStruct,
   encodeIpcFrame,
   findDiagnosticCode,
   isJcsObject,
-  queryRouteRequestOfParamsCore,
   stripUndefined,
   toErrorPayload,
 } from "@capcli/protocol";
@@ -38,34 +35,15 @@ export interface WireFrameAuth {
   readonly compareToken?: ((expected: string, presented: string) => boolean) | undefined;
 }
 
-const SERVE_NORMALIZERS: Partial<Record<IpcMethod, (params: JcsObject) => WireServeRequest>> = {
-  health: (params) => ({
-    method: "health",
-    ...decodeStruct(params, { server_id: { kind: "string", optional: true, non_empty: true } }, { label: "health params" }),
-  }),
-  repair: (params) => ({
-    method: "repair",
-    ...decodeStruct(
-      params,
-      {
-        provider: { kind: "string" },
-        drop_poison: { kind: "boolean", optional: true },
-      },
-      { label: "repair params" },
-    ),
-  }),
-  "query.route": (params) => ({ method: "query", ...queryRouteRequestOfParamsCore(params) }),
-};
-
 const normalizeServeRequest = (frame: IpcRequestFrame): WireServeRequest => {
-  const normalize = SERVE_NORMALIZERS[frame.method];
-  if (normalize === undefined)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `ipc method ${frame.method} is not served by a view peer`,
-      culprit: "caller",
-    });
-  return normalize(frame.params);
+  if (frame.method === "health") return { method: "health", ...decodeIpcRequest("health", frame.params) };
+  if (frame.method === "repair") return { method: "repair", ...decodeIpcRequest("repair", frame.params) };
+  if (frame.method === "query.route") return { method: "query", ...decodeIpcRequest("query.route", frame.params) };
+  throw createCapcliError({
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    remedy: `ipc method ${frame.method} is not served by a view peer`,
+    culprit: "caller",
+  });
 };
 
 const errorPayload = (err: unknown): RpcErrorPayload => {

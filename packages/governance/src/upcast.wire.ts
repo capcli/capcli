@@ -1,7 +1,7 @@
 import {
   type EngineStore,
   cellWorkerPath,
-  loadExecutionContext,
+  governanceSnapshotWorkerOpts,
   readPendingUpcastCells,
   readPendingUpcastSignals,
   runColdUpcastWorker,
@@ -25,7 +25,7 @@ export async function collectPendingUpcasts(
   registry: RegistryJson,
   timeoutMs: number,
 ): Promise<{ readonly cell_upgrades: readonly CellStateUpgrade[]; readonly signal_upgrades: readonly SignalPayloadUpgrade[] }> {
-  const workerOpts = loadExecutionContext(store).workerOpts();
+  const workerOpts = governanceSnapshotWorkerOpts(store);
   const cellRows = readPendingUpcastCells(store).flatMap((row) => {
     const targetCell = registry.cells[row.cellType];
     if (targetCell === undefined || row.schemaVer === targetCell.schema_ver) return [];

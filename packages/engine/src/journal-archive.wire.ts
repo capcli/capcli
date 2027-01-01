@@ -14,8 +14,8 @@ import { deleteArchivedJournalRows, readColdJournalRows } from "./journal.wire.j
 import { buildMirrorArchiveKeyCore } from "./mirror.core.js";
 import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
 import { s3PutObject } from "./s3.wire.js";
-import { mirrorSyncEnabledForStore } from "./store-policy.core.js";
 import { buildJournalArchiveFilenameCore } from "./store-policy.core.js";
+import { mirrorSyncEnabledForStore } from "./store-txn.wire.js";
 import { bumpMutationSeq, inImmediateTxn, readWriteSeq } from "./store-txn.wire.js";
 import type { EngineStore } from "./store.types.js";
 import { latchMirrorFenceOnError, readActiveRegistry } from "./store.wire.js";
@@ -51,7 +51,7 @@ async function archiveColdJournal(
   const archiveBytes = zstdCompressBytes(utf8Bytes(canonicalizeJcs(coldRows)));
   writeAtomicBytes(`${journalArchiveDir}/${assertSafeRelativePath(archiveName)}`, archiveBytes, { mode: 0o600 });
   if (mirror !== undefined) await shipArchiveToMirror(store, mirror, archiveName, archiveBytes);
-  return deleteArchivedJournalRows(store, seqs, true);
+  return deleteArchivedJournalRows(store, seqs);
 }
 
 async function shipArchiveToMirror(

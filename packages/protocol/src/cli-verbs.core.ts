@@ -2,10 +2,11 @@ import { CLI_FLAG_SPECS, DATA_SUBCOMMANDS, PERMIT_SUBCOMMANDS, specAppliesToVerb
 import { optField } from "./decode.core.js";
 import { contractError, createCapcliError } from "./diagnostics.core.js";
 import { INIT_PROFILES } from "./enums.core.js";
+import { parseJcs } from "./jcs.core.js";
 import { isArrayOf, pickOneOf } from "./object.core.js";
 import type { CapcliVerb } from "./protocol.types.js";
 import { suggestionSuffix } from "./suggest.core.js";
-import { isDataRepairTargetCore, isQueryTargetCore } from "./target.core.js";
+import { isDataRepairTargetCore, isQueryTargetCore, parseSignalTarget } from "./target.core.js";
 import type { JcsObject } from "./wire.types.js";
 
 const INIT_SCAFFOLD_REJECT_KEYS: readonly string[] = Object.freeze([
@@ -185,13 +186,23 @@ export const CLI_COMBO_RULES: Readonly<Partial<Record<CapcliVerb, readonly CliCo
   ] as const),
 });
 
-const looksLikePayload = (value: string): boolean => value.startsWith("{") || value.startsWith("@") || value === "-";
+const isPayloadToken = (value: string): boolean => {
+  if (value === "-") return true;
+  if (value.startsWith("@")) return value.length > 1;
+  try {
+    parseJcs(value);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 export function resolveEmitPositionals(positional: readonly string[], wire: JcsObject): readonly string[] {
   const targetFlag = typeof wire["target"] === "string" ? wire["target"] : undefined;
   if (targetFlag === undefined) return positional;
+  parseSignalTarget(targetFlag);
   const first = positional[0];
-  if (first === undefined || looksLikePayload(first)) return positional;
+  if (first === undefined || isPayloadToken(first)) return positional;
   throw contractError(
     `conflicting emit target: positional ${JSON.stringify(first)} and --target ${JSON.stringify(targetFlag)}; supply only one`,
     "capcli emit <target> [payload-json]",

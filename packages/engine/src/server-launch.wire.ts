@@ -1,34 +1,37 @@
 import {
   DiagCode,
-  type IpcMethod,
-  type JcsObject,
-  type JcsValue,
+  type InstanceConfig,
+  type IpcRequestMap,
   type QueryRouteRequest,
   type QueryRouteResult,
   type RepairRequest,
   type RepairResponse,
   type ServerConfig,
   type ServerProjection,
+  type VaultCheckResponse,
   type VaultRef,
+  type VaultReloadResponse,
   type VaultScanResponse,
+  type VaultSecretSetResponse,
   type ViewEnvelope,
   WEBHOOK_ALLOW_PLAINTEXT_ENV,
+  canonicalizeJcs,
   contractError,
   createCapcliError,
-  isJcsObject,
+  projectServerHealthCore,
   viewEnvelopeOfQueryResultCore,
 } from "@capcli/protocol";
 import { ensureDir, joinPath, newTraceId, nowMs, readEnvMap } from "@capcli/runtime";
-import { createKernelBus } from "./bus-router.wire.js";
+import { callEmbeddedVaultHandler, createKernelBus } from "./bus-router.wire.js";
 import { readBusToken, writeBusToken } from "./bus-token.wire.js";
+import type { KernelBusHandler, VaultIpcMethod } from "./bus.core.js";
+import { ipcParamsOfCore } from "./bus.core.js";
 import type { SqlViewQueryInput } from "./driver.types.js";
 import { type ServerLaunchInput, resolveServerCmd } from "./server-bin.wire.js";
 import { assertServerDataDirCore } from "./server-launch.core.js";
 import { openEngineStore } from "./store-boot.wire.js";
 import { seedRuntimeMeta } from "./store-meta.wire.js";
 import type { EngineStore } from "./store.types.js";
-
-type KernelBusHandler = (method: IpcMethod, params: JcsObject) => Promise<JcsValue>;
 
 interface SupervisorWebhookInput {
   readonly addr: string;
@@ -60,13 +63,26 @@ export interface ServerSupervisor {
   readonly sqlViewQuery: (input: SqlViewQueryInput) => Promise<ViewEnvelope>;
   readonly repair: (req: RepairRequest) => Promise<RepairResponse>;
   readonly vaultScan: (text: string) => Promise<VaultScanResponse>;
-  readonly vaultSecretSet: (vaultRef: VaultRef, secret: string) => Promise<JcsObject>;
-  readonly vaultReload: (vaultRefs: readonly VaultRef[]) => Promise<JcsObject>;
-  readonly vaultCheck: (vaultRefs: readonly VaultRef[]) => Promise<void>;
+  readonly vaultSecretSet: (vaultRef: VaultRef, secret: string) => Promise<VaultSecretSetResponse>;
+  readonly vaultReload: (vaultRefs: readonly VaultRef[]) => Promise<VaultReloadResponse>;
+  readonly vaultCheck: (vaultRefs: readonly VaultRef[]) => Promise<VaultCheckResponse>;
   readonly serverConfig: (id: string) => ServerConfig | undefined;
   readonly restartServer: (id: string) => Promise<void>;
   readonly stop: () => Promise<void>;
 }
+
+const SCRATCH_INSTANCE_CONFIG: InstanceConfig = {
+  env: "sim",
+  profile: "embedded",
+  servers: [],
+  mirror_sync: false,
+  topology_mode: "standalone",
+  journal_archive_mode: "disabled",
+  sim: { mode: "mock" },
+  endpoints: {},
+  vault: { backend: "plaintext" },
+  max_workers: 2,
+};
 
 const DEFAULT_SERVERS: readonly ServerConfig[] = [
   { id: "io", kind: "io", data_dir: "private/servers/io", read_after_write: false, max_restart_attempts: 5 },
@@ -127,7 +143,7 @@ const openSupervisorStore = (input: SupervisorInput): { store: EngineStore; scra
   const store = input.store ?? scratchStore;
   if (store === undefined) throw contractError("supervisor requires an engine store");
   try {
-    if (scratchStore !== undefined) seedRuntimeMeta(scratchStore, "supervisor-scratch", "{}", nowMs());
+    if (scratchStore !== undefined) seedRuntimeMeta(scratchStore, "supervisor-scratch", canonicalizeJcs(SCRATCH_INSTANCE_CONFIG), nowMs());
   } catch (err) {
     scratchStore?.close();
     throw err;
@@ -177,29 +193,13 @@ export async function startServerSupervisor(input: SupervisorInput): Promise<Ser
     throw err;
   }
 
-  const projectionOf = async (config: ServerConfig): Promise<ServerProjection> => {
-    const health = await kernelBus.health(config.id);
-    const quarantined = health.quarantined_count ?? 0;
-    const degraded = health.degraded === true || quarantined > 0;
-    const status = health.status ?? "down";
-    return {
-      id: config.id,
-      status: status === "up" && degraded ? "degraded" : status,
-      lag_commit_seq: Math.max(0, input.commitSeq() - health.high_water_commit_seq),
-      quarantined_count: quarantined,
-      degraded,
-      ...(health.last_exit_code !== undefined ? { last_exit_code: health.last_exit_code } : {}),
-      ...(health.last_crash_at !== undefined ? { last_crash_at: health.last_crash_at } : {}),
-    };
-  };
+  const projectionOf = async (config: ServerConfig): Promise<ServerProjection> =>
+    projectServerHealthCore(config.id, await kernelBus.health(config.id), input.commitSeq());
 
-  const vaultVia = async (method: IpcMethod, params: JcsObject): Promise<JcsObject> => {
-    if (input.profile !== "isolated" && input.vaultHandler !== undefined) {
-      const raw = await input.vaultHandler(method, params);
-      return isJcsObject(raw) ? raw : {};
-    }
-    const raw = await kernelBus.handle(method, params, { rights: ["*"] });
-    return isJcsObject(raw) ? raw : {};
+  const vaultVia = async <M extends VaultIpcMethod>(method: M, req: IpcRequestMap[M]) => {
+    if (input.profile !== "isolated" && input.vaultHandler !== undefined)
+      return callEmbeddedVaultHandler(input.vaultHandler, method, req, ["vault:*"]);
+    return kernelBus.handle(method, ipcParamsOfCore(method, req), { rights: ["*"] });
   };
 
   const sqlViewQuery = async (query: SqlViewQueryInput): Promise<ViewEnvelope> => {
@@ -248,20 +248,10 @@ export async function startServerSupervisor(input: SupervisorInput): Promise<Ser
         throw contractError(`unknown view provider ${req.provider}; data repair expects a cell ref or configured provider`);
       return kernelBus.repair(req);
     },
-    vaultScan: async (text) => {
-      const raw = await vaultVia("vault.scan", { text });
-      return {
-        leaked: raw["leaked"] === true,
-        ...(typeof raw["redacted"] === "string" ? { redacted: raw["redacted"] } : {}),
-        ...(raw["confidence"] === "high" || raw["confidence"] === "low" ? { confidence: raw["confidence"] } : {}),
-        ...(typeof raw["kind"] === "string" ? { kind: raw["kind"] } : {}),
-      };
-    },
+    vaultScan: async (text) => vaultVia("vault.scan", { text }),
     vaultSecretSet: async (vaultRef, secret) => vaultVia("vault.secret_set", { vault_ref: vaultRef, secret }),
-    vaultReload: async (vaultRefs) => vaultVia("vault.reload", { vault_refs: [...vaultRefs] }),
-    vaultCheck: async (vaultRefs) => {
-      await vaultVia("vault.check", { vault_refs: [...vaultRefs] });
-    },
+    vaultReload: async (vaultRefs) => vaultVia("vault.reload", { vault_refs: vaultRefs }),
+    vaultCheck: async (vaultRefs) => vaultVia("vault.check", { vault_refs: vaultRefs }),
     stop: async () => {
       try {
         await kernelBus.stop();

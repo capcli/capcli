@@ -18,8 +18,7 @@ import { insertJournalInTxn } from "./journal.wire.js";
 import { settleOutboxFromServer } from "./outbox-ops.wire.js";
 import { insertIoOutboxRowInTxn, readOutboxReplyTargetInTxn } from "./outbox.wire.js";
 import { cancelAwaitTimeoutsInTxn, enqueueReplyInTxn, insertSignalInTxn } from "./signal-store.wire.js";
-import { assertMirrorNotFenced, assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
-import { bumpMutationSeq, inImmediateTxn } from "./store-txn.wire.js";
+import { assertMirrorNotFenced, bumpMutationSeq, inImmediateTxn } from "./store-txn.wire.js";
 import type { EngineStore, SignalRow } from "./store.types.js";
 
 const applyCellWrite = (db: SqliteSession, cw: TurnCellWritePlan): void => {
@@ -169,7 +168,6 @@ export function markIoOutboxResult(
 }
 
 export function reconcileAmbiguousIoRow(store: EngineStore, input: ReconcileIoInput, normalizedReply: IoReply, nowMs: number): boolean {
-  assertMirrorSyncVerifiableSync(store);
   return inImmediateTxn(store, (db) => {
     const raw = readOutboxReplyTargetInTxn(db, input.io_id, true);
     if (raw === null) return false;
@@ -203,7 +201,6 @@ export function settleScenarioOutboxItem(
   reply: IoReply | null,
   nowMs: number,
 ): void {
-  assertMirrorSyncVerifiableSync(store);
   inImmediateTxn(store, (db) => {
     const raw = readOutboxReplyTargetInTxn(db, outboxId);
     if (raw === null) throw contractError(`io_outbox ${outboxId} not found`);

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeResourceSpecCore, initRuntimeMeta, openEngineStore, withEngineDb } from "@capcli/engine";
+import { decodeResourceSpecCore, inImmediateTxn, initRuntimeMeta, openEngineStore, withTableOwnerDb } from "@capcli/engine";
 import {
   DEFAULT_SYSTEM_BLOBS,
   DEFAULT_SYSTEM_LIMITS,
@@ -46,6 +46,7 @@ import {
   parseLoadedResourcesCore,
 } from "../src/loaded-cells.core.js";
 import { syncOpenApiResource } from "../src/openapi.wire.js";
+import { insertPendingApply, listPendingApplies } from "../src/pending-apply.wire.js";
 import { createScenarioHarness } from "../src/scenario-run.wire.js";
 import {
   cleanupStagingDir,
@@ -311,6 +312,69 @@ describe("apply cutover and queued apply", () => {
       store.close();
     }
   });
+
+  test("stage and reject under mirror_sync without a mirror binding fence unleased, pending row untouched", async () => {
+    const mirrorConfig = CONFIG.replace('"mirror_sync":false', '"mirror_sync":true');
+    const stageDir = makeDir();
+    const stageStore = openEngineStore(join(stageDir, "private", "capcli.db"), { kind: "bootstrap" });
+    try {
+      initRuntimeMeta(stageStore, "inst_gov_mirror_stage", mirrorConfig);
+      const staged = makeStaged(stageDir, "9".repeat(64));
+      await expect(
+        applyBundleCutover(stageStore, staged, null, {
+          env: "dev",
+          principal: "human",
+          rootId: "root",
+          proposedBy: "test",
+          stateDir: stageDir,
+          bundlesDir: join(stageDir, "private", "bundles"),
+          snapshotDir: join(stageDir, "private", "snapshots"),
+          stage: true,
+        }),
+      ).rejects.toThrow(/mirror_sync is on but no mirror binding/);
+      expect(withTableOwnerDb(stageStore, "pending_applies", "ro", (db) => listPendingApplies(db))).toEqual([]);
+    } finally {
+      stageStore.close();
+    }
+
+    const rejectDir = makeDir();
+    const rejectStore = makeStore(rejectDir);
+    try {
+      withTableOwnerDb(rejectStore, "pending_applies", "rw", (db) =>
+        insertPendingApply(
+          db,
+          {
+            id: "pending_mirror",
+            root_id: "root",
+            bundle_sha256: "8".repeat(64),
+            base_bundle_sha: null,
+            env: "dev",
+            change_class: "additive_surface",
+            proposed_by: "test",
+            created_at: 1,
+            status: "pending",
+          },
+          1,
+        ),
+      );
+      inImmediateTxn(rejectStore, (db) => db.run("UPDATE runtime_meta SET instance_config_json = ? WHERE id = 1", [mirrorConfig]));
+      await expect(
+        resolveQueuedApply({
+          store: rejectStore,
+          pendingId: "pending_mirror",
+          action: "reject",
+          principal: "human",
+          stateDir: rejectDir,
+          bundlesDir: join(rejectDir, "private", "bundles"),
+          snapshotDir: join(rejectDir, "private", "snapshots"),
+        }),
+      ).rejects.toThrow(/mirror_sync is on but no mirror binding/);
+      const rows = withTableOwnerDb(rejectStore, "pending_applies", "ro", (db) => listPendingApplies(db));
+      expect(rows.map((row) => row.status)).toEqual(["pending"]);
+    } finally {
+      rejectStore.close();
+    }
+  });
 });
 
 describe("scenario harness and upcast", () => {
@@ -320,7 +384,7 @@ describe("scenario harness and upcast", () => {
     const staged = makeStaged(stateDir, sha);
     const store = makeStore(stateDir);
     try {
-      withEngineDb(store, "rw", (db) => {
+      inImmediateTxn(store, (db) => {
         db.run(
           "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', X'', 1000)",
           [sha, canonicalizeJcs(staged.registry)],
@@ -393,7 +457,7 @@ describe("scenario harness and upcast", () => {
     const staged = makeStaged(stateDir, sha, 2);
     const store = makeStore(stateDir);
     try {
-      withEngineDb(store, "rw", (db) => {
+      inImmediateTxn(store, (db) => {
         db.run(
           "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, last_ts) VALUES ('order', 'tenant', '_singleton', 1, 1, 'clean', '{\"total\":1}', 'active', 1000)",
         );

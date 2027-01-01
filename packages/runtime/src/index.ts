@@ -39,15 +39,11 @@ export {
 } from "./fs.adapter.js";
 
 export {
-  dirOfPath,
   isAbsolutePath,
   isPathInsideDir,
   joinPath,
-  joinPosix,
-  normPosix,
   parentDir,
   relativePath,
-  relativePosix,
   relativizeWorkspacePath,
   resolvePath,
   resolveWorkspaceDir,
@@ -95,8 +91,6 @@ export type {
   PinnedHttpResponse,
   PinnedTransportOptions,
 } from "./http-client.adapter.js";
-export { createSocketWriter, flushDrainedWriter, startRawHttpServer } from "./http-server.adapter.js";
-export type { SocketWriter } from "./http-server.adapter.js";
 export { formatJsonHttpResponse, formatTypedHttpError, startPolicyHttpServer } from "./http-server.wire.js";
 
 export { loadTlsEnv, loadTlsMaterial, materializeTlsOptions } from "./tls.wire.js";
@@ -104,13 +98,15 @@ export { loadTlsEnv, loadTlsMaterial, materializeTlsOptions } from "./tls.wire.j
 export {
   awaitListenerReady,
   connectSocket,
+  createSocketWriter,
   ensurePrivateSocketDir,
+  flushDrainedWriter,
   ipVersion,
   listenSocket,
   namedPipePath,
   probeUnixSocket,
 } from "./socket.adapter.js";
-export type { RuntimeListener, RuntimeSocket } from "./socket.adapter.js";
+export type { RuntimeListener, RuntimeSocket, SocketWriter } from "./socket.adapter.js";
 export {
   UnixSocketRequestError,
   createIpcSocketTransport,

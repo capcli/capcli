@@ -316,10 +316,37 @@ describe("caps projection cores", () => {
   test("projectServersCore status ladder", () => {
     const servers = projectServersCore(
       [
-        { id: "a", ok: true, high_water_commit_seq: 9 },
-        { id: "b", ok: true, high_water_commit_seq: 0, rebuilding: true },
-        { id: "c", ok: true, high_water_commit_seq: 0, degraded: true },
-        { id: "d", ok: false, high_water_commit_seq: 0, quarantined_count: 3 },
+        {
+          id: "a",
+          status: "up",
+          ok: true,
+          high_water_commit_seq: 9,
+          lag_commit_seq: 1,
+          quarantined_count: 0,
+          degraded: false,
+          rebuilding: false,
+        },
+        {
+          id: "b",
+          status: "rebuilding",
+          ok: true,
+          high_water_commit_seq: 0,
+          lag_commit_seq: 10,
+          quarantined_count: 0,
+          degraded: false,
+          rebuilding: true,
+        },
+        {
+          id: "c",
+          status: "degraded",
+          ok: true,
+          high_water_commit_seq: 0,
+          lag_commit_seq: 10,
+          quarantined_count: 0,
+          degraded: true,
+          rebuilding: false,
+        },
+        { id: "d", status: "down", ok: false, high_water_commit_seq: 0, quarantined_count: 3 },
       ],
       10,
     );
@@ -732,7 +759,7 @@ describe("sync scope meta + entity policy cores", () => {
     expect(mergeKnownFieldsCore(undefined, undefined)).toBeUndefined();
   });
 
-  test("parseScopeMetadataCore + prefix hit resolution", () => {
+  test("parseScopeMetadataCore + prefix hit resolution", async () => {
     expect(parseScopeMetadataCore(null)).toBeNull();
     expect(parseScopeMetadataCore("{bad")).toBeNull();
     expect(parseScopeMetadataCore("[1]")).toBeNull();
@@ -755,7 +782,7 @@ describe("sync scope meta + entity policy cores", () => {
       extractScopeParamsCore({ scope: "s", command: "query", canonical_filters: null, authz_identity: "a", schema_hash: "h" }),
     ).toEqual({});
     const cacheDir = tempRoot();
-    const cache = openSyncCacheDb(buildSyncDbConfig(cacheDir));
+    const cache = await openSyncCacheDb(buildSyncDbConfig(cacheDir));
     try {
       const meta = (scope: string) => ({
         scope,

@@ -12,7 +12,7 @@ import { claimMirrorOnBoot, initMirrorSeed, shipWalChunks } from "../src/mirror.
 import { readS3CredentialsFromEnv } from "../src/s3.wire.js";
 import { checkpointSqliteTruncate } from "../src/sqlite-file.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { disableWalAutocheckpoint, withEngineDb } from "../src/store-txn.wire.js";
+import { disableWalAutocheckpoint, withStoreDb } from "../src/store-txn.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { scanWalCore } from "../src/wal.core.js";
 
@@ -115,7 +115,7 @@ const makeSourceDb = (label: string): { dbPath: string; store: ReturnType<typeof
 };
 
 const writeHeartbeat = (store: ReturnType<typeof openEngineStore>, ts: number): void => {
-  withEngineDb(store, "rw", (db) => db.run("UPDATE runtime_meta SET heartbeat_ts = ? WHERE id = 1", [ts]));
+  withStoreDb(store, "rw", (db) => db.run("UPDATE runtime_meta SET heartbeat_ts = ? WHERE id = 1", [ts]));
 };
 
 const readHeartbeat = (dbPath: string): number => {

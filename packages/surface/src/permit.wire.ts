@@ -32,6 +32,7 @@ import { authorizePermitInspect, resolveRequestPermit } from "./auth.wire.js";
 import { admitOptionsOf, runAdmitVerb } from "./emit.wire.js";
 import { projectInspectPermit } from "./inspect.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
+import { shipMirrorWriteVerbResult } from "./mirror-sync.wire.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "./permit-secret.wire.js";
 import { listPendingAppliesForSurface } from "./store.wire.js";
 
@@ -79,7 +80,6 @@ async function runPermitRevokeVerb(
       nextCommand: `capcli permit revoke ${target} --confirm`,
     };
   if (!opts.confirm) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "permit revoke requires --dry-run or --confirm" });
-  await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
   const revoked = await revokePermit(store, target, nowMs(), ctx.mirror);
   return { ok: true, verb: "permit", stateModified: revoked, data: { permit_id: target, revoked }, nextCommand: "capcli permit list" };
 }
@@ -205,12 +205,13 @@ async function runPermitGrantVerb(
       nextCommand: "capcli permit grant --rights <a,b>",
     };
   }
-  await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
+  const lease = await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
   const granted = auth.scope_key === "*" ? grantPermit(store, grantSpec) : grantPermitFromGrantor(store, auth.id, grantSpec);
-  return {
-    ok: true,
+  return shipMirrorWriteVerbResult({
+    store,
+    mirror: ctx.mirror,
+    lease,
     verb: "permit",
-    stateModified: true,
     data: {
       permit_id: granted.permit_id,
       token: granted.token,
@@ -222,7 +223,7 @@ async function runPermitGrantVerb(
       rights: [...rights],
     },
     nextCommand: "capcli status",
-  };
+  });
 }
 
 export async function runPermitVerb(

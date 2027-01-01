@@ -8,7 +8,7 @@ import {
   type JcsValue,
   type ParsedSignalTarget,
   type RuntimeEnv,
-  type SignalPrecondition,
+  type ViewFenceSpec,
   admittedTarget,
   cellTypeOf,
   createCapcliError,
@@ -37,34 +37,43 @@ const denial = (code: DiagnosticCode, remedy: string, measured?: number, ceiling
   error: createCapcliError({ code, remedy, culprit: "caller", measured, ceiling }),
 });
 
-export const fenceDenialsCore = (input: PreTurnPolicyInput): readonly (PreTurnDenial | null)[] => [
-  input.expectedEpoch !== undefined && input.expectedEpoch !== input.liveEpoch
-    ? denial(
-        DiagCode.E_STALE_FENCE,
-        `epoch drifted: expected ${input.expectedEpoch}, live ${input.liveEpoch}`,
-        input.liveEpoch,
-        input.expectedEpoch,
-      )
-    : null,
+type AdmissionFenceInput =
+  | {
+      readonly kind: "epoch";
+      readonly expectedEpoch: number | undefined;
+      readonly liveEpoch: number;
+      readonly targetKey: string;
+      readonly fenceCols: readonly string[];
+    }
+  | {
+      readonly kind: "view";
+      readonly viewFence: ViewFenceSpec | null;
+      readonly actualResultSha256: string | null;
+    };
+
+export function evaluateAdmissionFenceCore(input: AdmissionFenceInput): PreTurnDenial | null {
+  if (input.kind === "view") {
+    if (input.viewFence === null || input.actualResultSha256 === input.viewFence.expected_result_sha256) return null;
+    return denial(DiagCode.E_CAS_DRIFT, `view fence ${input.viewFence.view_id} drifted`);
+  }
+  if (input.expectedEpoch === undefined || input.expectedEpoch === input.liveEpoch) return null;
+  const remedy =
+    input.fenceCols.length > 0
+      ? `epoch mismatch on ${input.targetKey} [${input.fenceCols.join(",")}]`
+      : `epoch drifted: expected ${input.expectedEpoch}, live ${input.liveEpoch}`;
+  return denial(DiagCode.E_STALE_FENCE, remedy, input.liveEpoch, input.expectedEpoch);
+}
+
+const fenceDenialsCore = (input: PreTurnPolicyInput): readonly (PreTurnDenial | null)[] => [
+  evaluateAdmissionFenceCore({
+    kind: "epoch",
+    expectedEpoch: input.expectedEpoch,
+    liveEpoch: input.liveEpoch,
+    targetKey: input.target,
+    fenceCols: [],
+  }),
   input.fenceMatch === false ? denial(DiagCode.E_CAS_DRIFT, `view fence ${input.fenceViewId ?? ""} drifted`) : null,
 ];
-
-function evaluateAdmissionFenceCore(
-  precondition: SignalPrecondition | null,
-  liveEpoch: number,
-  targetKey: string,
-  fenceCols: readonly string[],
-): void {
-  if (precondition?.expected_epoch !== undefined && precondition.expected_epoch !== liveEpoch) {
-    throw createCapcliError({
-      code: DiagCode.E_STALE_FENCE,
-      remedy: `epoch mismatch on ${targetKey} [${fenceCols.join(",")}]`,
-      culprit: "caller",
-      measured: liveEpoch,
-      ceiling: precondition.expected_epoch,
-    });
-  }
-}
 
 const collectCellFenceCols = (reg: RegistryJson | null, parsed: ParsedSignalTarget): readonly string[] => {
   if (parsed.kind !== "cell") return [];
@@ -264,7 +273,14 @@ export function assertPreTurnPolicyCore(input: PreTurnPolicyInput, stage: PreTur
 }
 
 export function assertAdmissionFenceCore(input: AdmissionEmitInput, adm: AdmissionContext): void {
-  evaluateAdmissionFenceCore(input.precondition ?? null, adm.liveEpoch, adm.targetKey, adm.fenceCols);
+  const fenceDenial = evaluateAdmissionFenceCore({
+    kind: "epoch",
+    expectedEpoch: input.precondition?.expected_epoch,
+    liveEpoch: adm.liveEpoch,
+    targetKey: adm.targetKey,
+    fenceCols: adm.fenceCols,
+  });
+  if (fenceDenial !== null) throw fenceDenial.error;
 }
 
 export function validateAdmissionChecks(args: {

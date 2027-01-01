@@ -26,7 +26,7 @@ export async function runUpCommand(
   let detach: (() => void) | undefined;
   const stopRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
   try {
-    syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
+    syncDbHandle = await openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
     const handle = syncDbHandle;
     const env = assertEnvMatch(store, opts.env);
     const rpcEndpoint = resolveDaemonBindSocket(ctx.stateDir, rpcAddr);

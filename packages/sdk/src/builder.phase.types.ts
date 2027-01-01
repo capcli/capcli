@@ -33,6 +33,14 @@ export type ContractIoRes<R extends keyof ContractIoMap & string, O extends keyo
   ? TRes
   : JcsValue;
 
+export type CellTurnCtx<
+  TCellId extends string,
+  TMode extends CellMode,
+  TState,
+  TSelfMsg extends string,
+  TTaint extends Taint = Taint,
+> = CellContext<TMode, TState, TSelfMsg, TTaint, ContractSendMap, ContractIoMap, TCellId>;
+
 export type ContractViewsMap = ResolveAugmentedMap<
   Views,
   Readonly<Record<string, { readonly params: JcsObject; readonly row: JcsObject }>>
@@ -152,7 +160,7 @@ export type CellHandlersMap<
       TState,
       InferMessagePayload<TMsgs[K]>,
       InferMessageViews<TMsgs[K], TViews>,
-      CellContext<TMode, TState, keyof TMsgs & string, InferHandlerTaint<TMsgs[K]>, ContractSendMap, ContractIoMap, TCellId>
+      CellTurnCtx<TCellId, TMode, TState, keyof TMsgs & string, InferHandlerTaint<TMsgs[K]>>
     >,
   ) => readonly EffectLike[];
 };
@@ -170,13 +178,7 @@ export interface CellSubscribeSpec<
   readonly require_clean?: boolean | undefined;
   readonly transitions?: readonly TransitionPair[] | undefined;
   readonly handle: (
-    args: CellTurnHandlerArgs<
-      TMode,
-      TState,
-      NoInfer<TPayload>,
-      TViews,
-      CellContext<TMode, TState, TSelfMsg, TTaint, ContractSendMap, ContractIoMap, TCellId>
-    >,
+    args: CellTurnHandlerArgs<TMode, TState, NoInfer<TPayload>, TViews, CellTurnCtx<TCellId, TMode, TState, TSelfMsg, TTaint>>,
   ) => readonly EffectLike[];
 }
 

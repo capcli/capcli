@@ -1,10 +1,29 @@
-import { type EngineStore, flushMirrorCheckpoint, readInstanceConfig, shipWalChunks } from "@capcli/engine";
-import { assertMirrorUri } from "@capcli/protocol";
+import {
+  type EngineStore,
+  type MirrorBinding,
+  flushMirrorCheckpoint,
+  readInstanceConfig,
+  shipMirrorForWrite,
+  shipWalChunks,
+} from "@capcli/engine";
+import { type CapcliVerb, type MirrorLease, type VerbResult, assertMirrorUri } from "@capcli/protocol";
 import { nowMs, readEnvVar, readOptionalTextFile } from "@capcli/runtime";
 import type { MirrorController } from "./mirror-controller.wire.js";
 
 import type { Semaphore } from "@capcli/protocol";
 import { resolveMirrorUriCore } from "./surface-policy.core.js";
+
+export async function shipMirrorWriteVerbResult(input: {
+  readonly store: EngineStore;
+  readonly mirror: MirrorBinding | undefined;
+  readonly lease: MirrorLease | undefined;
+  readonly verb: CapcliVerb;
+  readonly data: VerbResult["data"];
+  readonly nextCommand: string;
+}): Promise<VerbResult> {
+  await shipMirrorForWrite(input.store, input.mirror, nowMs(), input.lease);
+  return { ok: true, verb: input.verb, stateModified: true, data: input.data, nextCommand: input.nextCommand };
+}
 
 export function resolveWorkspaceMirror(workspaceDir: string, explicitMirror?: string): string | undefined {
   const chosen = resolveMirrorUriCore(explicitMirror, readEnvVar("CAPCLI_MIRROR"), readOptionalTextFile(`${workspaceDir}/.capcli-root`));

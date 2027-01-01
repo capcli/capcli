@@ -4,7 +4,6 @@ import { zstdCompressBytes } from "@capcli/runtime";
 import { insertJournalInTxn, systemJournalInsert } from "./journal.wire.js";
 import { cachedRegistry } from "./registry.core.js";
 import { readAppliedBundle, readRuntimeMeta } from "./store-meta.wire.js";
-import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import { bumpMutationSeq, inImmediateTxn } from "./store-txn.wire.js";
 import type { CellRow, EngineStore } from "./store.types.js";
 
@@ -15,7 +14,6 @@ export function repairQuarantinedCell(
   dropPoison: boolean,
   nowMs: number,
 ): CellRepairResult {
-  assertMirrorSyncVerifiableSync(store);
   const meta = readRuntimeMeta(store);
   const bundle = meta.active_bundle_sha !== null ? readAppliedBundle(store, meta.active_bundle_sha) : null;
   const registry: RegistryJson | null = cachedRegistry(store, bundle?.registry_json ?? null, bundle?.bundle_sha256);

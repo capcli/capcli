@@ -8,7 +8,7 @@ import {
   vaultLeakDetectedError,
   vaultScanUnavailableError,
 } from "@capcli/protocol";
-import type { EngineHandleOptions, WorkerRunOptions } from "./driver.types.js";
+import type { EngineExecDeps, WorkerRunOptions } from "./driver.types.js";
 
 import { deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 import type { EngineStore } from "./store.types.js";
@@ -19,11 +19,21 @@ export interface ExecutionContext {
   readonly config: () => InstanceConfig;
   readonly registry: () => RegistryJson | null;
   readonly workerOpts: () => WorkerRunOptions;
-  readonly options: EngineHandleOptions;
+  readonly deps: EngineExecDeps;
   readonly vaultScanRequired: () => boolean;
 }
 
-export function loadExecutionContext(store: EngineStore, options: EngineHandleOptions = {}): ExecutionContext {
+export function governanceSnapshotWorkerOpts(store: EngineStore): WorkerRunOptions {
+  return loadExecutionContext(store, {
+    mode: "governance_snapshot",
+    mirror: null,
+    vaultScan: null,
+    sqlViewQuery: null,
+    requireVaultScan: false,
+  }).workerOpts();
+}
+
+export function loadExecutionContext(store: EngineStore, deps: EngineExecDeps): ExecutionContext {
   const stateDir = deriveStateDirFromDbPathCore(store.dbPath);
   const caches = store.caches;
   const loadConfig = (): InstanceConfig => {
@@ -38,10 +48,9 @@ export function loadExecutionContext(store: EngineStore, options: EngineHandleOp
     config: loadConfig,
     registry: () => readActiveRegistry(store),
     workerOpts: () => ({ sandbox: loadConfig().worker?.sandbox, env: loadConfig().env }),
-    options,
+    deps,
     vaultScanRequired: () =>
-      options.requireVaultScan === true ||
-      objectValues(readActiveRegistry(store)?.resources ?? {}).some((resource) => resource.vault_refs.length > 0),
+      deps.requireVaultScan || objectValues(readActiveRegistry(store)?.resources ?? {}).some((resource) => resource.vault_refs.length > 0),
   };
 }
 
@@ -56,8 +65,8 @@ const scanFault = (exec: ExecutionContext, err: unknown): VaultScanResponse => {
 };
 
 async function scanVaultText(exec: ExecutionContext, text: string): Promise<VaultScanResponse> {
-  const scan = exec.options.vaultScan;
-  if (scan === undefined || scan === null) {
+  const scan = exec.deps.vaultScan;
+  if (scan === null) {
     if (exec.vaultScanRequired()) throw vaultScanUnavailableError();
     return { leaked: false };
   }
@@ -69,8 +78,7 @@ async function scanVaultText(exec: ExecutionContext, text: string): Promise<Vaul
 }
 
 export function assertVaultScanAvailable(exec: ExecutionContext): void {
-  if ((exec.options.vaultScan === undefined || exec.options.vaultScan === null) && exec.vaultScanRequired())
-    throw vaultScanUnavailableError();
+  if (exec.deps.vaultScan === null && exec.vaultScanRequired()) throw vaultScanUnavailableError();
 }
 
 export async function assertVaultScanClean(exec: ExecutionContext, text: string): Promise<void> {

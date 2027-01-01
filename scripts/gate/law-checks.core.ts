@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { isExported } from "./ast-shared.core.js";
+import { foldStringExpr, isExported } from "./ast-shared.core.js";
 import { type GateIssue, addNodeIssue, isProductSrc } from "./types.core.js";
 
 const BANNED_REFLECTION_IDENTIFIERS: ReadonlySet<string> = new Set(["applyWithArg", "ownPropValue", "createWithDescriptors"]);
@@ -120,42 +120,6 @@ function checkKernelIsolation(sf: ts.SourceFile, relPath: string, issues: GateIs
   visit(sf);
 }
 
-function foldTemplate(node: ts.TemplateExpression): string | null {
-  return node.templateSpans.reduce<string | null>((out, span) => {
-    if (out === null) return null;
-    const part = foldStringExpr(span.expression);
-    return part === null ? null : out + part + span.literal.text;
-  }, node.head.text);
-}
-
-function foldFromCharCode(node: ts.CallExpression): string | null {
-  if (!ts.isPropertyAccessExpression(node.expression) || !ts.isIdentifier(node.expression.expression)) return null;
-  if (node.expression.expression.text !== "String" || node.expression.name.text !== "fromCharCode") return null;
-  const codes = node.arguments.map((a) => (ts.isNumericLiteral(a) ? Number(a.text) : Number.NaN));
-  return codes.every((c) => Number.isFinite(c)) ? String.fromCharCode(...codes) : null;
-}
-
-function foldJoin(node: ts.CallExpression): string | null {
-  if (!ts.isPropertyAccessExpression(node.expression) || node.expression.name.text !== "join") return null;
-  if (!ts.isArrayLiteralExpression(node.expression.expression)) return null;
-  const sep = node.arguments[0] === undefined ? "" : foldStringExpr(node.arguments[0]);
-  const parts = node.expression.expression.elements.map((el) => foldStringExpr(el));
-  return sep !== null && parts.every((part) => part !== null) ? parts.map((part) => part ?? "").join(sep) : null;
-}
-
-export function foldStringExpr(node: ts.Node): string | null {
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
-  if (ts.isParenthesizedExpression(node)) return foldStringExpr(node.expression);
-  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    const left = foldStringExpr(node.left);
-    const right = foldStringExpr(node.right);
-    return left !== null && right !== null ? left + right : null;
-  }
-  if (ts.isTemplateExpression(node)) return foldTemplate(node);
-  if (ts.isCallExpression(node)) return foldFromCharCode(node) ?? foldJoin(node);
-  return null;
-}
-
 function normalizedDyffr(text: string): boolean {
   return text
     .toLowerCase()
@@ -219,22 +183,35 @@ function checkParameter(sf: ts.SourceFile, relPath: string, node: ts.ParameterDe
     );
 }
 
-function checkTableOwnerRuntimeBindings(sf: ts.SourceFile, relPath: string, node: ts.ImportDeclaration, issues: GateIssue[]): boolean {
+const TABLE_OWNER_STORE_TXN_BINDINGS: ReadonlySet<string> = new Set(["withStoreDb", "inBootTxn", "assertMirrorNotFenced"]);
+
+function checkTableOwnerNamedBindings(
+  sf: ts.SourceFile,
+  relPath: string,
+  node: ts.ImportDeclaration,
+  allowed: ReadonlySet<string>,
+  source: string,
+  issues: GateIssue[],
+): boolean {
   const bindings = node.importClause?.namedBindings;
   if (bindings === undefined || !ts.isNamedImports(bindings)) return false;
   for (const el of bindings.elements) {
     const name = (el.propertyName ?? el.name).text;
-    if (name !== "SqliteSession")
+    if (!allowed.has(name))
       addNodeIssue(
         sf,
         relPath,
         el,
         "table-owner-import",
-        `table-owner wire may import only SqliteSession from @capcli/runtime, not '${name}'`,
+        `table-owner wire may import only { ${[...allowed].join(", ")} } from ${source}, not '${name}'`,
         issues,
       );
   }
   return true;
+}
+
+function tableOwnerRuntimeBindings(relPath: string): ReadonlySet<string> {
+  return relPath === "packages/engine/src/blob.wire.ts" ? new Set(["SqliteSession", "sha256Bytes"]) : new Set(["SqliteSession"]);
 }
 
 function checkTableOwnerImport(sf: ts.SourceFile, relPath: string, node: ts.ImportDeclaration, issues: GateIssue[]): void {
@@ -242,13 +219,23 @@ function checkTableOwnerImport(sf: ts.SourceFile, relPath: string, node: ts.Impo
   const specifier = node.moduleSpecifier.text;
   if (specifier === "@capcli/protocol") return;
   if (specifier.startsWith("./") && (specifier.endsWith(".types.js") || specifier.endsWith(".core.js"))) return;
-  if (specifier === "@capcli/runtime" && checkTableOwnerRuntimeBindings(sf, relPath, node, issues)) return;
+  if (
+    specifier === "@capcli/runtime" &&
+    checkTableOwnerNamedBindings(sf, relPath, node, tableOwnerRuntimeBindings(relPath), "@capcli/runtime", issues)
+  )
+    return;
+  if (
+    specifier === "./store-txn.wire.js" &&
+    relPath.startsWith("packages/engine/src/") &&
+    checkTableOwnerNamedBindings(sf, relPath, node, TABLE_OWNER_STORE_TXN_BINDINGS, "./store-txn.wire.js", issues)
+  )
+    return;
   addNodeIssue(
     sf,
     relPath,
     node,
     "table-owner-import",
-    `table-owner wire imports local *.types.ts/*.core.ts, @capcli/protocol, and { SqliteSession } from @capcli/runtime only, got '${specifier}'`,
+    `table-owner wire imports local *.types.ts/*.core.ts, @capcli/protocol, { SqliteSession } from @capcli/runtime (blob.wire.ts also { sha256Bytes }), and sealed { withStoreDb, inBootTxn, assertMirrorNotFenced } from ./store-txn.wire.js only, got '${specifier}'`,
     issues,
   );
 }

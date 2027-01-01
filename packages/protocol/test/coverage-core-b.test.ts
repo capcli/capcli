@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   assertBundleSha64,
+  assertHttpBindPolicy,
   assertJcsObject,
   assertJsonText,
   assertManifestHashesCore,
@@ -9,6 +10,7 @@ import {
   buildTransportOkResult,
   formatJsonHttpError,
   hostHeaderOk,
+  httpRequireBearer,
   mapWaitFailure,
   optBool,
   optEnum,
@@ -16,7 +18,6 @@ import {
   optObj,
   optStr,
   parseManifestAnchorCore,
-  parseRawHttpRequest,
   readSqlString,
   reqInt,
   reqNonEmptyStr,
@@ -27,7 +28,6 @@ import {
   stripSqlLiteralsAndComments,
   unwrapOptional,
   unwrapSchemaTracked,
-  utf8Bytes,
   validateResourceSpec,
 } from "../src/index.js";
 import type { ResourceSpec, SchemaNode, VerbResult, WaitOutcome } from "../src/index.js";
@@ -128,8 +128,7 @@ describe("errors projections", () => {
   });
 });
 
-describe("http policy raw parsing", () => {
-  const raw = (text: string) => parseRawHttpRequest(utf8Bytes(text), 1024);
+describe("http policy helpers", () => {
   test("hostHeaderOk bind variants and bad host", () => {
     expect(hostHeaderOk("example.com:8080", "0.0.0.0", 8080)).toBe(true);
     expect(hostHeaderOk("example.com:8080", "::", 8080)).toBe(true);
@@ -137,31 +136,23 @@ describe("http policy raw parsing", () => {
     expect(hostHeaderOk("other.com", "example.com", 80)).toBe(false);
     expect(hostHeaderOk("[::1]:99999", "127.0.0.1", 80)).toBe(false);
     expect(hostHeaderOk("bad host!", "127.0.0.1", 80)).toBe(false);
+    expect(hostHeaderOk(undefined, "127.0.0.1", 80)).toBe(false);
+    expect(hostHeaderOk("127.0.0.1:80", "127.0.0.1", 80)).toBe(true);
+    expect(hostHeaderOk("127.0.0.1:81", "127.0.0.1", 80)).toBe(false);
+    expect(hostHeaderOk("example.com", "127.0.0.1", 80)).toBe(false);
   });
-  test("duplicate singleton headers rejected", () => {
-    const dupHost = raw("GET / HTTP/1.1\r\nhost: a\r\nhost: b\r\n\r\n");
-    expect(dupHost).toEqual({ kind: "error", status: 403, message: "host header rejected" });
-    const dupCl = raw("POST / HTTP/1.1\r\nhost: a\r\ncontent-length: 0\r\ncontent-length: 0\r\n\r\n");
-    expect(dupCl.kind).toBe("error");
-    if (dupCl.kind === "error") expect(dupCl.message).toContain("duplicate content-length");
-  });
-  test("malformed utf8 headers rejected", () => {
-    const head = utf8Bytes("GET / HTTP/1.1\r\nhost: a\r\nx-bad: ");
-    const bytes = new Uint8Array([...head, 0xff, 0xfe, 13, 10, 13, 10]);
-    expect(parseRawHttpRequest(bytes, 10)).toEqual({ kind: "error", status: 400, message: "malformed headers" });
-  });
-  test("chunked trailers, incomplete trailer, TE conflicts", () => {
-    const trailer = raw("POST /x HTTP/1.1\r\nhost: a\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nx-trailer: v\r\n\r\n");
-    expect(trailer.kind).toBe("request");
-    if (trailer.kind === "request") expect(new TextDecoder().decode(trailer.request.body)).toBe("abc");
-    const incompleteTrailer = raw("POST /x HTTP/1.1\r\nhost: a\r\ntransfer-encoding: chunked\r\n\r\n0\r\nx-trailer: v");
-    expect(incompleteTrailer.kind).toBe("incomplete");
-    const both = raw("POST /x HTTP/1.1\r\nhost: a\r\ntransfer-encoding: chunked\r\ncontent-length: 3\r\n\r\nabc");
-    expect(both).toEqual({ kind: "error", status: 400, message: "content-length with transfer-encoding rejected" });
-    const unsupported = raw("POST /x HTTP/1.1\r\nhost: a\r\ntransfer-encoding: gzip\r\n\r\n");
-    expect(unsupported).toEqual({ kind: "error", status: 400, message: "unsupported transfer-encoding" });
-    const noCrlfChunk = raw("POST /x HTTP/1.1\r\nhost: a\r\ntransfer-encoding: chunked\r\n\r\n3");
-    expect(noCrlfChunk.kind).toBe("incomplete");
+  test("assertHttpBindPolicy and httpRequireBearer", () => {
+    const base = { httpsMessage: "https needs tls", plaintextMessage: "plaintext non-loopback" };
+    expect(() => assertHttpBindPolicy({ ...base, hostname: "127.0.0.1", tlsPresent: false })).not.toThrow();
+    expect(() => assertHttpBindPolicy({ ...base, hostname: "example.com", tlsPresent: true })).not.toThrow();
+    expect(() =>
+      assertHttpBindPolicy({ ...base, hostname: "example.com", tlsPresent: false, allow_plaintext_non_loopback: true }),
+    ).not.toThrow();
+    expect(() => assertHttpBindPolicy({ ...base, hostname: "example.com", tlsPresent: false })).toThrow("plaintext non-loopback");
+    expect(() => assertHttpBindPolicy({ ...base, hostname: "127.0.0.1", https: true, tlsPresent: false })).toThrow("https needs tls");
+    expect(httpRequireBearer("127.0.0.1", false)).toBe(false);
+    expect(httpRequireBearer("127.0.0.1", true)).toBe(true);
+    expect(httpRequireBearer("example.com", false)).toBe(true);
   });
   test("formatJsonHttpError 401 and extra headers", () => {
     const unauth = formatJsonHttpError(401, "nope");

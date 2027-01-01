@@ -1,0 +1,76 @@
+import { describe, expect, test } from "bun:test";
+import type { Effect } from "@capcli/protocol";
+import { type CellTurnCtx, cell, s } from "../src/index.js";
+
+declare module "../src/contracts.types.js" {
+  interface CellMessages {
+    readonly "turnctx.done": { readonly order_id: string };
+    readonly "turnctx.ping": { readonly order_id: string };
+  }
+  interface IoOperations {
+    readonly turnctx_io: {
+      readonly fetch: {
+        readonly req: { readonly order_id: string };
+        readonly res: { readonly ok: boolean };
+      };
+    };
+  }
+}
+
+interface ProbeState {
+  readonly status: string;
+}
+
+type ProbeCtx = CellTurnCtx<"turnctx", "partitioned", ProbeState, "done">;
+type CleanProbeCtx = CellTurnCtx<"turnctx", "partitioned", ProbeState, "done", "clean">;
+
+const probeEffects = (ctx: ProbeCtx): readonly Effect[] => [
+  ctx.mutate({ status: "done" }),
+  ctx.send("turnctx.done", { order_id: ctx.partitionKey }),
+  ctx.io("turnctx_io", "fetch", { order_id: ctx.partitionKey }, ctx.self("done")),
+  ...ctx.awaitSend(
+    "turnctx.done",
+    { order_id: ctx.partitionKey },
+    {
+      replyTo: ctx.self("done"),
+      timeoutSlot: "saga",
+      timeoutMs: 1_000,
+      onTimeout: ctx.self("done"),
+      timeoutPayload: { order_id: ctx.partitionKey },
+    },
+  ),
+];
+
+const cleanTaint = (ctx: CleanProbeCtx): "clean" => ctx.taint;
+
+const rejectedEffects = (ctx: ProbeCtx): readonly Effect[] => [
+  // @ts-expect-error send payload must match the contract map
+  ctx.send("turnctx.done", { wrong_id: ctx.partitionKey }),
+  // @ts-expect-error self target must be a declared self message
+  ctx.io("turnctx_io", "fetch", { order_id: ctx.partitionKey }, ctx.self("ping")),
+  // @ts-expect-error mutate state must match the cell state
+  ctx.mutate({ wrong_status: "done" }),
+];
+
+describe("CellTurnCtx", () => {
+  test("handler ctx delegates to a derived-ctx helper with contract-typed effects", () => {
+    const built = cell("turnctx")
+      .doc("probe")
+      .partitioned("order_id")
+      .state(s.object({ status: s.string() }))
+      .messages({
+        ping: { schema: s.object({ order_id: s.string() }), require_clean: true },
+        done: { schema: s.object({ order_id: s.string() }), require_clean: true },
+      })
+      .handlers({
+        ping: ({ ctx }) => [...probeEffects(ctx), ctx.fail(cleanTaint(ctx))],
+        done: () => [],
+      })
+      .fixtures((f) => [
+        f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { order_id: "ord_1" }, expectEffects: [] }),
+      ])
+      .build();
+    expect(built.manifest.id).toBe("turnctx");
+    expect(typeof rejectedEffects).toBe("function");
+  });
+});

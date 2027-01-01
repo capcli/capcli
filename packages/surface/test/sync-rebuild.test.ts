@@ -27,7 +27,7 @@ const errorCodeOf = (fn: () => void): string => {
   return "no-throw";
 };
 
-const putAndRead = (db: ReturnType<typeof openSyncCacheDb>): void => {
+const putAndRead = (db: Awaited<ReturnType<typeof openSyncCacheDb>>): void => {
   db.putState(
     { scope: "sc1", command: "inbox", canonical_filters: {}, authz_identity: "human:*", schema_hash: "h1" },
     { scope: "sc1", state_digest: "st1", cas: "1", entities: [{ id: "row1" }], read_epoch: 1, bundle_sha: "b1" },
@@ -36,14 +36,14 @@ const putAndRead = (db: ReturnType<typeof openSyncCacheDb>): void => {
 };
 
 describe("sync cache corruption rebuild", () => {
-  test("garbage file is quarantined with bytes intact and fresh cache works", () => {
+  test("garbage file is quarantined with bytes intact and fresh cache works", async () => {
     const dir = makeDir("garbage");
     const config = buildSyncDbConfig(dir);
     mkdirSync(dirname(config.dbPath), { recursive: true });
     const garbage = new Uint8Array(512).fill(0xab);
     writeFileSync(config.dbPath, garbage);
     writeFileSync(`${config.dbPath}-wal`, "wal-sidecar-bytes");
-    const db = openSyncCacheDb(config);
+    const db = await openSyncCacheDb(config);
     expect(db.getScopeMeta("sc1")).toBe(null);
     const outcome = db.consumeRebuildOutcome();
     expect(outcome?.reason.startsWith("corrupt:")).toBe(true);
@@ -53,21 +53,21 @@ describe("sync cache corruption rebuild", () => {
     expect(readFileSync(`${quarantinePath}-wal`, "utf8")).toBe("wal-sidecar-bytes");
     putAndRead(db);
     db.close();
-    const reopened = openSyncCacheDb(config);
+    const reopened = await openSyncCacheDb(config);
     expect(reopened.getScopeMeta("sc1")).not.toBe(null);
     expect(reopened.consumeRebuildOutcome()).toBe(null);
     expect(reopened.getBaseline("sc1", "st1")?.entities).toEqual([{ id: "row1" }]);
     reopened.close();
   });
 
-  test("future schema version 99 is quarantined and rebuilt", () => {
+  test("future schema version 99 is quarantined and rebuilt", async () => {
     const dir = makeDir("v99");
     const config = buildSyncDbConfig(dir);
     mkdirSync(dirname(config.dbPath), { recursive: true });
     const seed = new Database(config.dbPath, { create: true });
     seed.exec("CREATE TABLE baselines (x TEXT); PRAGMA user_version = 99;");
     seed.close();
-    const db = openSyncCacheDb(config);
+    const db = await openSyncCacheDb(config);
     expect(db.getScopeMeta("sc1")).toBe(null);
     const outcome = db.consumeRebuildOutcome();
     expect(outcome?.reason).toBe("schema_version_99");
@@ -76,13 +76,13 @@ describe("sync cache corruption rebuild", () => {
     db.close();
   });
 
-  test("allowRebuild=false refuses with E_SCHEMA_DRIFT and leaves file untouched", () => {
+  test("allowRebuild=false refuses with E_SCHEMA_DRIFT and leaves file untouched", async () => {
     const dir = makeDir("refuse");
     const config = buildSyncDbConfig(dir);
     mkdirSync(dirname(config.dbPath), { recursive: true });
     const garbage = new Uint8Array(256).fill(0xcd);
     writeFileSync(config.dbPath, garbage);
-    const refusing = openSyncCacheDb(config, { allowRebuild: false });
+    const refusing = await openSyncCacheDb(config, { allowRebuild: false });
     try {
       expect(errorCodeOf(() => refusing.getScopeMeta("sc1"))).toBe(DiagCode.E_SCHEMA_DRIFT);
     } finally {
@@ -96,7 +96,7 @@ describe("sync cache corruption rebuild", () => {
     seed.exec("CREATE TABLE baselines (x TEXT); PRAGMA user_version = 99;");
     seed.close();
     const before = readFileSync(config2.dbPath);
-    const refusing99 = openSyncCacheDb(config2);
+    const refusing99 = await openSyncCacheDb(config2);
     try {
       expect(errorCodeOf(() => refusing99.getScopeMeta("sc1"))).toBe(DiagCode.E_SCHEMA_DRIFT);
     } finally {

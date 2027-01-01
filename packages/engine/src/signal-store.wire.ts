@@ -11,7 +11,7 @@ import {
 } from "@capcli/protocol";
 import type { SqliteSession } from "@capcli/runtime";
 import { cachedRegistry } from "./registry.core.js";
-import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
+import { withStoreDb } from "./store-txn.wire.js";
 import type { CorrIdSqlRow, CorrSignalRecord, EngineStore, SignalInsert } from "./store.types.js";
 
 function insertSignalRowInTxn(db: SqliteSession, s: SignalInsert, targetCell: string | null, partitionKey: string | null): void {
@@ -69,7 +69,6 @@ export const readReplySourceInTxn = (db: SqliteSession, signalId: string): Reply
   db.get<ReplySourceRow>("SELECT permit_id, root_id, corr_id, priority, schema_ver, taint FROM signals WHERE id = ? LIMIT 1", [signalId]);
 
 export function replayDlqSignal(store: EngineStore, signalId: string, dryRun: boolean, atMs: number): AdmissionEmitResult {
-  if (!dryRun) assertMirrorSyncVerifiableSync(store);
   const find = (db: SqliteSession): CorrIdSqlRow => {
     const row = db.get<CorrIdSqlRow>(
       "SELECT id, corr_id FROM signals WHERE status = 'dlq' AND (id = ? OR target = ?) ORDER BY deliver_at DESC LIMIT 1",
@@ -80,7 +79,7 @@ export function replayDlqSignal(store: EngineStore, signalId: string, dryRun: bo
     return row;
   };
   if (dryRun) {
-    const row = store.txn.withDb("ro", find);
+    const row = withStoreDb(store, "ro", find);
     return { signal_id: row.id, corr_id: row.corr_id, state_modified: false, deduplicated: false };
   }
   return store.txn.inImmediate((db) => {
@@ -97,7 +96,6 @@ export function replayDlqSignal(store: EngineStore, signalId: string, dryRun: bo
 }
 
 export const cancelSignal = (store: EngineStore, cancelKey: string, scopeKey: string): number => {
-  assertMirrorSyncVerifiableSync(store);
   return store.txn.bumpedCount(
     (db) =>
       db.run("UPDATE signals SET status = 'cancelled' WHERE cancel_key = ? AND (? = '*' OR scope_key = ?) AND status = 'queued'", [
@@ -109,13 +107,13 @@ export const cancelSignal = (store: EngineStore, cancelKey: string, scopeKey: st
 };
 
 export const readLeasedTurnCount = (store: EngineStore): number =>
-  store.txn.withDb("ro", (db) => store.txn.countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status = 'leased'"));
+  withStoreDb(store, "ro", (db) => store.txn.countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status = 'leased'"));
 
 export function readSignalsByCorrScoped(store: EngineStore, corrId: string, scopeKey: string): readonly CorrSignalRecord[] {
   const scoped = scopeKey !== "*";
   const sql = `SELECT id, target, status, attempts, deliver_at, leased_until FROM signals WHERE corr_id = ?${scoped ? " AND scope_key = ?" : ""} ORDER BY deliver_at ASC, id ASC`;
   const params: SqlScalar[] = scoped ? [corrId, scopeKey] : [corrId];
-  return store.txn.withDb("ro", (db) =>
+  return withStoreDb(store, "ro", (db) =>
     db
       .all<{ id: string; target: string; status: string; attempts: number; deliver_at: number; leased_until: number | null }>(sql, params)
       .map((r) => ({

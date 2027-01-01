@@ -1,19 +1,5 @@
 {
+  "compilerOptions": { "declaration": false, "isolatedDeclarations": false, "noEmit": true },
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
-    "lib": ["ES2022"],
-    "declaration": false,
-    "isolatedDeclarations": false,
-    "noEmit": true,
-    "paths": {
-      "@dyffr/contracts": [
-        "../../packages/client/node_modules/@dyffr/contracts/dist/index.d.ts",
-        "../../node_modules/@dyffr/contracts/dist/index.d.ts"
-      ]
-    }
-  },
   "include": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
 }

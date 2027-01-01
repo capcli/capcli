@@ -14,7 +14,7 @@ import {
   validateSchemaNode,
 } from "@capcli/protocol";
 import { encodeBase64, hmacSha256Hex } from "@capcli/runtime";
-import type { IoHost, IoOutboxRecordInput } from "./driver.types.js";
+import type { IoHost, IoOutboxRecordInput, SecretLeakForms } from "./driver.types.js";
 import { fetchWithHardenedRedirects } from "./http-egress.wire.js";
 import { authorizeOutboxEgress, outboxGenerationOf, settleOnceHost } from "./io-authorize.wire.js";
 import { executeIoSimCall } from "./io-sim.wire.js";
@@ -27,6 +27,7 @@ import {
   resolveIoTargetUrlCore,
 } from "./io.core.js";
 import { assertNoVaultLeak, findVaultLeak } from "./secret-leak.core.js";
+import { leakFormsListOf } from "./vault.wire.js";
 
 async function failOutbox(
   host: IoHost,
@@ -57,13 +58,11 @@ async function checkUpstreamEchoLeak(
   input: IoCheckInput & {
     readonly permitId: string;
     readonly response: HttpTransportResponse;
-    readonly secretValues: readonly string[];
+    readonly secretForms: readonly SecretLeakForms[];
   },
 ): Promise<IoExecutionResult | null> {
-  const { host, outboxId, permitId, response, secretValues, nowMs, generation } = input;
-  const match =
-    findVaultLeak(response.body, secretValues, { encodeBase64 }) ??
-    findVaultLeak(JSON.stringify(response.headers), secretValues, { encodeBase64 });
+  const { host, outboxId, permitId, response, secretForms, nowMs, generation } = input;
+  const match = findVaultLeak(response.body, secretForms) ?? findVaultLeak(JSON.stringify(response.headers), secretForms);
   if (match === null) return null;
   if (match.confidence === "high" && permitId.length > 0) await host.revokePermit?.(permitId, nowMs);
   return failOutbox(host, outboxId, DiagCode.E_SECRET_LEAK, nowMs, generation);
@@ -179,18 +178,18 @@ interface PreparedIoRequest {
   readonly targetUrl: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string | undefined;
-  readonly secretValues: readonly string[];
+  readonly secretForms: readonly SecretLeakForms[];
 }
 
 const prepareIoRequest = (input: IoRealCallInput): PreparedIoRequest => {
   const { host, binding, spec, opSpec, record } = input;
   const secrets = host.vaultSecrets(spec.vault_refs);
-  const secretValues = objectValues(secrets);
+  const secretForms = leakFormsListOf(host.leakFormsCache, objectValues(secrets));
   const targetUrl = resolveIoTargetUrlCore(binding.base_url, opSpec.path, parseIoReqParamsCore(record.row.req_json), binding.egress_hosts, {
     https_only: binding.allow_http !== true,
     allow_loopback: binding.allow_http === true,
   });
-  assertNoVaultLeak(record.row.req_json, secretValues, encodeBase64);
+  assertNoVaultLeak(record.row.req_json, secretForms);
   const headers = buildIoRequestHeadersCore(
     spec.http.auth,
     secrets,
@@ -203,7 +202,7 @@ const prepareIoRequest = (input: IoRealCallInput): PreparedIoRequest => {
     targetUrl,
     headers,
     body: opSpec.method === "GET" || opSpec.method === "DELETE" ? undefined : record.row.req_json,
-    secretValues,
+    secretForms,
   };
 };
 
@@ -263,7 +262,7 @@ async function fetchIoResponse(input: IoRealCallInput, prepared: PreparedIoReque
     outboxId,
     permitId: record.permitId,
     response,
-    secretValues: prepared.secretValues,
+    secretForms: prepared.secretForms,
     nowMs,
     generation: outboxGenerationOf(record),
   });

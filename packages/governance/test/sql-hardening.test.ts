@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openEngineStore, withEngineDb } from "@capcli/engine";
+import { inImmediateTxn, initRuntimeMeta, openEngineStore, withReadonlyViewDb } from "@capcli/engine";
 import type { SchemaNode } from "@capcli/protocol";
 import { buildViewDefinition, executeViewQuery } from "@capcli/sql-view-server";
 import { SQL_TABLES } from "../src/sql-parse.core.js";
@@ -138,34 +138,50 @@ describe("view execution scope enforcement", () => {
     const dbPath = join(dir, "capcli.db");
     const store = openEngineStore(dbPath, { kind: "bootstrap" });
     try {
-      const raw = new Database(dbPath);
+      initRuntimeMeta(
+        store,
+        "inst_view_scope",
+        JSON.stringify({
+          env: "dev",
+          profile: "embedded",
+          servers: [],
+          mirror_sync: false,
+          topology_mode: "standalone",
+          journal_archive_mode: "disabled",
+          sim: { mode: "mock" },
+          endpoints: {},
+          vault: { backend: "plaintext" },
+          max_workers: 2,
+        }),
+      );
       const insertSignal =
         "INSERT INTO signals (id, target, payload_ref, permit_id, root_id, scope_key, corr_id, deliver_at, idempotency_key, priority, schema_ver, taint, attempts, status) VALUES (?, 'order:1', '{}', 'permit_1', 'root', ?, 'corr_1', 0, ?, 'WORK', 1, 'clean', 0, 'queued')";
-      raw.run(insertSignal, ["sig_a", "tenant_a", "idem_a"]);
-      raw.run(insertSignal, ["sig_b", "tenant_b", "idem_b"]);
-      raw.run(
-        "INSERT INTO pending_applies (id, root_id, bundle_sha256, env, change_class, proposed_by, created_at, status) VALUES ('p1', 'root', 'abc', 'dev', 'additive_test', 'human', 1, 'pending')",
-      );
-      raw.close();
+      inImmediateTxn(store, (db) => {
+        db.run(insertSignal, ["sig_a", "tenant_a", "idem_a"]);
+        db.run(insertSignal, ["sig_b", "tenant_b", "idem_b"]);
+        db.run(
+          "INSERT INTO pending_applies (id, root_id, bundle_sha256, env, change_class, proposed_by, created_at, status) VALUES ('p1', 'root', 'abc', 'dev', 'additive_test', 'human', 1, 'pending')",
+        );
+      });
       const signals = proveViewEntryCore("v_signals", SIGNALS_SQL, stateSchemas);
       const def = buildViewDefinition("v_signals", signals.canonical_sql, signals);
       expect(
-        withEngineDb(store, "ro", (db) => executeViewQuery(db, def, { scope_key: "tenant_a", params: {} })).items.map((r) => r["id"]),
+        withReadonlyViewDb(store, (db) => executeViewQuery(db, def, { scope_key: "tenant_a", params: {} })).items.map((r) => r["id"]),
       ).toEqual(["sig_a"]);
       expect(
-        withEngineDb(store, "ro", (db) => executeViewQuery(db, def, { scope_key: "tenant_b", params: {} })).items.map((r) => r["id"]),
+        withReadonlyViewDb(store, (db) => executeViewQuery(db, def, { scope_key: "tenant_b", params: {} })).items.map((r) => r["id"]),
       ).toEqual(["sig_b"]);
       const pending = proveViewEntryCore("my_pending", PENDING_SQL, stateSchemas);
       const pendingDef = buildViewDefinition("my_pending", pending.canonical_sql, pending);
-      expect(() => withEngineDb(store, "ro", (db) => executeViewQuery(db, pendingDef, { scope_key: "tenant_a", params: {} }))).toThrow(
+      expect(() => withReadonlyViewDb(store, (db) => executeViewQuery(db, pendingDef, { scope_key: "tenant_a", params: {} }))).toThrow(
         "root-only",
       );
       expect(
-        withEngineDb(store, "ro", (db) => executeViewQuery(db, pendingDef, { scope_key: "*", params: {} })).items.map((r) => r["id"]),
+        withReadonlyViewDb(store, (db) => executeViewQuery(db, pendingDef, { scope_key: "*", params: {} })).items.map((r) => r["id"]),
       ).toEqual(["p1"]);
       const literal = proveViewEntryCore("v_literal", LITERAL_SQL, stateSchemas);
       const literalDef = buildViewDefinition("v_literal", literal.canonical_sql, literal);
-      const literalRows = withEngineDb(store, "ro", (db) => executeViewQuery(db, literalDef, { scope_key: "tenant_a", params: {} })).items;
+      const literalRows = withReadonlyViewDb(store, (db) => executeViewQuery(db, literalDef, { scope_key: "tenant_a", params: {} })).items;
       expect(literalRows.map((r) => r["tag"])).toEqual(["queued:limit"]);
     } finally {
       store.close();

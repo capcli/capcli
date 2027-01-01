@@ -22,7 +22,7 @@ export function isEncryptedVaultBytesCore(bytes: Uint8Array): boolean {
 }
 
 export function createVaultCacheCore(): VaultCache {
-  return { secrets: new Map(), envSourceLogged: new Set() };
+  return { secrets: new Map(), envSourceLogged: new Set(), leakForms: new Map() };
 }
 
 export function readVaultCacheCore(cache: VaultCache, cacheKey: string, fingerprint: VaultFileFingerprint): string | null {

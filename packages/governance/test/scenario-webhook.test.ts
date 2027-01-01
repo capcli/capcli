@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initRuntimeMeta, openEngineStore, withEngineDb } from "@capcli/engine";
+import { initRuntimeMeta, openEngineStore, withReadonlyViewDb } from "@capcli/engine";
 import { type RegistryCellEntry, type ResourceSpec, type SchemaNode, parseSystemManifest } from "@capcli/protocol";
 import { createScenarioHarness } from "../src/scenario-run.wire.js";
 import type { ScenarioHarnessArtifacts } from "../src/verify.types.js";
@@ -94,7 +94,7 @@ describe("scenario injectWebhook dedup", () => {
       await harness.injectWebhook("stripe", body("evt_1"));
       await harness.injectWebhook("stripe", body("evt_2"));
       await new Promise((resolve) => setTimeout(resolve, 0));
-      const rows = withEngineDb(store, "ro", (db) =>
+      const rows = withReadonlyViewDb(store, (db) =>
         db.all<{ readonly target: string; readonly idempotency_key: string }>(
           "SELECT target, idempotency_key FROM signals ORDER BY idempotency_key",
         ),

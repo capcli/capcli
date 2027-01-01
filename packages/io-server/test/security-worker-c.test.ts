@@ -3,16 +3,17 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_SYSTEM_LIMITS, DiagCode, type IoExecutionResult, type ResourceSpec, type SchemaNode } from "@capcli/protocol";
-import { encodeBase64, hmacSha256Hex, sha256Hex } from "@capcli/runtime";
+import { hmacSha256Hex, sha256Hex } from "@capcli/runtime";
 import type { IoHost } from "../src/driver.types.js";
 import { classifyIoResponse } from "../src/io.core.js";
 import { executeIoOutboxItem, runIoOutboxTick } from "../src/io.wire.js";
-import { findVaultLeak, redactVaultLiteralsCore } from "../src/secret-leak.core.js";
+import { buildSecretLeakFormsCore, findVaultLeak, redactVaultFormsCore } from "../src/secret-leak.core.js";
 import { createVaultCacheCore } from "../src/vault-policy.core.js";
-import { resolveAllVaultLiterals, writeVaultSecret } from "../src/vault.wire.js";
+import { resolveAllVaultLeakForms, writeVaultSecret } from "../src/vault.wire.js";
 import { deriveWebhookDedupKeyCore } from "../src/webhook-parse.core.js";
 import { handleWebhookIngress } from "../src/webhook.wire.js";
 
+const formsOf = (...secrets: readonly string[]) => secrets.map(buildSecretLeakFormsCore);
 const idSchema: SchemaNode = {
   kind: "object",
   properties: { id: { kind: "primitive", primitive: "string", meta: {} } },
@@ -81,6 +82,7 @@ describe("worker c io regressions", () => {
         return authorizations === 1 ? { authorized: true } : { authorized: false, error_code: DiagCode.E_PERMIT_REVOKED };
       },
       vaultSecrets: () => ({ "vault://probe/key": "secret-value-123456" }),
+      leakFormsCache: new Map(),
       limits: () => DEFAULT_SYSTEM_LIMITS,
       env: () => "dev",
     };
@@ -108,6 +110,7 @@ describe("worker c io regressions", () => {
       },
       authorizeOutbox: async () => ({ authorized: true }),
       vaultSecrets: () => ({}),
+      leakFormsCache: new Map(),
       limits: () => DEFAULT_SYSTEM_LIMITS,
       env: () => "sim",
     };
@@ -132,6 +135,7 @@ describe("worker c io regressions", () => {
       },
       authorizeOutbox: async () => ({ authorized: false, error_code: DiagCode.E_PERMIT_REVOKED }),
       vaultSecrets: () => ({}),
+      leakFormsCache: new Map(),
       limits: () => DEFAULT_SYSTEM_LIMITS,
       env: () => "sim",
     };
@@ -167,31 +171,30 @@ describe("worker c io regressions", () => {
   });
 
   test("P2 secrets shorter than 8 chars are scanned and redacted", () => {
-    expect(findVaultLeak("echo abc here", ["abc"], { encodeBase64 })?.kind).toBe("raw");
-    expect(redactVaultLiteralsCore("echo abc here", ["abc"], encodeBase64).text).toBe("echo [REDACTED] here");
+    expect(findVaultLeak("echo abc here", formsOf("abc"))?.kind).toBe("raw");
+    expect(redactVaultFormsCore("echo abc here", formsOf("abc")).text).toBe("echo [REDACTED] here");
   });
 
   test("short secrets flag admission scan only exact or in secret context", () => {
-    expect(findVaultLeak('{"id":"hello-123"}', ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toBe(null);
-    expect(findVaultLeak('{"id":"abc123"}', ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toBe(null);
-    expect(findVaultLeak('{"id":"xabc123y"}', ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toBe(null);
-    expect(findVaultLeak("abc123", ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toEqual({ kind: "raw", confidence: "low" });
-    expect(findVaultLeak('{"token":"abc123"}', ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toEqual({
+    expect(findVaultLeak('{"id":"hello-123"}', formsOf("abc123"), { shortSecrets: "contextual" })).toBe(null);
+    expect(findVaultLeak('{"id":"abc123"}', formsOf("abc123"), { shortSecrets: "contextual" })).toBe(null);
+    expect(findVaultLeak('{"id":"xabc123y"}', formsOf("abc123"), { shortSecrets: "contextual" })).toBe(null);
+    expect(findVaultLeak("abc123", formsOf("abc123"), { shortSecrets: "contextual" })).toEqual({ kind: "raw", confidence: "low" });
+    expect(findVaultLeak('{"token":"abc123"}', formsOf("abc123"), { shortSecrets: "contextual" })).toEqual({
       kind: "raw",
       confidence: "low",
     });
-    expect(findVaultLeak("api_key=abc123", ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toEqual({
+    expect(findVaultLeak("api_key=abc123", formsOf("abc123"), { shortSecrets: "contextual" })).toEqual({
       kind: "raw",
       confidence: "low",
     });
-    expect(findVaultLeak("Authorization: Bearer abc123", ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toEqual({
+    expect(findVaultLeak("Authorization: Bearer abc123", formsOf("abc123"), { shortSecrets: "contextual" })).toEqual({
       kind: "raw",
       confidence: "low",
     });
-    expect(findVaultLeak('{"token":"abc1234"}', ["abc123"], { encodeBase64, shortSecrets: "contextual" })).toBe(null);
+    expect(findVaultLeak('{"token":"abc1234"}', formsOf("abc123"), { shortSecrets: "contextual" })).toBe(null);
     expect(
-      findVaultLeak('{"id":"dummy-secret-value-1234567890"}', ["dummy-secret-value-1234567890"], {
-        encodeBase64,
+      findVaultLeak('{"id":"dummy-secret-value-1234567890"}', formsOf("dummy-secret-value-1234567890"), {
         shortSecrets: "contextual",
       }),
     ).toEqual({
@@ -248,7 +251,7 @@ describe("worker c io regressions", () => {
     expect(admitted).toEqual([]);
   });
 
-  test("P2 resolveAllVaultLiterals does not bypass env and vault file collision", () => {
+  test("P2 resolveAllVaultLeakForms does not bypass env and vault file collision", () => {
     const dir = mkdtempSync(join(tmpdir(), "capcli-vault-collision-"));
     roots.push(dir);
     const cache = createVaultCacheCore();
@@ -257,7 +260,7 @@ describe("worker c io regressions", () => {
     const prior = process.env[envKey];
     process.env[envKey] = "env-secret-value";
     try {
-      expect(() => resolveAllVaultLiterals(dir, [], { backend: "plaintext" }, cache)).toThrow("collides");
+      expect(() => resolveAllVaultLeakForms(dir, [], { backend: "plaintext" }, cache)).toThrow("collides");
     } finally {
       if (prior === undefined) delete process.env[envKey];
       else process.env[envKey] = prior;

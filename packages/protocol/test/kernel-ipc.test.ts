@@ -137,7 +137,7 @@ describe("ipc codec", () => {
       "vault.check",
     );
     expect(() => decodeIpcRequestFrame({ id: "r2", method: "vault.check", params: { vault_refs: [], bogus: 1 } })).toThrow(
-      "unknown ipc vault.check params key",
+      "unknown vault.check params key",
     );
     const req = decodeIpcRequestFrame({
       id: "r1",
@@ -148,7 +148,7 @@ describe("ipc codec", () => {
     expect(req.method).toBe("log.tail");
     expect(req.token).toBe("tok");
     expect(() => decodeIpcRequestFrame({ id: "r1", method: "log.tail", params: { after_seq: 3, bogus: 1 } })).toThrow(
-      "unknown ipc log.tail params key",
+      "unknown log.tail params key",
     );
     expect(() => decodeIpcRequestFrame({ id: "r1", method: "nope", params: {} })).toThrow("unknown ipc method");
     expect(() => decodeIpcRequestFrame({ id: "", method: "health", params: {} })).toThrow("non-empty");

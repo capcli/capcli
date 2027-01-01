@@ -450,6 +450,7 @@ describe("io sim call", () => {
     },
     authorizeOutbox: async () => ({ authorized: true }),
     vaultSecrets: () => ({}),
+    leakFormsCache: new Map(),
     limits: () => DEFAULT_SYSTEM_LIMITS,
     env: () => "dev",
   });

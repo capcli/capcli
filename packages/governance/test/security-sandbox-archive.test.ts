@@ -10,9 +10,9 @@ import { resolveWorkerSandboxMode } from "@capcli/engine";
 import { insertSignalInTxn } from "@capcli/engine";
 import { openEngineStore } from "@capcli/engine";
 import { type HydratedBundleVerifier, hydrateBundleArtifacts } from "@capcli/engine";
-import { inImmediateTxn } from "@capcli/engine";
+import { inImmediateTxn, initRuntimeMeta, withReadonlyViewDb } from "@capcli/engine";
 import { runColdCellWorker } from "@capcli/engine";
-import { findVaultLeak } from "@capcli/io-server";
+import { buildSecretLeakFormsCore, findVaultLeak } from "@capcli/io-server";
 import {
   CapcliDomainError,
   DEFAULT_SYSTEM_BLOBS,
@@ -21,7 +21,7 @@ import {
   type TurnInputEnvelope,
   canonicalizeJcs,
 } from "@capcli/protocol";
-import { encodeBase64, sha256Bytes } from "@capcli/runtime";
+import { sha256Bytes } from "@capcli/runtime";
 import { generateEd25519KeyPairSync, signEd25519Sync, verifyEd25519Sync } from "@capcli/runtime";
 import { probeWorkerSandbox } from "@capcli/runtime";
 
@@ -200,7 +200,7 @@ describe("worker sandbox modes", () => {
         timeoutMs: 5_000,
         maxEgressBytes: 1_048_576,
         vaultScan: async (text: string) => {
-          const hit = findVaultLeak(text, [secret], { encodeBase64 });
+          const hit = findVaultLeak(text, [buildSecretLeakFormsCore(secret)]);
           return hit === null ? { leaked: false } : { leaked: true, confidence: hit.confidence, kind: hit.kind };
         },
         opts: { sandbox: "cooperative", env: "dev" },
@@ -427,13 +427,29 @@ describe("signal insert partition_key", () => {
       audit_meta_json: null,
     };
     try {
-      const db = new Database(store.dbPath);
-      db.run("INSERT INTO runtime_meta (id, instance_id, instance_config_json, active_bundle_sha) VALUES (1, 'i1', '{}', ?)", [sha]);
-      db.run(
-        "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', x'', 1)",
-        [sha, registry],
+      initRuntimeMeta(
+        store,
+        "i1",
+        JSON.stringify({
+          env: "dev",
+          profile: "embedded",
+          servers: [],
+          mirror_sync: false,
+          topology_mode: "standalone",
+          journal_archive_mode: "disabled",
+          sim: { mode: "mock" },
+          endpoints: {},
+          vault: { backend: "plaintext" },
+          max_workers: 2,
+        }),
       );
-      db.close();
+      inImmediateTxn(store, (db) => {
+        db.run(
+          "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', x'', 1)",
+          [sha, registry],
+        );
+        db.run("UPDATE runtime_meta SET active_bundle_sha = ? WHERE id = 1", [sha]);
+      });
       inImmediateTxn(store, (txn) => {
         insertSignalInTxn(store, txn, {
           ...base,
@@ -460,9 +476,11 @@ describe("signal insert partition_key", () => {
           idempotency_key: "k3",
         });
       });
-      const read = new Database(store.dbPath, { readonly: true });
-      const rows = read.query("SELECT id, target_cell, partition_key FROM signals ORDER BY id").all();
-      read.close();
+      const rows = withReadonlyViewDb(store, (db) =>
+        db.all<{ readonly id: string; readonly target_cell: string; readonly partition_key: string }>(
+          "SELECT id, target_cell, partition_key FROM signals ORDER BY id",
+        ),
+      );
       expect(rows).toEqual([
         { id: "s_embedded", target_cell: "order", partition_key: "9" },
         { id: "s_payload", target_cell: "order", partition_key: "42" },

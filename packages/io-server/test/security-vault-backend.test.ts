@@ -3,12 +3,12 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type VaultBackend, type VaultRef } from "@capcli/protocol";
-import { encodeBase64 } from "@capcli/runtime";
-import { assertNoVaultLeak, findVaultLeak, redactVaultLiteralsCore } from "../src/secret-leak.core.js";
+import { assertNoVaultLeak, buildSecretLeakFormsCore, findVaultLeak, redactVaultFormsCore } from "../src/secret-leak.core.js";
 import { createVaultCacheCore } from "../src/vault-policy.core.js";
 import { assertVaultBackendReady, reloadVaultCache, rotateVaultSecrets } from "../src/vault.wire.js";
 import { resolveVaultSecrets, resolveVaultSecretsWithSources, writeVaultSecret } from "../src/vault.wire.js";
 
+const formsOf = (...secrets: readonly string[]) => secrets.map(buildSecretLeakFormsCore);
 const vaultCache = createVaultCacheCore();
 const isWin32 = process.platform === "win32";
 
@@ -287,23 +287,23 @@ describe("privacy leak split and reversed forms", () => {
 
   test("reversed, split, wrapped, and error-message forms are high-confidence and revoke", () => {
     for (const [label, form] of forms) {
-      const match = findVaultLeak(`prefix ${form} suffix`, [secret], { encodeBase64 });
+      const match = findVaultLeak(`prefix ${form} suffix`, formsOf(secret));
       expect(`${label}:${match?.confidence ?? "none"}`).toBe(`${label}:high`);
-      expect(syncErrorCode(() => assertNoVaultLeak(`prefix ${form} suffix`, [secret], encodeBase64))).toBe(DiagCode.E_SECRET_LEAK);
+      expect(syncErrorCode(() => assertNoVaultLeak(`prefix ${form} suffix`, formsOf(secret)))).toBe(DiagCode.E_SECRET_LEAK);
     }
   });
 
   test("benign substrings and partial secrets do not match", () => {
-    expect(findVaultLeak("the value of things is s3cr3t-ish but not the secret", [secret], { encodeBase64 })).toBe(null);
-    expect(findVaultLeak(`partial ${secret.slice(0, 16)} only`, [secret], { encodeBase64 })).toBe(null);
-    expect(findVaultLeak("password1234 is a common choice", ["hunter2passphrase"], { encodeBase64 })).toBe(null);
-    expect(findVaultLeak("stripe secret key rotation is scheduled", ["stripe-secret-key-123456"], { encodeBase64 })).toBe(null);
+    expect(findVaultLeak("the value of things is s3cr3t-ish but not the secret", formsOf(secret))).toBe(null);
+    expect(findVaultLeak(`partial ${secret.slice(0, 16)} only`, formsOf(secret))).toBe(null);
+    expect(findVaultLeak("password1234 is a common choice", formsOf("hunter2passphrase"))).toBe(null);
+    expect(findVaultLeak("stripe secret key rotation is scheduled", formsOf("stripe-secret-key-123456"))).toBe(null);
   });
 
   test("redaction removes reversed and split forms", () => {
     const reversed = [...secret].reverse().join("");
     const split = `${secret.slice(0, 10)} ${secret.slice(10)}`;
-    const redacted = redactVaultLiteralsCore(`a ${reversed} b ${split} c`, [secret], encodeBase64);
+    const redacted = redactVaultFormsCore(`a ${reversed} b ${split} c`, formsOf(secret));
     expect(redacted.text.includes(reversed)).toBe(false);
     expect(redacted.text.includes(secret.slice(10))).toBe(false);
     expect(redacted.match?.confidence).toBe("high");

@@ -79,7 +79,9 @@ describe("io vault context and methods", () => {
       set: true,
     });
     await expect(handleVaultMethod(ctx, "vault.secret_set", { vault_ref: "not-a-ref", secret: "x" })).rejects.toThrow("vault://");
-    await expect(handleVaultMethod(ctx, "vault.reload", { vault_refs: ["vault://probe/key", "junk"] })).rejects.toThrow("vault:// refs");
+    await expect(handleVaultMethod(ctx, "vault.reload", { vault_refs: ["vault://probe/key", "junk"] })).rejects.toThrow(
+      "must be a vault:// ref",
+    );
     await expect(handleVaultMethod(ctx, "vault.reload", { vault_refs: ["vault://probe/key", 5] })).rejects.toThrow("vault.reload params");
     await expect(handleVaultMethod(ctx, "vault.reload", {})).rejects.toThrow("vault.reload params vault_refs");
     expect(await handleVaultMethod(ctx, "vault.reload", { vault_refs: ["vault://probe/key"] })).toMatchObject({

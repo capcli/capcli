@@ -17,7 +17,7 @@ import { cachedRegistry } from "../src/registry.core.js";
 import { cancelSignal } from "../src/signal-store.wire.js";
 import { acquireLiveDbPathLock, isLiveDbPath } from "../src/sqlite-file.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { inImmediateTxn, withEngineDb } from "../src/store-txn.wire.js";
+import { inImmediateTxn, withReadonlyViewDb, withStoreDb } from "../src/store-txn.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 
 const roots: string[] = [];
@@ -58,7 +58,7 @@ const openLive = (dir: string, over: Record<string, unknown> = {}) => {
   return store;
 };
 const writeSeq = (store: ReturnType<typeof openLive>): number =>
-  withEngineDb(store, "ro", (db) => db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1")?.write_seq ?? -1);
+  withReadonlyViewDb(store, (db) => db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1")?.write_seq ?? -1);
 
 describe("lock alias identity", () => {
   test("symlink, hardlink CAPCLI.DB, symlinked dir and relative aliases all fail held", () => {
@@ -145,7 +145,7 @@ describe("persisted mirror fence", () => {
     const dir = makeDir("corrupt");
     const store = openLive(dir, { mirror_sync: true });
     try {
-      withEngineDb(store, "rw", (db) => db.run("UPDATE runtime_meta SET instance_config_json = 'not json' WHERE id = 1"));
+      withStoreDb(store, "rw", (db) => db.run("UPDATE runtime_meta SET instance_config_json = 'not json' WHERE id = 1"));
       expect(codeOf(() => cancelSignal(store, "k", "tenant"))).toBe(DiagCode.E_MIRROR_FENCED);
       expect(
         codeOf(() =>
@@ -210,7 +210,7 @@ describe("persisted mirror fence", () => {
         diagnostic: { code: DiagCode.E_MIRROR_FENCED },
       });
       expect(store.caches.mirrorFenced()).toBe(true);
-      const persisted = withEngineDb(store, "ro", (db) =>
+      const persisted = withReadonlyViewDb(store, (db) =>
         db.get<{ mirror_fenced: number }>("SELECT mirror_fenced FROM runtime_meta WHERE id = 1"),
       );
       expect(persisted?.mirror_fenced).toBe(1);
@@ -241,23 +241,23 @@ describe("outbox authorize and settle", () => {
     try {
       seedOutbox(store);
       expect(authorizeOutbox(store, "io1", 1_000)).toEqual({ authorized: true, resource_id: "pay" });
-      withEngineDb(store, "rw", (db) => db.run("UPDATE permits SET expires_at = 500 WHERE id = 'leaf1'"));
+      withStoreDb(store, "rw", (db) => db.run("UPDATE permits SET expires_at = 500 WHERE id = 'leaf1'"));
       expect(authorizeOutbox(store, "io1", 1_000).error_code).toBe(DiagCode.E_PERMIT_INVALID);
-      withEngineDb(store, "rw", (db) => {
+      withStoreDb(store, "rw", (db) => {
         db.run("UPDATE permits SET expires_at = 100000 WHERE id = 'leaf1'");
         db.run("UPDATE permits SET expires_at = 500 WHERE id = 'root1'");
       });
       expect(authorizeOutbox(store, "io1", 1_000).error_code).toBe(DiagCode.E_PERMIT_INVALID);
-      withEngineDb(store, "rw", (db) => {
+      withStoreDb(store, "rw", (db) => {
         db.run("UPDATE permits SET expires_at = 100000, paused_until = 90000 WHERE id = 'root1'");
       });
       expect(authorizeOutbox(store, "io1", 1_000).error_code).toBe(DiagCode.E_THRASH_COOLDOWN);
-      withEngineDb(store, "rw", (db) => {
+      withStoreDb(store, "rw", (db) => {
         db.run("UPDATE permits SET paused_until = NULL WHERE id = 'root1'");
         db.run("UPDATE io_outbox SET leased_until = 500 WHERE id = 'io1'");
       });
       expect(authorizeOutbox(store, "io1", 1_000).error_code).toBe(DiagCode.E_LEASE_RECLAIMED);
-      withEngineDb(store, "rw", (db) => {
+      withStoreDb(store, "rw", (db) => {
         db.run("UPDATE io_outbox SET leased_until = 50000 WHERE id = 'io1'");
         db.run("UPDATE permits SET root_id = 'ghost' WHERE id = 'leaf1'");
       });
@@ -282,9 +282,9 @@ describe("outbox authorize and settle", () => {
       expect(settleOutboxFromServer(store, { io_id: "io1", status: "failed", attempts: 2, leased_until: 50000 }, 61000)).toBe(false);
       expect(settleOutboxFromServer(store, { io_id: "io1", status: "done", attempts: 2, leased_until: 50000 }, 61000)).toBe(false);
       expect(writeSeq(store)).toBe(seqAfter);
-      const row = withEngineDb(store, "ro", (db) => db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'io1'"));
+      const row = withReadonlyViewDb(store, (db) => db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'io1'"));
       expect(row?.status).toBe("done");
-      const replies = withEngineDb(store, "ro", (db) =>
+      const replies = withReadonlyViewDb(store, (db) =>
         db.get<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM signals WHERE target = 'order.done'"),
       );
       expect(replies?.cnt).toBe(1);
@@ -305,8 +305,8 @@ describe("repair journal and log tail", () => {
         );
       });
       repairQuarantinedCell(store, "tenant", "order:ord1", false, 5_000);
-      const meta = withEngineDb(store, "ro", (db) => db.get<{ commit_seq: number }>("SELECT commit_seq FROM runtime_meta WHERE id = 1"));
-      const journal = withEngineDb(store, "ro", (db) =>
+      const meta = withReadonlyViewDb(store, (db) => db.get<{ commit_seq: number }>("SELECT commit_seq FROM runtime_meta WHERE id = 1"));
+      const journal = withReadonlyViewDb(store, (db) =>
         db.get<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM journal WHERE commit_seq = ?", [meta?.commit_seq ?? -1]),
       );
       expect(meta?.commit_seq).toBeGreaterThan(0);

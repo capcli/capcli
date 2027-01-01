@@ -13,13 +13,14 @@ import {
   createDiagnostic,
   fromEntries,
   isArrayOf,
+  normPosix,
   normalizeArchiveEntries,
   objectEntries,
   objectValues,
   parseJcs,
   utf8Bytes,
 } from "@capcli/protocol";
-import { joinPath, normPosix, relativizeWorkspacePath, sha256Bytes, sha256Hex } from "@capcli/runtime";
+import { joinPath, relativizeWorkspacePath, sha256Bytes, sha256Hex } from "@capcli/runtime";
 import {
   materializeBundleDir,
   readBundleDirFiles,

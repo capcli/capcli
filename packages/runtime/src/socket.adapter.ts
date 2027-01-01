@@ -8,6 +8,7 @@ import {
   DiagCode,
   FROZEN_LIMITS,
   SOCKET_PATH_MAX_BYTES,
+  concatBytes,
   createCapcliError,
   decodeFail,
   extractErrCode,
@@ -24,6 +25,56 @@ export interface RuntimeSocket {
   readonly terminate: () => void;
   readonly peerUid: () => number | null;
 }
+
+export interface SocketWriter {
+  readonly write: (bytes: Uint8Array) => boolean;
+  readonly flush: () => void;
+  readonly markCloseAfterDrain: () => void;
+  readonly pendingBytes: () => number;
+}
+
+interface SocketWriterOptions {
+  readonly maxPendingBytes?: number | undefined;
+  readonly onOverflow?: (() => void) | undefined;
+  readonly onWriteError?: ((err: Error) => void) | undefined;
+}
+
+export function createSocketWriter(sock: Pick<RuntimeSocket, "write" | "end" | "terminate">, opts?: SocketWriterOptions): SocketWriter {
+  let pendingWrite: Uint8Array = new Uint8Array();
+  let closeAfterDrain = false;
+  const flush = (): void => {
+    if (pendingWrite.byteLength === 0) return;
+    try {
+      const written = sock.write(pendingWrite);
+      pendingWrite = written >= pendingWrite.byteLength ? new Uint8Array() : pendingWrite.subarray(written);
+    } catch (err) {
+      if (opts?.onWriteError === undefined) throw err;
+      opts.onWriteError(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+    if (pendingWrite.byteLength === 0 && closeAfterDrain) sock.end();
+  };
+  return {
+    write: (bytes) => {
+      if (opts?.maxPendingBytes !== undefined && pendingWrite.byteLength + bytes.byteLength > opts.maxPendingBytes) {
+        opts.onOverflow?.();
+        return false;
+      }
+      pendingWrite = pendingWrite.byteLength === 0 ? bytes : concatBytes([pendingWrite, bytes]);
+      flush();
+      return true;
+    },
+    flush,
+    markCloseAfterDrain: () => {
+      closeAfterDrain = true;
+    },
+    pendingBytes: () => pendingWrite.byteLength,
+  };
+}
+
+export const flushDrainedWriter = (state: { readonly writer: SocketWriter } | undefined): void => {
+  if (state !== undefined) state.writer.flush();
+};
 
 interface RuntimeSocketHandlers {
   readonly open?: ((socket: RuntimeSocket) => void) | undefined;
@@ -371,10 +422,30 @@ const OPEN_EXISTING = 3;
 const ERROR_PIPE_BUSY = 231;
 const INVALID_HANDLE_VALUE = 0xffffffffffffffffn;
 
+const PIPE_FFI_SUPPORTED_ARCHES: ReadonlySet<string> = new Set(["x64", "arm64"]);
+
+export function assertPipeFfiAbiSupported(arch: string): void {
+  if (PIPE_FFI_SUPPORTED_ARCHES.has(arch)) return;
+  throw createCapcliError({
+    code: DiagCode.E_SANDBOX_UNAVAILABLE,
+    remedy: `named pipe DACL FFI unavailable on ${arch} (unsupported pointer-width ABI; requires a 64-bit x64/arm64 process); refusing to serve under the default DACL`,
+    culprit: "engine",
+  });
+}
+
+const releaseQuietly = (release: () => void): void => {
+  try {
+    release();
+  } catch {
+    return;
+  }
+};
+
 let pipeSecurityLib: PipeSecurityLib | undefined;
 
 const loadPipeSecurityLib = (): PipeSecurityLib => {
   if (pipeSecurityLib !== undefined) return pipeSecurityLib;
+  assertPipeFfiAbiSupported(process.arch);
   const advapi = dlopen("advapi32.dll", {
     ConvertStringSecurityDescriptorToSecurityDescriptorW: {
       args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr],
@@ -424,7 +495,10 @@ const loadPipeSecurityLib = (): PipeSecurityLib => {
         ptr(lengthOut),
       );
       const textPtr = stringOut[0];
-      if (ok === 0 || textPtr === undefined || textPtr === 0n) return null;
+      if (ok === 0 || textPtr === undefined || textPtr === 0n) {
+        if (textPtr !== undefined && textPtr !== 0n) releaseQuietly(() => kernel.symbols.LocalFree(textPtr));
+        return null;
+      }
       try {
         const units: number[] = [];
         for (let offset = 0; offset < 16_384; offset += 2) {
@@ -434,7 +508,7 @@ const loadPipeSecurityLib = (): PipeSecurityLib => {
         }
         return String.fromCharCode(...units);
       } finally {
-        kernel.symbols.LocalFree(textPtr);
+        releaseQuietly(() => kernel.symbols.LocalFree(textPtr));
       }
     },
     createFile: (name, access, shareMode, disposition, flags) =>
@@ -454,9 +528,19 @@ const utf16z = (text: string): Buffer => Buffer.from(`${text}\0`, "utf16le");
 const convertOwnerOnlySddl = (lib: PipeSecurityLib, fail: PipeDaclFail): bigint => {
   const sdOut = new BigUint64Array(1);
   const sizeOut = new Uint32Array(1);
-  const converted = lib.convertStringSecurityDescriptor(utf16z(PIPE_OWNER_ONLY_SDDL), SDDL_REVISION_1, sdOut, sizeOut);
+  let converted: number;
+  try {
+    converted = lib.convertStringSecurityDescriptor(utf16z(PIPE_OWNER_ONLY_SDDL), SDDL_REVISION_1, sdOut, sizeOut);
+  } catch (err) {
+    const allocated = sdOut[0];
+    if (allocated !== undefined && allocated !== 0n) releaseQuietly(() => lib.localFree(allocated));
+    throw err;
+  }
   const sd = sdOut[0];
-  if (converted === 0 || sd === undefined || sd === 0n) fail(`SDDL conversion failed error=${lib.getLastError()}`);
+  if (converted === 0 || sd === undefined || sd === 0n) {
+    if (sd !== undefined && sd !== 0n) releaseQuietly(() => lib.localFree(sd));
+    fail(`SDDL conversion failed error=${lib.getLastError()}`);
+  }
   return sd ?? 0n;
 };
 
@@ -483,16 +567,17 @@ const openPipeHandle = (lib: PipeSecurityLib, pipePath: string, fail: PipeDaclFa
 
 const assertOwnerOnlyReadback = (lib: PipeSecurityLib, handle: bigint, fail: PipeDaclFail): void => {
   const sdOut = new BigUint64Array(1);
-  const rc = lib.getSecurityInfo(handle, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, sdOut);
-  const sd = sdOut[0];
-  if (rc !== 0 || sd === undefined || sd === 0n) fail(`GetSecurityInfo rc=${rc}`);
   try {
+    const rc = lib.getSecurityInfo(handle, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, sdOut);
+    const sd = sdOut[0];
+    if (rc !== 0 || sd === undefined || sd === 0n) fail(`GetSecurityInfo rc=${rc}`);
     const sddl = lib.convertSecurityDescriptorToString(sd ?? 0n, SDDL_REVISION_1, DACL_SECURITY_INFORMATION);
     if (sddl === null) fail(`SDDL readback conversion failed error=${lib.getLastError()}`);
     const text = sddl ?? "";
     if (!text.startsWith("D:P") || /;;;(WD|AU|AN|BU|IU|NU)\)/.test(text)) fail(`DACL readback is not owner-only: ${text}`);
   } finally {
-    lib.localFree(sd ?? 0n);
+    const sd = sdOut[0];
+    if (sd !== undefined && sd !== 0n) releaseQuietly(() => lib.localFree(sd));
   }
 };
 
@@ -525,8 +610,8 @@ export function applyOwnerOnlyPipeDacl(lib: PipeSecurityLib, pipePath: string): 
       culprit: "engine",
     });
   } finally {
-    if (handle !== 0n && handle !== INVALID_HANDLE_VALUE) lib.closeHandle(handle);
-    if (securityDescriptor !== 0n) lib.localFree(securityDescriptor);
+    if (handle !== 0n && handle !== INVALID_HANDLE_VALUE) releaseQuietly(() => lib.closeHandle(handle));
+    if (securityDescriptor !== 0n) releaseQuietly(() => lib.localFree(securityDescriptor));
   }
 }
 

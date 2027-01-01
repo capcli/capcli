@@ -1,10 +1,13 @@
 import {
   assertClosedKeys,
+  classifySchemaField,
   decodeSchemaNodeCore,
   fromEntries,
   isArrayOf,
   isJcsObject,
+  objectSchemaPropertiesCore,
   optBool,
+  partitionByOfCore,
   reqBool,
   reqEnum,
   reqInt,
@@ -13,6 +16,7 @@ import {
   reqObjArr,
   reqObjValue,
   reqStrArr,
+  unwrapSchemaMeta,
   viewColCore,
 } from "@capcli/protocol";
 import type {
@@ -224,54 +228,49 @@ export function decodeBundleSchema(value: unknown): BundleSchema {
   return { bundle_sha256: sha, cells, views };
 }
 
-type FieldClasses = Readonly<Record<string, RegistryFieldClass>>;
-
-const hasStripAncestor = (classes: FieldClasses, ancestorPath: string, candidate: string): boolean => {
-  const parts = candidate.split(".");
-  const ancestorParts = ancestorPath.length === 0 ? [] : ancestorPath.split(".");
-  for (let length = ancestorParts.length + 1; length < parts.length; length += 1)
-    if (isStripFieldClass(classes[parts.slice(0, length).join(".")])) return true;
-  return false;
-};
-
-const hasKeptDescendant = (classes: FieldClasses, childPath: string): boolean =>
-  Object.keys(classes).some(
-    (candidate) =>
-      candidate.startsWith(`${childPath}.`) && isPickFieldClass(classes[candidate]) && !hasStripAncestor(classes, childPath, candidate),
-  );
-
-function projectArray(classes: FieldClasses, path: string, value: readonly JcsValue[], ancestorPick: boolean): JcsValue {
-  const items: JcsValue[] = [];
-  for (const item of value) {
-    const projected = projectValue(classes, path, item, ancestorPick);
-    if (projected !== undefined) items.push(projected);
+function projectNodeValue(node: SchemaNode, value: JcsValue): JcsValue {
+  const unwrapped = unwrapSchemaMeta(node).node;
+  if (unwrapped.kind === "object") {
+    if (isJcsObject(value)) return projectObjectFields(unwrapped.properties, value, null, true);
+    if (isArrayOf<JcsValue>(value))
+      return value.map((item) => (isJcsObject(item) ? projectObjectFields(unwrapped.properties, item, null, true) : item));
+    return value;
   }
-  return items;
+  if (unwrapped.kind === "array" && isArrayOf<JcsValue>(value)) {
+    const items: JcsValue[] = [];
+    for (const item of value) {
+      if (isStripFieldClass(classifySchemaField(unwrapped.items))) continue;
+      items.push(projectNodeValue(unwrapped.items, item));
+    }
+    return items;
+  }
+  return value;
 }
 
-function projectObject(classes: FieldClasses, path: string, value: JcsObject, ancestorPick: boolean): JcsObject {
+function projectObjectFields(
+  properties: Readonly<Record<string, SchemaNode>>,
+  value: JcsObject,
+  partitionBy: string | null,
+  ancestorPick: boolean,
+): JcsObject {
   const out = nullRecord<JcsValue>();
   for (const [key, child] of Object.entries(value)) {
-    const childPath = path.length === 0 ? key : `${path}.${key}`;
-    const projected = projectValue(classes, childPath, child, ancestorPick);
-    if (projected === undefined) continue;
-    if (isPickFieldClass(classes[childPath]) || ancestorPick || hasKeptDescendant(classes, childPath)) out[key] = projected;
+    const node = Object.hasOwn(properties, key) ? properties[key] : undefined;
+    if (node === undefined) {
+      if (ancestorPick) out[key] = child;
+      continue;
+    }
+    if (isStripFieldClass(classifySchemaField(node, { is_key: partitionBy !== null && key === partitionBy }))) continue;
+    out[key] = projectNodeValue(node, child);
   }
   return out;
 }
 
-function projectValue(classes: FieldClasses, path: string, value: JcsValue, ancestorPick: boolean): JcsValue | undefined {
-  const fieldClass = path.length === 0 ? undefined : classes[path];
-  if (isStripFieldClass(fieldClass)) return undefined;
-  const pick = ancestorPick || isPickFieldClass(fieldClass);
-  if (isArrayOf<JcsValue>(value)) return projectArray(classes, path, value, pick);
-  if (isJcsObject(value)) return projectObject(classes, path, value, pick);
-  return value;
-}
-
-export function projectDoc(classes: FieldClasses, doc: JcsValue): JcsValue {
+export function projectDoc(cell: BundleCellSchema, doc: JcsValue): JcsValue {
   if (!isJcsObject(doc)) return doc;
-  return projectValue(classes, "", doc, false) ?? {};
+  const properties = objectSchemaPropertiesCore(cell.state_schema);
+  if (properties === null) return {};
+  return projectObjectFields(properties, doc, partitionByOfCore(cell.concurrency), false);
 }
 
 export function projectViewRow(columns: readonly RegistryViewColumn[], row: JcsObject): JcsObject {

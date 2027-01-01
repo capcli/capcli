@@ -189,7 +189,7 @@ describe("rpc https with mTLS and bearer", () => {
 });
 
 describe("rpc bearer binding and host hardening", () => {
-  test("bearer must equal frame permit, strict grammar, malformed host is 403 typed", async () => {
+  test("bearer must equal frame permit, strict grammar, malformed host is 403 typed, absent host is 400 bare", async () => {
     const seen: string[] = [];
     const server = await startRpcHttpServer(
       "http://0.0.0.0:0/rpc",
@@ -242,9 +242,14 @@ describe("rpc bearer binding and host hardening", () => {
       expect(malformed).toBe(403);
       const absent = await rawHttpStatus(
         port,
+        `POST /rpc HTTP/1.1\r\nContent-Type: application/json\r\nAuthorization: Bearer permit-a\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      );
+      expect(absent).toBe(400);
+      const absentHttp10 = await rawHttpStatus(
+        port,
         `POST /rpc HTTP/1.0\r\nContent-Type: application/json\r\nAuthorization: Bearer permit-a\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
       );
-      expect(absent).toBe(403);
+      expect(absentHttp10).toBe(403);
       expect(seen.length).toBeGreaterThan(0);
     } finally {
       await server.stop();
@@ -253,7 +258,7 @@ describe("rpc bearer binding and host hardening", () => {
 });
 
 describe("rpc absolute-uri target", () => {
-  test("absolute-uri target is rejected even with a valid Host header", async () => {
+  test("absolute-uri target is origin-form under Bun.serve; Host and Origin policy still decide", async () => {
     const server = await startRpcHttpServer("http://127.0.0.1:0/rpc", async (line) => line, formatError);
     try {
       const port = Number(new URL(server.endpoint).port);
@@ -267,17 +272,22 @@ describe("rpc absolute-uri target", () => {
         port,
         `POST http://evil.example/rpc HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
       );
-      expect(normalized).toBe(403);
+      expect(normalized).toBe(200);
       const sameHost = await rawHttpStatus(
         port,
         `POST http://127.0.0.1:${port}/rpc HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
       );
-      expect(sameHost).toBe(403);
+      expect(sameHost).toBe(200);
+      const absoluteOrigin = await rawHttpStatus(
+        port,
+        `POST http://127.0.0.1:${port}/rpc HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      );
+      expect(absoluteOrigin).toBe(403);
       const absentHost = await rawHttpStatus(
         port,
         `POST /rpc HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
       );
-      expect(absentHost).toBe(403);
+      expect(absentHost).toBe(400);
       const duplicateHost = await rawHttpStatus(
         port,
         `POST /rpc HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,

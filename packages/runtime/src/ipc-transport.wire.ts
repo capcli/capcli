@@ -1,10 +1,16 @@
 import { DiagCode, type WireTransport, concatBytes, createCapcliError, decodeIpcFrames, encodeIpcFrame, utf8Bytes } from "@capcli/protocol";
 import { timingSafeTokenEq } from "./crypto.adapter.js";
 import { appendTextFile, ensureDir, readOptionalTextFile, unlinkFile, writeAtomicBytes } from "./fs.adapter.js";
-import { createSocketWriter } from "./http-server.adapter.js";
 import { parentDir } from "./path.adapter.js";
 import { afterMs, sleepMs } from "./process.adapter.js";
-import { type RuntimeSocket, awaitListenerReady, connectSocket, ensurePrivateSocketDir, listenSocket } from "./socket.adapter.js";
+import {
+  type RuntimeSocket,
+  awaitListenerReady,
+  connectSocket,
+  createSocketWriter,
+  ensurePrivateSocketDir,
+  listenSocket,
+} from "./socket.adapter.js";
 
 interface IpcSocketTransportOptions {
   readonly kernelSocketPath: string;

@@ -1,10 +1,13 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeUtf8, formatRawHttpResponse, parseManifestAnchorCore, parseRawHttpRequest, utf8Bytes } from "@capcli/protocol";
+import { decodeUtf8, parseManifestAnchorCore, utf8Bytes } from "@capcli/protocol";
 
+import { startHttpServerWithDeps } from "../src/http-server.adapter.js";
 import {
+  collectCappedBytes,
   connectSocket,
   createSocketWriter,
   ensureDir,
@@ -20,13 +23,12 @@ import {
   resolvePkgRoot,
   sha256Bytes,
   startPolicyHttpServer,
-  startRawHttpServer,
   verifyAnchoredDirectory,
   walkWorktreeEntries,
   whichExecutable,
 } from "../src/index.js";
 
-const formatRawHttpErrorJson = (status: number, message: string) => ({
+const formatHttpErrorJson = (status: number, message: string) => ({
   status,
   headers: { "content-type": "application/json" },
   body: utf8Bytes(JSON.stringify({ error: message })),
@@ -217,18 +219,40 @@ describe("socket writer", () => {
   });
 });
 
-const rawDeps = { parse: parseRawHttpRequest, format: formatRawHttpResponse };
+const rawHttp = (port: number, payload: string, waitMs = 2_000): Promise<string> =>
+  new Promise((resolveRaw, rejectRaw) => {
+    const socket = createConnection(port, "127.0.0.1", () => socket.write(payload));
+    let data = "";
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolveRaw(data);
+    }, waitMs);
+    socket.on("data", (chunk) => {
+      data += chunk.toString();
+    });
+    socket.on("end", () => {
+      clearTimeout(timer);
+      resolveRaw(data);
+    });
+    socket.on("error", (err) => {
+      clearTimeout(timer);
+      if (data.length > 0) resolveRaw(data);
+      else rejectRaw(err);
+    });
+  });
 
-describe("raw http server", () => {
-  test("handler throw, HEAD, oversize, expect-continue", async () => {
-    const server = startRawHttpServer(
-      { hostname: "127.0.0.1", port: 0, maxBodyBytes: 64, maxConnections: 8 },
+const statusOf = (raw: string): number => Number(/HTTP\/1\.1 (\d+)/.exec(raw)?.[1] ?? 0);
+
+describe("bun http server", () => {
+  test("handler throw, HEAD, oversize formatted 413, expect-continue", async () => {
+    const server = startHttpServerWithDeps(
+      collectCappedBytes,
+      { hostname: "127.0.0.1", port: 0, maxBodyBytes: 64 },
       async (req) => {
         if (req.path === "/boom") throw new Error("handler boom");
         return { status: 200, headers: { "content-type": "text/plain" }, body: utf8Bytes(`path=${req.path}`) };
       },
-      formatRawHttpErrorJson,
-      rawDeps,
+      formatHttpErrorJson,
     );
     try {
       const ok = await fetch(`http://127.0.0.1:${server.port}/hello`);
@@ -236,36 +260,150 @@ describe("raw http server", () => {
       expect(await ok.text()).toBe("path=/hello");
       const boom = await fetch(`http://127.0.0.1:${server.port}/boom`);
       expect(boom.status).toBe(500);
-      await boom.text();
+      expect(await boom.text()).toContain("internal server error");
       const head = await fetch(`http://127.0.0.1:${server.port}/hello`, { method: "HEAD" });
       expect(head.status).toBe(200);
+      expect(head.headers.get("content-length")).toBe("11");
       expect(await head.text()).toBe("");
       const big = await fetch(`http://127.0.0.1:${server.port}/hello`, { method: "POST", body: "x".repeat(5000) });
-      expect([400, 413]).toContain(big.status);
-      await big.text();
+      expect(big.status).toBe(413);
+      expect(await big.text()).toContain("request body too large");
+      const continued = await rawHttp(
+        server.port,
+        `POST /hello HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nContent-Length: 2\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n{}`,
+      );
+      expect(continued).toContain("100 Continue");
+      expect(statusOf(continued.split("\r\n\r\n").slice(1).join("\r\n\r\n"))).toBe(200);
     } finally {
       await server.stop();
     }
   });
-  test("saturation rejects extra connections", async () => {
-    const server = startRawHttpServer(
-      { hostname: "127.0.0.1", port: 0, maxBodyBytes: 1024, maxConnections: 1 },
+  test("streaming chunked overflow is capped mid-stream with formatted 413", async () => {
+    const server = startPolicyHttpServer(
+      { hostname: "127.0.0.1", port: 0, maxBodyBytes: 64 },
+      async () => ({ status: 200, headers: {}, body: utf8Bytes("unreachable") }),
+      formatHttpErrorJson,
+    );
+    try {
+      const chunk = "x".repeat(4096);
+      const overflow = await rawHttp(
+        server.port,
+        `POST /x HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n${chunk.length.toString(16)}\r\n${chunk}\r\n0\r\n\r\n`,
+      );
+      expect(statusOf(overflow)).toBe(413);
+      expect(overflow).toContain("request body too large");
+      const huge = await rawHttp(
+        server.port,
+        `POST /x HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nContent-Length: 5000000\r\nConnection: close\r\n\r\n${"x".repeat(1024)}`,
+      );
+      expect(statusOf(huge)).toBe(413);
+    } finally {
+      await server.stop();
+    }
+  });
+  test("saturation rejects extra in-flight requests with 503", async () => {
+    const server = startPolicyHttpServer(
+      { hostname: "127.0.0.1", port: 0, maxConnections: 1 },
       async () => {
         await sleep(300);
         return { status: 200, headers: {}, body: utf8Bytes("slow") };
       },
-      formatRawHttpErrorJson,
-      rawDeps,
+      formatHttpErrorJson,
     );
     try {
       const first = fetch(`http://127.0.0.1:${server.port}/a`);
       await sleep(50);
       const second = await fetch(`http://127.0.0.1:${server.port}/b`);
       expect(second.status).toBe(503);
-      await second.text();
+      expect(await second.text()).toContain("server saturated");
       const firstRes = await first;
       expect(firstRes.status).toBe(200);
-      await firstRes.text();
+      expect(await firstRes.text()).toBe("slow");
+      const third = await fetch(`http://127.0.0.1:${server.port}/c`);
+      expect(third.status).toBe(200);
+      await third.text();
+    } finally {
+      await server.stop();
+    }
+  });
+  test("malformed chunked, CL+TE smuggling, bare LF, dup/absent host, oversized headers rejected", async () => {
+    const server = startPolicyHttpServer(
+      { hostname: "127.0.0.1", port: 0, maxBodyBytes: 1024 },
+      async () => ({ status: 200, headers: {}, body: utf8Bytes("ok") }),
+      formatHttpErrorJson,
+    );
+    try {
+      const host = `Host: 127.0.0.1:${server.port}`;
+      const cases: readonly (readonly [string, number])[] = [
+        [`POST /x HTTP/1.1\r\n${host}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nZZZ\r\nhello\r\n0\r\n\r\n`, 400],
+        [
+          `POST /x HTTP/1.1\r\n${host}\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\nGET /evil HTTP/1.1\r\nHost: x\r\n\r\n`,
+          400,
+        ],
+        [`POST /x HTTP/1.1\n${host}\nContent-Length: 2\nConnection: close\n\n{}`, 505],
+        ["POST /x HTTP/1.1\r\nHost: a\r\nHost: a\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}", 403],
+        ["POST /x HTTP/1.1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}", 400],
+        [`POST /x HTTP/1.1\r\n${host}\r\nX-Big: ${"y".repeat(200_000)}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}`, 431],
+        [`POST /x HTTP/1.1\r\n${host}\r\nContent-Length: 2\r\nContent-Length: 5\r\nConnection: close\r\n\r\n{}abc`, 400],
+        [`OPTIONS * HTTP/1.1\r\n${host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`, 400],
+      ];
+      for (const [payload, status] of cases) {
+        expect(statusOf(await rawHttp(server.port, payload))).toBe(status);
+      }
+      const dupHost = await rawHttp(
+        server.port,
+        `POST /x HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nHost: 127.0.0.1:${server.port}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}`,
+      );
+      expect(statusOf(dupHost)).toBe(403);
+      expect(dupHost).toContain("host header rejected");
+    } finally {
+      await server.stop();
+    }
+  });
+  test("slow drip body hits idle timeout with 408 and handler never runs", async () => {
+    let handled = false;
+    const server = startHttpServerWithDeps(
+      collectCappedBytes,
+      { hostname: "127.0.0.1", port: 0, maxBodyBytes: 1024, idleTimeoutMs: 300 },
+      async () => {
+        handled = true;
+        return { status: 200, headers: {}, body: utf8Bytes("ok") };
+      },
+      formatHttpErrorJson,
+    );
+    try {
+      const drip = await new Promise<string>((resolveDrip, rejectDrip) => {
+        const socket = createConnection(server.port, "127.0.0.1", () => {
+          socket.write(`POST /x HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nContent-Length: 4\r\nConnection: close\r\n\r\nab`);
+          setTimeout(() => {
+            try {
+              socket.write("cd");
+            } catch {
+              void 0;
+            }
+          }, 900);
+        });
+        let data = "";
+        const timer = setTimeout(() => {
+          socket.destroy();
+          resolveDrip(data);
+        }, 3_000);
+        socket.on("data", (chunk) => {
+          data += chunk.toString();
+        });
+        socket.on("end", () => {
+          clearTimeout(timer);
+          resolveDrip(data);
+        });
+        socket.on("error", (err) => {
+          clearTimeout(timer);
+          if (data.length > 0) resolveDrip(data);
+          else rejectDrip(err);
+        });
+      });
+      expect(statusOf(drip)).toBe(408);
+      expect(drip).toContain("request timeout");
+      expect(handled).toBe(false);
     } finally {
       await server.stop();
     }
@@ -273,11 +411,11 @@ describe("raw http server", () => {
 });
 
 describe("policy http server", () => {
-  test("bearer required/mismatch/malformed and host rejection", async () => {
+  test("bearer auth, origin reject, and host spoof rejection", async () => {
     const server = startPolicyHttpServer(
-      { hostname: "127.0.0.1", port: 0, requireBearer: true, permitToken: "secret-token" },
-      async (ctx) => ({ status: 200, headers: {}, body: utf8Bytes(`token=${ctx.bearerToken}`) }),
-      formatRawHttpErrorJson,
+      { hostname: "127.0.0.1", port: 0, requireBearer: true, permitToken: "permit-token-value" },
+      async (ctx) => ({ status: 200, headers: {}, body: utf8Bytes(`token:${ctx.bearerToken}`) }),
+      formatHttpErrorJson,
     );
     try {
       const missing = await fetch(`http://127.0.0.1:${server.port}/x`);
@@ -286,13 +424,28 @@ describe("policy http server", () => {
       const malformed = await fetch(`http://127.0.0.1:${server.port}/x`, { headers: { authorization: "Basic abc" } });
       expect(malformed.status).toBe(401);
       await malformed.text();
-      const mismatch = await fetch(`http://127.0.0.1:${server.port}/x`, { headers: { authorization: "Bearer wrong" } });
+      const mismatch = await fetch(`http://127.0.0.1:${server.port}/x`, {
+        headers: { authorization: "Bearer wrong-token-value" },
+      });
       expect(mismatch.status).toBe(401);
       await mismatch.text();
-      const ok = await fetch(`http://127.0.0.1:${server.port}/x`, { headers: { authorization: "Bearer secret-token" } });
+      const ok = await fetch(`http://127.0.0.1:${server.port}/x`, {
+        headers: { authorization: "Bearer permit-token-value" },
+      });
       expect(ok.status).toBe(200);
-      expect(await ok.text()).toBe("token=secret-token");
+      expect(await ok.text()).toBe("token:permit-token-value");
       expect(server.requireBearer).toBe(true);
+      const origin = await fetch(`http://127.0.0.1:${server.port}/x`, {
+        headers: { authorization: "Bearer permit-token-value", origin: "https://evil.example" },
+      });
+      expect(origin.status).toBe(403);
+      expect(await origin.text()).toContain("browser origin rejected");
+      const spoofed = await rawHttp(
+        server.port,
+        `GET /x HTTP/1.1\r\nHost: evil.example:${server.port}\r\nAuthorization: Bearer permit-token-value\r\nConnection: close\r\n\r\n`,
+      );
+      expect(statusOf(spoofed)).toBe(403);
+      expect(spoofed).toContain("host header rejected");
     } finally {
       await server.stop();
     }
@@ -300,7 +453,7 @@ describe("policy http server", () => {
       startPolicyHttpServer(
         { hostname: "0.0.0.0", port: 0, allow_plaintext_non_loopback: true },
         async () => ({ status: 200, headers: {}, body: utf8Bytes("") }),
-        formatRawHttpErrorJson,
+        formatHttpErrorJson,
       ),
     ).toThrow("permit token");
   });
@@ -308,15 +461,15 @@ describe("policy http server", () => {
 
 describe("pinned http request", () => {
   test("loopback round trip via injected lookup and rejections", async () => {
-    const server = startRawHttpServer(
-      { hostname: "127.0.0.1", port: 0, maxBodyBytes: 4096, maxConnections: 4 },
+    const server = startHttpServerWithDeps(
+      collectCappedBytes,
+      { hostname: "127.0.0.1", port: 0, maxBodyBytes: 4096 },
       async (req) => ({
         status: 201,
         headers: { "x-echo": req.path },
         body: utf8Bytes(`body=${new TextDecoder().decode(req.body)}`),
       }),
-      formatRawHttpErrorJson,
-      rawDeps,
+      formatHttpErrorJson,
     );
     try {
       const res = await pinnedHttpRequest(

@@ -1,4 +1,4 @@
-import { type EngineStore, countLiveCellsByType, readActiveRegistry, readInstanceConfig } from "@capcli/engine";
+import { type EngineStore, countLiveCellsByType, readActiveRegistry, readInstanceConfig, readSafeRetireMetrics } from "@capcli/engine";
 import { validateResourceSimMocks } from "@capcli/io-server";
 import {
   DiagCode,
@@ -14,7 +14,6 @@ import { commitStagedBundleCutover } from "./cutover.wire.js";
 import { checkGoldenDiffCore } from "./diff.core.js";
 import { validateExternalViewSpecCore } from "./external-view.core.js";
 import { checkSafeRetireCore } from "./safe-retire.core.js";
-import { readSafeRetireMetrics } from "./safe-retire.wire.js";
 import { buildScenarioStorePath, runBundleScenarios } from "./scenario-store.wire.js";
 import { collectPendingUpcasts } from "./upcast.wire.js";
 import { toStageDiagnosticCore } from "./verify-report.core.js";

@@ -3,22 +3,23 @@ import { createVaultCacheCore, writeVaultSecret } from "@capcli/io-server";
 import {
   type AuthenticatedPermit,
   DiagCode,
-  type JcsObject,
   type VaultRef,
+  type VaultReloadResponse,
+  type VaultSecretSetResponse,
   type VerbResult,
   createCapcliError,
   fromEntries,
   objectValues,
-  unknownArrayOf,
 } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
 import { createSurfaceBusClient } from "./bus-client.wire.js";
 import { readPipedStdin } from "./dispatch-timer.wire.js";
+import { shipMirrorWriteVerbResult } from "./mirror-sync.wire.js";
 import type { SurfaceContext } from "./surface.types.js";
 
 interface VaultOps {
-  readonly vaultReload: (refs: readonly VaultRef[]) => Promise<JcsObject>;
-  readonly vaultSecretSet: (ref: VaultRef, secret: string) => Promise<JcsObject>;
+  readonly vaultReload: (refs: readonly VaultRef[]) => Promise<VaultReloadResponse>;
+  readonly vaultSecretSet: (ref: VaultRef, secret: string) => Promise<VaultSecretSetResponse>;
 }
 
 async function daemonVaultOps(ctx: SurfaceContext): Promise<VaultOps | undefined> {
@@ -30,8 +31,8 @@ async function daemonVaultOps(ctx: SurfaceContext): Promise<VaultOps | undefined
     return undefined;
   }
   return {
-    vaultReload: async (refs) => ({ ...(await client.vaultReload({ vault_refs: refs })) }),
-    vaultSecretSet: async (ref, secret) => ({ ...(await client.vaultSecretSet({ vault_ref: ref, secret })) }),
+    vaultReload: (refs) => client.vaultReload({ vault_refs: refs }),
+    vaultSecretSet: (ref, secret) => client.vaultSecretSet({ vault_ref: ref, secret }),
   };
 }
 
@@ -57,16 +58,15 @@ export async function runPermitSecretReloadVerb(
     target.length > 0
       ? [target.startsWith("vault://") ? `vault://${target.slice(8)}` : `vault://${target}`]
       : objectValues(registry?.resources ?? {}).flatMap((res) => res.vault_refs);
-  const reloaded: JcsObject = await ops.vaultReload(refs);
-  const rawEnvSourced: unknown = reloaded["env_sourced_refs"];
-  const envSourced = unknownArrayOf(rawEnvSourced).filter((ref: unknown): ref is string => typeof ref === "string");
+  const reloaded = await ops.vaultReload(refs);
+  const envSourced = reloaded.env_sourced_refs;
   return {
     ok: true,
     verb: "permit",
     stateModified: false,
     data: {
-      reloaded_count: typeof reloaded["reloaded_count"] === "number" ? reloaded["reloaded_count"] : refs.length,
-      vault_backend: typeof reloaded["vault_backend"] === "string" ? reloaded["vault_backend"] : readInstanceConfig(store).vault.backend,
+      reloaded_count: reloaded.reloaded_count,
+      vault_backend: reloaded.vault_backend,
       env_sourced_refs: envSourced,
       sources: fromEntries(refs.map((ref) => [ref, envSourced.includes(ref) ? "env" : "vault_file"])),
     },
@@ -94,26 +94,27 @@ export async function runPermitSecretSetVerb(
     });
   const ref: VaultRef = target.startsWith("vault://") ? `vault://${target.slice(8)}` : `vault://${target}`;
   const config = readInstanceConfig(store);
-  await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
-  const result: JcsObject =
+  const lease = await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
+  const result: VaultSecretSetResponse =
     ctx.supervisor !== undefined
-      ? { ...(await ctx.supervisor.vaultSecretSet(ref, secretValue)) }
-      : await (async (): Promise<JcsObject> => {
+      ? await ctx.supervisor.vaultSecretSet(ref, secretValue)
+      : await (async (): Promise<VaultSecretSetResponse> => {
           const ops = await daemonVaultOps(ctx);
           if (ops !== undefined) return ops.vaultSecretSet(ref, secretValue);
           writeVaultSecret(ctx.stateDir, ref, secretValue, { backend: config.vault.backend }, createVaultCacheCore());
-          return {};
+          return { vault_ref: ref, set: true, vault_backend: config.vault.backend, source: "vault_file" };
         })();
-  return {
-    ok: true,
+  return shipMirrorWriteVerbResult({
+    store,
+    mirror: ctx.mirror,
+    lease,
     verb: "permit",
-    stateModified: true,
     data: {
       vault_ref: ref,
       set: true,
-      vault_backend: typeof result["vault_backend"] === "string" ? result["vault_backend"] : config.vault.backend,
+      vault_backend: result.vault_backend,
       source: "vault_file",
     },
     nextCommand: "capcli status",
-  };
+  });
 }

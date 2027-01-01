@@ -1,6 +1,6 @@
 import type { Effect, Int, JcsObject } from "@capcli/protocol";
 import { reqNum, reqStr } from "@capcli/protocol";
-import type { CellMessages, CellStates, IoOperations, TopicMessages } from "@capcli/sdk";
+import type { CellMessages, CellStates, CellTurnCtx } from "@capcli/sdk";
 import { int } from "@capcli/sdk";
 import { computePlatformSplits } from "../../../lib/escrow_math.core.js";
 
@@ -107,47 +107,23 @@ export function nextTurnMeta(state: EscrowOrderState, corrId?: string): EscrowOr
   return { last_corr_id: corrId ?? state.meta.last_corr_id, turn_seq: int(state.meta.turn_seq + 1) };
 }
 
-export interface EscrowBaseCtx {
-  readonly partitionKey: string;
-  readonly corrId: string;
-  readonly ts: number;
-  fail(reason: string): Effect;
-  mutate(next: EscrowOrderState): Effect;
-  cancelSelfCorr(corrId?: string): Effect;
-  self<TMsg extends EscrowSelfMsg>(msg: TMsg): `escrow_order.${TMsg}`;
-  send(target: "ledger.commit", payload: CellMessages["ledger.commit"]): Effect;
-  send(target: "ledger.release", payload: CellMessages["ledger.release"]): Effect;
-  send(target: "ledger.refund", payload: CellMessages["ledger.refund"]): Effect;
-  send(target: "topic.escrow_event", payload: TopicMessages["topic.escrow_event"]): Effect;
-  io(
-    resourceId: "stripe",
-    op: "cancel_intent",
-    request: IoOperations["stripe"]["cancel_intent"]["req"],
-    replyTo: "escrow_order.stripe_terminal_reply",
-  ): Effect;
-  io(
-    resourceId: "stripe",
-    op: "refund",
-    request: IoOperations["stripe"]["refund"]["req"],
-    replyTo: "escrow_order.stripe_terminal_reply",
-  ): Effect;
-}
+export type EscrowOrderCtx = CellTurnCtx<"escrow_order", "partitioned", EscrowOrderState, EscrowSelfMsg>;
 
-const terminalStripeEffect = (ctx: EscrowBaseCtx, pspId: string, settled: boolean): Effect | null => {
+const terminalStripeEffect = (ctx: EscrowOrderCtx, pspId: string, settled: boolean): Effect | null => {
   if (pspId.length === 0) return null;
   if (settled) return ctx.io("stripe", "refund", { payment_intent: pspId }, ctx.self("stripe_terminal_reply"));
   return ctx.io("stripe", "cancel_intent", { id: pspId }, ctx.self("stripe_terminal_reply"));
 };
 
 const terminalEffects = (
-  ctx: EscrowBaseCtx,
+  ctx: EscrowOrderCtx,
   state: EscrowOrderState,
   next: EscrowOrderState,
   stripeEff: Effect | null,
   ledgerEff: Effect,
 ): Effect[] => [ctx.cancelSelfCorr(state.meta.last_corr_id), ctx.mutate(next), ...(stripeEff !== null ? [stripeEff] : []), ledgerEff];
 
-export function failAndReleaseEffects(ctx: EscrowBaseCtx, state: EscrowOrderState, eventKind?: string): readonly Effect[] {
+export function failAndReleaseEffects(ctx: EscrowOrderCtx, state: EscrowOrderState, eventKind?: string): readonly Effect[] {
   const base = terminalEffects(
     ctx,
     state,
@@ -158,7 +134,7 @@ export function failAndReleaseEffects(ctx: EscrowBaseCtx, state: EscrowOrderStat
   return eventKind ? [...base, ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind: eventKind })] : base;
 }
 
-export function fraudFlaggedEffects(ctx: EscrowBaseCtx, state: EscrowOrderState | null, orderId: string): readonly Effect[] {
+export function fraudFlaggedEffects(ctx: EscrowOrderCtx, state: EscrowOrderState | null, orderId: string): readonly Effect[] {
   if (orderId !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
   if (!state?.escrow) return [ctx.fail("unknown_order")];
   if (state.status === "disputed" || state.status === "failed") {
@@ -174,7 +150,7 @@ export function fraudFlaggedEffects(ctx: EscrowBaseCtx, state: EscrowOrderState 
   );
 }
 
-export function captureCommitEffects(ctx: EscrowBaseCtx, state: EscrowOrderState, escrow: EscrowDetails, kind: string): readonly Effect[] {
+export function captureCommitEffects(ctx: EscrowOrderCtx, state: EscrowOrderState, escrow: EscrowDetails, kind: string): readonly Effect[] {
   return [
     ctx.cancelSelfCorr(state.meta.last_corr_id),
     ctx.cancelSelfCorr(),

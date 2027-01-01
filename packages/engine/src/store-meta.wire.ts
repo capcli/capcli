@@ -10,12 +10,12 @@ import {
   isDomainErrorLike,
 } from "@capcli/protocol";
 import type { BootPragmaSnapshot } from "./driver.types.js";
-import { assertMirrorNotFenced, assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import { buildCellIndexDdlCore } from "./store-schema.core.js";
+import { assertMirrorNotFenced, inBootTxn, withStoreDb } from "./store-txn.wire.js";
 import type { EngineStore, RuntimeMetaSqlRow, SchemaStateCore } from "./store.types.js";
 
 export function readRuntimeMeta(store: EngineStore): RuntimeMetaRow {
-  const row = store.txn.withDb("ro", (db) => db.get<RuntimeMetaSqlRow>("SELECT * FROM runtime_meta WHERE id = 1"));
+  const row = withStoreDb(store, "ro", (db) => db.get<RuntimeMetaSqlRow>("SELECT * FROM runtime_meta WHERE id = 1"));
   if (row === null) throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "runtime_meta uninitialized", culprit: "engine" });
   return {
     id: 1,
@@ -39,7 +39,7 @@ export function recordVerifiedBundleSha(store: EngineStore, bundleSha: string): 
   });
 }
 export function seedRuntimeMeta(store: EngineStore, instanceId: string, instanceConfigJson: string, nowMs: number): void {
-  store.txn.inImmediate((db) => {
+  inBootTxn(store, (db) => {
     const existing = db.get<{ instance_id: string; instance_config_json: string }>(
       "SELECT instance_id, instance_config_json FROM runtime_meta WHERE id = 1",
     );
@@ -59,7 +59,7 @@ export function seedRuntimeMeta(store: EngineStore, instanceId: string, instance
   });
 }
 export function readAppliedBundle(store: EngineStore, bundleSha: string): BundleRow | null {
-  const row = store.txn.withDb("ro", (db) => db.get<BundleRow>("SELECT * FROM applied_bundles WHERE bundle_sha256 = ?", [bundleSha]));
+  const row = withStoreDb(store, "ro", (db) => db.get<BundleRow>("SELECT * FROM applied_bundles WHERE bundle_sha256 = ?", [bundleSha]));
   return row === null
     ? null
     : {
@@ -71,14 +71,13 @@ export function readAppliedBundle(store: EngineStore, bundleSha: string): Bundle
       };
 }
 export function setCutoverLocked(store: EngineStore, locked: boolean, nowMs: number): void {
-  assertMirrorSyncVerifiableSync(store);
   store.txn.inImmediate((db) => {
     db.run("UPDATE runtime_meta SET cutover_locked = ?, heartbeat_ts = ? WHERE id = 1", [locked ? 1 : 0, nowMs]);
     store.txn.bumpSeq(db, "meta");
   });
 }
 export function assertRuntimeMetaSeeded(store: EngineStore): void {
-  const n = store.txn.withDb("ro", (db) => store.txn.countRows(db, "SELECT COUNT(*) AS cnt FROM runtime_meta WHERE id = 1"));
+  const n = withStoreDb(store, "ro", (db) => store.txn.countRows(db, "SELECT COUNT(*) AS cnt FROM runtime_meta WHERE id = 1"));
   if (n === 0)
     throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "runtime_meta uninitialized; run capcli init", culprit: "engine" });
 }
@@ -96,7 +95,7 @@ export function reconcileCellIndexes(
 }
 
 export function readBootPragmas(store: EngineStore): BootPragmaSnapshot {
-  return store.txn.withDb("rw", (db) => {
+  return withStoreDb(store, "rw", (db) => {
     const jm = db.get<{ journal_mode: SqlScalar }>("PRAGMA journal_mode")?.journal_mode ?? null;
     const sync = db.get<{ synchronous: SqlScalar }>("PRAGMA synchronous")?.synchronous ?? null;
     const ver = db.get<{ user_version: SqlScalar }>("PRAGMA user_version")?.user_version ?? null;
@@ -108,7 +107,7 @@ export function readBootPragmas(store: EngineStore): BootPragmaSnapshot {
 }
 
 export function readSchemaState(store: EngineStore): SchemaStateCore {
-  return store.txn.withDb("rw", (db) => {
+  return withStoreDb(store, "rw", (db) => {
     try {
       const ver = db.get<{ user_version: SqlScalar }>("PRAGMA user_version")?.user_version;
       if (typeof ver !== "number")
@@ -136,11 +135,11 @@ export function readSchemaState(store: EngineStore): SchemaStateCore {
 }
 
 export function applyBootPragmas(store: EngineStore): void {
-  store.txn.withDb("rw", (db) => db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;"));
+  withStoreDb(store, "rw", (db) => db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;"));
 }
 
 export function applyFreshSchema(store: EngineStore, statements: readonly string[], version: number): void {
-  store.txn.inImmediate((db) => {
+  inBootTxn(store, (db) => {
     for (const stmt of statements) db.exec(stmt);
     db.exec(`PRAGMA user_version = ${version};`);
   });
@@ -148,15 +147,14 @@ export function applyFreshSchema(store: EngineStore, statements: readonly string
 
 export function touchHeartbeat(store: EngineStore, nowMs: number): void {
   assertMirrorNotFenced(store);
-  store.txn.withDb("rw", (db) => db.run("UPDATE runtime_meta SET heartbeat_ts = ? WHERE id = 1 AND heartbeat_ts < ?", [nowMs, nowMs]));
+  withStoreDb(store, "rw", (db) => db.run("UPDATE runtime_meta SET heartbeat_ts = ? WHERE id = 1 AND heartbeat_ts < ?", [nowMs, nowMs]));
 }
 
 export function clearHeartbeat(store: EngineStore): void {
-  store.txn.withDb("rw", (db) => db.run("UPDATE runtime_meta SET heartbeat_ts = 0 WHERE id = 1"));
+  withStoreDb(store, "rw", (db) => db.run("UPDATE runtime_meta SET heartbeat_ts = 0 WHERE id = 1"));
 }
 
 export function execSqliteDdl(store: EngineStore, statements: readonly string[]): void {
-  assertMirrorSyncVerifiableSync(store);
   store.txn.inImmediate((db) => {
     for (const sql of statements) db.exec(sql);
     store.txn.bumpSeq(db, "meta");

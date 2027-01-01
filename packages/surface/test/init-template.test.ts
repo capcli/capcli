@@ -245,8 +245,17 @@ describe("caps server projection", () => {
   test("renders last_exit_code and last_crash_at only when down", () => {
     const servers = projectServersCore(
       [
-        { id: "graph", ok: false, high_water_commit_seq: 3, last_exit_code: 137, last_crash_at: 42 },
-        { id: "audit_sink", ok: true, high_water_commit_seq: 5, last_exit_code: 1, last_crash_at: 7 },
+        { id: "graph", status: "down", ok: false, high_water_commit_seq: 3, last_exit_code: 137, last_crash_at: 42 },
+        {
+          id: "audit_sink",
+          status: "up",
+          ok: true,
+          high_water_commit_seq: 5,
+          lag_commit_seq: 0,
+          quarantined_count: 0,
+          degraded: false,
+          rebuilding: false,
+        },
       ],
       5,
     );

@@ -91,6 +91,7 @@ const CANONICAL_CODE_PATHS: readonly RegExp[] = [
   /^packages\/surface\/assets-src\/profiles\/[^/]+\/extensions\/[^/.]+\.ext\.ts$/,
   /^examples\/[^/]+\/extensions\/[^/.]+\.ext\.ts$/,
   /^scripts\/(?:gate\/)?[^/]+\.(?:types|core|wire)\.ts$/,
+  /^scripts\/gate\/[^/]+\.test\.ts$/,
   /^examples\/[^/]+\/cells\/[^/.]+\.ts$/,
   /^examples\/[^/]+\/cells\/[^/]+\/index\.ts$/,
   /^examples\/[^/]+\/cells\/[^/]+\/(?:src|fixtures)\/[^/]+\.core\.ts$/,

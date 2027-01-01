@@ -19,10 +19,10 @@ import {
   resolveFenceViewSha,
   resolveViewDefFromBundle,
 } from "../src/dispatch-claim.wire.js";
-import type { EngineHandleOptions, SqlViewQueryInput } from "../src/driver.types.js";
+import type { EngineExecDeps, SqlViewQueryFn, SqlViewQueryInput } from "../src/driver.types.js";
 import { grantPermit } from "../src/permit.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { withEngineDb } from "../src/store-txn.wire.js";
+import { withReadonlyViewDb, withStoreDb } from "../src/store-txn.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { cellWorkerPath, runColdCellWorker, spawnPreparedWorker, upcastFixtureInput } from "../src/worker.wire.js";
 
@@ -43,6 +43,21 @@ const viewEntry = (id: string, over: Partial<ResolvedViewSpec> = {}): ResolvedVi
   root_only: false,
   ...over,
 });
+
+const embeddedDeps = (sqlViewQuery: SqlViewQueryFn): EngineExecDeps => ({
+  mode: "embedded",
+  mirror: null,
+  vaultScan: null,
+  sqlViewQuery,
+  requireVaultScan: false,
+});
+const NO_SQL_DEPS: EngineExecDeps = {
+  mode: "governance_snapshot",
+  mirror: null,
+  vaultScan: null,
+  sqlViewQuery: null,
+  requireVaultScan: false,
+};
 
 const envelope = (items: ViewEnvelope["items"]): ViewEnvelope => ({
   items,
@@ -66,14 +81,12 @@ const registryWithViews = (views: RegistryJson["views"]): RegistryJson => ({
 describe("dispatch claim prefetches", () => {
   test("executeTurnPrefetches collects entries keyed by slot", async () => {
     const seen: SqlViewQueryInput[] = [];
-    const options: EngineHandleOptions = {
-      sqlViewQuery: async (input) => {
-        seen.push(input);
-        return envelope([{ id: "r1", total: 3 }]);
-      },
-    };
+    const deps = embeddedDeps(async (input) => {
+      seen.push(input);
+      return envelope([{ id: "r1", total: 3 }]);
+    });
     const out = await executeTurnPrefetches(
-      options,
+      deps,
       "tenant",
       [
         { slot: "recent", def: viewEntry("orders"), params: { limit: 5 } },
@@ -87,16 +100,14 @@ describe("dispatch claim prefetches", () => {
     expect(out["recent"]?.params).toEqual({ limit: 5 });
     expect(seen.length).toBe(2);
     expect(seen[0]?.scope_key).toBe("tenant");
-    expect(await executeTurnPrefetches(options, "tenant", [], 10)).toEqual({});
+    expect(await executeTurnPrefetches(deps, "tenant", [], 10)).toEqual({});
   });
   test("prefetch overflow and missing sql view handle fail typed", async () => {
-    const options: EngineHandleOptions = {
-      sqlViewQuery: async () => envelope([{ blob: "x".repeat(500) }]),
-    };
-    await expect(executeTurnPrefetches(options, "tenant", [{ slot: "big", def: viewEntry("orders"), params: {} }], 64)).rejects.toThrow(
+    const deps = embeddedDeps(async () => envelope([{ blob: "x".repeat(500) }]));
+    await expect(executeTurnPrefetches(deps, "tenant", [{ slot: "big", def: viewEntry("orders"), params: {} }], 64)).rejects.toThrow(
       "prefetch exceeded 64 bytes",
     );
-    await expect(executeTurnPrefetches({}, "tenant", [{ slot: "x", def: viewEntry("orders"), params: {} }], 1000)).rejects.toThrow(
+    await expect(executeTurnPrefetches(NO_SQL_DEPS, "tenant", [{ slot: "x", def: viewEntry("orders"), params: {} }], 1000)).rejects.toThrow(
       "sql-view-server handle not wired",
     );
   });
@@ -154,17 +165,15 @@ describe("fence view resolution", () => {
         },
       });
       const seen: SqlViewQueryInput[] = [];
-      const options: EngineHandleOptions = {
-        sqlViewQuery: async (input) => {
-          seen.push(input);
-          return envelope([
-            { id: "a", total: 1, ts: 111 },
-            { id: "b", total: 2, ts: 222 },
-          ]);
-        },
-      };
+      const deps = embeddedDeps(async (input) => {
+        seen.push(input);
+        return envelope([
+          { id: "a", total: 1, ts: 111 },
+          { id: "b", total: 2, ts: 222 },
+        ]);
+      });
       const plain = await resolveFenceViewSha(
-        options,
+        deps,
         bundleDir,
         { view_id: "orders", params: {}, expected_result_sha256: "x" },
         "tenant",
@@ -172,7 +181,7 @@ describe("fence view resolution", () => {
       );
       expect(plain).toBe("f".repeat(64));
       const windowed = await resolveFenceViewSha(
-        options,
+        deps,
         bundleDir,
         {
           view_id: "orders",
@@ -188,7 +197,7 @@ describe("fence view resolution", () => {
       expect(seen[1]?.after_key).toBe("a");
       expect(seen[1]?.cut_key).toBe("z");
       const emptyFields = await resolveFenceViewSha(
-        options,
+        deps,
         bundleDir,
         { view_id: "orders", params: {}, expected_result_sha256: "x", window: { fields: [] } },
         "tenant",
@@ -196,16 +205,16 @@ describe("fence view resolution", () => {
       );
       expect(emptyFields).toBe(plain);
       await expect(
-        resolveFenceViewSha(options, bundleDir, { view_id: "missing", params: {}, expected_result_sha256: "x" }, "tenant", registry),
+        resolveFenceViewSha(deps, bundleDir, { view_id: "missing", params: {}, expected_result_sha256: "x" }, "tenant", registry),
       ).rejects.toThrow("no sql resolvable");
       await expect(
-        resolveFenceViewSha(options, bundleDir, { view_id: "empty", params: {}, expected_result_sha256: "x" }, "tenant", registry),
+        resolveFenceViewSha(deps, bundleDir, { view_id: "empty", params: {}, expected_result_sha256: "x" }, "tenant", registry),
       ).rejects.toThrow("no sql resolvable");
       await expect(
-        resolveFenceViewSha(options, bundleDir, { view_id: "orders", params: {}, expected_result_sha256: "x" }, "tenant", null),
+        resolveFenceViewSha(deps, bundleDir, { view_id: "orders", params: {}, expected_result_sha256: "x" }, "tenant", null),
       ).rejects.toThrow("unknown fence view");
       await expect(
-        resolveFenceViewSha({}, bundleDir, { view_id: "orders", params: {}, expected_result_sha256: "x" }, "tenant", registry),
+        resolveFenceViewSha(NO_SQL_DEPS, bundleDir, { view_id: "orders", params: {}, expected_result_sha256: "x" }, "tenant", registry),
       ).rejects.toThrow("not wired");
     } finally {
       cleanup(dir);
@@ -280,7 +289,7 @@ describe("claimDispatchBatch", () => {
         views: {},
         resources: {},
       });
-      withEngineDb(store, "rw", (db) => {
+      withStoreDb(store, "rw", (db) => {
         db.run(
           "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', X'', 1000)",
           ["a".repeat(64), registryJson],
@@ -295,7 +304,7 @@ describe("claimDispatchBatch", () => {
         rights: ["*"],
         turn_budget: 10,
       });
-      withEngineDb(store, "rw", (db) => {
+      withStoreDb(store, "rw", (db) => {
         for (const id of ["sig_a", "sig_b"]) {
           db.run(
             `INSERT INTO signals (id, target, target_cell, payload_ref, permit_id, root_id, scope_key, corr_id, causation_id, cancel_key,
@@ -306,7 +315,7 @@ describe("claimDispatchBatch", () => {
         }
       });
       const claimed = claimDispatchBatch(store, 2000, DEFAULT_SYSTEM_LIMITS, 1);
-      const afterFirst = withEngineDb(store, "ro", (db) => [
+      const afterFirst = withReadonlyViewDb(store, (db) => [
         ...db.all<{ id: string; status: string }>("SELECT id, status FROM signals ORDER BY id"),
       ]);
       expect(afterFirst).toEqual([
@@ -316,7 +325,7 @@ describe("claimDispatchBatch", () => {
       expect(claimed.length).toBe(1);
       expect(claimed[0]?.status).toBe("leased");
       expect(claimDispatchBatch(store, 2000, DEFAULT_SYSTEM_LIMITS).length).toBe(0);
-      withEngineDb(store, "rw", (db) => {
+      withStoreDb(store, "rw", (db) => {
         db.run("UPDATE signals SET status = 'committed', leased_until = NULL WHERE id = 'sig_a'");
       });
       const rest = claimDispatchBatch(store, 2000, DEFAULT_SYSTEM_LIMITS);

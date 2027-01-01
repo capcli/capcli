@@ -13,7 +13,9 @@ import {
   contractFail,
   fromEntries,
   objectEntries,
+  objectSchemaPropertiesCore,
   optStrArr,
+  partitionByOfCore,
   unwrapSchemaMeta,
 } from "@capcli/protocol";
 
@@ -52,11 +54,9 @@ const walkFields = (
   });
 
 const fieldClassesOf = (cell: RegistryCellEntry): Readonly<Record<string, RegistryFieldClass>> => {
-  if (cell.state_schema === null) return {};
-  const root = unwrapSchemaMeta(cell.state_schema).node;
-  if (root.kind !== "object") return {};
-  const partitionBy = cell.concurrency.mode === "partitioned" ? cell.concurrency.partition_by : null;
-  return fromEntries(walkFields(root.properties, "", partitionBy, false));
+  const properties = objectSchemaPropertiesCore(cell.state_schema);
+  if (properties === null) return {};
+  return fromEntries(walkFields(properties, "", partitionByOfCore(cell.concurrency), false));
 };
 
 const projectCell = (cell: RegistryCellEntry): BundleCellSchema => ({

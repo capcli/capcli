@@ -40,7 +40,7 @@ import {
 } from "./sqlite-file.wire.js";
 import { openEngineStore } from "./store-boot.wire.js";
 
-import { mirrorSyncEnabledForStore } from "./store-policy.core.js";
+import { armMirrorWriteLease, disarmMirrorWriteLease, mirrorSyncEnabledForStore } from "./store-txn.wire.js";
 import type { EngineStore } from "./store.types.js";
 import { latchMirrorFenceOnError } from "./store.wire.js";
 
@@ -365,7 +365,9 @@ export async function assertMirrorFreshForWrite(
     "mirror_sync is on but no mirror binding was supplied; head freshness is unverifiable, refusing to write",
   );
   if (binding === undefined) return undefined;
-  return withMirrorFenceLatch(store, () => verifyMirrorHeadFreshness(store, binding, nowMs));
+  const lease = await withMirrorFenceLatch(store, () => verifyMirrorHeadFreshness(store, binding, nowMs));
+  armMirrorWriteLease(store, lease);
+  return lease;
 }
 
 export async function shipMirrorForWrite(
@@ -381,10 +383,14 @@ export async function shipMirrorForWrite(
   );
   if (binding === undefined) return undefined;
   const before = lease ?? binding.lease;
-  const shipped = await withMirrorFenceLatch(store, async () => {
-    const walShipped = await shipWalChunks(binding.config, store.dbPath, before, now, binding.s3);
-    return walShipped === before ? flushMirrorCheckpoint(binding.config, store.dbPath, before, now, binding.s3) : walShipped;
-  });
-  binding.onLease?.(shipped);
-  return shipped;
+  try {
+    const shipped = await withMirrorFenceLatch(store, async () => {
+      const walShipped = await shipWalChunks(binding.config, store.dbPath, before, now, binding.s3);
+      return walShipped === before ? flushMirrorCheckpoint(binding.config, store.dbPath, before, now, binding.s3) : walShipped;
+    });
+    binding.onLease?.(shipped);
+    return shipped;
+  } finally {
+    disarmMirrorWriteLease(store);
+  }
 }

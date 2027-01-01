@@ -6,7 +6,7 @@ import type { SqlScalar } from "@capcli/protocol";
 import type { TurnCommitPlan, TurnFaultPlan } from "../src/driver.types.js";
 import { grantPermit } from "../src/permit.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { withEngineDb } from "../src/store-txn.wire.js";
+import { withReadonlyViewDb, withStoreDb } from "../src/store-txn.wire.js";
 import type { EngineStore, JournalInsert, SignalInsert, SignalRow } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import {
@@ -58,7 +58,7 @@ const closeFixture = (fx: Fixture): void => {
 };
 
 const query = <T>(fx: Fixture, sql: string, params: SqlScalar[] = []): T[] =>
-  withEngineDb(fx.store, "ro", (db) => [...db.all<T>(sql, params)]);
+  withReadonlyViewDb(fx.store, (db) => [...db.all<T>(sql, params)]);
 
 const insertSignal = (
   fx: Fixture,
@@ -66,7 +66,7 @@ const insertSignal = (
   status: string,
   over: { target?: string; cancelKey?: string | null; corrId?: string } = {},
 ): void => {
-  withEngineDb(fx.store, "rw", (db) => {
+  withStoreDb(fx.store, "rw", (db) => {
     db.run(
       `INSERT INTO signals (id, target, target_cell, payload_ref, permit_id, root_id, scope_key, corr_id, causation_id, cancel_key,
         deliver_at, idempotency_key, priority, schema_ver, precondition_json, taint, attempts, leased_until, status, audit_meta_json, partition_key)
@@ -294,7 +294,7 @@ describe("commitTurnFaultPlan", () => {
     try {
       insertSignal(fx, "sig_main", "leased");
       insertSignal(fx, "sig_queued", "queued");
-      withEngineDb(fx.store, "rw", (db) => {
+      withStoreDb(fx.store, "rw", (db) => {
         db.run(
           "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, paused_until, retired_at, deleted_at, last_ts) VALUES ('order', 'tenant', '_singleton', 1, 1, 'clean', '{}', 'active', NULL, NULL, NULL, 1000)",
         );
@@ -368,7 +368,7 @@ const signalRow = (fx: Fixture, id: string, target: string): SignalRow => ({
 
 const insertOutbox = (fx: Fixture, id: string, status: string, replyTo: string): void => {
   insertSignal(fx, `sig_${id}`, "committed");
-  withEngineDb(fx.store, "rw", (db) => {
+  withStoreDb(fx.store, "rw", (db) => {
     db.run(
       "INSERT INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, status, leased_until, created_at) VALUES (?, ?, ?, 'probe', 'echo', 'tenant', '{}', ?, ?, 1000, 1, ?, 999999, 1000)",
       [id, `sig_${id}`, fx.permitId, replyTo, `key_${id}`, status],

@@ -15,11 +15,6 @@ export interface HttpResponseShape<TBody> {
 
 export type RawHttpResponse = HttpResponseShape<string | Uint8Array>;
 
-export type RawHttpParseResult =
-  | { readonly kind: "incomplete"; readonly expectContinue: boolean }
-  | { readonly kind: "error"; readonly status: number; readonly message: string }
-  | { readonly kind: "request"; readonly request: RawHttpRequest };
-
 export interface TlsConfig {
   readonly ca?: string | undefined;
   readonly cert?: string | undefined;
@@ -60,14 +55,3 @@ export interface RawHttpServerHandle {
 
 export type RawHttpHandler = (req: RawHttpRequest, serverPort: number) => Promise<RawHttpResponse>;
 export type RawHttpErrorFormatter = (status: number, message: string) => RawHttpResponse;
-
-export interface RawHttpServerDeps {
-  readonly parse: (bytes: Uint8Array, maxBodyBytes: number) => RawHttpParseResult;
-  readonly format: (res: RawHttpResponse, omitBody: boolean) => Uint8Array;
-}
-
-export interface WritableSocket {
-  readonly write: (data: Uint8Array) => number;
-  readonly end: () => void;
-  readonly terminate: () => void;
-}

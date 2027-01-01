@@ -2,7 +2,7 @@ import { DAY_MS, type SqlScalar, messageOfTarget } from "@capcli/protocol";
 import type { SqliteSession } from "@capcli/runtime";
 import { inFilterClauseCore, mergeClauseSetsCore, whereSqlOf, withScopeClauseCore } from "./query-scope.core.js";
 import { decodeJournalRow } from "./row-decode.core.js";
-import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
+import { withStoreDb } from "./store-txn.wire.js";
 import type { EngineStore, JournalInsert, JournalSqlRow, TransitionCountRecord, TransitionGroupSqlRow } from "./store.types.js";
 import type { JournalRow } from "./store.types.js";
 
@@ -12,7 +12,7 @@ const queryJournalRows = (
   tailSql: string,
   params: readonly SqlScalar[],
 ): readonly JournalRow[] =>
-  store.txn.withDb("ro", (db) =>
+  withStoreDb(store, "ro", (db) =>
     db.all<JournalSqlRow>(`SELECT * FROM journal ${whereSqlOf(clauses)} ${tailSql}`, params).map(decodeJournalRow),
   );
 export function readCommittedCellJournalRows(store: EngineStore, cellType: string, scopeKey: string): readonly JournalRow[] {
@@ -40,7 +40,7 @@ export function readLastJournalRow(store: EngineStore, scopeKey: string): Journa
 export function readCommittedTransitionCounts(store: EngineStore, cellType: string, scopeKey: string): readonly TransitionCountRecord[] {
   const scoped = scopeKey !== "*";
   const sql = `SELECT target, json_extract(state_diff_json, '$.before.status') AS from_status, json_extract(state_diff_json, '$.after.status') AS to_status, COUNT(*) AS cnt FROM journal WHERE cell_type = ? AND outcome = 'committed'${scoped ? " AND scope_key = ?" : ""} AND state_diff_json IS NOT NULL GROUP BY target, from_status, to_status`;
-  return store.txn.withDb("ro", (db) =>
+  return withStoreDb(store, "ro", (db) =>
     db
       .all<TransitionGroupSqlRow>(sql, scoped ? [cellType, scopeKey] : [cellType])
       .filter((r): r is TransitionGroupSqlRow & { readonly to_status: string } => r.to_status !== null)
@@ -57,16 +57,15 @@ export function readCommittedTransitionCounts(store: EngineStore, cellType: stri
 }
 
 export function readColdJournalRows(store: EngineStore, cutoffTs: number, maxJournalHotDays: number): readonly JournalRow[] {
-  return store.txn.withDb("ro", (db) =>
+  return withStoreDb(store, "ro", (db) =>
     db
       .all<JournalSqlRow>("SELECT * FROM journal WHERE ingest_ts < ? ORDER BY seq ASC LIMIT 1000", [cutoffTs - maxJournalHotDays * DAY_MS])
       .map(decodeJournalRow),
   );
 }
-export function deleteArchivedJournalRows(store: EngineStore, seqs: readonly number[], mirrorVerified = false): number {
+export function deleteArchivedJournalRows(store: EngineStore, seqs: readonly number[]): number {
   if (seqs.length === 0) return 0;
-  if (!mirrorVerified) assertMirrorSyncVerifiableSync(store);
-  return store.txn.withDb("immediate", (db) => {
+  return store.txn.inImmediate((db) => {
     let total = 0;
     for (let i = 0; i < seqs.length; i += 500) {
       const chunk = seqs.slice(i, i + 500);
@@ -171,7 +170,7 @@ export function readJournalTailRows(store: EngineStore, filter: JournalTailFilte
     inFilterClauseCore("scope_key", filter.scopeKeys, true),
     inFilterClauseCore("outcome", filter.outcomes),
   );
-  return store.txn.withDb("ro", (db) =>
+  return withStoreDb(store, "ro", (db) =>
     db
       .all<JournalSqlRow>(`SELECT * FROM journal WHERE ${clauses.join(" AND ")} ORDER BY commit_seq ASC LIMIT ?`, [...params, filter.limit])
       .map(decodeJournalRow),
@@ -179,7 +178,8 @@ export function readJournalTailRows(store: EngineStore, filter: JournalTailFilte
 }
 
 export function readMinRetainedCommitSeq(store: EngineStore): number | null {
-  return store.txn.withDb(
+  return withStoreDb(
+    store,
     "ro",
     (db) =>
       db.get<{ min_seq: number | null }>("SELECT MIN(commit_seq) AS min_seq FROM journal WHERE commit_seq IS NOT NULL")?.min_seq ?? null,

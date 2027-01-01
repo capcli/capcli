@@ -21,10 +21,11 @@ import {
   type VerbResult,
   createCapcliError,
   extractErrCode,
+  projectServerHealthCore,
 } from "@capcli/protocol";
 import { readLatestBundleSha } from "./bundle.wire.js";
 import { createSurfaceBusClient } from "./bus-client.wire.js";
-import { projectCaps, projectDrift, serverHealthFlagsCore } from "./caps-projection.core.js";
+import { projectCaps, projectDrift } from "./caps-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import type { CoveragePermitInput } from "./projection.types.js";
 import { listPendingAppliesForSurface } from "./store.wire.js";
@@ -91,17 +92,8 @@ export async function readServerProjections(store: EngineStore, supervisor?: Ser
     ids.map(async (id): Promise<ServerProjection> => {
       try {
         const health = await bus.health({ server_id: id });
-        const { quarantined, degraded } = serverHealthFlagsCore(health);
-        const status = health.status ?? (health.ok ? "up" : "down");
-        const resolvedStatus = status === "up" && degraded ? "degraded" : status;
         return {
-          id,
-          status: resolvedStatus,
-          lag_commit_seq: Math.max(0, meta.commit_seq - health.high_water_commit_seq),
-          quarantined_count: quarantined,
-          degraded,
-          ...(resolvedStatus === "down" && health.last_exit_code !== undefined ? { last_exit_code: health.last_exit_code } : {}),
-          ...(resolvedStatus === "down" && health.last_crash_at !== undefined ? { last_crash_at: health.last_crash_at } : {}),
+          ...projectServerHealthCore(id, health, meta.commit_seq),
           ...(configError !== undefined ? { health_error: healthErrorText(configError) } : {}),
         };
       } catch (err) {

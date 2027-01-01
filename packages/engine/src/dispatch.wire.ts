@@ -11,11 +11,10 @@ import { claimDispatchBatch } from "./dispatch-claim.wire.js";
 import { finalizeTurnExecution, recordTurnFailure } from "./dispatch-commit.wire.js";
 import { extractFaultInfoCore } from "./dispatch-exec.core.js";
 import { prepareTurnExecution } from "./dispatch-exec.wire.js";
-import type { EngineHandleOptions, MirrorBinding } from "./driver.types.js";
+import type { EngineExecDeps } from "./driver.types.js";
 import { assertVaultScanAvailable, loadExecutionContext } from "./execution-context.wire.js";
 import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
-import { mirrorSyncEnabledForStore } from "./store-policy.core.js";
-import { beginInFlightTurn, endInFlightTurn, readWriteSeq } from "./store-txn.wire.js";
+import { beginInFlightTurn, endInFlightTurn, mirrorSyncEnabledForStore, readWriteSeq } from "./store-txn.wire.js";
 import type { EngineStore, SignalRow } from "./store.types.js";
 import { readActiveRegistry } from "./store.wire.js";
 import { cellWorkerPath, coldWorkerArgs, runColdCellWorker } from "./worker.wire.js";
@@ -26,7 +25,7 @@ async function executeSingleTurn(
   sig: SignalRow,
   turnStart: number,
   limits: SystemLimits,
-  options: EngineHandleOptions = {},
+  deps: EngineExecDeps,
 ): Promise<DispatchCycleResult> {
   let budgetDebited = false;
   let inputSchema: SchemaNode | null = null;
@@ -40,24 +39,25 @@ async function executeSingleTurn(
       sig,
       turnStart,
       limits,
-      options,
+      deps,
       markDebited: () => {
         budgetDebited = true;
       },
     });
     if (prep.kind === "staged") return prep.result;
-    inputSchema = prep.turnCtx.inputSchema;
-    const exec = loadExecutionContext(store, options);
+    inputSchema = prep.turnCtx.schemas.input;
+    const exec = loadExecutionContext(store, deps);
     assertVaultScanAvailable(exec);
     const parsedTarget = parseSignalTarget(sig.target);
     let workerCellId = "";
     if (sig.target_cell !== null && sig.target_cell.length > 0) workerCellId = sig.target_cell;
     else if (parsedTarget.kind === "cell") workerCellId = parsedTarget.cellId;
     const output = await runColdCellWorker(
-      coldWorkerArgs(prep, cellWorkerPath(bundleDir, workerCellId), prep.turnInput, limits.timeout_ms, options.vaultScan),
+      coldWorkerArgs(prep, cellWorkerPath(bundleDir, workerCellId), prep.turnInput, limits.timeout_ms, deps.vaultScan),
     );
-    return finalizeTurnExecution({
+    return await finalizeTurnExecution({
       store,
+      deps,
       sig,
       turnCtx: prep.turnCtx,
       turnInput: prep.turnInput,
@@ -76,7 +76,7 @@ async function executeSingleTurn(
       limits,
       budgetDebited,
       inputSchema,
-      options,
+      deps,
       durationMs: readNowMs() - realStart,
     });
   } finally {
@@ -96,17 +96,15 @@ export async function runDispatchTick(
   store: EngineStore,
   bundleDir: string,
   tickNow: number,
-  limits?: SystemLimits,
-  mirror?: MirrorBinding,
-  options: EngineHandleOptions = {},
+  limits: SystemLimits | undefined,
+  deps: EngineExecDeps,
 ): Promise<DispatchCycleResult & { readonly mirror?: MirrorLease | undefined }> {
+  const mirror = deps.mirror ?? undefined;
   const lease = await assertMirrorFreshForWrite(store, mirror, tickNow);
   const writeSeqBefore = readWriteSeq(store);
   const effectiveLimits = limits ?? readActiveRegistry(store)?.limits ?? DEFAULT_SYSTEM_LIMITS;
   const claimed = claimDispatchBatch(store, tickNow, effectiveLimits);
-  const settled = await Promise.allSettled(
-    claimed.map((sig) => executeSingleTurn(store, bundleDir, sig, tickNow, effectiveLimits, options)),
-  );
+  const settled = await Promise.allSettled(claimed.map((sig) => executeSingleTurn(store, bundleDir, sig, tickNow, effectiveLimits, deps)));
   const summary = settled.reduce(
     (acc, r) =>
       r.status === "fulfilled"

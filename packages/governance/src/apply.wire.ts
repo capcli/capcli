@@ -3,14 +3,16 @@ import {
   type MirrorBinding,
   assertAgentIntent,
   assertEnvMatch,
+  assertMirrorFreshForWrite,
   countAffectedCells,
   createBackupSnapshot,
   openEngineStore,
   readActiveRegistry,
   readLeasedTurnCount,
   setCutoverLocked,
+  shipMirrorForWrite,
   subscribeStoreCommit,
-  withEngineDb,
+  withTableOwnerDb,
 } from "@capcli/engine";
 import {
   type ApplyOptions,
@@ -25,7 +27,7 @@ import {
   type VaultRef,
   createCapcliError,
 } from "@capcli/protocol";
-import { joinPath, nowMs, sleepMs } from "@capcli/runtime";
+import { type SqliteSession, joinPath, nowMs, sleepMs } from "@capcli/runtime";
 import { assertBaseBundleCasCore, assertQueuedApplyQuota, buildApplyDecisionCore, evaluateApplyGateMatrixCore } from "./apply-gate.core.js";
 import { promotePublicSdkContracts, writeContractsDts } from "./bundle-fs.wire.js";
 import { bundleArtifactsWithSig, loadStagedBundle, materializeStagedBundle, verifyReproveAndSignBundle } from "./bundle.wire.js";
@@ -61,6 +63,18 @@ async function drainLeasedTurns(store: EngineStore, timeoutMs: number, startMs: 
   throw createCapcliError({ code: DiagCode.E_TXN_TIMEOUT, remedy: "leased turns active during cutover; retry cutover", culprit: "engine" });
 }
 
+const writePendingApply = async <T>(
+  store: EngineStore,
+  mirror: MirrorBinding | undefined,
+  writeNowMs: number,
+  fn: (db: SqliteSession) => T,
+): Promise<T> => {
+  const lease = await assertMirrorFreshForWrite(store, mirror, writeNowMs);
+  const result = withTableOwnerDb(store, "pending_applies", "rw", fn);
+  await shipMirrorForWrite(store, mirror, writeNowMs, lease);
+  return result;
+};
+
 interface StagePendingApplyInput {
   readonly store: EngineStore;
   readonly bundle: SignedStagedBundle;
@@ -71,11 +85,12 @@ interface StagePendingApplyInput {
   readonly maxPendingApplies: number;
   readonly timeoutMs: number;
   readonly nowMs: number;
+  readonly mirror?: MirrorBinding | undefined;
 }
 
 async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyResult> {
-  const { store, bundle, env, options, changeClass, riskCard, maxPendingApplies, timeoutMs, nowMs: createdAt } = input;
-  const existing = withEngineDb(store, "ro", (db) => listPendingApplies(db, "pending")).find(
+  const { store, bundle, env, options, changeClass, riskCard, maxPendingApplies, timeoutMs, nowMs: createdAt, mirror } = input;
+  const existing = withTableOwnerDb(store, "pending_applies", "ro", (db) => listPendingApplies(db, "pending")).find(
     (item) => item.bundle_sha256 === bundle.bundle_sha256 && item.root_id === options.rootId && item.env === env,
   );
   const outcome = options.stage ? "staged" : "pending_approval";
@@ -83,11 +98,13 @@ async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyRe
     const refreshed =
       existing.base_bundle_sha === (options.baseBundleSha ?? null)
         ? existing
-        : withEngineDb(store, "rw", (db) => refreshPendingApplyBase(db, existing.id, options.baseBundleSha ?? null, createdAt));
+        : await writePendingApply(store, mirror, createdAt, (db) =>
+            refreshPendingApplyBase(db, existing.id, options.baseBundleSha ?? null, createdAt),
+          );
     return buildApplyDecisionCore({ bundleSha: bundle.bundle_sha256, changeClass, outcome, riskCard, pendingId: refreshed.id });
   }
   assertQueuedApplyQuota(
-    withEngineDb(store, "ro", (db) => countPendingAppliesForRoot(db, options.rootId)),
+    withTableOwnerDb(store, "pending_applies", "ro", (db) => countPendingAppliesForRoot(db, options.rootId)),
     maxPendingApplies,
   );
   const stageSnap = createBackupSnapshot(store, options.snapshotDir, createdAt);
@@ -100,7 +117,7 @@ async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyRe
       snapStore.close();
     }
   }
-  const pending = withEngineDb(store, "rw", (db) =>
+  const pending = await writePendingApply(store, mirror, createdAt, (db) =>
     insertPendingApply(
       db,
       {
@@ -188,6 +205,7 @@ async function applyBundleCutoverAt(
       maxPendingApplies: effectiveLimits.max_pending_applies,
       timeoutMs: effectiveLimits.timeout_ms,
       nowMs: startMs,
+      mirror: seam.mirror,
     });
   }
   await assertBundleVaultSecretsResolvable(verifiedBundle, seam.vaultCheck, env);
@@ -260,13 +278,15 @@ export async function resolveQueuedApply(input: ResolveQueuedApplyInput): Promis
   const startMs = nowMs();
   if (principal !== "human")
     throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "pending apply resolution requires human principal" });
-  const existing = withEngineDb(store, "ro", (db) => listPendingApplies(db, "pending")).find((item) => item.id === pendingId);
+  const existing = withTableOwnerDb(store, "pending_applies", "ro", (db) => listPendingApplies(db, "pending")).find(
+    (item) => item.id === pendingId,
+  );
   if (existing === undefined)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `pending apply ${pendingId} not found` });
   const env = assertEnvMatch(store, existing.env);
   const prevRegistry = readActiveRegistry(store);
   if (action === "reject") {
-    const rejected = withEngineDb(store, "rw", (db) => transitionPendingApply(db, pendingId, "rejected", startMs));
+    const rejected = await writePendingApply(store, mirror, startMs, (db) => transitionPendingApply(db, pendingId, "rejected", startMs));
     return buildApplyDecisionCore({
       bundleSha: rejected.bundle_sha256,
       changeClass: rejected.change_class,

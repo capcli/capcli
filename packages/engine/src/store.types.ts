@@ -16,9 +16,11 @@ import type {
   Taint,
 } from "@capcli/protocol";
 import type { BlobRefInput, RegistryJson, SqlScalar } from "@capcli/protocol";
-import type { SqlitePair, SqliteSession } from "@capcli/runtime";
+import type { SqliteSession } from "@capcli/runtime";
 
 export type StoreSessionMode = "ro" | "rw" | "immediate";
+
+export type StoreTableOwner = "pending_applies";
 
 export interface EngineCaches {
   readonly registry: Map<string, RegistryJson>;
@@ -35,7 +37,6 @@ export interface EngineCaches {
 }
 
 export interface EngineTxn {
-  readonly withDb: <T>(mode: StoreSessionMode, fn: (db: SqliteSession) => T) => T;
   readonly inImmediate: <T>(fn: (db: SqliteSession) => T) => T;
   readonly countRows: (db: SqliteSession, sql: string, params?: readonly SqlScalar[]) => number;
   readonly bumpSeq: (db: SqliteSession, kind: "meta" | "state") => number;
@@ -47,7 +48,6 @@ export interface EngineTxn {
 export interface EngineStore {
   readonly dbPath: string;
   readonly caches: EngineCaches;
-  readonly session: SqlitePair;
   readonly txn: EngineTxn;
   readonly close: () => void;
 }

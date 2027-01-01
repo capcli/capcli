@@ -18,7 +18,7 @@ import {
 } from "@capcli/protocol";
 import type { VaultScanResponse } from "@capcli/protocol";
 import { type WorkerSpawnPlan, afterMs, fileExists, prepareWorkerSpawn, readCappedStream, spawnProcess } from "@capcli/runtime";
-import type { VaultScanFn, WorkerMode, WorkerRunOptions } from "./driver.types.js";
+import type { ClaimedTurnContext, VaultScanFn, WorkerMode, WorkerRunOptions } from "./driver.types.js";
 import { resolveWorkerSandboxMode } from "./env-policy.wire.js";
 import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core.js";
 
@@ -189,7 +189,7 @@ interface ColdCellWorkerArgs {
 }
 
 export const coldWorkerArgs = (
-  prep: { readonly turnCtx: { readonly wireBytesCeiling: number }; readonly workerOpts: WorkerRunOptions },
+  prep: { readonly turnCtx: ClaimedTurnContext; readonly workerOpts: WorkerRunOptions },
   workerFile: string,
   input: TurnInputEnvelope,
   timeoutMs: number,
@@ -198,7 +198,7 @@ export const coldWorkerArgs = (
   workerFile,
   input,
   timeoutMs,
-  maxEgressBytes: prep.turnCtx.wireBytesCeiling,
+  maxEgressBytes: prep.turnCtx.budget.wireBytesCeiling,
   vaultScan,
   opts: prep.workerOpts,
 });

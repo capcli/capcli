@@ -129,7 +129,16 @@ describe("wire client", () => {
 describe("wire server", () => {
   test("health/repair/query dispatch, token check, error frames", async () => {
     const handler = async (req: { method: string }) => {
-      if (req.method === "health") return { ok: true, high_water_commit_seq: 9, quarantined_count: 1, degraded: true };
+      if (req.method === "health")
+        return {
+          status: "degraded",
+          ok: true,
+          high_water_commit_seq: 9,
+          lag_commit_seq: 0,
+          quarantined_count: 1,
+          degraded: true,
+          rebuilding: false,
+        };
       if (req.method === "repair") return { rebuilt: true, high_water_commit_seq: 9, quarantined_count: 1 };
       return {
         items: [{ id: "n2", depth: 1, title: "Downstream" }],
@@ -168,7 +177,15 @@ describe("wire server", () => {
           return { stop: async () => undefined };
         },
       },
-      async () => ({ ok: true, high_water_commit_seq: 0 }),
+      async () => ({
+        status: "up",
+        ok: true,
+        high_water_commit_seq: 0,
+        lag_commit_seq: 0,
+        quarantined_count: 0,
+        degraded: false,
+        rebuilding: false,
+      }),
     );
     expect(typeof served).toBe("function");
     const res = served === undefined ? undefined : decodeIpcFrame(await served(encodeIpcFrame({ id: "h", method: "health", params: {} })));
@@ -186,7 +203,15 @@ describe("wire client method surface", () => {
       "outbox.authorize": { authorized: true },
       "bundle.swap": { commit_seq: 1, from_sha: null, to_sha: "a".repeat(64), direction: "forward", schema_hash: "b".repeat(64) },
       "query.route": { items: [], pagination: { has_more: false, next_cursor: null }, read_epoch: 1, taint: "clean" },
-      health: { ok: true, high_water_commit_seq: 1 },
+      health: {
+        status: "up",
+        ok: true,
+        high_water_commit_seq: 1,
+        lag_commit_seq: 0,
+        quarantined_count: 0,
+        degraded: false,
+        rebuilding: false,
+      },
       repair: { rebuilt: true, high_water_commit_seq: 1, quarantined_count: 0 },
       "vault.secret_set": { vault_ref: "vault://stripe/key", set: true, vault_backend: "aes256gcm", source: "vault_file" },
       "vault.reload": { reloaded_count: 1, vault_backend: "aes256gcm", env_sourced_refs: [] },

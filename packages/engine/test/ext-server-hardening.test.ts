@@ -3,10 +3,10 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapcliDomainError, DiagCode, type ServerConfig, registeredViewKeyCore } from "@capcli/protocol";
-import { sleepMs } from "@capcli/runtime";
+import { CapcliDomainError, DiagCode, type ServerConfig, decodeIpcFrames, encodeIpcFrame, registeredViewKeyCore } from "@capcli/protocol";
+import { ipcSocketRequest, sleepMs } from "@capcli/runtime";
 import { createKernelBus } from "../src/bus-router.wire.js";
-import { normalizeRegisteredViewsCore, rightsForServerKindCore } from "../src/bus.core.js";
+import { busSocketPath, normalizeRegisteredViewsCore, rightsForServerKindCore } from "../src/bus.core.js";
 import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
 import { envForServerKind, spawnPolicyForServerKind } from "../src/server-launch.core.js";
 import { startServerSupervisor } from "../src/server-launch.wire.js";
@@ -238,7 +238,7 @@ const SINK_SCRIPT = [
   "const socket = await Bun.connect({ unix: process.env.CAPCLI_KERNEL_SOCKET, socket: { data() {}, error() {}, close() {} } });",
   "socket.write(frame({ id: 'hb1', method: 'server.register', token: process.env.CAPCLI_CHAN_TOKEN, params: {",
   "  id: 'audit', kind: 'sink',",
-  "  health: { ok: true, high_water_commit_seq: 0, quarantined_count: 2, degraded: true },",
+  "  health: { ok: true, status: 'degraded', high_water_commit_seq: 0, lag_commit_seq: 0, quarantined_count: 2, degraded: true, rebuilding: false },",
   "} }));",
   "setInterval(() => {}, 60000);",
   "",
@@ -330,7 +330,7 @@ describe("sink spawn, heartbeat health, and routing", () => {
       expect(spawns.length).toBe(2);
       const health = await bus.health("audit");
       expect(health).toMatchObject({ status: "down", ok: false, last_exit_code: 7 });
-      expect(typeof health.last_crash_at).toBe("number");
+      expect(typeof (health.status === "down" ? health.last_crash_at : undefined)).toBe("number");
     } finally {
       await bus.stop();
       store.close();
@@ -486,10 +486,17 @@ describe("log tail and view registration contracts", () => {
     const store = openStore(dir);
     const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers: [] });
     try {
-      await expect(bus.handle("log.tail", { after_seq: 0, outcomes: ["bogus"] })).rejects.toThrow("not a journal outcome");
-      await expect(bus.handle("log.tail", { after_seq: 0, mode: "bogus" })).rejects.toThrow("must be state or history");
-      await expect(bus.handle("log.tail", { after_seq: 0, meta_tags: "x" })).rejects.toThrow("meta_tags must be an object");
-      await expect(bus.handle("log.tail", { after_seq: 0, meta_tags: { role: ["node"] } })).rejects.toThrow("meta_tags.role");
+      await expect(bus.handle("log.tail", { after_seq: 0, limit: 5, mode: "state", outcomes: ["bogus"] })).rejects.toThrow(
+        "must be one of",
+      );
+      await expect(bus.handle("log.tail", { after_seq: 0, limit: 5, mode: "bogus" })).rejects.toThrow("must be one of: state, history");
+      await expect(bus.handle("log.tail", { after_seq: 0, mode: "state" })).rejects.toThrow("limit");
+      await expect(bus.handle("log.tail", { after_seq: 0, limit: 5, mode: "state", meta_tags: "x" })).rejects.toThrow(
+        "meta_tags must be an object",
+      );
+      await expect(bus.handle("log.tail", { after_seq: 0, limit: 5, mode: "state", meta_tags: { role: ["node"] } })).rejects.toThrow(
+        "meta_tags.role",
+      );
       const ok = await bus.handle("log.tail", {
         after_seq: 0,
         limit: 5,
@@ -519,10 +526,13 @@ describe("log tail and view registration contracts", () => {
     };
     const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers: [view] });
     try {
-      bus.registerEmbedded("graph", async (method) => {
-        if (method === "query.route")
-          return { items: [{ id: "n1" }], pagination: { has_more: false, next_cursor: null }, read_epoch: 0, taint: "clean" };
-        return { ok: true, high_water_commit_seq: 0 };
+      bus.registerEmbedded("graph", {
+        "query.route": async () => ({
+          items: [{ id: "n1" }],
+          pagination: { has_more: false, next_cursor: null },
+          read_epoch: 0,
+          taint: "clean",
+        }),
       });
       await bus.handle("server.register", { id: "graph", kind: "view", views: ["nodes"] });
       expect(bus.servers()[0]?.views).toEqual([registeredViewKeyCore("graph", "nodes")]);
@@ -532,4 +542,43 @@ describe("log tail and view registration contracts", () => {
       store.close();
     }
   });
+
+  test("scratch supervisor seeds parseable config; write txn claims empty and re-seed is idempotent", async () => {
+    const dir = makeDir();
+    const claimViaSocket = async (token: string): Promise<unknown> => {
+      const frame = encodeIpcFrame({
+        id: "claim1",
+        method: "outbox.claim",
+        token,
+        params: { resource_ids: ["probe"], limit: 1 },
+      });
+      return decodeIpcFrames(await ipcSocketRequest(busSocketPath(dir), frame, 2_000)).values[0];
+    };
+    const first = await startServerSupervisor({
+      stateDir: dir,
+      workspaceDir: dir,
+      profile: "embedded",
+      servers: [],
+      spawnDefaults: false,
+      commitSeq: () => 0,
+    });
+    try {
+      expect(await claimViaSocket(first.token)).toMatchObject({ id: "claim1", ok: true, result: { leases: [] } });
+    } finally {
+      await first.stop();
+    }
+    const second = await startServerSupervisor({
+      stateDir: dir,
+      workspaceDir: dir,
+      profile: "embedded",
+      servers: [],
+      spawnDefaults: false,
+      commitSeq: () => 0,
+    });
+    try {
+      expect(await claimViaSocket(second.token)).toMatchObject({ id: "claim1", ok: true, result: { leases: [] } });
+    } finally {
+      await second.stop();
+    }
+  }, 20_000);
 });

@@ -15,31 +15,44 @@ import type { SecretLeakConfidence } from "@capcli/protocol";
 import { hmacSha256Hex, nowMs, writeStderrJsonLog } from "@capcli/runtime";
 import { redactPrefetchedViews } from "./dispatch-claim.wire.js";
 import { planTurnCommitCore, planTurnFaultCore } from "./dispatch-commit.core.js";
-import { validateTurnOutputEffects } from "./dispatch-exec.core.js";
-import type { EngineHandleOptions, PreparedTurnContext } from "./driver.types.js";
+import { collectTurnSecretLeafStringsCore, validateTurnOutputEffects } from "./dispatch-exec.core.js";
+import type { EngineExecDeps, PreparedTurnContext } from "./driver.types.js";
 import { loadExecutionContext, redactVaultText } from "./execution-context.wire.js";
-import { redactSecrets } from "./schema-redact.core.js";
+import { redactSecrets, scrubSecretLeafStrings } from "./schema-redact.core.js";
 import type { EngineStore, SignalRow } from "./store.types.js";
 import { commitTurnFaultPlan, commitTurnPlan } from "./turn-commit.wire.js";
 
 interface FinalizeTurnInput extends PreparedTurnContext {
   readonly store: EngineStore;
+  readonly deps: EngineExecDeps;
   readonly sig: SignalRow;
   readonly output: TurnOutputEnvelope;
   readonly turnStart: number;
   readonly durationMs: number;
 }
 
-export function finalizeTurnExecution(input: FinalizeTurnInput): DispatchCycleResult {
-  const { store, sig, turnCtx, turnInput, prefetched, registry, output, turnStart, durationMs } = input;
+export async function finalizeTurnExecution(input: FinalizeTurnInput): Promise<DispatchCycleResult> {
+  const { store, deps, sig, turnCtx, turnInput, prefetched, registry, output, turnStart, durationMs } = input;
   validateTurnOutputEffects(turnCtx, output, registry);
-  const rawPreState = turnCtx.preStateJson !== null ? parseJcs(turnCtx.preStateJson) : null;
-  const redactedState = rawPreState !== null && turnCtx.stateSchema !== null ? redactSecrets(rawPreState, turnCtx.stateSchema) : null;
+  const rawPreState = turnCtx.cell.preStateJson !== null ? parseJcs(turnCtx.cell.preStateJson) : null;
+  const redactedState = rawPreState !== null && turnCtx.schemas.state !== null ? redactSecrets(rawPreState, turnCtx.schemas.state) : null;
   const redactedInput = canonicalizeJcs({
     ...turnInput,
     state: redactedState,
-    payload: turnCtx.inputSchema !== null ? redactSecrets(turnInput.payload, turnCtx.inputSchema) : turnInput.payload,
+    payload: turnCtx.schemas.input !== null ? redactSecrets(turnInput.payload, turnCtx.schemas.input) : turnInput.payload,
   });
+  const secretLeaves = collectTurnSecretLeafStringsCore(turnCtx, turnInput.payload, turnInput.state, output.effects);
+  const exec = loadExecutionContext(store, deps);
+  const redactedLogs: string[] = [];
+  for (const log of output.logs) {
+    let vaultRedacted: string;
+    try {
+      vaultRedacted = await redactVaultText(exec, log);
+    } catch {
+      vaultRedacted = "[REDACTED]";
+    }
+    redactedLogs.push(scrubSecretLeafStrings(vaultRedacted, secretLeaves));
+  }
   const plan = planTurnCommitCore({
     signal: sig,
     ctx: turnCtx,
@@ -47,6 +60,7 @@ export function finalizeTurnExecution(input: FinalizeTurnInput): DispatchCycleRe
     redactedInputJson: redactedInput,
     redactedPrefetchedJson: redactPrefetchedViews(prefetched, registry),
     redactedPreStateJson: redactedState !== null ? canonicalizeJcs(redactedState) : null,
+    redactedLogs,
     nowMs: turnStart,
     durationMs,
     hmac: hmacSha256Hex,
@@ -80,7 +94,7 @@ interface RecordTurnFailureInput {
   readonly budgetDebited: boolean;
   readonly inputSchema?: SchemaNode | null | undefined;
   readonly durationMs?: number | undefined;
-  readonly options?: EngineHandleOptions | undefined;
+  readonly deps: EngineExecDeps;
 }
 
 export async function recordTurnFailure(input: RecordTurnFailureInput): Promise<DispatchCycleResult> {
@@ -88,7 +102,7 @@ export async function recordTurnFailure(input: RecordTurnFailureInput): Promise<
   const inputSchema = input.inputSchema ?? null;
   const durationMs = input.durationMs ?? 0;
   const redactedInputJson = inputSchema !== null ? canonicalizeJcs(redactSecrets(parseJcs(sig.payload_ref), inputSchema)) : sig.payload_ref;
-  const exec = loadExecutionContext(store, input.options ?? {});
+  const exec = loadExecutionContext(store, input.deps);
   let reason = fault.reason;
   try {
     reason = await redactVaultText(exec, fault.reason);

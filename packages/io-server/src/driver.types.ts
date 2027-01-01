@@ -27,9 +27,38 @@ export interface VaultCachedSecret {
   readonly fingerprint: VaultFileFingerprint;
 }
 
+export type SecretLeakKind =
+  | "raw"
+  | "reversed"
+  | "split"
+  | "json_escaped"
+  | "hex"
+  | "base64"
+  | "base64url"
+  | "base64_offset"
+  | "url_encoded"
+  | "form_encoded"
+  | "unicode_escaped"
+  | "html_entity"
+  | "utf16le_hex"
+  | "utf16le_base64";
+
+export interface SecretLeakForm {
+  readonly kind: SecretLeakKind;
+  readonly text: string;
+}
+
+export interface SecretLeakForms {
+  readonly secret: string;
+  readonly forms: readonly SecretLeakForm[];
+  readonly strippedSecret: string;
+  readonly wrappedForms: readonly SecretLeakForm[];
+}
+
 export interface VaultCache {
   readonly secrets: Map<string, VaultCachedSecret>;
   readonly envSourceLogged: Set<string>;
+  readonly leakForms: Map<string, SecretLeakForms>;
 }
 
 export interface VaultOptions {
@@ -59,6 +88,7 @@ export interface IoHost {
   readonly revokePermit?: ((permitId: string, nowMs: number) => void | Promise<void>) | undefined;
   readonly flushAtMostOnce?: (() => Promise<void>) | undefined;
   readonly vaultSecrets: (refs: readonly VaultRef[]) => Readonly<Record<string, string>>;
+  readonly leakFormsCache: Map<string, SecretLeakForms>;
   readonly limits: () => SystemLimits;
   readonly env: () => RuntimeEnv;
 }

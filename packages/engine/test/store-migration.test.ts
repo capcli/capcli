@@ -10,7 +10,7 @@ import { claimNextSignals } from "../src/dispatch-claim.wire.js";
 import { deleteArchivedJournalRows } from "../src/journal.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
-import { withEngineDb } from "../src/store-txn.wire.js";
+import { withReadonlyViewDb } from "../src/store-txn.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { runColdCellWorker } from "../src/worker.wire.js";
 
@@ -312,7 +312,7 @@ describe("deleteArchivedJournalRows", () => {
     db.close();
     const seqs = Array.from({ length: 40_000 }, (_, i) => i + 1);
     expect(deleteArchivedJournalRows(store, seqs)).toBe(40_000);
-    const remaining = withEngineDb(store, "ro", (session) => session.get<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM journal")?.cnt);
+    const remaining = withReadonlyViewDb(store, (session) => session.get<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM journal")?.cnt);
     expect(remaining).toBe(0);
     store.close();
   });

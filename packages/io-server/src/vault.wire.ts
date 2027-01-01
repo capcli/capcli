@@ -9,6 +9,7 @@ import {
   isEnoent,
   isPortableRelativePathCore,
   normalizeVaultBackendCore,
+  sha256HexPure,
   utf8Bytes,
 } from "@capcli/protocol";
 import {
@@ -25,7 +26,15 @@ import {
   writeAtomicBytes,
   writeStderrJsonLog,
 } from "@capcli/runtime";
-import type { ResolvedVaultSecrets, VaultCache, VaultFileFingerprint, VaultOptions, VaultSecretSource } from "./driver.types.js";
+import type {
+  ResolvedVaultSecrets,
+  SecretLeakForms,
+  VaultCache,
+  VaultFileFingerprint,
+  VaultOptions,
+  VaultSecretSource,
+} from "./driver.types.js";
+import { buildSecretLeakFormsCore } from "./secret-leak.core.js";
 import { decodeVaultKey, listVaultFileRefs, readVaultKeyFile } from "./vault-files.wire.js";
 import {
   HEADER_BYTES,
@@ -39,6 +48,24 @@ import {
   primaryVaultEnvKeyCore,
   readVaultCacheCore,
 } from "./vault-policy.core.js";
+
+export function leakFormsOf(cache: Map<string, SecretLeakForms>, secret: string): SecretLeakForms {
+  const key = sha256HexPure(secret);
+  const hit = cache.get(key);
+  if (hit !== undefined) return hit;
+  const built = buildSecretLeakFormsCore(secret);
+  cache.set(key, built);
+  return built;
+}
+
+export function leakFormsListOf(cache: Map<string, SecretLeakForms>, secrets: readonly string[]): readonly SecretLeakForms[] {
+  const out: SecretLeakForms[] = [];
+  for (const secret of secrets) {
+    const forms = leakFormsOf(cache, secret);
+    if (!out.includes(forms)) out.push(forms);
+  }
+  return out;
+}
 
 function vaultBackendFromEnv(): VaultBackend | null {
   const raw = readEnvVarStrict("CAPCLI_VAULT_BACKEND", "set it to aes256gcm or plaintext, or unset it");
@@ -239,6 +266,7 @@ const rewriteEncryptedVaultSecret = (input: RewriteVaultSecretInput): string => 
   const filePath = `${vaultRootOf(stateDir)}/${rel}`;
   writeAtomicBytes(filePath, encrypted, { mode: 0o600 });
   cache.secrets.set(cacheKey, { value, fingerprint: fingerprintVaultFile(filePath, encrypted) });
+  leakFormsOf(cache.leakForms, value);
   return value;
 };
 
@@ -271,7 +299,10 @@ const resolveVaultFileSecret = (input: ResolveVaultFileSecretInput): string => {
   const cacheKey = vaultCacheKeyOf(stateDir, ref, backend, keys);
   const fingerprint = fingerprintVaultFile(filePath, bytes);
   const cached = readVaultCacheCore(cache, cacheKey, fingerprint);
-  if (cached !== null) return cached;
+  if (cached !== null) {
+    leakFormsOf(cache.leakForms, cached);
+    return cached;
+  }
   if (isEncryptedVaultBytesCore(bytes)) {
     const decrypted = decryptVaultSecret(bytes, rel, keys);
     if (decrypted.value.length === 0)
@@ -279,6 +310,7 @@ const resolveVaultFileSecret = (input: ResolveVaultFileSecretInput): string => {
     if (decrypted.usedPreviousKey && keys !== null)
       return rewriteEncryptedVaultSecret({ stateDir, rel, value: decrypted.value, keys, cacheKey, cache });
     cache.secrets.set(cacheKey, { value: decrypted.value, fingerprint });
+    leakFormsOf(cache.leakForms, decrypted.value);
     return decrypted.value;
   }
   if (backend === "aes256gcm") {
@@ -301,6 +333,7 @@ const resolveVaultFileSecret = (input: ResolveVaultFileSecretInput): string => {
   if (value.length === 0)
     throw createCapcliError({ code: DiagCode.E_MISSING_SECRET, remedy: `missing vault secret ${ref}`, culprit: "caller" });
   cache.secrets.set(cacheKey, { value, fingerprint });
+  leakFormsOf(cache.leakForms, value);
   return value;
 };
 
@@ -335,6 +368,7 @@ export function resolveVaultSecretsWithSources(...args: VaultRefsArgs): Resolved
       assertNoEnvVaultFileCollision(stateDir, ref, rel);
       values[ref] = envValue;
       sources[ref] = "env";
+      leakFormsOf(cache.leakForms, envValue);
       logEnvSecretSourceOnce(cache, ref, backend);
       return;
     }
@@ -400,6 +434,7 @@ function writeVaultSecretLocked(stateDir: string, vaultRef: VaultRef, secretValu
   const bytes = backend === "aes256gcm" && keys !== null ? encryptVaultSecret(secretValue, rel, keys) : utf8Bytes(secretValue);
   writeAtomicBytes(`${vaultRootOf(stateDir)}/${rel}`, bytes, { mode: 0o600 });
   cache.secrets.delete(vaultCacheKeyOf(stateDir, vaultRef, backend, keys));
+  cache.leakForms.clear();
 }
 
 export function assertVaultBackendReady(stateDir: string, backend?: VaultBackend): VaultBackend {
@@ -415,6 +450,7 @@ interface ReloadVaultResult {
 export function reloadVaultCache(...args: VaultRefsArgs): ReloadVaultResult {
   const [vaultRefs, stateDir, opts, cache] = args;
   cache.secrets.clear();
+  cache.leakForms.clear();
   const { keys, backend } = vaultContextOf(stateDir, opts);
   if (backend === "aes256gcm" && keys !== null) {
     for (const rel of listVaultFileRefs(stateDir)) {
@@ -463,17 +499,19 @@ export function rotateVaultSecrets(
   return { rotatedCount, backend };
 }
 
-export function resolveAllVaultLiterals(
+export function resolveAllVaultLeakForms(
   stateDir: string,
   extraRefs: readonly VaultRef[],
   opts: VaultOptions,
   cache: VaultCache,
-): readonly string[] {
+): readonly SecretLeakForms[] {
   const { keys, backend } = vaultContextOf(stateDir, opts);
   const fileRels = listVaultFileRefs(stateDir);
-  const literals: string[] = [];
+  const bundles: SecretLeakForms[] = [];
   const push = (value: string | undefined): void => {
-    if (value !== undefined && value.length > 0 && !literals.includes(value)) literals.push(value);
+    if (value === undefined || value.length === 0) return;
+    const forms = leakFormsOf(cache.leakForms, value);
+    if (!bundles.includes(forms)) bundles.push(forms);
   };
   for (const rel of fileRels) {
     const envValue = resolveEnvSecret(rel, `vault://${rel}`);
@@ -491,5 +529,5 @@ export function resolveAllVaultLiterals(
       throw err;
     }
   }
-  return literals;
+  return bundles;
 }

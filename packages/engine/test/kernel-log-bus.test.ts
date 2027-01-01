@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapcliDomainError, DiagCode, type JcsObject, type ServerConfig, utf8Bytes } from "@capcli/protocol";
+import { CapcliDomainError, DiagCode, type QueryRouteRequest, type ServerConfig, utf8Bytes } from "@capcli/protocol";
 import { zstdCompressBytes } from "@capcli/runtime";
 import { createKernelBus } from "../src/bus-router.wire.js";
 import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
@@ -13,7 +13,7 @@ import { isKernelRightCore, matchPermitRightCore } from "../src/permit.core.js";
 import { grantPermit } from "../src/permit.wire.js";
 import { assertServerDataDirCore } from "../src/server-launch.core.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { bumpMutationSeq, inImmediateTxn, withEngineDb } from "../src/store-txn.wire.js";
+import { bumpMutationSeq, inImmediateTxn, withReadonlyViewDb } from "../src/store-txn.wire.js";
 import type { EngineStore, JournalInsert } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 
@@ -166,7 +166,7 @@ describe("log snapshot/tail changefeed", () => {
       commitCell(store, { turn_id: "t1" }, "{}");
       commitCell(store, { turn_id: "t2" }, "{}");
       commitCell(store, { turn_id: "t3" }, "{}");
-      withEngineDb(store, "immediate", (db) => db.run("DELETE FROM journal WHERE commit_seq < 3"));
+      inImmediateTxn(store, (db) => db.run("DELETE FROM journal WHERE commit_seq < 3"));
       expect(codeOf(() => handleLogTail(store, { after_seq: 1, limit: 10, mode: "state" }))).toBe(DiagCode.E_CURSOR_EXPIRED);
       expect(codeOf(() => handleLogTail(store, { after_seq: 99, limit: 10, mode: "state" }))).toBe(DiagCode.E_CURSOR_EXPIRED);
       const live = handleLogTail(store, { after_seq: 2, limit: 10, mode: "state" });
@@ -197,7 +197,7 @@ describe("log snapshot/tail changefeed", () => {
     const store = openStore(makeDir());
     try {
       commitCell(store, { turn_id: "t1", ctx_ts: 7_000 }, JSON.stringify({ total: 9 }));
-      withEngineDb(store, "immediate", (db) => db.run("DELETE FROM journal"));
+      inImmediateTxn(store, (db) => db.run("DELETE FROM journal"));
       const state = handleLogSnapshot(store, { mode: "state" });
       expect(state.snapshot_commit_seq).toBe(1);
       expect(state.entries).toHaveLength(1);
@@ -222,7 +222,7 @@ describe("log snapshot/tail changefeed", () => {
 
 describe("outbox claim/settle kernel side", () => {
   const seedOutbox = (store: EngineStore, permitId: string, now: number): void => {
-    withEngineDb(store, "immediate", (db) => {
+    inImmediateTxn(store, (db) => {
       db.run(
         "INSERT INTO signals (id,target,payload_ref,permit_id,root_id,scope_key,corr_id,idempotency_key,priority,schema_ver,taint,attempts,status,partition_key,deliver_at) VALUES ('sig1','io.probe.echo','{}',?,'root','tenant','corr1','idem1','WORK',1,'clean',0,'queued','',?)",
         [permitId, now],
@@ -251,7 +251,7 @@ describe("outbox claim/settle kernel side", () => {
         deliveryOf: () => "at_most_once",
         flushMirror: async () => {
           statusesDuringFlush.push(
-            withEngineDb(store, "ro", (db) => db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'out1'"))?.status ??
+            withReadonlyViewDb(store, (db) => db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'out1'"))?.status ??
               "missing",
           );
         },
@@ -293,7 +293,7 @@ describe("outbox claim/settle kernel side", () => {
       expect(
         settleOutboxFromServer(store, { io_id: "out1", status: "failed", error_code: DiagCode.E_SECRET_LEAK, ...generation }, now + 1),
       ).toBe(true);
-      const row = withEngineDb(store, "ro", (db) => ({
+      const row = withReadonlyViewDb(store, (db) => ({
         outbox: db.get<{ status: string; error_code: string | null }>("SELECT status, error_code FROM io_outbox WHERE id = 'out1'"),
         permit: db.get<{ revoked_at: number | null }>("SELECT revoked_at FROM permits WHERE id = ?", [permitId]),
       }));
@@ -349,21 +349,25 @@ describe("kernel bus rights, query route, containment", () => {
     try {
       commitCell(store, { turn_id: "t1" }, "{}");
       const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers: [graphServer] });
-      const seen: { params: JcsObject | null } = { params: null };
-      bus.registerEmbedded("graph", async (_method, params) => {
-        seen.params = params;
-        return { items: [{ id: "n1" }], pagination: { has_more: false, next_cursor: null }, read_epoch: 1, taint: "clean" };
+      const seen: { req: QueryRouteRequest | null } = { req: null };
+      bus.registerEmbedded("graph", {
+        "query.route": async (req) => {
+          seen.req = req;
+          return { items: [{ id: "n1" }], pagination: { has_more: false, next_cursor: null }, read_epoch: 1, taint: "clean" };
+        },
       });
       const result = await bus.queryRoute({ provider: "graph", view: "nodes", scope_key: "tenant", params: {} });
       expect(result.read_epoch).toBe(1);
-      expect(seen.params?.["min_commit_seq"]).toBe(1);
+      expect(seen.req?.min_commit_seq).toBe(1);
 
-      bus.registerEmbedded("graph", async () => ({
-        items: [],
-        pagination: { has_more: false, next_cursor: null },
-        read_epoch: 1,
-        taint: "untrusted",
-      }));
+      bus.registerEmbedded("graph", {
+        "query.route": async () => ({
+          items: [],
+          pagination: { has_more: false, next_cursor: null },
+          read_epoch: 1,
+          taint: "untrusted",
+        }),
+      });
       const taint = await bus.queryRoute({ provider: "graph", view: "nodes", scope_key: "tenant", params: {}, max_taint: "clean" }).then(
         () => "NO_ERROR",
         (err: unknown) => (err instanceof CapcliDomainError ? err.diagnostic.code : "RAW"),
@@ -376,8 +380,10 @@ describe("kernel bus rights, query route, containment", () => {
       );
       expect(unknown).toBe(DiagCode.E_IO_UPSTREAM);
 
-      bus.registerEmbedded("graph", async () => {
-        throw new Error("boom");
+      bus.registerEmbedded("graph", {
+        "query.route": async () => {
+          throw new Error("boom");
+        },
       });
       const upstream = await bus.queryRoute({ provider: "graph", view: "nodes", scope_key: "tenant", params: {} }).then(
         () => "NO_ERROR",
@@ -411,7 +417,7 @@ describe("kernel bus rights, query route, containment", () => {
       const outside = makeDir();
       symlinkSync(outside, join(dir, "private", "servers", "graph"), "junction");
       const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers: [graphServer] });
-      bus.registerEmbedded("graph", async () => ({ ok: true, high_water_commit_seq: 0 }));
+      bus.registerEmbedded("graph", {});
       const started = await bus.start().then(
         () => "NO_ERROR",
         (err: unknown) =>

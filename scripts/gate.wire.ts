@@ -4,6 +4,7 @@ import ts from "typescript";
 import { type BoundaryGraph, checkBoundariesInSourceFile } from "./gate/boundaries.core.js";
 import { checkDuplicateCode } from "./gate/clones.core.js";
 import { checkAllComments, checkSourceFileComments, collectDeclaredBinTargets } from "./gate/comments.wire.js";
+import { checkContraLocks, checkTsconfigPaths } from "./gate/contra-locks.wire.js";
 import { checkDocsAndGateLocks } from "./gate/docs-check.wire.js";
 import { checkLawInSourceFile } from "./gate/law-checks.core.js";
 import { checkLayerContracts } from "./gate/layer-contracts.core.js";
@@ -211,6 +212,8 @@ function runProgramChecks(
   checkDuplicateCode(activeSfs, issues);
   checkSchemaSsot(activeSfs, issues);
   checkOwners(activeSfs, issues);
+  checkContraLocks(activeSfs, checker, issues);
+  checkTsconfigPaths(rootDir, issues);
   checkDeclaredDepsMatchAst(meta, ctx.boundary.astPkgEdges, issues);
   return { tsFileCount: parsed.fileNames.length, programSfs: new Map(activeSfs.map((entry) => [entry.rel, entry.sf])) };
 }

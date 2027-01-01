@@ -11,8 +11,10 @@ export type { WebhookServerOptions } from "./webhook-http.wire.js";
 export { createVaultCacheCore } from "./vault-policy.core.js";
 export {
   assertVaultBackendReady,
+  leakFormsListOf,
+  leakFormsOf,
   reloadVaultCache,
-  resolveAllVaultLiterals,
+  resolveAllVaultLeakForms,
   resolveVaultSecrets,
   resolveVaultSecretsWithSources,
   rotateVaultSecrets,
@@ -20,9 +22,16 @@ export {
 } from "./vault.wire.js";
 
 export { ensureVaultKeyFile } from "./vault-files.wire.js";
-export { assertNoVaultLeak, findVaultLeak, redactVaultLiteralsCore } from "./secret-leak.core.js";
+export {
+  assertNoVaultLeak,
+  buildSecretLeakFormsCore,
+  findVaultLeak,
+  redactVaultFormsCore,
+} from "./secret-leak.core.js";
+export type { SecretLeakMatch } from "./secret-leak.core.js";
 
 export { createIoVaultContext, createIsolatedWebhookHost, handleVaultMethod, startIoServer, vaultScanText } from "./server.wire.js";
+export type { VaultMethod } from "./server.wire.js";
 
 export type {
   EgressFetchRequest,
@@ -30,6 +39,9 @@ export type {
   IoOutboxRecordInput,
   RedirectState,
   ResolvedVaultSecrets,
+  SecretLeakForm,
+  SecretLeakForms,
+  SecretLeakKind,
   VaultCache,
   VaultOptions,
   VaultSecretSource,

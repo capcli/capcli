@@ -1,0 +1,113 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type MirrorBinding, inImmediateTxn, initRuntimeMeta, openEngineStore, withTableOwnerDb } from "@capcli/engine";
+import { runApplyVerb } from "../src/surface-apply.wire.js";
+import type { LocalSurfaceContext } from "../src/surface.types.js";
+
+const roots: string[] = [];
+afterAll(() => {
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+
+const CONFIG = JSON.stringify({
+  env: "dev",
+  mirror_sync: false,
+  topology_mode: "standalone",
+  journal_archive_mode: "disabled",
+  sim: { mode: "mock" },
+  endpoints: {},
+  vault: { backend: "plaintext" },
+  max_workers: 2,
+  profile: "embedded",
+  servers: [],
+});
+
+const makeStore = (): { readonly stateDir: string; readonly store: ReturnType<typeof openEngineStore> } => {
+  const stateDir = mkdtempSync(join(tmpdir(), "capcli-apply-reject-mirror-"));
+  roots.push(stateDir);
+  mkdirSync(join(stateDir, "private"), { recursive: true });
+  const store = openEngineStore(join(stateDir, "private", "capcli.db"), { kind: "bootstrap" });
+  initRuntimeMeta(store, "inst_apply_reject_mirror", CONFIG);
+  inImmediateTxn(store, (db) =>
+    db.run(
+      "INSERT INTO pending_applies (id, root_id, bundle_sha256, base_bundle_sha, env, change_class, proposed_by, created_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ["pending_mirror_reject", "root", "8".repeat(64), null, "dev", "additive_surface", "test", 1, "pending"],
+    ),
+  );
+  inImmediateTxn(store, (db) =>
+    db.run("UPDATE runtime_meta SET instance_config_json = ? WHERE id = 1", [CONFIG.replace('"mirror_sync":false', '"mirror_sync":true')]),
+  );
+  return { stateDir, store };
+};
+
+const ctxFor = (stateDir: string, mirror: MirrorBinding | undefined): LocalSurfaceContext => ({
+  mode: "local",
+  workspaceDir: stateDir,
+  stateDir,
+  storePath: join(stateDir, "private", "capcli.db"),
+  isTty: false,
+  preAuth: {
+    id: "permit_root",
+    root_id: "root",
+    principal: "human",
+    taint: "clean",
+    scope_key: "*",
+    turn_budget: 100,
+    rights: ["*"],
+  },
+  ...(mirror !== undefined ? { mirror } : {}),
+});
+
+const pendingStatus = (store: ReturnType<typeof openEngineStore>): string =>
+  withTableOwnerDb(store, "pending_applies", "ro", (db) => {
+    const row: unknown = db.get("SELECT status FROM pending_applies WHERE id = ?", ["pending_mirror_reject"]);
+    if (typeof row !== "object" || row === null) throw new Error("pending row missing");
+    const status: unknown = Reflect.get(row, "status");
+    if (typeof status !== "string") throw new Error("pending status missing");
+    return status;
+  });
+
+describe("apply reject mirror pass-through", () => {
+  test("reject under mirror_sync without a mirror binding fences, pending row untouched", async () => {
+    const { stateDir, store } = makeStore();
+    try {
+      await expect(runApplyVerb(store, ctxFor(stateDir, undefined), { reject: "pending_mirror_reject" })).rejects.toThrow(
+        /mirror_sync is on but no mirror binding/,
+      );
+      expect(pendingStatus(store)).toBe("pending");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("reject under mirror_sync reaches the ctx mirror binding instead of fencing unbound", async () => {
+    const { stateDir, store } = makeStore();
+    const reached: string[] = [];
+    const mirror: MirrorBinding = {
+      config: { uri: "s3://mirror-bucket/prefix", sync: true },
+      s3: {
+        credentials: { accessKeyId: "test-access", secretAccessKey: "test-secret", region: "us-east-1" },
+        nowMs: () => 1_700_000_000_000,
+        transport: async (req) => {
+          reached.push(req.url);
+          throw new Error("mirror transport sentinel reached");
+        },
+      },
+      lease: {
+        head: { epoch: 1, holder_id: "holder_test", gen: 1, wal_bytes: 0, base_key: "base.db", heartbeat_ts: 1_700_000_000_000 },
+        etag: "etag_test",
+      },
+    };
+    try {
+      await expect(runApplyVerb(store, ctxFor(stateDir, mirror), { reject: "pending_mirror_reject" })).rejects.toThrow(
+        /mirror transport sentinel reached|mirror head/,
+      );
+      expect(reached.length).toBeGreaterThan(0);
+      expect(pendingStatus(store)).toBe("pending");
+    } finally {
+      store.close();
+    }
+  });
+});

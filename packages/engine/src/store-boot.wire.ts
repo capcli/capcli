@@ -20,7 +20,7 @@ import {
   buildJournalIndexDdlCore,
   schemaBootKindCore,
 } from "./store-schema.core.js";
-import { createEngineTxn } from "./store-txn.wire.js";
+import { createEngineTxn, createStoreInternals, registerStoreInternals } from "./store-txn.wire.js";
 import type { EngineCaches, EngineStore, OpenEngineStoreOptions } from "./store.types.js";
 import { readInstanceConfig } from "./store.wire.js";
 
@@ -137,11 +137,11 @@ export function openEngineStore(dbPath: string, options: OpenEngineStoreOptions)
   }
   let closed = false;
   const caches = createEngineCaches(session, readonly);
+  const internals = createStoreInternals(session);
   const store: EngineStore = {
     dbPath: safePath,
     caches,
-    session,
-    txn: createEngineTxn(session, caches),
+    txn: createEngineTxn(internals, caches),
     close: () => {
       if (closed) return;
       closed = true;
@@ -153,6 +153,7 @@ export function openEngineStore(dbPath: string, options: OpenEngineStoreOptions)
       }
     },
   };
+  registerStoreInternals(store, internals);
   try {
     verifyBoot(store, options, safePath, session, existed, readonly);
     return store;

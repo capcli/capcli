@@ -2,14 +2,13 @@ import { describe, expect, test } from "bun:test";
 import {
   ARCHIVE_LIMITS,
   IPC_METHODS,
-  IPC_REQUEST_KEYS,
   STATE_EPOCH_SEMANTICS,
-  assertIpcRequestParams,
   assertTokenCage,
   bunExecutableNotFoundError,
   contractFail,
   daysFromCivilCore,
   decodeExternalViewSpecCore,
+  decodeIpcRequest,
   estimateTokenCountCore,
   floorDivCore,
   formatAmzDateCore,
@@ -289,15 +288,16 @@ describe("ipc contract", () => {
   test("outbox.authorize present, signal.emit banned, state_epoch post-write", () => {
     expect(IPC_METHODS).toContain("outbox.authorize");
     expect(IPC_METHODS).not.toContain("signal.emit");
-    expect(IPC_REQUEST_KEYS["outbox.authorize"]).toEqual(["io_id"]);
-    expect(() => assertIpcRequestParams("outbox.authorize", { io_id: "io1" })).not.toThrow();
-    expect(() => assertIpcRequestParams("outbox.authorize", { io_id: "io1", extra: 1 })).toThrow("unknown ipc outbox.authorize");
+    expect(decodeIpcRequest("outbox.authorize", { io_id: "io1" })).toEqual({ io_id: "io1" });
+    expect(() => decodeIpcRequest("outbox.authorize", { io_id: "io1", extra: 1 })).toThrow("unknown outbox.authorize params key");
     expect(STATE_EPOCH_SEMANTICS).toBe("post_write_live_partition_epoch");
-    expect(IPC_REQUEST_KEYS["log.snapshot"]).toContain("limit");
-    expect(IPC_REQUEST_KEYS["log.snapshot"]).toContain("after_key");
-    expect(IPC_REQUEST_KEYS["log.snapshot"]).toContain("max_taint");
-    expect(IPC_REQUEST_KEYS["log.tail"]).toContain("max_taint");
-    expect(() => assertIpcRequestParams("log.snapshot", { mode: "state", limit: 10, after_key: "k", max_taint: "clean" })).not.toThrow();
+    expect(decodeIpcRequest("log.snapshot", { mode: "state", limit: 10, after_key: "k", max_taint: "clean" })).toEqual({
+      mode: "state",
+      limit: 10,
+      after_key: "k",
+      max_taint: "clean",
+    });
+    expect(() => decodeIpcRequest("log.tail", { after_seq: 0, limit: 1, mode: "state", max_taint: "bogus" })).toThrow("max_taint");
   });
 });
 

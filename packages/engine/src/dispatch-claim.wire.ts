@@ -29,8 +29,7 @@ import {
   computeWorkerBatchSizeCore,
   requireResolvedSqlCore,
 } from "./dispatch-shared.core.js";
-import type { ClaimedPrefetchRequest, EngineHandleOptions, RawTurnRows } from "./driver.types.js";
-import { loadExecutionContext } from "./execution-context.wire.js";
+import type { ClaimedPrefetchRequest, EngineExecDeps, RawTurnRows } from "./driver.types.js";
 import { insertJournalInTxn } from "./journal.wire.js";
 import { reclaimStuckIoInTxn } from "./outbox.wire.js";
 import { debitPermitBudgetInTxn } from "./permit-table.wire.js";
@@ -47,28 +46,30 @@ import {
   resolveSignalCellPart,
 } from "./signal-store.wire.js";
 import { assertDiskMarginCore } from "./store-policy.core.js";
+import { withStoreDb } from "./store-txn.wire.js";
 import type { CellSqlRow, EngineStore, PermitSqlRow, SignalRow, SignalSqlRow } from "./store.types.js";
+import { readInstanceConfig } from "./store.wire.js";
 
-const sqlViewQueryOf = (options: EngineHandleOptions): NonNullable<EngineHandleOptions["sqlViewQuery"]> => {
-  if (options.sqlViewQuery === undefined)
+const sqlViewQueryOf = (deps: EngineExecDeps): NonNullable<EngineExecDeps["sqlViewQuery"]> => {
+  if (deps.sqlViewQuery === null)
     throw createCapcliError({
       code: DiagCode.E_IO_UPSTREAM,
-      remedy: "sql-view-server handle not wired: kernel never runs view SQL itself; inject EngineHandleOptions.sqlViewQuery",
+      remedy: "sql-view-server handle not wired: kernel never runs view SQL itself; inject EngineExecDeps.sqlViewQuery",
       culprit: "engine",
       retryable: true,
     });
-  return options.sqlViewQuery;
+  return deps.sqlViewQuery;
 };
 
 export function claimDispatchBatch(store: EngineStore, tickNow: number, limits: SystemLimits, maxBatch?: number): readonly SignalRow[] {
   reclaimExpiredLeases(store, tickNow);
   assertDiskMarginCore(readFreeDiskPct(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
-  const batchSize = maxBatch ?? computeWorkerBatchSizeCore(loadExecutionContext(store).config().max_workers);
+  const batchSize = maxBatch ?? computeWorkerBatchSizeCore(readInstanceConfig(store).max_workers);
   return claimNextSignals(store, computeLeaseExpiryCore(tickNow, limits.lease_ttl_ms), batchSize, tickNow);
 }
 
 export async function executeTurnPrefetches(
-  options: EngineHandleOptions,
+  deps: EngineExecDeps,
   scopeKey: string,
   prefetchDefs: readonly ClaimedPrefetchRequest[],
   maxPrefetchBytes: number,
@@ -76,7 +77,7 @@ export async function executeTurnPrefetches(
   const out: Record<string, TurnViewData> = {};
   let totalBytes = 0;
   for (const req of prefetchDefs) {
-    const res = await sqlViewQueryOf(options)({ def: req.def, scope_key: scopeKey, params: req.params });
+    const res = await sqlViewQueryOf(deps)({ def: req.def, scope_key: scopeKey, params: req.params });
     const entry: TurnViewData = { items: res.items, result_sha256: res.result_sha256, view_id: req.def.id, params: req.params };
     totalBytes += utf8Bytes(canonicalizeJcs(entry)).byteLength;
     if (totalBytes > maxPrefetchBytes) {
@@ -107,7 +108,7 @@ export const redactPrefetchedViews = (prefetched: Readonly<Record<string, TurnVi
 };
 
 export async function resolveFenceViewSha(
-  options: EngineHandleOptions,
+  deps: EngineExecDeps,
   bundleDir: string,
   viewFence: ViewFenceSpec,
   scopeKey: string,
@@ -120,7 +121,7 @@ export async function resolveFenceViewSha(
   );
   const def = buildFenceViewDefCore(viewId, sql, registry);
   const win = viewFence.window;
-  const envelope = await sqlViewQueryOf(options)({
+  const envelope = await sqlViewQueryOf(deps)({
     def,
     scope_key: scopeKey,
     params: viewFence.params,
@@ -213,7 +214,7 @@ export function reclaimExpiredLeases(store: EngineStore, atMs: number): number {
 }
 
 export function readTurnRows(store: EngineStore, signal: SignalRow): RawTurnRows {
-  return store.txn.withDb("ro", (db) => {
+  return withStoreDb(store, "ro", (db) => {
     const registryRaw = store.txn.activeRegistryJson(db);
     const reg = cachedRegistry(store, registryRaw);
     const part = resolveSignalCellPart(signal.target, signal.target_cell, reg, signal.payload_ref, signal.partition_key);
@@ -285,7 +286,7 @@ const keyMapOf = (db: SqliteSession, sql: string, reg: RegistryJson | null): Map
 const deltaKeysOf = (db: SqliteSession, sql: string, known: ReadonlyMap<string, string>, reg: RegistryJson | null): Set<string> =>
   new Set(db.all<KeyRow>(sql).map((r) => known.get(r.id) ?? safeBusyKeyOf(r, reg)));
 function claimPhase1(store: EngineStore, limit: number, nowMs: number): ClaimPhase1 {
-  return store.txn.withDb("ro", (db) => {
+  return withStoreDb(store, "ro", (db) => {
     const locked = db.get<{ cutover_locked: number }>("SELECT cutover_locked FROM runtime_meta WHERE id = 1");
     if (locked !== null && locked.cutover_locked !== 0)
       return { locked: true, registry: null, busyById: new Map(), ambiguousById: new Map(), candidates: [], poison: [] };

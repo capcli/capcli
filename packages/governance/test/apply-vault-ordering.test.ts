@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initRuntimeMeta, openEngineStore, withEngineDb } from "@capcli/engine";
+import { inImmediateTxn, initRuntimeMeta, openEngineStore, withReadonlyViewDb } from "@capcli/engine";
 import { parseSystemManifest } from "@capcli/protocol";
 import { generateEd25519KeyPairSync } from "@capcli/runtime";
 import { applyBundleCutover, assertBundleVaultSecretsResolvable } from "../src/apply.wire.js";
@@ -41,7 +41,7 @@ describe("apply vault ordering", () => {
     const store = openEngineStore(join(stateDir, "private", "state.db"), { kind: "bootstrap" });
     try {
       initRuntimeMeta(store, "inst_vault_ordering", INSTANCE_CONFIG);
-      withEngineDb(store, "rw", (db) =>
+      inImmediateTxn(store, (db) =>
         db.run("UPDATE runtime_meta SET active_bundle_sha = ?, write_seq = 11 WHERE id = 1", [SENTINEL_ACTIVE_SHA]),
       );
       const views = { v_signals: proveViewEntryCore("v_signals", VIEW_SQL, {}) };
@@ -96,7 +96,7 @@ describe("apply vault ordering", () => {
         ),
       ).rejects.toThrow(/vault/i);
 
-      const meta = withEngineDb(store, "ro", (db) =>
+      const meta = withReadonlyViewDb(store, (db) =>
         db.get<{ readonly active_bundle_sha: string; readonly write_seq: number; readonly cutover_locked: number }>(
           "SELECT active_bundle_sha, write_seq, cutover_locked FROM runtime_meta WHERE id = 1",
         ),

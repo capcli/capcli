@@ -26,7 +26,7 @@ class FakeInvoker implements RpcInvoker {
   }
 }
 
-const prim = (primitive: string): unknown => ({ kind: "primitive", primitive, meta: {} });
+const prim = (primitive: string, meta: Record<string, unknown> = {}): unknown => ({ kind: "primitive", primitive, meta });
 const schemaNode = (properties: Record<string, unknown>): unknown => ({
   kind: "object",
   properties,
@@ -41,7 +41,7 @@ const bundleSchema = (): unknown => ({
     buyer: {
       schema_ver: 1,
       concurrency: { mode: "partitioned", partition_by: "id" },
-      state_schema: schemaNode({ id: prim("string"), name: prim("string"), secret_key: prim("string") }),
+      state_schema: schemaNode({ id: prim("string"), name: prim("string"), secret_key: prim("string", { secret: true }) }),
       meta: {},
       retired: false,
       field_classes: { id: "key", name: "semantic", secret_key: "secret" },

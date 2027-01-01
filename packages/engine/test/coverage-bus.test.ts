@@ -16,7 +16,7 @@ import { assertSocketPathFitsCore, busSocketPath, chanSocketPath } from "../src/
 import { grantPermit } from "../src/permit.wire.js";
 import { serverBinCmdCore } from "../src/server-launch.core.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { withEngineDb } from "../src/store-txn.wire.js";
+import { inImmediateTxn } from "../src/store-txn.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 
 const roots: string[] = [];
@@ -68,7 +68,7 @@ const makeBus = (servers: ServerConfig[], extra?: Partial<KernelBusOptions>) => 
     views: {},
     resources: {},
   });
-  withEngineDb(store, "rw", (db) => {
+  inImmediateTxn(store, (db) => {
     db.run(
       "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', X'', 1000)",
       [sha64, registry],
@@ -92,22 +92,40 @@ describe("kernel bus methods", () => {
   test("embedded io/view handlers, health, repair, query, vault, register, log, outbox, swap, webhook", async () => {
     const { store, bus } = makeBus([server("io1", "io"), server("view1", "view")]);
     try {
-      bus.registerEmbedded("io1", async (method) => {
-        if (method === "health")
-          return { id: "io1", ok: true, status: "up", high_water_commit_seq: 0, lag_commit_seq: 0, quarantined_count: 0 };
-        if (method === "vault.scan") return { leaked: false };
-        if (method === "vault.secret_set") return { set: true };
-        if (method === "vault.reload") return { reloaded_count: 1 };
-        if (method === "vault.check") return { ok: true, checked_count: 2 };
-        return { ok: true };
+      bus.registerEmbedded("io1", {
+        health: async () => ({
+          id: "io1",
+          ok: true,
+          status: "up",
+          high_water_commit_seq: 0,
+          lag_commit_seq: 0,
+          quarantined_count: 0,
+          degraded: false,
+          rebuilding: false,
+        }),
+        "vault.scan": async () => ({ leaked: false }),
+        "vault.secret_set": async (req) => ({ vault_ref: req.vault_ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+        "vault.reload": async () => ({ reloaded_count: 1, vault_backend: "plaintext", env_sourced_refs: [] }),
+        "vault.check": async () => ({ ok: true, checked_count: 2 }),
       });
-      bus.registerEmbedded("view1", async (method) => {
-        if (method === "health")
-          return { id: "view1", ok: true, status: "up", high_water_commit_seq: 0, lag_commit_seq: 0, quarantined_count: 0 };
-        if (method === "repair") return { rebuilt: true, high_water_commit_seq: 3, quarantined_count: 1 };
-        if (method === "query.route")
-          return { items: [{ id: 1 }], pagination: { has_more: false, next_cursor: null }, read_epoch: 0, taint: "clean" };
-        return { ok: true };
+      bus.registerEmbedded("view1", {
+        health: async () => ({
+          id: "view1",
+          ok: true,
+          status: "up",
+          high_water_commit_seq: 0,
+          lag_commit_seq: 0,
+          quarantined_count: 0,
+          degraded: false,
+          rebuilding: false,
+        }),
+        repair: async () => ({ rebuilt: true, high_water_commit_seq: 3, quarantined_count: 1 }),
+        "query.route": async () => ({
+          items: [{ id: 1 }],
+          pagination: { has_more: false, next_cursor: null },
+          read_epoch: 0,
+          taint: "clean",
+        }),
       });
       expect(bus.servers().length).toBe(2);
       expect(bus.kernelSocketPath).toContain(".sock");
@@ -136,8 +154,17 @@ describe("kernel bus methods", () => {
       ).toMatchObject({ items: [{ id: 1 }], taint: "clean" });
       await expect(bus.queryRoute({ provider: "nope", view: "x", scope_key: "tenant", params: {} })).rejects.toThrow("no view server");
       expect(await bus.handle("vault.scan", { text: "hello" })).toEqual({ leaked: false });
-      expect(await bus.handle("vault.secret_set", { vault_ref: "vault://a/b", secret: "x" })).toEqual({ set: true });
-      expect(await bus.handle("vault.reload", { vault_refs: [] })).toEqual({ reloaded_count: 1 });
+      expect(await bus.handle("vault.secret_set", { vault_ref: "vault://a/b", secret: "x" })).toEqual({
+        vault_ref: "vault://a/b",
+        set: true,
+        vault_backend: "plaintext",
+        source: "vault_file",
+      });
+      expect(await bus.handle("vault.reload", { vault_refs: [] })).toEqual({
+        reloaded_count: 1,
+        vault_backend: "plaintext",
+        env_sourced_refs: [],
+      });
       expect(await bus.handle("vault.check", { vault_refs: ["vault://a/b", "vault://a/c"] })).toEqual({ ok: true, checked_count: 2 });
       await expect(bus.handle("vault.check", { vault_refs: [] }, { rights: [] })).rejects.toThrow("vault:*");
       expect(await bus.handle("log.snapshot", { mode: "state" })).toMatchObject({ entries: [], snapshot_commit_seq: 0 });
@@ -221,12 +248,94 @@ describe("kernel bus methods", () => {
       store.close();
     }
   });
+  test("aggregate health carries rebuilding and down crash fields in closed union", async () => {
+    const { store, bus } = makeBus([server("io1", "io"), server("view1", "view")]);
+    try {
+      bus.registerEmbedded("io1", {
+        health: async () => ({
+          ok: true,
+          status: "up",
+          high_water_commit_seq: 0,
+          lag_commit_seq: 0,
+          quarantined_count: 0,
+          degraded: false,
+          rebuilding: false,
+        }),
+      });
+      bus.registerEmbedded("view1", {
+        health: async () => ({
+          ok: true,
+          status: "rebuilding",
+          high_water_commit_seq: 0,
+          lag_commit_seq: 0,
+          quarantined_count: 0,
+          degraded: false,
+          rebuilding: true,
+        }),
+      });
+      expect(await bus.health()).toMatchObject({ status: "rebuilding", rebuilding: true, degraded: false, ok: true });
+      await bus.handle("server.register", {
+        id: "view1",
+        kind: "view",
+        health: {
+          status: "down",
+          ok: false,
+          high_water_commit_seq: 0,
+          degraded: true,
+          rebuilding: false,
+          last_exit_code: 7,
+          last_crash_at: 42,
+        },
+      });
+      bus.registerEmbedded("view1", {
+        health: async () => ({
+          status: "down",
+          ok: false,
+          high_water_commit_seq: 0,
+          lag_commit_seq: 0,
+          quarantined_count: 0,
+          degraded: true,
+          rebuilding: false,
+          last_exit_code: 7,
+          last_crash_at: 42,
+        }),
+      });
+      expect(await bus.health("view1")).toMatchObject({ status: "down", ok: false, last_exit_code: 7, last_crash_at: 42 });
+      expect(await bus.health()).toMatchObject({ status: "degraded", degraded: true, rebuilding: false, ok: false });
+    } finally {
+      store.close();
+    }
+  });
   test("frames, rights denial, vault handler seam, start/stop socket", async () => {
     const { store, bus } = makeBus([server("io1", "io")], {
-      vaultHandler: async (method: string) => (method === "vault.scan" ? { leaked: true, redacted: "[REDACTED]" } : { ok: true }),
+      vaultHandler: {
+        health: async () => ({
+          ok: true,
+          status: "up",
+          high_water_commit_seq: 0,
+          lag_commit_seq: 0,
+          quarantined_count: 0,
+          degraded: false,
+          rebuilding: false,
+        }),
+        "vault.scan": async () => ({ leaked: true, redacted: "[REDACTED]", confidence: "high", kind: "raw" }),
+        "vault.secret_set": async (req) => ({ vault_ref: req.vault_ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+        "vault.reload": async () => ({ reloaded_count: 0, vault_backend: "plaintext", env_sourced_refs: [] }),
+        "vault.check": async (req) => ({ ok: true, checked_count: req.vault_refs.length }),
+      },
     });
     try {
-      bus.registerEmbedded("io1", async () => ({ status: "up", high_water_commit_seq: 0, lag_commit_seq: 0, quarantined_count: 0 }));
+      bus.registerEmbedded("io1", {
+        health: async () => ({
+          ok: true,
+          status: "up",
+          high_water_commit_seq: 0,
+          lag_commit_seq: 0,
+          quarantined_count: 0,
+          degraded: false,
+          rebuilding: false,
+        }),
+      });
       const okFrame = await bus.handleFrame(encodeIpcFrame({ id: "1", method: "health", params: {} }));
       expect(decodeIpcFrames(okFrame).values[0]).toMatchObject({ id: "1", ok: true });
       const badFrame = await bus.handleFrame(encodeIpcFrame({ id: "2", method: "health", params: {} }).subarray(0, 3));
@@ -234,7 +343,27 @@ describe("kernel bus methods", () => {
       const deniedFrame = await bus.handleFrame(encodeIpcFrame({ id: "3", method: "log.tail", params: {}, token: "wrong-token" }));
       expect(decodeIpcFrames(deniedFrame).values[0]).toMatchObject({ ok: false });
       await expect(bus.handle("log.tail", { after_seq: 0 }, { rights: [] })).rejects.toThrow();
-      expect(await bus.handle("vault.scan", { text: "secret" })).toEqual({ leaked: true, redacted: "[REDACTED]" });
+      await expect(bus.handle("log.tail", { after_seq: 0, mode: "state" })).rejects.toThrow("limit");
+      await expect(bus.handle("log.tail", { after_seq: 0, limit: 1 })).rejects.toThrow("mode");
+      await expect(bus.handle("log.snapshot", {})).rejects.toThrow("mode");
+      await expect(bus.handle("outbox.claim", { resource_ids: [] })).rejects.toThrow("limit");
+      await expect(bus.handle("bundle.swap", { bundle_sha256: sha64, schema_hash: "c".repeat(64) })).rejects.toThrow("direction");
+      await expect(bus.handle("repair", { provider: "io1", drop_poison: "yes" })).rejects.toThrow("drop_poison");
+      await expect(
+        bus.handle("webhook.admit", { resource_id: "probe", target: "order.create", payload: {}, signal_id: "s1", scope_key: "tenant" }),
+      ).rejects.toThrow("now_ms");
+      await expect(
+        bus.handle("webhook.admit", { resource_id: "probe", target: "order.create", signal_id: "s1", scope_key: "tenant", now_ms: 1 }),
+      ).rejects.toThrow("payload");
+      await expect(
+        bus.handle("server.register", { id: "io1", kind: "io", health: { ok: true, high_water_commit_seq: 0 } }),
+      ).rejects.toThrow("status");
+      expect(await bus.handle("vault.scan", { text: "secret" })).toEqual({
+        leaked: true,
+        redacted: "[REDACTED]",
+        confidence: "high",
+        kind: "raw",
+      });
       await bus.start();
       await bus.stop();
     } finally {

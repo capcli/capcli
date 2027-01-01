@@ -1,11 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { DiagCode } from "@capcli/protocol";
 import type { SimulateTurnInput } from "@capcli/protocol";
-import { assertPreTurnPolicyCore, collectPreTurnDenialsCore } from "../src/dispatch-admit.core.js";
+import { assertPreTurnPolicyCore, collectPreTurnDenialsCore, evaluateAdmissionFenceCore } from "../src/dispatch-admit.core.js";
 import { assertPreTurnPermitCore, buildClaimedTurnContextCore } from "../src/dispatch-exec.core.js";
 import { evaluateDryRunWouldDenyCore } from "../src/dispatch-exec.core.js";
 import type { PreTurnPolicyInput } from "../src/driver.types.js";
-import type { AdmissionContext, ClaimedTurnContext } from "../src/driver.types.js";
+import type {
+  AdmissionContext,
+  ClaimedCellContext,
+  ClaimedPermitContext,
+  ClaimedRoutingContext,
+  ClaimedTurnContext,
+} from "../src/driver.types.js";
 import type { CellRow, SignalRow } from "../src/store.types.js";
 
 const NOW = 1_000;
@@ -151,7 +157,13 @@ const signalRow = (overrides: Partial<SignalRow>): SignalRow => ({
   ...overrides,
 });
 
-const turnCtx = (overrides: Partial<ClaimedTurnContext>): ClaimedTurnContext => {
+interface TurnCtxPatch {
+  readonly cell?: Partial<ClaimedCellContext>;
+  readonly permit?: Partial<ClaimedPermitContext>;
+  readonly routing?: Partial<ClaimedRoutingContext>;
+}
+
+const turnCtx = (patch: TurnCtxPatch): ClaimedTurnContext => {
   const built = buildClaimedTurnContextCore(
     signalRow({}),
     null,
@@ -160,20 +172,19 @@ const turnCtx = (overrides: Partial<ClaimedTurnContext>): ClaimedTurnContext => 
   );
   return {
     ...built,
-    permitRevoked: false,
-    rootRevoked: false,
-    permitExpiresAt: null,
-    permitPausedUntil: null,
-    permitBudget: 5,
-    rootBudget: 5,
-    permitScopeKey: "tenant_acme",
-    permitRights: ["emit:ledger.append"],
-    inboundRequireRight: "emit:ledger.append",
-    requireClean: true,
-    signalTaint: "clean",
-    liveEpoch: 3,
-    cellQuarantined: false,
-    ...overrides,
+    cell: { ...built.cell, quarantined: false, ...patch.cell },
+    permit: {
+      scopeKey: "tenant_acme",
+      rights: ["emit:ledger.append"],
+      revoked: false,
+      pausedUntil: null,
+      budget: 5,
+      expiresAt: null,
+      ...patch.permit,
+    },
+    root: { revoked: false, budget: 5 },
+    fence: { spec: null, liveEpoch: 3 },
+    routing: { ...built.routing, inboundRequireRight: "emit:ledger.append", requireClean: true, signalTaint: "clean", ...patch.routing },
   };
 };
 
@@ -182,12 +193,12 @@ const admissionCtx = (ctx: ClaimedTurnContext): AdmissionContext => ({
   resolvedTarget: "ledger.append",
   cellType: "ledger",
   partitionKey: "",
-  liveEpoch: ctx.liveEpoch,
+  liveEpoch: ctx.fence.liveEpoch,
   fenceCols: [],
   targetKey: "ledger.append",
-  permitScopeKey: ctx.permitScopeKey,
-  permitRights: ctx.permitRights,
-  requiredRight: ctx.inboundRequireRight ?? "emit:ledger.append",
+  permitScopeKey: ctx.permit.scopeKey,
+  permitRights: ctx.permit.rights,
+  requiredRight: ctx.routing.inboundRequireRight ?? "emit:ledger.append",
   rootId: "perm_root",
   corrTurnCount: 0,
   turnBudgetCeiling: null,
@@ -200,20 +211,20 @@ const dryInput = (ctx: ClaimedTurnContext): SimulateTurnInput => ({
   payload: {},
   permit_id: "perm_leaf",
   scope_key: "tenant_acme",
-  taint: ctx.signalTaint,
+  taint: ctx.routing.signalTaint,
   expected_epoch: 3,
 });
 
 describe("live pre-turn and dry-run caller parity", () => {
   const cases: readonly { readonly label: string; readonly ctx: ClaimedTurnContext; readonly rawCell: CellRow | null }[] = [
     { label: "clean", ctx: turnCtx({}), rawCell: null },
-    { label: "revoked", ctx: turnCtx({ permitRevoked: true }), rawCell: null },
-    { label: "missing right", ctx: turnCtx({ permitRights: [] }), rawCell: null },
-    { label: "taint", ctx: turnCtx({ signalTaint: "untrusted" }), rawCell: null },
-    { label: "scope", ctx: turnCtx({ permitScopeKey: "tenant_other" }), rawCell: null },
+    { label: "revoked", ctx: turnCtx({ permit: { revoked: true } }), rawCell: null },
+    { label: "missing right", ctx: turnCtx({ permit: { rights: [] } }), rawCell: null },
+    { label: "taint", ctx: turnCtx({ routing: { signalTaint: "untrusted" } }), rawCell: null },
+    { label: "scope", ctx: turnCtx({ permit: { scopeKey: "tenant_other" } }), rawCell: null },
     {
       label: "quarantined",
-      ctx: turnCtx({ cellQuarantined: true }),
+      ctx: turnCtx({ cell: { quarantined: true } }),
       rawCell: {
         cell_type: "ledger",
         scope_key: "tenant_acme",
@@ -236,12 +247,12 @@ describe("live pre-turn and dry-run caller parity", () => {
         input: dryInput(ctx),
         adm: admissionCtx(ctx),
         turnCtx: ctx,
-        signal: signalRow({ taint: ctx.signalTaint }),
+        signal: signalRow({ taint: ctx.routing.signalTaint }),
         rawCell,
-        fenceMatch: true,
+        actualViewFenceSha256: null,
         nowMs: NOW,
       });
-      const live = thrown(() => assertPreTurnPermitCore(ctx, signalRow({ taint: ctx.signalTaint }), NOW));
+      const live = thrown(() => assertPreTurnPermitCore(ctx, signalRow({ taint: ctx.routing.signalTaint }), NOW));
       if (dry.length === 0) {
         expect(`${label}:${live.code}`).toBe(`${label}:NO_ERROR`);
       } else {
@@ -252,15 +263,30 @@ describe("live pre-turn and dry-run caller parity", () => {
 
   test("dry-run fence denial matches live fence stage code", () => {
     const ctx = turnCtx({});
+    const viewFence = { view_id: "ledger_queue", params: {}, expected_result_sha256: "expected_sha" };
     const dry = evaluateDryRunWouldDenyCore({
-      input: { ...dryInput(ctx), expected_epoch: 2 },
+      input: { ...dryInput(ctx), expected_epoch: 2, view_fence: viewFence },
       adm: admissionCtx(ctx),
       turnCtx: ctx,
       signal: signalRow({}),
       rawCell: null,
-      fenceMatch: false,
+      actualViewFenceSha256: "actual_sha",
       nowMs: NOW,
     });
     expect(dry).toEqual([DiagCode.E_STALE_FENCE, DiagCode.E_CAS_DRIFT]);
+    const liveEpoch = evaluateAdmissionFenceCore({
+      kind: "epoch",
+      expectedEpoch: 2,
+      liveEpoch: ctx.fence.liveEpoch,
+      targetKey: "ledger.append",
+      fenceCols: [],
+    });
+    const liveView = evaluateAdmissionFenceCore({ kind: "view", viewFence, actualResultSha256: "actual_sha" });
+    expect([liveEpoch?.code, liveView?.code]).toEqual([...dry]);
+    expect(
+      evaluateAdmissionFenceCore({ kind: "epoch", expectedEpoch: 3, liveEpoch: 3, targetKey: "ledger.append", fenceCols: [] }),
+    ).toBeNull();
+    expect(evaluateAdmissionFenceCore({ kind: "view", viewFence, actualResultSha256: "expected_sha" })).toBeNull();
+    expect(evaluateAdmissionFenceCore({ kind: "view", viewFence: null, actualResultSha256: null })).toBeNull();
   });
 });

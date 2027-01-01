@@ -1,11 +1,12 @@
 import { type JcsObject, fromEntries, isJcsObject, parseJcs } from "@capcli/protocol";
 import { inFilterClauseCore, mergeClauseSetsCore } from "./query-scope.core.js";
 import { decodeCellRow } from "./row-decode.core.js";
+import { withStoreDb } from "./store-txn.wire.js";
 import type { CellRow, CellSqlRow, EngineStore } from "./store.types.js";
 
 export function countAffectedCells(store: EngineStore, cellIds: readonly string[]): number {
   if (cellIds.length === 0) return 0;
-  return store.txn.withDb("ro", (db) =>
+  return withStoreDb(store, "ro", (db) =>
     store.txn.countRows(
       db,
       `SELECT COUNT(*) AS cnt FROM cells WHERE deleted_at IS NULL AND cell_type IN (${cellIds.map(() => "?").join(", ")})`,
@@ -15,7 +16,7 @@ export function countAffectedCells(store: EngineStore, cellIds: readonly string[
 }
 export function countLiveCellsByType(store: EngineStore, cellIds: readonly string[]): Readonly<Record<string, number>> {
   if (cellIds.length === 0) return {};
-  return store.txn.withDb("ro", (db) => {
+  return withStoreDb(store, "ro", (db) => {
     const rows = db.all<{ cell_type: string; cnt: number }>(
       `SELECT cell_type, COUNT(*) AS cnt FROM cells WHERE deleted_at IS NULL AND cell_type IN (${cellIds.map(() => "?").join(", ")}) GROUP BY cell_type`,
       cellIds,
@@ -24,7 +25,7 @@ export function countLiveCellsByType(store: EngineStore, cellIds: readonly strin
   });
 }
 export function readCellJsonState(store: EngineStore, cellType: string, scopeKey: string, partitionKey: string): JcsObject | null {
-  const row = store.txn.withDb("ro", (db) =>
+  const row = withStoreDb(store, "ro", (db) =>
     db.get<Pick<CellSqlRow, "json_state">>(
       "SELECT json_state FROM cells WHERE cell_type = ? AND scope_key = ? AND partition_key = ? AND deleted_at IS NULL LIMIT 1",
       [cellType, scopeKey, partitionKey],
@@ -35,7 +36,7 @@ export function readCellJsonState(store: EngineStore, cellType: string, scopeKey
   return isJcsObject(parsed) ? parsed : null;
 }
 export function readActiveCells(store: EngineStore, scopeKey: string): readonly CellRow[] {
-  return store.txn.withDb("ro", (db) => {
+  return withStoreDb(store, "ro", (db) => {
     const rows =
       scopeKey !== "*"
         ? db.all<CellSqlRow>("SELECT * FROM cells WHERE deleted_at IS NULL AND status = 'active' AND scope_key = ?", [scopeKey])
@@ -55,7 +56,7 @@ export function readSnapshotCells(store: EngineStore, filter: CellSnapshotFilter
     inFilterClauseCore("scope_key", filter.scopeKeys),
   );
   const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
-  return store.txn.withDb("ro", (db) =>
+  return withStoreDb(store, "ro", (db) =>
     db.all<CellSqlRow>(`SELECT * FROM cells${where} ORDER BY cell_type ASC, scope_key ASC, partition_key ASC`, params).map(decodeCellRow),
   );
 }

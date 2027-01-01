@@ -15,7 +15,7 @@ import { encodeMirrorHeadCore } from "../src/mirror.core.js";
 import { assertMirrorFreshForWrite, verifyMirrorHeadFreshness } from "../src/mirror.wire.js";
 import { authorizeOutbox } from "../src/outbox-ops.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { inImmediateTxn, withEngineDb } from "../src/store-txn.wire.js";
+import { inImmediateTxn, withStoreDb } from "../src/store-txn.wire.js";
 import { initRuntimeMeta, readInstanceConfig } from "../src/store.wire.js";
 
 const roots: string[] = [];
@@ -101,7 +101,7 @@ describe("dedup-4 engine", () => {
       const ro = openEngineStore(join(dir, "private", "capcli.db"), { kind: "readonly", stateDir: dir });
       try {
         expect(readInstanceConfig(ro).max_workers).toBe(2);
-        expect(codeOf(() => withEngineDb(ro, "rw", (db) => db.run("UPDATE runtime_meta SET write_seq = 1 WHERE id = 1")))).toBe(
+        expect(codeOf(() => withStoreDb(ro, "rw", (db) => db.run("UPDATE runtime_meta SET write_seq = 1 WHERE id = 1")))).toBe(
           DiagCode.E_SCHEMA_DRIFT,
         );
       } finally {
@@ -155,7 +155,7 @@ describe("dedup-4 engine", () => {
         diagnostic: { code: DiagCode.E_PERMISSION_DENIED },
       });
       const setPermit = (sql: string): void => {
-        withEngineDb(store, "immediate", (db) => db.run(sql));
+        withStoreDb(store, "immediate", (db) => db.run(sql));
       };
       setPermit("UPDATE permits SET paused_until = 2000 WHERE id = 'leaf1'");
       expect(authorizeOutbox(store, "io1", 1_000).error_code).toBe(DiagCode.E_THRASH_COOLDOWN);
@@ -214,7 +214,7 @@ describe("dedup-4 engine", () => {
             scope_key: "tenant",
           },
           1_000,
-          { vaultScan: null },
+          { mode: "governance_snapshot", mirror: null, vaultScan: null, sqlViewQuery: null, requireVaultScan: false },
         ),
       ).rejects.toMatchObject({ diagnostic: { code: DiagCode.E_MIRROR_FENCED } });
     } finally {

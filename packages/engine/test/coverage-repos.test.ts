@@ -72,7 +72,7 @@ import {
   setCutoverLocked,
   touchHeartbeat,
 } from "../src/store-meta.wire.js";
-import { bumpMutationSeq, inImmediateTxn, withEngineDb } from "../src/store-txn.wire.js";
+import { bumpMutationSeq, inImmediateTxn, withStoreDb } from "../src/store-txn.wire.js";
 import type { EngineStore, JournalInsert } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { markIoOutboxResult, reconcileAmbiguousIoRow, settleScenarioOutboxItem } from "../src/turn-commit.wire.js";
@@ -108,7 +108,7 @@ const makeStore = (): EngineStore => {
 };
 
 const sql = (store: EngineStore, statement: string, params: SqlScalar[] = []): void => {
-  withEngineDb(store, "rw", (db) => void db.run(statement, params));
+  withStoreDb(store, "rw", (db) => void db.run(statement, params));
 };
 const insertCell = (store: EngineStore, type: string, pk: string, status = "active", state = '{"total":1,"status":"open"}'): void =>
   sql(

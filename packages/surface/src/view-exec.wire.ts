@@ -1,4 +1,4 @@
-import { type EngineStore, type ServerSupervisor, readInstanceConfig, readRuntimeMeta } from "@capcli/engine";
+import { type EngineStore, type ServerSupervisor, readInstanceConfig, readRuntimeMeta, withReadonlyViewDb } from "@capcli/engine";
 import {
   DiagCode,
   type JcsObject,
@@ -67,7 +67,9 @@ async function executeWorkspaceView(req: WorkspaceViewRequest): Promise<{
   const query = { def, scope_key: scopeKey, params: boundParams, after_key: cursor.key, limit };
   let res: ViewEnvelope;
   if (profile !== "isolated") {
-    res = executeViewQuery(store.session.ro, def, { scope_key: scopeKey, params: boundParams, after_key: cursor.key, limit });
+    res = withReadonlyViewDb(store, (db) =>
+      executeViewQuery(db, def, { scope_key: scopeKey, params: boundParams, after_key: cursor.key, limit }),
+    );
   } else if (supervisor !== undefined) {
     res = await supervisor.sqlViewQuery(query);
   } else {

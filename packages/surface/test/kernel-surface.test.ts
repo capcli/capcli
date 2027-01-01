@@ -108,9 +108,27 @@ describe("caps server projection", () => {
   test("per-server status, lag, quarantine, degraded project into caps entities", () => {
     const servers = projectServersCore(
       [
-        { id: "io", ok: true, high_water_commit_seq: 8, quarantined_count: 0 },
-        { id: "graph", ok: true, high_water_commit_seq: 5, quarantined_count: 2, degraded: true },
-        { id: "sql_view", ok: false, high_water_commit_seq: 0 },
+        {
+          id: "io",
+          status: "up",
+          ok: true,
+          high_water_commit_seq: 8,
+          lag_commit_seq: 2,
+          quarantined_count: 0,
+          degraded: false,
+          rebuilding: false,
+        },
+        {
+          id: "graph",
+          status: "degraded",
+          ok: true,
+          high_water_commit_seq: 5,
+          lag_commit_seq: 5,
+          quarantined_count: 2,
+          degraded: true,
+          rebuilding: false,
+        },
+        { id: "sql_view", status: "down", ok: false, high_water_commit_seq: 0 },
       ],
       10,
     );
@@ -156,7 +174,16 @@ describe("bus transport roundtrip", () => {
       token: "chan-token",
     });
     const server = await createWireServer(transport, async (req) => {
-      if (req.method === "health") return { ok: true, high_water_commit_seq: 7, quarantined_count: 1 };
+      if (req.method === "health")
+        return {
+          status: "degraded",
+          ok: true,
+          high_water_commit_seq: 7,
+          lag_commit_seq: 0,
+          quarantined_count: 1,
+          degraded: true,
+          rebuilding: false,
+        };
       if (req.method === "repair") return { rebuilt: true, high_water_commit_seq: 7, quarantined_count: 1 };
       return {
         items: [{ id: "n2", depth: 1 }],

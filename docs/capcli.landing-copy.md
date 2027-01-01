@@ -197,7 +197,7 @@ Keep the core tiny; plug everything else over pinned, pull-only capability IPC.
 
 ## A small, purpose-built kernel.
 
-One process owns the ledger, the outbox, the permits, and the journal. Extensions run outside it over pull-only IPC.
+One binary owns the ledger, the outbox, the permits, and the journal; under `isolated` the vault/egress and view peers run as confined child processes of that binary. Extensions run outside it over pull-only IPC.
 
 ```text
                        ┌────────────── capcli (single binary) ──────────────┐
@@ -295,6 +295,7 @@ Single-node standalone. Configuring `topology_mode: "sharded"` fails loudly. Opt
 - `embedded` profile and `cooperative` workers are dev/sim hygiene only—use `isolated` (`bwrap` / `sandbox-exec`) in prod.
 - On Windows, `isolated` fails closed (`E_SANDBOX_UNAVAILABLE`) with no silent downgrade.
 - AST purity checks are static hygiene; real authority lives solely in server-side `Permit`s.
+- Vault leak scanning is accidental-leak DLP over enumerated raw/encoded forms, not an adversarial wall — transformed secrets (Caesar/XOR/gzip) bypass it; containment is the worker sandbox + `taint` + `Permit`.
 - JavaScript cannot zeroize immutable strings in RAM—secrets stay out of `capcli.db` and worker `stdin`, encrypted at rest via `vault.key` (POSIX `0600`; operator-owned NTFS ACLs on Windows), with no fake zeroization claim.
 - Cold worker per turn bounds throughput by `workers / (spawn + turn)`. Measure on target hardware.
 

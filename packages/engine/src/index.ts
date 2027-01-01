@@ -3,7 +3,8 @@ export {
   disableWalAutocheckpoint,
   readInFlightTurnCount,
   subscribeStoreCommit,
-  withEngineDb,
+  withReadonlyViewDb,
+  withTableOwnerDb,
 } from "./store-txn.wire.js";
 export {
   assertEnvMatch,
@@ -63,6 +64,7 @@ export {
   readCellCounts,
   readEngineDbCounts,
   readEngineScopedCounts,
+  readSafeRetireMetrics,
 } from "./metrics-table.wire.js";
 
 export { readEngineMetricsSnapshot } from "./metrics.wire.js";
@@ -73,7 +75,7 @@ export { createBackupSnapshot, restoreFromSnapshot, restoreSnapshotFile } from "
 export { runLifecycleSweep } from "./journal-archive.wire.js";
 export { admitSignal } from "./dispatch-admit.wire.js";
 export { waitCorrSettled, waitForInFlightTurnsDrained } from "./wait.wire.js";
-export { loadExecutionContext } from "./execution-context.wire.js";
+export { governanceSnapshotWorkerOpts, loadExecutionContext } from "./execution-context.wire.js";
 export type { ExecutionContext } from "./execution-context.wire.js";
 export { runDispatchTick } from "./dispatch.wire.js";
 export { prepareTurnExecution, simulateTurn } from "./dispatch-exec.wire.js";
@@ -88,7 +90,7 @@ export {
 } from "./permit.wire.js";
 export { matchPermitRightCore, narrowScopeKey } from "./permit.core.js";
 export { inspectPermitRow, listPermitsRows } from "./permit-table.wire.js";
-export { assertMirrorNotFenced, assertMirrorSyncVerifiableSync, mirrorSyncEnabledForStore } from "./store-policy.core.js";
+export { assertMirrorNotFenced, mirrorSyncEnabledForStore } from "./store-txn.wire.js";
 export {
   assertMirrorFreshForWrite,
   claimMirrorOnBoot,
@@ -122,7 +124,14 @@ export type {
   PreparedTurnContext,
   ApprovalGateCandidateFact,
   BootPragmaSnapshot,
+  ClaimedBudgetContext,
+  ClaimedCellContext,
+  ClaimedFenceContext,
+  ClaimedPermitContext,
   ClaimedPrefetchRequest,
+  ClaimedRootContext,
+  ClaimedRoutingContext,
+  ClaimedSchemasContext,
   ClaimedTurnContext,
   FaultInfo,
   MirrorBinding,
@@ -138,7 +147,7 @@ export type {
   TurnCellWritePlan,
   TurnCommitPlan,
   TurnFaultPlan,
-  EngineHandleOptions,
+  EngineExecDeps,
   SqlViewQueryInput,
   VaultScanFn,
 } from "./driver.types.js";
@@ -171,6 +180,7 @@ export type {
   SignalInsert,
   SignalRow,
   StoreSessionMode,
+  StoreTableOwner,
   TransitionCountRecord,
 } from "./store.types.js";
 
@@ -196,10 +206,12 @@ export {
 } from "./server-launch.core.js";
 export { startServerSupervisor } from "./server-launch.wire.js";
 export type { ServerSupervisor } from "./server-launch.wire.js";
-export type { EmbeddedServerHandler, KernelBusOptions } from "./bus-router.wire.js";
+export type { EmbeddedServerHandler, IpcHandlerTable, KernelBusHandler, VaultIpcMethod } from "./bus.core.js";
+export type { KernelBusOptions } from "./bus-router.wire.js";
 export {
   assertBusRightCore,
   checkQueryResultCore,
+  ipcParamsOfCore,
   normalizeRegisteredViewsCore,
   propagateMinCommitSeqCore,
   restartBackoffMsCore,

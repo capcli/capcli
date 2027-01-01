@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createKernelBus } from "../src/bus-router.wire.js";
+import type { EmbeddedServerHandler, KernelBusHandler } from "../src/bus.core.js";
 import { envForServerKind, spawnPolicyForServerKind } from "../src/server-launch.core.js";
 import { startServerSupervisor } from "../src/server-launch.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
@@ -34,6 +35,33 @@ const openStore = (): { readonly dir: string; readonly store: ReturnType<typeof 
   return { dir, store };
 };
 
+const upHealth = {
+  status: "up",
+  ok: true,
+  high_water_commit_seq: 0,
+  lag_commit_seq: 0,
+  quarantined_count: 0,
+  degraded: false,
+  rebuilding: false,
+} satisfies Awaited<ReturnType<KernelBusHandler["health"]>>;
+
+const vaultHandlerFixture: KernelBusHandler = {
+  health: async () => upHealth,
+  "vault.scan": async () => ({ leaked: false }),
+  "vault.secret_set": async () => ({
+    vault_ref: "vault://probe/key",
+    set: true,
+    vault_backend: "plaintext",
+    source: "vault_file",
+  }),
+  "vault.reload": async () => ({ reloaded_count: 0, vault_backend: "plaintext", env_sourced_refs: [] }),
+  "vault.check": async () => ({ ok: true, checked_count: 0 }),
+};
+
+const embeddedHandlerFixture: EmbeddedServerHandler = {
+  health: async () => upHealth,
+};
+
 const codeOf = (err: unknown): string | undefined => {
   const diagnostic: unknown = typeof err === "object" && err !== null ? Reflect.get(err, "diagnostic") : undefined;
   const code: unknown = typeof diagnostic === "object" && diagnostic !== null ? Reflect.get(diagnostic, "code") : undefined;
@@ -51,7 +79,7 @@ describe("isolated supervisor fail-closed", () => {
       spawnDefaults: true,
       store,
       commitSeq: () => 0,
-      vaultHandler: async () => ({}),
+      vaultHandler: vaultHandlerFixture,
     }).catch((e: unknown) => e);
     expect(codeOf(err)).toBe("E_CONTRACT_VIOLATION");
     store.close();
@@ -64,11 +92,11 @@ describe("isolated supervisor fail-closed", () => {
         stateDir: dir,
         profile: "isolated",
         servers: [],
-        vaultHandler: async () => ({}),
+        vaultHandler: vaultHandlerFixture,
       }),
     ).toThrow("vaultHandler is embedded-only");
     const bus = createKernelBus(store, { stateDir: dir, profile: "isolated", servers: [] });
-    expect(() => bus.registerEmbedded("io", async () => ({}))).toThrow("registerEmbedded(io) is embedded-only");
+    expect(() => bus.registerEmbedded("io", embeddedHandlerFixture)).toThrow("registerEmbedded(io) is embedded-only");
     store.close();
   });
 

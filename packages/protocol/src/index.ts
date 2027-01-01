@@ -257,6 +257,10 @@ export type { PatchPhase } from "./object.core.js";
 export {
   assertSafeRelativePath,
   confinedTarget,
+  dirOfPath,
+  joinPosix,
+  normPosix,
+  relativePosix,
   isPortableRelativePathCore,
   pathFoldKeyCore,
   relativePathEscapes,
@@ -340,6 +344,7 @@ export {
   isNullableSchema,
   mapValueWithSchemaCore,
   matchesMetaTagsCore,
+  objectSchemaPropertiesCore,
   objectFields,
   schemaAtPath,
   schemaColumnType,
@@ -390,7 +395,9 @@ export {
   cellTypeOf,
   extractPartitionKeyFromPayload,
   fixedPartitionKey,
+  partitionByOfCore,
   partitionKeyFromPayloadValueCore,
+  partitionKeyOf,
   resolveCellPartitionKey,
   resolvePartition,
   safeTargetCellParts,
@@ -415,10 +422,8 @@ export {
 export {
   assertHttpBindPolicy,
   formatJsonHttpError,
-  formatRawHttpResponse,
   hostHeaderOk,
   httpRequireBearer,
-  parseRawHttpRequest,
 } from "./http-policy.core.js";
 export type { HttpBindPolicyOptions } from "./http-policy.core.js";
 export { strictBearerToken, stripBearerPrefix } from "./auth-header.core.js";
@@ -503,20 +508,20 @@ export { EXTERNAL_VIEW_TAINT_POLICIES, decodeExternalViewSpecCore, registeredVie
 export {
   IPC_METHODS,
   STATE_EPOCH_SEMANTICS,
-  IPC_REQUEST_KEYS,
-  assertIpcRequestParams,
   decodeIpcFrame,
   decodeIpcFrames,
+  decodeIpcRequest,
   decodeIpcRequestFrame,
+  decodeIpcResponse,
   decodeIpcResponseFrame,
   outboxCompleteRequestCore,
   quotaRecordOfLeaseCore,
   decodeServerHealthCore,
   serverHealthOfRawCore,
-  serverHealthOptionalsCore,
   encodeIpcFrame,
 } from "./ipc-codec.core.js";
 export type { IpcFrameDecode, IpcFramesDecode } from "./ipc-codec.core.js";
+export { projectServerHealthCore, serverHealthFlagsCore } from "./server-projection.core.js";
 export {
   decodeScalarValueCore,
   decodeScalarValuesCore,
@@ -678,14 +683,11 @@ export { assertBlobMimeMatches } from "./blob-mime.core.js";
 export type {
   RawHttpErrorFormatter,
   RawHttpHandler,
-  RawHttpParseResult,
   RawHttpRequest,
   HttpResponseShape,
   RawHttpResponse,
-  RawHttpServerDeps,
   RawHttpServerHandle,
   RawHttpServerOptions,
-  WritableSocket,
   MetricsAuthOptions,
   TlsConfig,
   TlsOptions,

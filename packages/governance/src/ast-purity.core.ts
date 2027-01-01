@@ -1,5 +1,4 @@
-import { DiagCode, type Diagnostic, createDiagnostic } from "@capcli/protocol";
-import { dirOfPath, joinPosix, normPosix } from "@capcli/runtime";
+import { DiagCode, type Diagnostic, createDiagnostic, dirOfPath, joinPosix, normPosix } from "@capcli/protocol";
 import ts from "typescript";
 import {
   ALLOWED_IMPORTS,

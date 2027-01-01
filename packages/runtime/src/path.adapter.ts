@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { relativePathEscapes } from "@capcli/protocol";
+import { normPosix, relativePathEscapes } from "@capcli/protocol";
 
 export function parentDir(path: string): string {
   return dirname(path);
@@ -20,31 +20,6 @@ export function relativePath(from: string, to: string): string {
 
 export function resolvePath(...parts: readonly string[]): string {
   return resolve(...parts);
-}
-
-export function normPosix(path: string): string {
-  return path.replace(/\\/g, "/").replace(/^\.\//, "");
-}
-
-export function dirOfPath(path: string): string {
-  const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  return i === -1 ? "" : path.slice(0, i);
-}
-
-export function joinPosix(base: string, rel: string): string {
-  const out: string[] = [];
-  for (const segment of `${base}/${rel}`.replace(/\\/g, "/").split("/")) {
-    if (segment === "" || segment === ".") continue;
-    if (segment === "..") out.pop();
-    else out.push(segment);
-  }
-  return out.join("/");
-}
-
-export function relativePosix(from: string, to: string): string {
-  const rel = relative(from, to).replace(/\\/g, "/");
-  if (rel === "" || rel.startsWith(".") || rel.startsWith("/") || /^[a-zA-Z]:\//.test(rel)) return rel;
-  return `./${rel}`;
 }
 
 export function isPathInsideDir(candidatePath: string, rootDir: string): boolean {

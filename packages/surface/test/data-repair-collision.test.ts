@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ServerSupervisor, initRuntimeMeta, openEngineStore, withEngineDb } from "@capcli/engine";
+import { type ServerSupervisor, inImmediateTxn, initRuntimeMeta, openEngineStore } from "@capcli/engine";
 import {
   CapcliDomainError,
   DEFAULT_SYSTEM_BLOBS,
@@ -67,9 +67,9 @@ describe("data repair cell/provider collision", () => {
         return { rebuilt: true, high_water_commit_seq: 7, quarantined_count: 0 };
       },
       vaultScan: async () => ({ leaked: false }),
-      vaultSecretSet: async () => ({}),
-      vaultReload: async () => ({}),
-      vaultCheck: async () => undefined,
+      vaultSecretSet: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+      vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+      vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
       serverConfig: () => undefined,
       profile: "embedded",
       sqlViewQuery: async () => ({
@@ -167,7 +167,7 @@ describe("data repair cell/provider collision", () => {
         },
         external_views: { "graph.impact": spec("graph", "impact"), "metrics.daily": spec("metrics", "daily") },
       };
-      withEngineDb(store, "rw", (db) => {
+      inImmediateTxn(store, (db) => {
         db.run(
           "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', X'', 1000)",
           [sha, canonicalizeJcs(registry)],

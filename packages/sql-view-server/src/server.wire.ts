@@ -1,5 +1,6 @@
 import {
-  type IpcMethod,
+  type IpcRequestMap,
+  type IpcResponseMap,
   type JcsObject,
   type JcsValue,
   type QueryRouteRequest,
@@ -15,9 +16,9 @@ import {
   type WireTransport,
   canonicalizeJcs,
   contractError,
+  decodeIpcRequest,
   decodeStruct,
   isJcsObject,
-  queryRouteRequestOfParamsCore,
   stripUndefined,
 } from "@capcli/protocol";
 import { type SqliteDatabase, type SqliteSession, nowMs, openSqliteDatabase, sleepMs } from "@capcli/runtime";
@@ -68,6 +69,9 @@ export function openSqlViewHandle(input: {
       status: "up",
       high_water_commit_seq: commitSeqOf(db),
       lag_commit_seq: 0,
+      quarantined_count: 0,
+      degraded: false,
+      rebuilding: false,
     }),
     repair: () => {
       if (owned !== null && input.dbPath !== undefined) {
@@ -95,10 +99,14 @@ interface StartSqlViewServerOptions {
   readonly chan?: Pick<WireTransport, "serve" | "token" | "compareToken"> | undefined;
 }
 
+type SqlViewMethod = "query.route" | "health" | "repair";
+
+type SqlViewHandlers = { readonly [M in SqlViewMethod]: (req: IpcRequestMap[M]) => Promise<IpcResponseMap[M]> };
+
 interface SqlViewServerHandle extends WireServerHandle {
   readonly view: SqlViewHandle;
   readonly query: (req: QueryRouteRequest) => Promise<QueryRouteResult>;
-  readonly handleMethod: (method: IpcMethod, params: JcsObject) => Promise<JcsValue>;
+  readonly handleMethod: <M extends SqlViewMethod>(method: M, params: JcsObject) => Promise<IpcResponseMap[M]>;
 }
 
 const waitForCommitSeq = async (view: SqlViewHandle, minCommitSeq: number, waitMs: number): Promise<void> => {
@@ -171,29 +179,39 @@ export async function startSqlViewServer(options: StartSqlViewServerOptions): Pr
     };
   };
 
-  const queryMethod = async (params: JcsObject): Promise<JcsValue> => {
-    validateViewDefParam(params["def"]);
-    const req: QueryRouteRequest = queryRouteRequestOfParamsCore(params);
-    return stripUndefined({ ...(await query(req)) });
+  const handlers: SqlViewHandlers = {
+    "query.route": async (req) => query(req),
+    health: async (req) => {
+      if (req.server_id !== undefined && req.server_id !== serverId)
+        throw contractError(`sql-view-server health server_id ${req.server_id} does not match ${serverId}`);
+      return { ...view.health(), id: serverId };
+    },
+    repair: async (req) => {
+      if (req.provider !== serverId) throw contractError(`unknown sql view provider ${req.provider}`);
+      return view.repair();
+    },
   };
 
-  const methodHandlers: Partial<Record<IpcMethod, (params: JcsObject) => Promise<JcsValue>>> = {
-    health: async () => stripUndefined({ ...view.health(), id: serverId }),
-    repair: async () => stripUndefined({ ...view.repair() }),
-    "query.route": queryMethod,
-  };
-
-  const handleMethod = async (method: IpcMethod, params: JcsObject): Promise<JcsValue> => {
-    const handler = Object.hasOwn(methodHandlers, method) ? methodHandlers[method] : undefined;
-    if (handler === undefined) throw contractError(`sql-view-server does not serve ${method}`);
-    return handler(params);
+  const handleMethod = async <M extends SqlViewMethod>(method: M, params: JcsObject): Promise<IpcResponseMap[M]> => {
+    if (!Object.hasOwn(handlers, method)) throw contractError(`sql-view-server does not serve ${method}`);
+    return handlers[method](decodeIpcRequest(method, params));
   };
 
   let chanHandle: WireServerHandle | null = null;
   try {
     if (options.chan !== undefined) {
       const chan = options.chan;
-      chanHandle = await chan.serve((frame) => handleIpcFrame(frame, (request) => handleMethod(request.method, request.params), chan));
+      chanHandle = await chan.serve((frame) =>
+        handleIpcFrame(
+          frame,
+          async (request) => {
+            if (request.method !== "query.route" && request.method !== "health" && request.method !== "repair")
+              throw contractError(`sql-view-server does not serve ${request.method}`);
+            return stripUndefined({ ...(await handleMethod(request.method, request.params)) });
+          },
+          chan,
+        ),
+      );
     }
 
     if (options.client !== undefined) {

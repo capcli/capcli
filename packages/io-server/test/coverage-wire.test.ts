@@ -83,6 +83,7 @@ const makeHost = (settled: Settled[], extra?: Partial<IoHost>): IoHost => ({
   },
   authorizeOutbox: async () => ({ authorized: true }),
   vaultSecrets: () => ({ "vault://probe/key": secret }),
+  leakFormsCache: new Map(),
   limits: () => DEFAULT_SYSTEM_LIMITS,
   env: () => "dev",
   ...extra,

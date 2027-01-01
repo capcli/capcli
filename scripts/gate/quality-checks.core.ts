@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { isFunctionLikeDecl } from "./ast-shared.core.js";
 import { FORBIDDEN_PROTO_KEYS, type GateIssue, TRANSPORT_CONSOLE_ALLOW, addNodeIssue, isProductSrc } from "./types.core.js";
 
 const STUB_IDENTIFIER_PATTERN = /^(?:TODO|FIXME|XXX|HACK)(?:_|$|[A-Z0-9])|notImplemented/;
@@ -8,16 +9,6 @@ export interface QualityOpts {
   scaffoldDirs: ReadonlySet<string>;
   ssotCodes: ReadonlySet<string>;
   ssotConstants: ReadonlySet<string>;
-}
-
-function isFuncLike(node: ts.Node): node is ts.FunctionLikeDeclaration {
-  return (
-    ts.isFunctionDeclaration(node) ||
-    ts.isFunctionExpression(node) ||
-    ts.isArrowFunction(node) ||
-    ts.isMethodDeclaration(node) ||
-    ts.isGetAccessorDeclaration(node)
-  );
 }
 
 function isLogicalBinary(node: ts.Node): boolean {
@@ -41,7 +32,7 @@ function isBranchNode(node: ts.Node): boolean {
 function countBranches(body: ts.Node): number {
   let branches = 1;
   const walk = (node: ts.Node): void => {
-    if (isFuncLike(node)) return;
+    if (isFunctionLikeDecl(node)) return;
     if (isBranchNode(node)) branches++;
     ts.forEachChild(node, walk);
   };
@@ -188,7 +179,7 @@ export function checkQualityInSourceFile(sf: ts.SourceFile, relPath: string, opt
   const inSrc = isProductSrc(relPath);
   checkImportOrder(sf, relPath, issues);
   const visit = (node: ts.Node): void => {
-    if (isFuncLike(node) && node.body !== undefined) {
+    if (isFunctionLikeDecl(node) && node.body !== undefined) {
       const branches = countBranches(node.body);
       if (branches > 20) addNodeIssue(sf, relPath, node, "srp-complexity", `function has ${branches} branches (max 20)`, issues);
     }

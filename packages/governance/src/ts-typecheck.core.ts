@@ -1,5 +1,4 @@
-import { DiagCode, type Diagnostic, createDiagnostic, objectEntries } from "@capcli/protocol";
-import { dirOfPath, joinPosix, normPosix } from "@capcli/runtime";
+import { DiagCode, type Diagnostic, createDiagnostic, dirOfPath, joinPosix, normPosix, objectEntries } from "@capcli/protocol";
 import ts from "typescript";
 
 const PKG_ENTRY_MAP: Readonly<Record<string, readonly string[]>> = {

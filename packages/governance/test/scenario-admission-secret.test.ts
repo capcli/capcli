@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initRuntimeMeta, openEngineStore, withEngineDb } from "@capcli/engine";
+import { inImmediateTxn, initRuntimeMeta, openEngineStore, withReadonlyViewDb } from "@capcli/engine";
 import { createVaultCacheCore, writeVaultSecret } from "@capcli/io-server";
 import {
   CapcliDomainError,
@@ -93,7 +93,7 @@ describe("scenario admission vault scan semantics", () => {
         views: {},
         resources: { probe },
       };
-      withEngineDb(store, "rw", (db) => {
+      inImmediateTxn(store, (db) => {
         db.run(
           "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', X'', 1000)",
           [sha, canonicalizeJcs(registry)],
@@ -116,13 +116,13 @@ describe("scenario admission vault scan semantics", () => {
         denialCode = err instanceof CapcliDomainError ? err.diagnostic.code : "RAW";
       }
       expect(denialCode).toBe(DiagCode.E_TAINT_REJECTED);
-      const denial = withEngineDb(store, "ro", (db) =>
+      const denial = withReadonlyViewDb(store, (db) =>
         db.get<{ readonly input_json: string }>("SELECT input_json FROM journal WHERE error_code = ?", [DiagCode.E_TAINT_REJECTED]),
       );
       expect(denial?.input_json).toContain("[REDACTED]");
       expect(denial?.input_json).not.toContain(secret);
       await harness.emit("order.capture", { token: secret });
-      const queued = withEngineDb(store, "ro", (db) =>
+      const queued = withReadonlyViewDb(store, (db) =>
         db.get<{ readonly status: string }>("SELECT status FROM signals WHERE target = 'order.capture'"),
       );
       expect(queued?.status).toBe("queued");
@@ -133,7 +133,7 @@ describe("scenario admission vault scan semantics", () => {
         drainCode = err instanceof CapcliDomainError ? err.diagnostic.code : "RAW";
       }
       expect(drainCode).toBe(DiagCode.E_SECRET_LEAK);
-      const after = withEngineDb(store, "ro", (db) => ({
+      const after = withReadonlyViewDb(store, (db) => ({
         journal: db.all<{ readonly error_code: string | null; readonly input_json: string }>(
           "SELECT error_code, input_json FROM journal ORDER BY seq",
         ),

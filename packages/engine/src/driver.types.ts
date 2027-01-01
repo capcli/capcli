@@ -6,20 +6,13 @@ import type {
   ClockFn,
   Culprit,
   DiagnosticCode,
-  IpcMethod,
   JcsObject,
-  JcsValue,
   MirrorConfig,
   MirrorLease,
-  QueryRouteRequest,
-  QueryRouteResult,
   RegistryJson,
-  RepairRequest,
-  RepairResponse,
   ResolvedViewSpec,
   RuntimeEnv,
   SchemaNode,
-  ServerHealth,
   Taint,
   TransitionPair,
   TurnInputEnvelope,
@@ -86,45 +79,73 @@ export interface RawTurnRows {
   readonly registryJson: string | null;
 }
 
-export interface ClaimedTurnContext {
+export interface ClaimedCellContext {
   readonly cellType: string;
   readonly cellMode: CellMode;
   readonly partitionKey: string;
-  readonly requiredRights: readonly string[];
-  readonly requireClean: boolean;
-  readonly inboundRequireRight?: string | undefined;
-  readonly cellQuarantined?: boolean | undefined;
-  readonly cellTaint: Taint;
-  readonly cellLastTs: number;
+  readonly quarantined?: boolean | undefined;
+  readonly taint: Taint;
+  readonly lastTs: number;
   readonly preStateJson: string | null;
-  readonly stateSchema: SchemaNode | null;
-  readonly inputSchema: SchemaNode | null;
-  readonly outboundSchemas: Readonly<Record<string, SchemaNode>>;
-  readonly ioRequestSchemas: Readonly<Record<string, SchemaNode>>;
-  readonly signalTaint: Taint;
-  readonly signalScopeKey: string;
-  readonly permitScopeKey: string;
-  readonly permitRights: readonly string[];
-  readonly permitRevoked: boolean;
-  readonly permitPausedUntil: number | null;
-  readonly permitBudget: number;
-  readonly permitExpiresAt: number | null;
-  readonly rootRevoked: boolean;
-  readonly rootBudget: number;
+  readonly preStateStatus: string | null;
+  readonly allowedTransitions: readonly TransitionPair[];
+}
+
+export interface ClaimedPermitContext {
+  readonly scopeKey: string;
+  readonly rights: readonly string[];
+  readonly revoked: boolean;
+  readonly pausedUntil: number | null;
+  readonly budget: number;
+  readonly expiresAt: number | null;
+}
+
+export interface ClaimedRootContext {
+  readonly revoked: boolean;
+  readonly budget: number;
+}
+
+export interface ClaimedBudgetContext {
   readonly corrTurnCount: number;
   readonly turnBudgetCeiling: number | null;
   readonly maxAttempts: number;
   readonly wireBytesCeiling: number;
-  readonly fence: ViewFenceSpec | null;
+}
+
+export interface ClaimedFenceContext {
+  readonly spec: ViewFenceSpec | null;
   readonly liveEpoch: number;
   readonly expectedEpoch?: number | undefined;
-  readonly preStateStatus: string | null;
-  readonly allowedTransitions: readonly TransitionPair[];
+}
+
+export interface ClaimedSchemasContext {
+  readonly state: SchemaNode | null;
+  readonly input: SchemaNode | null;
+  readonly outbound: Readonly<Record<string, SchemaNode>>;
+  readonly ioRequest: Readonly<Record<string, SchemaNode>>;
+}
+
+export interface ClaimedRoutingContext {
+  readonly requiredRights: readonly string[];
+  readonly requireClean: boolean;
+  readonly inboundRequireRight?: string | undefined;
+  readonly signalTaint: Taint;
+  readonly signalScopeKey: string;
   readonly prefetchDefs: readonly ClaimedPrefetchRequest[];
   readonly topicSubscribers: Readonly<Record<string, readonly string[]>>;
   readonly partitionedByCell: Readonly<Record<string, string>>;
   readonly cellSchemaVers: Readonly<Record<string, number>>;
   readonly vaultRefs: readonly VaultRef[];
+}
+
+export interface ClaimedTurnContext {
+  readonly cell: ClaimedCellContext;
+  readonly permit: ClaimedPermitContext;
+  readonly root: ClaimedRootContext;
+  readonly budget: ClaimedBudgetContext;
+  readonly fence: ClaimedFenceContext;
+  readonly schemas: ClaimedSchemasContext;
+  readonly routing: ClaimedRoutingContext;
 }
 
 export type TurnCellWriteMode = "set" | "delete";
@@ -295,12 +316,28 @@ export type SqlViewQueryInput = ViewQueryInput & {
 
 export type SqlViewQueryFn = (input: SqlViewQueryInput) => Promise<ViewEnvelope>;
 
-export interface EngineHandleOptions {
-  readonly mirror?: MirrorBinding | undefined;
-  readonly vaultScan?: VaultScanFn | null | undefined;
-  readonly sqlViewQuery?: SqlViewQueryFn | undefined;
-  readonly requireVaultScan?: boolean | undefined;
-}
+export type EngineExecDeps =
+  | {
+      readonly mode: "isolated";
+      readonly mirror: MirrorBinding | null;
+      readonly vaultScan: VaultScanFn;
+      readonly sqlViewQuery: SqlViewQueryFn | null;
+      readonly requireVaultScan: boolean;
+    }
+  | {
+      readonly mode: "embedded";
+      readonly mirror: MirrorBinding | null;
+      readonly vaultScan: VaultScanFn | null;
+      readonly sqlViewQuery: SqlViewQueryFn;
+      readonly requireVaultScan: boolean;
+    }
+  | {
+      readonly mode: "governance_snapshot";
+      readonly mirror: null;
+      readonly vaultScan: VaultScanFn | null;
+      readonly sqlViewQuery: SqlViewQueryFn | null;
+      readonly requireVaultScan: boolean;
+    };
 
 export interface DedupSignalInput {
   readonly scopeKey: string;
@@ -327,16 +364,4 @@ export interface PreparedTurnContext {
   readonly turnInput: TurnInputEnvelope;
   readonly prefetched: Readonly<Record<string, TurnViewData>>;
   readonly registry: RegistryJson | null;
-}
-
-export type EmbeddedServerHandler = (method: IpcMethod, params: JcsObject) => Promise<JcsValue>;
-
-export interface PeerOps {
-  readonly kernelSocketPath: string;
-  readonly queryRoute: (req: QueryRouteRequest) => Promise<QueryRouteResult>;
-  readonly health: (serverId?: string) => Promise<ServerHealth>;
-  readonly repair: (req: RepairRequest) => Promise<RepairResponse>;
-  readonly registerEmbedded: (serverId: string, handler: EmbeddedServerHandler) => void;
-  readonly restartServer: (serverId: string) => Promise<void>;
-  readonly stop: () => Promise<void>;
 }

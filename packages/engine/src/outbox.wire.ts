@@ -1,7 +1,7 @@
 import { DAY_MS, type IoOutboxQuotaRecord, type OutboxCompleteRequest, type RegistryJson, contractError } from "@capcli/protocol";
 import type { SqliteSession } from "@capcli/runtime";
 import { decodeIoOutboxRow } from "./row-decode.core.js";
-import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
+import { withStoreDb } from "./store-txn.wire.js";
 import type { EngineStore, IoOutboxInsert, IoOutboxRow, IoOutboxSqlRow } from "./store.types.js";
 
 export const IO_LEASE_MS = 60_000;
@@ -48,7 +48,6 @@ const claimPendingOutboxRows = (
   limit: number | null,
   holdKeys: ReadonlySet<string> | null,
 ): readonly IoOutboxRow[] => {
-  assertMirrorSyncVerifiableSync(store);
   return store.txn.bumpedMutation((db) => {
     const candidates = db
       .all<IoOutboxSqlRow>(
@@ -71,7 +70,7 @@ export function claimPendingIoOutboxIds(store: EngineStore, nowMs: number, limit
 }
 
 export function readIoOutboxItem(store: EngineStore, outboxId: string, nowMs: number): IoOutboxQuotaRecord {
-  return store.txn.withDb("ro", (db) => {
+  return withStoreDb(store, "ro", (db) => {
     const raw = db.get<IoOutboxSqlRow>("SELECT * FROM io_outbox WHERE id = ? LIMIT 1", [outboxId]);
     if (raw === null) throw contractError(`io_outbox ${outboxId} not found`);
     const row = decodeIoOutboxRow(raw);

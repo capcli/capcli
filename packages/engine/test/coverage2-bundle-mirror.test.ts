@@ -15,7 +15,7 @@ import {
   shipWalChunks,
 } from "../src/mirror.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { disableWalAutocheckpoint, withEngineDb } from "../src/store-txn.wire.js";
+import { disableWalAutocheckpoint, withStoreDb } from "../src/store-txn.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 
 const cleanup = (dir: string): void => {
@@ -228,7 +228,7 @@ const makeSourceDb = (dir: string): { dbPath: string; store: ReturnType<typeof o
   return { dbPath, store };
 };
 const writeHeartbeat = (store: ReturnType<typeof openEngineStore>, ts: number): void => {
-  withEngineDb(store, "rw", (db) => {
+  withStoreDb(store, "rw", (db) => {
     db.run("UPDATE runtime_meta SET heartbeat_ts = ? WHERE id = 1", [ts]);
   });
 };

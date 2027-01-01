@@ -1,4 +1,4 @@
-import { type EngineStore, withEngineDb } from "@capcli/engine";
+import { type EngineStore, withReadonlyViewDb } from "@capcli/engine";
 import { DiagCode, type Diagnostic, type SchemaNode, type VerifyStageResult, fromEntries, objectEntries } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
 import { buildViewDefinition, executeViewQuery } from "@capcli/sql-view-server";
@@ -60,8 +60,8 @@ export function runViewsIsolationStage(
       const def = buildViewDefinition(viewId, entry.canonical_sql, entry);
       const params = buildViewTestParamsCore(entry);
       const scopeKey = entry.root_only ? "*" : null;
-      const resA = withEngineDb(snapStore, "ro", (db) => executeViewQuery(db, def, { scope_key: scopeKey ?? "tenant_a", params }));
-      const resB = withEngineDb(snapStore, "ro", (db) => executeViewQuery(db, def, { scope_key: scopeKey ?? "tenant_b", params }));
+      const resA = withReadonlyViewDb(snapStore, (db) => executeViewQuery(db, def, { scope_key: scopeKey ?? "tenant_a", params }));
+      const resB = withReadonlyViewDb(snapStore, (db) => executeViewQuery(db, def, { scope_key: scopeKey ?? "tenant_b", params }));
       diagnostics.push(...assertViewTenantIsolationCore(viewId, resA.items, resB.items));
     } catch (err) {
       pushViewDiagnostic(diagnostics, err);

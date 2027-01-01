@@ -3,11 +3,12 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type VaultRef } from "@capcli/protocol";
-import { acquireExclusiveFileLock, encodeBase64 } from "@capcli/runtime";
-import { assertNoVaultLeak, findVaultLeak, redactVaultLiteralsCore } from "../src/secret-leak.core.js";
+import { acquireExclusiveFileLock } from "@capcli/runtime";
+import { assertNoVaultLeak, buildSecretLeakFormsCore, findVaultLeak, redactVaultFormsCore } from "../src/secret-leak.core.js";
 import { createVaultCacheCore } from "../src/vault-policy.core.js";
 import { resolveVaultSecrets, writeVaultSecret } from "../src/vault.wire.js";
 
+const formsOf = (...secrets: readonly string[]) => secrets.map(buildSecretLeakFormsCore);
 const vaultCache = createVaultCacheCore();
 const isWin32 = process.platform === "win32";
 
@@ -180,7 +181,7 @@ describe("privacy leak forms", () => {
 
   test("encoded leak matrix is detected high-confidence", () => {
     for (const [label, form] of forms) {
-      const match = findVaultLeak(`prefix ${form} suffix`, [secret], { encodeBase64 });
+      const match = findVaultLeak(`prefix ${form} suffix`, formsOf(secret));
       expect(`${label}:${match?.confidence ?? "none"}`).toBe(`${label}:high`);
     }
   });
@@ -188,19 +189,19 @@ describe("privacy leak forms", () => {
   test("offset base64 alignments are detected inside a larger blob", () => {
     for (const prefix of ["A", "AB"]) {
       const blob = Buffer.from(new TextEncoder().encode(`${prefix}${secret}tail`)).toString("base64");
-      expect(findVaultLeak(blob, [secret], { encodeBase64 })?.kind).toBe("base64_offset");
+      expect(findVaultLeak(blob, formsOf(secret))?.kind).toBe("base64_offset");
     }
   });
 
   test("common short secret echo is low-confidence, fails, and does not revoke", () => {
     const common = "password123";
-    expect(findVaultLeak(`echo ${common}`, [common], { encodeBase64 })).toEqual({ kind: "raw", confidence: "low" });
-    expect(syncErrorCode(() => assertNoVaultLeak(`echo ${common}`, [common], encodeBase64))).toBe(DiagCode.E_SECRET_LEAK);
+    expect(findVaultLeak(`echo ${common}`, formsOf(common))).toEqual({ kind: "raw", confidence: "low" });
+    expect(syncErrorCode(() => assertNoVaultLeak(`echo ${common}`, formsOf(common)))).toBe(DiagCode.E_SECRET_LEAK);
   });
 
   test("redaction removes raw and encoded forms", () => {
     const encoded = Buffer.from(bytes).toString("base64");
-    const redacted = redactVaultLiteralsCore(`a ${secret} b ${encoded} c`, [secret], encodeBase64);
+    const redacted = redactVaultFormsCore(`a ${secret} b ${encoded} c`, formsOf(secret));
     expect(redacted.text).toBe("a [REDACTED] b [REDACTED] c");
     expect(redacted.match?.confidence).toBe("high");
   });

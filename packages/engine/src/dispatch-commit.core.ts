@@ -76,9 +76,11 @@ const buildChildSignals = (input: {
         nowMs,
       });
     if (e.target.startsWith("topic."))
-      return (ctx.topicSubscribers[e.target] ?? []).map((cid, sIdx) => childSignal(sIdx, cid, ctx.cellSchemaVers[cid] ?? 1));
+      return (ctx.routing.topicSubscribers[e.target] ?? []).map((cid, sIdx) =>
+        childSignal(sIdx, cid, ctx.routing.cellSchemaVers[cid] ?? 1),
+      );
     const p = parseSignalTarget(e.target);
-    const schemaVer = p.kind === "cell" ? (ctx.cellSchemaVers[p.cellId] ?? signal.schema_ver) : signal.schema_ver;
+    const schemaVer = p.kind === "cell" ? (ctx.routing.cellSchemaVers[p.cellId] ?? signal.schema_ver) : signal.schema_ver;
     return [childSignal(0, null, schemaVer)];
   });
 };
@@ -118,16 +120,16 @@ const buildCellWritePlan = (input: {
   const mutate = effects.find((e) => e.kind === "Mutate");
   if (mutate === undefined || activeCellType.length === 0) return { cellWrite: null, redactedMutateState: null };
   const rawState = mutate.mode === "set" ? mutate.next_state : null;
-  const redactedMutateState = rawState !== null && ctx.stateSchema !== null ? redactSecrets(rawState, ctx.stateSchema) : rawState;
+  const redactedMutateState = rawState !== null && ctx.schemas.state !== null ? redactSecrets(rawState, ctx.schemas.state) : rawState;
   return {
     cellWrite: {
       cellType: activeCellType,
       scopeKey: signal.scope_key,
-      partitionKey: ctx.partitionKey,
+      partitionKey: ctx.cell.partitionKey,
       mode: mutate.mode,
       nextJsonState: mutate.mode === "set" ? canonicalizeJcs(mutate.next_state) : null,
       nextTaint,
-      nextEpoch: ctx.liveEpoch + 1,
+      nextEpoch: ctx.fence.liveEpoch + 1,
       schemaVer: signal.schema_ver,
       lastTs: nowMs,
     },
@@ -142,6 +144,7 @@ interface TurnCommitInput {
   readonly redactedInputJson: string;
   readonly redactedPrefetchedJson: string | null;
   readonly redactedPreStateJson: string | null;
+  readonly redactedLogs: readonly string[];
   readonly nowMs: number;
   readonly durationMs: number;
   readonly hmac: HmacFn;
@@ -163,7 +166,7 @@ const postStateJsonOf = (
   cellWrite !== null && cellWrite.mode === "set" && redactedMutateState !== null ? canonicalizeJcs(redactedMutateState) : null;
 
 const nextTaintOf = (ctx: ClaimedTurnContext): Taint =>
-  ctx.signalTaint === "untrusted" || ctx.cellTaint === "untrusted" ? "untrusted" : "clean";
+  ctx.routing.signalTaint === "untrusted" || ctx.cell.taint === "untrusted" ? "untrusted" : "clean";
 
 interface JournalBaseInput {
   readonly signal: SignalRow;
@@ -217,7 +220,7 @@ export function planTurnCommitCore(input: TurnCommitInput): TurnCommitPlan {
   const baseJournal = journalBaseCore({
     signal,
     cellType: activeCellType,
-    partitionKey: ctx.partitionKey,
+    partitionKey: ctx.cell.partitionKey,
     redactedInputJson,
     preStateJson: redactedPreStateJson,
     prefetchedJson: redactedPrefetchedJson,
@@ -225,8 +228,8 @@ export function planTurnCommitCore(input: TurnCommitInput): TurnCommitPlan {
     durationMs,
     budgetSpent: 1,
     effectsJson: canonicalizeJcs(redactTurnEffectsCore(output.effects, ctx)),
-    logsJson: canonicalizeJcs(output.logs),
-    stateEpoch: ctx.liveEpoch,
+    logsJson: canonicalizeJcs(input.redactedLogs),
+    stateEpoch: ctx.fence.liveEpoch,
     taint: nextTaintOf(ctx),
     hmac,
   });
@@ -249,7 +252,9 @@ export function planTurnCommitCore(input: TurnCommitInput): TurnCommitPlan {
     e.kind === "Cancel" ? [{ matchKind: e.match_kind, matchValue: e.match_value }] : [],
   );
   const cancelTargetPrefix =
-    ctx.cellMode === "partitioned" && ctx.partitionKey.length > 0 ? `${activeCellType}:${ctx.partitionKey}.` : `${activeCellType}.`;
+    ctx.cell.cellMode === "partitioned" && ctx.cell.partitionKey.length > 0
+      ? `${activeCellType}:${ctx.cell.partitionKey}.`
+      : `${activeCellType}.`;
   const state_diff_json = stateDiffJsonOf(cellWrite, redactedPreStateJson, redactedMutateState);
   return {
     postStateJson: postStateJsonOf(cellWrite, redactedMutateState),
@@ -262,7 +267,7 @@ export function planTurnCommitCore(input: TurnCommitInput): TurnCommitPlan {
     ioOutboxItems: buildIoOutboxItems(output.effects, signal, nowMs, hmac),
     journalRow: {
       ...baseJournal,
-      state_epoch: cellWrite?.nextEpoch ?? ctx.liveEpoch,
+      state_epoch: cellWrite?.nextEpoch ?? ctx.fence.liveEpoch,
       outcome: "committed",
       error_code: null,
       state_diff_json,

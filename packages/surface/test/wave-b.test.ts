@@ -123,12 +123,12 @@ describe("inspect target validation", () => {
 });
 
 describe("sync cache empty and foreign rebuild", () => {
-  test("0-byte cache quarantines with empty_file outcome", () => {
+  test("0-byte cache quarantines with empty_file outcome", async () => {
     const dir = makeDir("empty");
     const config = buildSyncDbConfig(dir);
     mkdirSync(dirname(config.dbPath), { recursive: true });
     writeFileSync(config.dbPath, "");
-    const db = openSyncCacheDb(config);
+    const db = await openSyncCacheDb(config);
     expect(db.getScopeMeta("sc1")).toBe(null);
     const outcome = db.consumeRebuildOutcome();
     expect(outcome?.reason).toBe("empty_file");
@@ -136,14 +136,14 @@ describe("sync cache empty and foreign rebuild", () => {
     expect(db.consumeRebuildOutcome()).toBe(null);
     db.close();
   });
-  test("foreign sqlite cache quarantines instead of silent adoption", () => {
+  test("foreign sqlite cache quarantines instead of silent adoption", async () => {
     const dir = makeDir("foreign");
     const config = buildSyncDbConfig(dir);
     mkdirSync(dirname(config.dbPath), { recursive: true });
     const seed = new Database(config.dbPath, { create: true });
     seed.exec("CREATE TABLE other_app (id TEXT); INSERT INTO other_app VALUES ('keep-me')");
     seed.close();
-    const db = openSyncCacheDb(config);
+    const db = await openSyncCacheDb(config);
     expect(db.getScopeMeta("sc1")).toBe(null);
     const outcome = db.consumeRebuildOutcome();
     expect(outcome?.reason).toBe("foreign_schema: other_app");
@@ -152,12 +152,12 @@ describe("sync cache empty and foreign rebuild", () => {
     quarantined.close();
     db.close();
   });
-  test("rebuild outcome lands in result data and frame json exactly once", () => {
+  test("rebuild outcome lands in result data and frame json exactly once", async () => {
     const dir = makeDir("outcome");
     const config = buildSyncDbConfig(dir);
     mkdirSync(dirname(config.dbPath), { recursive: true });
     writeFileSync(config.dbPath, "");
-    const handle = openSyncCacheDb(config);
+    const handle = await openSyncCacheDb(config);
     expect(handle.getScopeMeta("sc1")).toBe(null);
     const deps = { syncDbHandle: handle };
     const base: VerbResult = {

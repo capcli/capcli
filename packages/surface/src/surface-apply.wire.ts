@@ -72,6 +72,7 @@ async function resolvePendingApplyVerb(input: {
             bundlesDir,
             snapshotDir,
             vaultCheck,
+            mirror,
           })
         ).outcome,
       },
@@ -113,7 +114,11 @@ export async function runApplyVerb(store: EngineStore, ctx: SurfaceContext, opts
     throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "pending apply approval/rejection requires root scope" });
   const bundlesDir = `${ctx.stateDir}/public/bundles`;
   const snapshotDir = `${ctx.stateDir}/private/snapshots`;
-  const vaultCheck = ctx.supervisor?.vaultCheck ?? createBusVaultCheck(ctx.stateDir);
+  const supervisor = ctx.supervisor;
+  const vaultCheck =
+    supervisor !== undefined
+      ? async (refs: readonly VaultRef[]): Promise<void> => void (await supervisor.vaultCheck(refs))
+      : createBusVaultCheck(ctx.stateDir);
   const pending = await resolvePendingApplyVerb({
     store,
     opts,

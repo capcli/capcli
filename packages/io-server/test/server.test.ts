@@ -3,7 +3,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_SYSTEM_LIMITS, DiagCode, type ResourceSpec, type SchemaNode, decodeIpcFrames, encodeIpcFrame } from "@capcli/protocol";
+import {
+  DEFAULT_SYSTEM_LIMITS,
+  DiagCode,
+  type ResourceSpec,
+  type SchemaNode,
+  decodeIpcFrames,
+  decodeIpcResponse,
+  encodeIpcFrame,
+  stripUndefined,
+} from "@capcli/protocol";
 import { createIpcSocketTransport } from "@capcli/runtime";
 import { createIoVaultContext, handleVaultMethod, startIoServer, vaultScanText } from "../src/server.wire.js";
 import { createVaultCacheCore } from "../src/vault-policy.core.js";
@@ -48,7 +57,19 @@ describe("vault scan/secret_set/reload handlers", () => {
     });
     await expect(handleVaultMethod(ctx, "vault.check", { vault_refs: ["junk"] })).rejects.toThrow("vault://");
     await expect(handleVaultMethod(ctx, "vault.check", {})).rejects.toThrow("vault.check params vault_refs is required");
-    await expect(handleVaultMethod(ctx, "health", {})).resolves.toMatchObject({ ok: true });
+    const health = await handleVaultMethod(ctx, "health", { server_id: "io" });
+    expect(health).toEqual({
+      id: "io",
+      status: "up",
+      ok: true,
+      high_water_commit_seq: 0,
+      lag_commit_seq: 0,
+      quarantined_count: 0,
+      degraded: false,
+      rebuilding: false,
+    });
+    expect(decodeIpcResponse("health", stripUndefined({ ...health }))).toEqual(health);
+    await expect(handleVaultMethod(ctx, "health", { bogus: 1 })).rejects.toThrow("health params");
   });
 });
 

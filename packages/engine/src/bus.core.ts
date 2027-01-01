@@ -1,17 +1,72 @@
 import {
   DiagCode,
   type IpcMethod,
+  type IpcRequestMap,
+  type IpcResponseMap,
+  type JcsObject,
+  type JcsValue,
   type QueryRouteRequest,
   type QueryRouteResult,
+  type RepairRequest,
+  type RepairResponse,
   type ServerConfig,
+  type ServerHealth,
   type ServerKind,
+  contractFail,
   createCapcliError,
+  decodeIpcResponse,
+  errorMessageOfCore,
+  ioUpstreamRetryableError,
+  isJcsObject,
+  optField,
   registeredViewKeyCore,
+  toJcsValue,
   unknownArrayOf,
   utf8Bytes,
 } from "@capcli/protocol";
 import { matchPermitRightCore } from "./permit.core.js";
 import type { ServerEntry } from "./store.types.js";
+
+type IpcHandlerTableOf<Methods extends IpcMethod> = {
+  readonly [M in Methods]: (req: IpcRequestMap[M], rights: readonly string[]) => Promise<IpcResponseMap[M]>;
+};
+
+export type IpcHandlerTable = IpcHandlerTableOf<IpcMethod>;
+
+export type EmbeddedServerHandler = Partial<IpcHandlerTable>;
+
+export type VaultIpcMethod = "health" | "vault.scan" | "vault.secret_set" | "vault.reload" | "vault.check";
+
+export type KernelBusHandler = IpcHandlerTableOf<VaultIpcMethod>;
+
+export type VaultMethodCaller = <M extends VaultIpcMethod>(
+  method: M,
+  req: IpcRequestMap[M],
+  rights: readonly string[],
+) => Promise<IpcResponseMap[M]>;
+
+export interface BusLifecycle {
+  readonly queryRoute: (req: QueryRouteRequest) => Promise<QueryRouteResult>;
+  readonly health: (serverId?: string) => Promise<ServerHealth>;
+  readonly repair: (req: RepairRequest) => Promise<RepairResponse>;
+  readonly registerEmbedded: (serverId: string, handler: EmbeddedServerHandler) => void;
+  readonly restartServer: (serverId: string) => Promise<void>;
+  readonly stop: () => Promise<void>;
+}
+
+export const decodeIpcResponseOrUpstreamCore = <M extends IpcMethod>(method: M, raw: JcsValue, describe: string): IpcResponseMap[M] => {
+  try {
+    return decodeIpcResponse(method, raw);
+  } catch (err) {
+    throw ioUpstreamRetryableError(`${describe} returned a malformed result: ${errorMessageOfCore(err)}`);
+  }
+};
+
+export const ipcParamsOfCore = <M extends IpcMethod>(method: M, req: IpcRequestMap[M]): JcsObject => {
+  const params = toJcsValue(req);
+  if (!isJcsObject(params)) return contractFail(`ipc ${method} params must be an object`);
+  return params;
+};
 
 const RIGHTS_BY_KIND: Readonly<Record<ServerKind, readonly string[]>> = {
   io: ["outbox:claim:*", "webhook:admit"],
@@ -132,13 +187,117 @@ export const markServerRegisteredCore = (entry: ServerEntry, views: readonly str
   views: views === undefined ? entry.views : normalizeRegisteredViewsCore(entry.config.id, views),
 });
 
+const crashFieldsCore = (
+  lastExitCode: number | null | undefined,
+  lastCrashAt: number | null | undefined,
+): { readonly last_exit_code?: number; readonly last_crash_at?: number } => ({
+  ...optField("last_exit_code", lastExitCode ?? undefined),
+  ...optField("last_crash_at", lastCrashAt ?? undefined),
+});
+
+export const downHealthOfCore = (entry: ServerEntry, kernelCommitSeq: number): ServerHealth => {
+  const highWater = entry.health?.high_water_commit_seq ?? 0;
+  return {
+    id: entry.config.id,
+    status: "down",
+    ok: false,
+    high_water_commit_seq: highWater,
+    lag_commit_seq: Math.max(0, kernelCommitSeq - highWater),
+    ...optField("quarantined_count", entry.health?.quarantined_count),
+    degraded: true,
+    rebuilding: false,
+    ...crashFieldsCore(entry.lastExitCode, entry.lastCrashAt),
+  };
+};
+
+export const healthAtKernelSeqCore = (
+  health: ServerHealth,
+  serverId: string,
+  kernelCommitSeq: number,
+  entry: ServerEntry,
+): ServerHealth => {
+  const lag = Math.max(0, kernelCommitSeq - health.high_water_commit_seq);
+  if (health.status === "down")
+    return {
+      ...health,
+      id: serverId,
+      lag_commit_seq: lag,
+      degraded: true,
+      rebuilding: false,
+      ...crashFieldsCore(entry.lastExitCode ?? health.last_exit_code, entry.lastCrashAt ?? health.last_crash_at),
+    };
+  return { ...health, id: serverId, lag_commit_seq: lag };
+};
+
+export const rebuildingHealthCore = (health: ServerHealth): ServerHealth =>
+  health.status === "down" ? health : { ...health, status: "rebuilding", rebuilding: true };
+
+export const aggregateHealthCore = (all: readonly ServerHealth[], kernelCommitSeq: number): ServerHealth => {
+  const lag = all.reduce(
+    (max, health) => Math.max(max, health.lag_commit_seq ?? Math.max(0, kernelCommitSeq - health.high_water_commit_seq)),
+    0,
+  );
+  const quarantined = all.reduce((sum, health) => sum + (health.quarantined_count ?? 0), 0);
+  const ok = all.every((health) => health.ok);
+  const degraded = all.some((health) => health.status === "down" || health.degraded === true);
+  if (all.some((health) => health.status === "rebuilding"))
+    return {
+      status: "rebuilding",
+      ok,
+      high_water_commit_seq: kernelCommitSeq,
+      lag_commit_seq: lag,
+      quarantined_count: quarantined,
+      degraded,
+      rebuilding: true,
+    };
+  if (degraded)
+    return {
+      status: "degraded",
+      ok,
+      high_water_commit_seq: kernelCommitSeq,
+      lag_commit_seq: lag,
+      quarantined_count: quarantined,
+      degraded: true,
+      rebuilding: false,
+    };
+  return {
+    status: "up",
+    ok: true,
+    high_water_commit_seq: kernelCommitSeq,
+    lag_commit_seq: lag,
+    quarantined_count: quarantined,
+    degraded: false,
+    rebuilding: false,
+  };
+};
+
 export const markServerDownCore = (entry: ServerEntry, exitCode?: number, crashAtMs?: number): ServerEntry => {
   const crashed = exitCode !== undefined && exitCode !== 0;
+  const lastExitCode = crashed ? exitCode : entry.lastExitCode;
+  const lastCrashAt = crashed ? (crashAtMs ?? entry.lastCrashAt) : entry.lastCrashAt;
+  const prior = entry.health;
+  const health: ServerHealth | null =
+    prior === null
+      ? null
+      : {
+          ...optField("id", prior.id),
+          status: "down",
+          ok: false,
+          high_water_commit_seq: prior.high_water_commit_seq,
+          ...optField("lag_commit_seq", prior.lag_commit_seq),
+          ...optField("quarantined_count", prior.quarantined_count),
+          degraded: true,
+          rebuilding: false,
+          ...crashFieldsCore(
+            lastExitCode ?? (prior.status === "down" ? prior.last_exit_code : undefined),
+            lastCrashAt ?? (prior.status === "down" ? prior.last_crash_at : undefined),
+          ),
+        };
   return {
     ...entry,
     status: "down",
-    health: entry.health === null ? null : { ...entry.health, ok: false, status: "down" },
-    ...(crashed ? { lastExitCode: exitCode, lastCrashAt: crashAtMs ?? entry.lastCrashAt } : {}),
+    health,
+    ...(crashed ? { lastExitCode, lastCrashAt } : {}),
   };
 };
 

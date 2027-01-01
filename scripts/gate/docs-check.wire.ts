@@ -101,7 +101,7 @@ function checkJscpdIgnoreLock(rootDir: string, issues: GateIssue[]): void {
 function checkGateAllowlistPathsExist(rootDir: string, issues: GateIssue[]): void {
   const gateDir = join(rootDir, "scripts", "gate");
   for (const entry of readdirSync(gateDir, { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith(".ts")) continue;
+    if (!entry.isFile() || !entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts")) continue;
     const rel = `scripts/gate/${entry.name}`;
     const lines = readFileSync(join(gateDir, entry.name), "utf8").split("\n");
     for (let i = 0; i < lines.length; i++) {

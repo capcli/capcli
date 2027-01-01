@@ -30,11 +30,23 @@ export interface WindowsLockLib {
 
 interface ExclusiveFileLockOptions {
   readonly platform?: string | undefined;
+  readonly arch?: string | undefined;
   readonly posixLib?: PosixLockLib | undefined;
   readonly windowsLib?: WindowsLockLib | undefined;
   readonly shareDelete?: boolean | undefined;
   readonly noFollow?: boolean | undefined;
   readonly lockOffset?: bigint | undefined;
+}
+
+const LOCK_FFI_SUPPORTED_ARCHES: ReadonlySet<string> = new Set(["x64", "arm64"]);
+
+export function assertLockFfiAbiSupported(arch: string, lockPath: string): void {
+  if (LOCK_FFI_SUPPORTED_ARCHES.has(arch)) return;
+  throw createCapcliError({
+    code: DiagCode.E_SANDBOX_UNAVAILABLE,
+    remedy: `exclusive file lock unavailable on ${arch} (unsupported pointer-width ABI; requires a 64-bit x64/arm64 process); refusing to run unlocked against ${lockPath}`,
+    culprit: "engine",
+  });
 }
 
 const LOCK_EX = 2;
@@ -158,8 +170,12 @@ function acquirePosixLock(lockPath: string, platform: string, opts: ExclusiveFil
     throw ioUpstreamError(`flock ${lockPath} failed; refusing to run unlocked`, err);
   }
   if (flockRc !== 0) {
-    const errno = lib.errno();
-    bestEffort(() => closeSync(fd));
+    let errno: number;
+    try {
+      errno = lib.errno();
+    } finally {
+      bestEffort(() => closeSync(fd));
+    }
     if (errno === lib.wouldBlock)
       throw createCapcliError({
         code: DiagCode.E_TXN_TIMEOUT,
@@ -279,8 +295,12 @@ function acquireWindowsLock(lockPath: string, opts: ExclusiveFileLockOptions | u
     throw ioUpstreamError(`LockFileEx ${lockPath} failed; refusing to run unlocked`, err);
   }
   if (lockRc === 0) {
-    const error = lib.getLastError();
-    bestEffort(() => lib.closeHandle(handle));
+    let error: number;
+    try {
+      error = lib.getLastError();
+    } finally {
+      bestEffort(() => lib.closeHandle(handle));
+    }
     throw windowsFailure(lockPath, "LockFileEx", error);
   }
   return makeLockHandle(() => {
@@ -293,6 +313,7 @@ function acquireWindowsLock(lockPath: string, opts: ExclusiveFileLockOptions | u
 }
 
 export function acquireExclusiveFileLock(lockPath: string, opts?: ExclusiveFileLockOptions): FileLockHandle {
+  assertLockFfiAbiSupported(opts?.arch ?? process.arch, lockPath);
   const platform = opts?.platform ?? process.platform;
   if (platform === "win32") return acquireWindowsLock(lockPath, opts);
   if (platform === "linux" || platform === "darwin") return acquirePosixLock(lockPath, platform, opts);

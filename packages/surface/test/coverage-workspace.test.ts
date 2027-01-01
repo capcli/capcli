@@ -124,9 +124,9 @@ const fakeSupervisorFor = (stateDir: string): ServerSupervisor => ({
   },
   repair: async () => ({ rebuilt: true, high_water_commit_seq: 1, quarantined_count: 0 }),
   vaultScan: async (text) => ({ leaked: text.includes("testsecret") }),
-  vaultSecretSet: async (vaultRef) => ({ vault_ref: vaultRef, stored: true }),
-  vaultReload: async (vaultRefs) => ({ reloaded: [...vaultRefs] }),
-  vaultCheck: async () => undefined,
+  vaultSecretSet: async (vaultRef) => ({ vault_ref: vaultRef, set: true, vault_backend: "plaintext", source: "vault_file" }),
+  vaultReload: async (vaultRefs) => ({ reloaded_count: vaultRefs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+  vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
   serverConfig: (id) =>
     id === "graph"
       ? { id: "graph", kind: "view", data_dir: "private/servers/graph", read_after_write: false, max_restart_attempts: 1 }

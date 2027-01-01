@@ -1,6 +1,7 @@
 import {
-  type EngineHandleOptions,
+  type EngineExecDeps,
   type EngineStore,
+  type SqlViewQueryInput,
   admitSignal,
   deriveStateDirFromDbPathCore,
   grantPermit,
@@ -8,7 +9,7 @@ import {
   readInstanceConfig,
   reconcileAmbiguousIoRow,
   runDispatchTick,
-  withEngineDb,
+  withReadonlyViewDb,
 } from "@capcli/engine";
 import { createIoVaultContext, deriveWebhookDedupKey, extractWebhookFields, formatWebhookTarget, vaultScanText } from "@capcli/io-server";
 import {
@@ -119,9 +120,20 @@ export function createScenarioHarness(
     backend: readInstanceConfig(store).vault.backend,
     vaultRefs: () => Object.values(artifacts.resources).flatMap((resource) => resource.vault_refs ?? []),
   });
-  const engineOptions: EngineHandleOptions = {
+  const sqlViewQuery = async (input: SqlViewQueryInput) => withReadonlyViewDb(store, (db) => executeSqlViewQueryInput(db, input));
+  const dispatchDeps: EngineExecDeps = {
+    mode: "governance_snapshot",
+    mirror: null,
     vaultScan: async (text: string) => vaultScanText(vault, text),
-    sqlViewQuery: async (input) => withEngineDb(store, "ro", (db) => executeSqlViewQueryInput(db, input)),
+    sqlViewQuery,
+    requireVaultScan: false,
+  };
+  const admitDeps: EngineExecDeps = {
+    mode: "governance_snapshot",
+    mirror: null,
+    vaultScan: null,
+    sqlViewQuery,
+    requireVaultScan: false,
   };
 
   const emitTarget = async (target: string, payload: JcsValue, taint: Taint, activeScope: string, dedupKey?: string): Promise<void> => {
@@ -157,7 +169,7 @@ export function createScenarioHarness(
         ...(dedupKey !== undefined ? { dedup_key: dedupKey, dedup_global: true } : {}),
       },
       clock,
-      { ...engineOptions, vaultScan: null },
+      admitDeps,
     );
   };
 
@@ -219,7 +231,7 @@ export function createScenarioHarness(
       viewCache.set(viewId, def);
     }
     const parsed = parseScenarioQueryOpts(params, viewId, def.priority_col !== undefined);
-    const env = withEngineDb(store, "ro", (db) => executeViewQuery(db, def, { scope_key: targetScope, ...parsed }));
+    const env = withReadonlyViewDb(store, (db) => executeViewQuery(db, def, { scope_key: targetScope, ...parsed }));
     return {
       items: env.items,
       pagination: env.pagination,
@@ -231,7 +243,7 @@ export function createScenarioHarness(
 
   const verifyPendingDenials = (): void => {
     for (const pending of pendingDenials.splice(0)) {
-      const rows = withEngineDb(store, "ro", (db) =>
+      const rows = withReadonlyViewDb(store, (db) =>
         pending.signalIds.map((id) =>
           db.get<{ readonly status: string; readonly error_code: string | null }>(
             "SELECT s.status AS status, j.error_code AS error_code FROM signals s LEFT JOIN journal j ON j.signal_id = s.id WHERE s.id = ? ORDER BY j.seq DESC LIMIT 1",
@@ -259,7 +271,7 @@ export function createScenarioHarness(
       for (const [r, o] of opts?.holdIo ?? []) assertIoOp(r, o);
       const hold = new Set((opts?.holdIo ?? []).map(([r, o]) => ioKey(r, o)));
       for (let cycle = 0; cycle < MAX_DRAIN_CYCLES; cycle += 1) {
-        const batch = await runDispatchTick(store, bundleDir, clock, artifacts.systemManifest.limits, undefined, engineOptions);
+        const batch = await runDispatchTick(store, bundleDir, clock, artifacts.systemManifest.limits, dispatchDeps);
         const ioCount = processOutbox(hold);
         if (batch.claimed === 0 && ioCount === 0) {
           verifyPendingDenials();
@@ -289,7 +301,7 @@ export function createScenarioHarness(
     },
     reconcileIo: (resourceId, op, resolution, payload) => {
       if (resolution === "ok") assertIoOp(resourceId, op, payload);
-      const ioId = withEngineDb(store, "ro", (db) => {
+      const ioId = withReadonlyViewDb(store, (db) => {
         const row = db.get<{ readonly id: string }>(
           "SELECT id FROM io_outbox WHERE resource_id = ? AND op = ? AND status = 'ambiguous' ORDER BY deliver_at ASC, id ASC LIMIT 1",
           [resourceId, op],

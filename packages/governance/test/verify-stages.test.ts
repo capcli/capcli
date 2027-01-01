@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { decodeResourceSpecCore } from "@capcli/engine";
+import {
+  decodeResourceSpecCore,
+  inImmediateTxn,
+  initRuntimeMeta,
+  openEngineStore,
+  readRuntimeMeta,
+  withReadonlyViewDb,
+} from "@capcli/engine";
 import type { RegistryJson, VerifyStageName, VerifyStageResult } from "@capcli/protocol";
 import {
   CapcliDomainError,
@@ -13,6 +20,7 @@ import {
   parseSystemManifest,
 } from "@capcli/protocol";
 import { loadAndBundleArtifacts } from "../src/bundle.wire.js";
+import { openVerifySnapshot } from "../src/verify-full.wire.js";
 import { assembleVerifyReportCore } from "../src/verify-report.core.js";
 import type { StagedSourceTexts } from "../src/verify.types.js";
 import { assertViewTenantIsolationCore } from "../src/view-isolation.core.js";
@@ -190,6 +198,113 @@ describe("duplicate resource definitions", () => {
     } finally {
       expect(() => unlinkProtocol()).not.toThrow();
       rmSync(stagingDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+});
+
+const SNAPSHOT_CONFIG = JSON.stringify({
+  env: "dev",
+  profile: "embedded",
+  servers: [],
+  mirror_sync: false,
+  topology_mode: "standalone",
+  journal_archive_mode: "disabled",
+  sim: { mode: "mock" },
+  endpoints: {},
+  vault: { backend: "plaintext" },
+  max_workers: 2,
+});
+
+describe("verify snapshot live copy", () => {
+  test("zero cells/signals/bundles skips the VACUUM INTO live copy and seeds a fresh snapshot store", () => {
+    const dir = mkdtempSync(join(tmpdir(), "capcli-verify-snap-empty-"));
+    const stagingDir = join(dir, "staging");
+    mkdirSync(stagingDir, { recursive: true });
+    const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
+    try {
+      initRuntimeMeta(store, "inst_snap_empty", SNAPSHOT_CONFIG);
+      const snap = openVerifySnapshot(store, stagingDir, 1_700_000_000_000);
+      try {
+        expect(snap.liveCopy).toBeFalse();
+        expect(snap.snapPath).toBe(join(stagingDir, "verify-snapshot.db"));
+        expect(readdirSync(stagingDir).filter((name) => name.startsWith("snap_"))).toEqual([]);
+        const meta = readRuntimeMeta(snap.snapStore);
+        expect(meta.instance_id).toBe("inst_snap_empty");
+        expect(meta.instance_config_json).toBe(SNAPSHOT_CONFIG);
+        expect(meta.active_bundle_sha).toBeNull();
+      } finally {
+        snap.snapStore.close();
+      }
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  test("non-empty live DB keeps the full VACUUM INTO copy with live rows", () => {
+    const dir = mkdtempSync(join(tmpdir(), "capcli-verify-snap-full-"));
+    const stagingDir = join(dir, "staging");
+    mkdirSync(stagingDir, { recursive: true });
+    const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
+    try {
+      initRuntimeMeta(store, "inst_snap_full", SNAPSHOT_CONFIG);
+      inImmediateTxn(store, (db) =>
+        db.run(
+          "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, last_ts) VALUES ('order', 'tenant', '_singleton', 1, 1, 'clean', '{\"total\":7}', 'active', 1000)",
+        ),
+      );
+      const snap = openVerifySnapshot(store, stagingDir, 1_700_000_000_000);
+      try {
+        expect(snap.liveCopy).toBeTrue();
+        expect(existsSync(snap.snapPath)).toBeTrue();
+        expect(readdirSync(stagingDir).filter((name) => name.startsWith("snap_") && name.endsWith(".db"))).toHaveLength(1);
+        const copied = withReadonlyViewDb(snap.snapStore, (db) =>
+          db.get<{ readonly json_state: string }>("SELECT json_state FROM cells WHERE cell_type = 'order'"),
+        );
+        expect(copied?.json_state).toBe('{"total":7}');
+      } finally {
+        snap.snapStore.close();
+      }
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  test("signal-only and bundle-only live DBs keep the full copy", () => {
+    const dir = mkdtempSync(join(tmpdir(), "capcli-verify-snap-signal-"));
+    const stagingDir = join(dir, "staging");
+    mkdirSync(stagingDir, { recursive: true });
+    const store = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
+    try {
+      initRuntimeMeta(store, "inst_snap_signal", SNAPSHOT_CONFIG);
+      inImmediateTxn(store, (db) =>
+        db.run(
+          "INSERT INTO signals (id, target, payload_ref, permit_id, root_id, scope_key, corr_id, deliver_at, idempotency_key, priority, schema_ver, taint, attempts, status) VALUES ('sig_snap', 'order.create', '{}', 'perm_x', 'perm_x', 'tenant', 'corr_snap', 1000, 'idem_snap', 'WORK', 1, 'clean', 0, 'queued')",
+        ),
+      );
+      const signalSnap = openVerifySnapshot(store, stagingDir, 1_700_000_000_000);
+      try {
+        expect(signalSnap.liveCopy).toBeTrue();
+      } finally {
+        signalSnap.snapStore.close();
+      }
+      inImmediateTxn(store, (db) => {
+        db.run("DELETE FROM signals WHERE id = 'sig_snap'");
+        db.run(
+          "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, '{}', '', X'', 1000)",
+          ["a".repeat(64)],
+        );
+      });
+      const bundleSnap = openVerifySnapshot(store, stagingDir, 1_700_000_000_001);
+      try {
+        expect(bundleSnap.liveCopy).toBeTrue();
+      } finally {
+        bundleSnap.snapStore.close();
+      }
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

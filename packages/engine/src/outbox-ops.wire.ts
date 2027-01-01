@@ -32,7 +32,7 @@ import { revokePermitRowInTxn } from "./permit-table.wire.js";
 import { permitLivenessDenialsCore } from "./permit.core.js";
 import { decodeIoOutboxRow } from "./row-decode.core.js";
 import { cancelAwaitTimeoutsInTxn, cancelQueuedSignalsForPermitInTxn, enqueueReplyInTxn } from "./signal-store.wire.js";
-import { assertMirrorNotFenced, assertMirrorSyncVerifiableSync, mirrorSyncEnabledForStore } from "./store-policy.core.js";
+import { assertMirrorNotFenced, mirrorSyncEnabledForStore, withStoreDb } from "./store-txn.wire.js";
 import type { EngineStore, IoOutboxSqlRow } from "./store.types.js";
 import { latchMirrorFenceOnError } from "./store.wire.js";
 
@@ -75,7 +75,7 @@ export async function claimOutboxLeases(
       culprit: "engine",
     });
   }
-  const candidates = store.txn.withDb("ro", (db) =>
+  const candidates = withStoreDb(store, "ro", (db) =>
     db
       .all<IoOutboxSqlRow>(
         `SELECT * FROM io_outbox WHERE status = 'pending' AND deliver_at <= ? AND resource_id IN (${resourceIds.map(() => "?").join(", ")}) ORDER BY deliver_at ASC, id ASC LIMIT ?`,
@@ -135,7 +135,6 @@ const revokeOutboxPermitInTxn = (db: SqliteSession, ioId: string, nowMs: number)
 };
 
 export function settleOutboxFromServer(store: EngineStore, settle: OutboxSettleFact, nowMs: number): boolean {
-  assertMirrorSyncVerifiableSync(store);
   return settleOutboxInTxn(store, settle, nowMs);
 }
 
@@ -221,7 +220,7 @@ export function authorizeOutbox(
   nowMs: number,
 ): OutboxAuthorizeResponse & { readonly resource_id: string | null } {
   assertMirrorNotFenced(store);
-  return store.txn.withDb("ro", (db) => {
+  return withStoreDb(store, "ro", (db) => {
     const row = db.get<OutboxAuthorizeRow>(
       `SELECT o.status AS status, o.resource_id AS resource_id, o.leased_until AS leased_until,
               leaf.id AS leaf_id, leaf.revoked_at AS leaf_revoked_at, leaf.paused_until AS leaf_paused_until,

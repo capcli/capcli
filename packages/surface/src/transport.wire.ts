@@ -68,7 +68,7 @@ export async function withLocalTransportApp<T>(
 ): Promise<T> {
   const store = channel.readonlyStore === true ? openReadonlyStore(ctx) : openExistingStore(ctx);
   try {
-    const syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
+    const syncDbHandle = await openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
     try {
       return await fn(
         createCapcliTransportApp(

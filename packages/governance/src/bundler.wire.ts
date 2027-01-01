@@ -1,5 +1,5 @@
 import { resolveWorkerSandboxMode } from "@capcli/engine";
-import { DiagCode, cmpLex, createCapcliError, decodeUtf8Lossy, objectEntries, utf8Bytes } from "@capcli/protocol";
+import { DiagCode, cmpLex, createCapcliError, decodeUtf8Lossy, objectEntries, relativePosix, utf8Bytes } from "@capcli/protocol";
 import {
   chmodPath,
   currentExecPath,
@@ -10,7 +10,6 @@ import {
   pathExists,
   readCappedStream,
   readEnvVar,
-  relativePosix,
   removeTree,
   spawnProcess,
   spawnSyncProcess,

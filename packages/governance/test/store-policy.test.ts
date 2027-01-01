@@ -8,7 +8,7 @@ import { buildClaimedTurnContextCore } from "@capcli/engine";
 import { resolveWorkerSandboxMode } from "@capcli/engine";
 import { readInstanceConfig, syncInstanceConfigFromFile } from "@capcli/engine";
 import { openEngineStore } from "@capcli/engine";
-import { beginInFlightTurn, endInFlightTurn, withEngineDb } from "@capcli/engine";
+import { beginInFlightTurn, endInFlightTurn, inImmediateTxn } from "@capcli/engine";
 import type { EngineStore, SignalRow } from "@capcli/engine";
 import { initRuntimeMeta } from "@capcli/engine";
 import { waitCorrSettled, waitForInFlightTurnsDrained } from "@capcli/engine";
@@ -146,6 +146,7 @@ describe("HMAC idempotency vectors", () => {
       redactedInputJson: "{}",
       redactedPrefetchedJson: null,
       redactedPreStateJson: null,
+      redactedLogs: [],
       nowMs: 1_000,
       durationMs: 1,
       hmac: hmacSha256Hex,
@@ -274,7 +275,7 @@ describe("sandbox unavailable code (unit level)", () => {
 describe("commit-listener waiters", () => {
   test("waitCorrSettled wakes on commit notification, not the 1s safety slice", async () => {
     const { store } = seedStore("wait");
-    withEngineDb(store, "immediate", (db) =>
+    inImmediateTxn(store, (db) =>
       db.run(
         "INSERT INTO signals (id,target,payload_ref,permit_id,root_id,scope_key,corr_id,idempotency_key,priority,schema_ver,taint,attempts,status,partition_key,deliver_at) VALUES ('sig_w','order.go','{}','p','root','s1','corr_w','idem_w','WORK',1,'clean',0,'queued','',1000)",
       ),
@@ -282,7 +283,7 @@ describe("commit-listener waiters", () => {
     const started = Date.now();
     const waiting = waitCorrSettled(store, "corr_w", "s1", 5_000);
     setTimeout(() => {
-      withEngineDb(store, "immediate", (db) => db.run("UPDATE signals SET status = 'committed' WHERE id = 'sig_w'"));
+      inImmediateTxn(store, (db) => db.run("UPDATE signals SET status = 'committed' WHERE id = 'sig_w'"));
     }, 50);
     const outcome = await waiting;
     expect(outcome.status).toBe("settled");

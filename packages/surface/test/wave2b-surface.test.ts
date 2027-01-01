@@ -50,25 +50,25 @@ describe("sync cache corruption", () => {
     maxBaselinesPerScope: 4,
     protocolVer: 1,
   });
-  test("garbage sync cache quarantines and rebuilds on first use, lazy open creates nothing", () => {
+  test("garbage sync cache quarantines and rebuilds on open, lazy absent open creates nothing", async () => {
     const dir = mkdtempSync(join(tmpdir(), "capcli-wave2b-sync-"));
     roots.push(dir);
-    const handle = openSyncCacheDb(config(dir));
+    const handle = await openSyncCacheDb(config(dir));
     expect(existsSync(join(dir, "sync.db"))).toBe(false);
     handle.close();
     writeFileSync(join(dir, "sync.db"), "garbage-not-sqlite........");
-    const rebuilt = openSyncCacheDb(config(dir));
+    const rebuilt = await openSyncCacheDb(config(dir));
     expect(rebuilt.getScopeMeta("scope")).toBeNull();
     expect(rebuilt.consumeRebuildOutcome()).not.toBeNull();
     rebuilt.close();
     expect(readdirSync(dir).some((n) => n.includes(".corrupt-"))).toBe(true);
   });
-  test("quarantine accumulation is capped", () => {
+  test("quarantine accumulation is capped", async () => {
     const dir = mkdtempSync(join(tmpdir(), "capcli-wave2b-sync-cap-"));
     roots.push(dir);
     for (let i = 0; i < 6; i += 1) {
       writeFileSync(join(dir, "sync.db"), `garbage-${i}-not-sqlite......`);
-      const handle = openSyncCacheDb(config(dir));
+      const handle = await openSyncCacheDb(config(dir));
       handle.getScopeMeta("scope");
       handle.close();
     }

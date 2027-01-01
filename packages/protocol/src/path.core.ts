@@ -103,3 +103,53 @@ export const pathFoldKeyCore = (path: string): string => path.toLowerCase();
 export function resolveStateDir(envStateDir: string | undefined, workspaceDir: string): string {
   return envStateDir !== undefined && envStateDir.length > 0 ? envStateDir : `${workspaceDir}/.capcli`;
 }
+
+export function normPosix(path: string): string {
+  return path.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+export function dirOfPath(path: string): string {
+  const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return i === -1 ? "" : path.slice(0, i);
+}
+
+export function joinPosix(base: string, rel: string): string {
+  const out: string[] = [];
+  for (const segment of `${base}/${rel}`.replace(/\\/g, "/").split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") out.pop();
+    else out.push(segment);
+  }
+  return out.join("/");
+}
+
+interface PosixRoot {
+  readonly root: string;
+  readonly segments: readonly string[];
+}
+
+const posixRootOf = (path: string): PosixRoot => {
+  const normalized = path.replace(/\\/g, "/");
+  const drive = /^[a-zA-Z]:/.exec(normalized)?.[0];
+  if (drive !== undefined) return { root: `${drive.toLowerCase()}/`, segments: normalized.slice(drive.length).split("/") };
+  if (normalized.startsWith("//")) {
+    const parts = normalized.split("/").filter((segment) => segment.length > 0);
+    return { root: `//${(parts[0] ?? "").toLowerCase()}/${(parts[1] ?? "").toLowerCase()}/`, segments: parts.slice(2) };
+  }
+  if (normalized.startsWith("/")) return { root: "/", segments: normalized.split("/") };
+  return { root: "", segments: normalized.split("/") };
+};
+
+export function relativePosix(from: string, to: string): string {
+  const fromRoot = posixRootOf(from);
+  const toRoot = posixRootOf(to);
+  if (fromRoot.root !== toRoot.root) return normPosix(to);
+  const absolute = fromRoot.root.length > 0;
+  const fromSegments = normalizeSegments(fromRoot.segments, 0, absolute);
+  const toSegments = normalizeSegments(toRoot.segments, 0, absolute);
+  let common = 0;
+  while (common < fromSegments.length && common < toSegments.length && fromSegments[common] === toSegments[common]) common += 1;
+  const rel = [...Array.from({ length: fromSegments.length - common }, () => ".."), ...toSegments.slice(common)].join("/");
+  if (rel === "" || rel.startsWith(".")) return rel;
+  return `./${rel}`;
+}

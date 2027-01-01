@@ -28,7 +28,6 @@ import {
   decodeTransportArchive,
   deriveEd25519PublicKeySync,
   detectStoreIsolation,
-  dirOfPath,
   encodeTransportArchive,
   fdIsOpen,
   fileExists,
@@ -36,7 +35,6 @@ import {
   hasSqliteMagic,
   isBunfsPath,
   isPathInsideDir,
-  joinPosix,
   listDir,
   loadTlsEnv,
   loadTlsMaterial,
@@ -59,7 +57,6 @@ import {
   readWorkspaceBlobSource,
   readWorktreeBlobBytes,
   registerShutdownHook,
-  relativePosix,
   relativizeWorkspacePath,
   resolveCanonicalPath,
   resolveClientPayloadInput,
@@ -130,14 +127,6 @@ describe("terminal/env/path/stream/compress", () => {
     expect(isBunfsPath("B:\\~BUN\\root\\x.js")).toBe(true);
     expect(isBunfsPath("B:/~BUN/root/x.js")).toBe(true);
     expect(isBunfsPath("C:\\work\\x.js")).toBe(false);
-    expect(dirOfPath("/a/b/c.txt")).toBe("/a/b");
-    expect(dirOfPath("c.txt")).toBe("");
-    expect(dirOfPath("a\\b\\c.txt")).toBe("a\\b");
-    expect(joinPosix("a/b", "../c/./d")).toBe("a/c/d");
-    expect(joinPosix("", "x")).toBe("x");
-    expect(relativePosix("/a/b", "/a/b/c.txt")).toBe("./c.txt");
-    expect(relativePosix("/a/b", "/a/b")).toBe("");
-    expect(relativePosix("/a/b", "/a/other.txt")).toBe("../other.txt");
     expect(isPathInsideDir(join(dir, "nope.txt"), dir)).toBe(false);
     writeFileSync(join(dir, "inside.txt"), "x");
     expect(isPathInsideDir(join(dir, "inside.txt"), dir)).toBe(true);
@@ -380,7 +369,7 @@ describe("sqlite adapter", () => {
     const other = new Error("something else");
     expect(mapSqliteError(other, "/db")).toBe(other);
   });
-  test("magic, shape, pragma, quick check, rebuild lock", () => {
+  test("magic, shape, pragma, quick check, rebuild lock", async () => {
     const dir = makeDir();
     const dbPath = join(dir, "test.db");
     expect(hasSqliteMagic(dbPath)).toBe(true);
@@ -405,13 +394,13 @@ describe("sqlite adapter", () => {
     } finally {
       db.close();
     }
-    expect(withSqliteRebuildLock(dbPath, () => 42)).toBe(42);
+    expect(await withSqliteRebuildLock(dbPath, () => 42)).toBe(42);
     expect(existsSync(`${dbPath}.rebuild.lock`)).toBe(true);
     const lockPath = `${dbPath}.rebuild.lock`;
     writeFileSync(lockPath, "");
     const old = new Date(Date.now() - 10 * 60_000);
     utimesSync(lockPath, old, old);
-    expect(withSqliteRebuildLock(dbPath, () => "reclaimed")).toBe("reclaimed");
+    expect(await withSqliteRebuildLock(dbPath, async () => "reclaimed")).toBe("reclaimed");
   });
 });
 

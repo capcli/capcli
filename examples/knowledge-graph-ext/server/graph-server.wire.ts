@@ -1,5 +1,5 @@
-import type { ChangefeedEntry } from "@capcli/protocol";
-import { extractErrCode, isJcsObject, reqStr, reqStrArr } from "@capcli/protocol";
+import type { ChangefeedEntry, ServerHealth } from "@capcli/protocol";
+import { extractErrCode, isJcsObject, reqStr, reqStrArr, toJcsValue } from "@capcli/protocol";
 import { createIpcSocketTransport, readEnvVar } from "@capcli/runtime";
 import { createWireClient, createWireServer } from "@capcli/wire";
 
@@ -156,13 +156,17 @@ const impactQuery = (scope: string, root: string, maxDepth: number) => {
 
 await createWireServer(transport, async (req) => {
   if (req.method === "health") {
-    return {
-      ok: !rebuilding,
+    const live = {
       high_water_commit_seq: highWaterCommitSeq,
-      rebuilding,
-      degraded: quarantinedCount > 0,
+      lag_commit_seq: 0,
       quarantined_count: quarantinedCount,
     };
+    const health: ServerHealth = rebuilding
+      ? { ...live, status: "rebuilding", ok: false, degraded: quarantinedCount > 0, rebuilding: true }
+      : quarantinedCount > 0
+        ? { ...live, status: "degraded", ok: true, degraded: true, rebuilding: false }
+        : { ...live, status: "up", ok: true, degraded: false, rebuilding: false };
+    return toJcsValue({ ...health });
   }
   if (req.method === "repair") {
     await bootstrapSnapshot();

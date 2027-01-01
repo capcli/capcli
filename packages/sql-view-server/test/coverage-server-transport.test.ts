@@ -33,19 +33,63 @@ describe("sql view handle injection", () => {
   test("injected session: health/commitSeq/repair not rebuilt", () => {
     const view = openSqlViewHandle({ db: fakeSession() });
     expect(view.commitSeq()).toBe(3);
-    expect(view.health().high_water_commit_seq).toBe(3);
+    expect(view.health()).toEqual({
+      ok: true,
+      status: "up",
+      high_water_commit_seq: 3,
+      lag_commit_seq: 0,
+      quarantined_count: 0,
+      degraded: false,
+      rebuilding: false,
+    });
     expect(view.repair()).toEqual({ rebuilt: false, high_water_commit_seq: 3, quarantined_count: 0 });
     view.close();
   });
   test("neither dbPath nor db throws", () => {
     expect(() => openSqlViewHandle({})).toThrow("requires dbPath or an injected readonly session");
   });
-  test("handleMethod unknown method throws", async () => {
+  test("handleMethod typed dispatch: closed health, identity checks, hostile params fail closed", async () => {
     const server = await startSqlViewServer({ db: fakeSession(), defs: () => ({}) });
     try {
-      await expect(server.handleMethod("log.snapshot", {})).rejects.toThrow("does not serve log.snapshot");
+      const hostile: unknown = Reflect.apply(server.handleMethod, server, ["log.snapshot", {}]);
+      await expect(hostile).rejects.toThrow("does not serve log.snapshot");
+      const proto: unknown = Reflect.apply(server.handleMethod, server, ["__proto__", {}]);
+      await expect(proto).rejects.toThrow("does not serve __proto__");
+      const nullParams: unknown = Reflect.apply(server.handleMethod, server, ["health", null]);
+      await expect(nullParams).rejects.toThrow("params must be an object");
       const health = await server.handleMethod("health", {});
-      expect(health).toMatchObject({ ok: true, id: "view" });
+      expect(health).toEqual({
+        id: "view",
+        ok: true,
+        status: "up",
+        high_water_commit_seq: 3,
+        lag_commit_seq: 0,
+        quarantined_count: 0,
+        degraded: false,
+        rebuilding: false,
+      });
+      expect((await server.handleMethod("health", { server_id: "view" })).id).toBe("view");
+      await expect(server.handleMethod("health", { server_id: "other" })).rejects.toThrow("does not match view");
+      await expect(server.handleMethod("health", { server_id: "" })).rejects.toThrow();
+      await expect(server.handleMethod("health", { evil: true })).rejects.toThrow('unknown health params key "evil"');
+      expect(await server.handleMethod("repair", { provider: "view" })).toEqual({
+        rebuilt: false,
+        high_water_commit_seq: 3,
+        quarantined_count: 0,
+      });
+      await expect(server.handleMethod("repair", { provider: "other" })).rejects.toThrow("unknown sql view provider other");
+      await expect(server.handleMethod("repair", {})).rejects.toThrow();
+      await expect(server.handleMethod("repair", { provider: "view", drop_poison: "yes" })).rejects.toThrow();
+      await expect(server.handleMethod("repair", { provider: "view", evil: true })).rejects.toThrow('unknown repair params key "evil"');
+      await expect(
+        server.handleMethod("query.route", { provider: "view", view: "orders", scope_key: "tenant", params: {}, evil: true }),
+      ).rejects.toThrow('unknown query.route params key "evil"');
+      await expect(
+        server.handleMethod("query.route", { provider: "view", view: "orders", scope_key: "tenant", params: {}, limit: 0 }),
+      ).rejects.toThrow();
+      await expect(
+        server.handleMethod("query.route", { provider: "view", view: "orders", scope_key: "tenant", params: {}, def: { evil: true } }),
+      ).rejects.toThrow('unknown view def key "evil"');
     } finally {
       await server.stop();
     }
@@ -84,7 +128,19 @@ describe("socket wire transport", () => {
     const sock = join(dir, "kernel.sock");
     const transport = createIpcSocketTransport({ kernelSocketPath: sock, chanSocketPath: sock, dataDir: dir });
     const server = await transport.serve(async () =>
-      encodeIpcFrame({ id: "1", ok: true, result: { ok: true, status: "up", high_water_commit_seq: 3, lag_commit_seq: 0 } }),
+      encodeIpcFrame({
+        id: "1",
+        ok: true,
+        result: {
+          ok: true,
+          status: "up",
+          high_water_commit_seq: 3,
+          lag_commit_seq: 0,
+          quarantined_count: 0,
+          degraded: false,
+          rebuilding: false,
+        },
+      }),
     );
     try {
       const client = createWireClient(createIpcSocketTransport({ kernelSocketPath: sock, dataDir: dir, token: "tok1" }));

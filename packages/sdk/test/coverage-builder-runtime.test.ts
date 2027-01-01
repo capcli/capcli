@@ -12,6 +12,17 @@ import { bind, cell, int, resource, runSerializedTurn, s, scenario } from "../sr
 import { normalizePrefetchParams } from "../src/prefetch-bind.core.js";
 import { executeWorkerUpcastCore, makeUpcastFrom, runUpcastChain } from "../src/upcast.core.js";
 
+declare module "../src/contracts.types.js" {
+  interface IoOperations {
+    readonly stripe: {
+      readonly capture: {
+        readonly req: { readonly amount: number };
+        readonly res: { readonly ok: boolean };
+      };
+    };
+  }
+}
+
 type Loose = Record<string, (...args: unknown[]) => unknown>;
 const loose = (value: unknown): Loose => {
   if (typeof value !== "object" || value === null) throw new Error("loose() requires an object");

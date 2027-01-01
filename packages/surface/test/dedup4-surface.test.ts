@@ -52,9 +52,9 @@ describe("dedup-4 surface", () => {
         throw new Error("unused");
       },
       vaultScan: async () => ({ leaked: false }),
-      vaultSecretSet: async () => ({}),
-      vaultReload: async () => ({}),
-      vaultCheck: async () => undefined,
+      vaultSecretSet: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+      vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+      vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
       serverConfig: (id) => configured.get(id),
       restartServer: async (id) => {
         restarted.push(id);

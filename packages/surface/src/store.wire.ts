@@ -1,4 +1,4 @@
-import { type EngineStore, hydrateBundleArtifacts, readEngineScopedCounts, withEngineDb } from "@capcli/engine";
+import { type EngineStore, hydrateBundleArtifacts, readEngineScopedCounts, withTableOwnerDb } from "@capcli/engine";
 import { listPendingApplies, resolveBundleTrust, verifyBundleFiles } from "@capcli/governance";
 import {
   type AttentionSnapshot,
@@ -18,7 +18,7 @@ import { AWAITING_APPROVAL } from "./caps-projection.core.js";
 import { projectAttentionSnapshot } from "./metrics.core.js";
 
 export function listPendingAppliesForSurface(store: EngineStore): readonly QueuedApplyRow[] {
-  return withEngineDb(store, "ro", (db) => listPendingApplies(db, "pending"));
+  return withTableOwnerDb(store, "pending_applies", "ro", (db) => listPendingApplies(db, "pending"));
 }
 
 export function readAttentionForSurface(store: EngineStore, scopeKey: string): AttentionSnapshot {

@@ -33,6 +33,9 @@ export const admittedTarget = (parsed: ParsedSignalTarget, target: string, parti
 export const fixedPartitionKey = (concurrency: CellConcurrency | undefined): string | undefined =>
   concurrency?.mode === "singleton" || concurrency?.mode === "stateless" ? `_${concurrency.mode}` : undefined;
 
+export const partitionByOfCore = (concurrency: CellConcurrency): string | null =>
+  concurrency.mode === "partitioned" ? concurrency.partition_by : null;
+
 export function partitionKeyFromPayloadValueCore(
   concurrency: CellConcurrency | undefined,
   payload: JcsValue | undefined,
@@ -145,6 +148,13 @@ const PARTITION_RESOLVERS: Readonly<Record<PartitionMode, (input: TargetPartitio
 export function resolvePartition(input: TargetPartitionInput, mode: PartitionMode): TargetPartition {
   return PARTITION_RESOLVERS[mode](input);
 }
+
+export const partitionKeyOf = (
+  parsed: ParsedSignalTarget,
+  concurrency: CellConcurrency | undefined,
+  payload: JcsValue | undefined,
+): string =>
+  resolvePartition({ parsed, concurrency, payload: concurrency?.mode === "partitioned" ? payload : undefined }, "turn").partition_key ?? "";
 
 export function extractPartitionKeyFromPayload(concurrency: CellConcurrency, payload: JcsObject): string | undefined {
   if (concurrency.mode !== "partitioned" || !Object.hasOwn(payload, concurrency.partition_by)) return undefined;

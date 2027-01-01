@@ -1,4 +1,12 @@
-import { type EngineHandleOptions, type EngineStore, type MirrorBinding, type ServerSupervisor, readInstanceConfig } from "@capcli/engine";
+import {
+  type EngineExecDeps,
+  type EngineStore,
+  type MirrorBinding,
+  type ServerSupervisor,
+  type SqlViewQueryInput,
+  readInstanceConfig,
+  withReadonlyViewDb,
+} from "@capcli/engine";
 import { executeSqlViewQueryInput } from "@capcli/sql-view-server";
 import { createSurfaceBusClient, sqlViewQueryViaBus } from "./bus-client.wire.js";
 
@@ -7,20 +15,19 @@ export function engineOptionsFor(
   stateDir: string,
   supervisor?: ServerSupervisor,
   mirror?: MirrorBinding,
-): EngineHandleOptions {
+): EngineExecDeps {
   const profile = supervisor?.profile ?? readInstanceConfig(store).profile;
-  return {
-    ...(mirror !== undefined ? { mirror } : {}),
-    vaultScan: async (text) => {
-      if (supervisor !== undefined) return supervisor.vaultScan(text);
-      return createSurfaceBusClient(stateDir).vaultScan({ text });
-    },
-    sqlViewQuery: async (input) => {
-      if (profile === "isolated") {
-        if (supervisor !== undefined) return supervisor.sqlViewQuery(input);
-        return sqlViewQueryViaBus(stateDir, input);
-      }
-      return executeSqlViewQueryInput(store.session.ro, input);
-    },
+  const vaultScan = async (text: string) => {
+    if (supervisor !== undefined) return supervisor.vaultScan(text);
+    return createSurfaceBusClient(stateDir).vaultScan({ text });
   };
+  const sqlViewQuery = async (input: SqlViewQueryInput) => {
+    if (profile === "isolated") {
+      if (supervisor !== undefined) return supervisor.sqlViewQuery(input);
+      return sqlViewQueryViaBus(stateDir, input);
+    }
+    return withReadonlyViewDb(store, (db) => executeSqlViewQueryInput(db, input));
+  };
+  if (profile === "isolated") return { mode: "isolated", mirror: mirror ?? null, vaultScan, sqlViewQuery, requireVaultScan: false };
+  return { mode: "embedded", mirror: mirror ?? null, vaultScan, sqlViewQuery, requireVaultScan: false };
 }

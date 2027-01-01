@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initRuntimeMeta, openEngineStore, withEngineDb } from "@capcli/engine";
+import { initRuntimeMeta, openEngineStore, readRuntimeMeta } from "@capcli/engine";
 import {
   DEFAULT_SYSTEM_BLOBS,
   DEFAULT_SYSTEM_LIMITS,
@@ -430,14 +430,7 @@ describe("bundle.swap cutover seam", () => {
         cell_js_files: {},
         vault_refs: [],
       });
-      const activeSha = (): string | null =>
-        withEngineDb(
-          store,
-          "ro",
-          (db) =>
-            db.get<{ readonly active_bundle_sha: string | null }>("SELECT active_bundle_sha FROM runtime_meta WHERE id = 1")
-              ?.active_bundle_sha ?? null,
-        );
+      const activeSha = (): string | null => readRuntimeMeta(store).active_bundle_sha;
       const events: string[] = [];
       let seq = 0;
       const bundleSwap = async (input: {

@@ -8,7 +8,6 @@ import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js"
 import { grantPermitFromGrantorRow, insertPermit, readPermitByHash, revokePermitRowInTxn } from "./permit-table.wire.js";
 import { assertActivePermitCore, assertAgentIntentCore, buildNewPermitRecordCore, narrowScopeKey } from "./permit.core.js";
 import { cancelQueuedSignalsForPermitInTxn } from "./signal-store.wire.js";
-import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 
 import type { EngineStore } from "./store.types.js";
 
@@ -29,13 +28,11 @@ function buildGrantRecord(input: PermitGrantInput): {
 }
 
 export function grantPermit(store: EngineStore, input: PermitGrantInput): PermitGrantResult {
-  assertMirrorSyncVerifiableSync(store);
   const built = buildGrantRecord(input);
   return insertPermit(store, built.row, built.result);
 }
 
 export function grantPermitFromGrantor(store: EngineStore, grantorPermitId: string, input: PermitGrantInput): PermitGrantResult {
-  assertMirrorSyncVerifiableSync(store);
   const built = buildGrantRecord(input);
   return grantPermitFromGrantorRow(store, grantorPermitId, built);
 }

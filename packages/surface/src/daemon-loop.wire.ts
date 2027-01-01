@@ -183,7 +183,6 @@ export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => 
           bundleDir,
           now,
           undefined,
-          activeMirror(),
           engineOptionsFor(activeStore, opts.stateDir, supervisor, activeMirror()),
         );
         if (mirrorUri !== undefined && mirror.lease() !== undefined) {

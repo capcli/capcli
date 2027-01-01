@@ -7,6 +7,7 @@ import {
   readActiveRegistry,
   readInstanceConfig,
   recordVerifiedBundleSha,
+  shipMirrorForWrite,
 } from "@capcli/engine";
 import { type SignedStagedBundle, bundleArtifactsWithSig, materializeStagedBundle, verifySystemArchive } from "@capcli/governance";
 import {
@@ -203,8 +204,9 @@ async function materializeVerifiedBundle(
 ): Promise<SignedStagedBundle | undefined> {
   if (report.staged_bundle === undefined || (opts.slice !== undefined && opts.slice.length > 0)) return report.staged_bundle;
   const stagedBundle = materializeStagedBundle(`${ctx.stateDir}/public/bundles`, report.staged_bundle, readInstanceConfig(store).env);
-  await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
+  const lease = await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
   recordVerifiedBundleSha(store, stagedBundle.bundle_sha256);
+  await shipMirrorForWrite(store, ctx.mirror, nowMs(), lease);
   return stagedBundle;
 }
 

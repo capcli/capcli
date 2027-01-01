@@ -16,13 +16,12 @@ import { BUNDLE_CHANGED_TARGET } from "./log.core.js";
 import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
 import { decodeCellRow } from "./row-decode.core.js";
 import { readRuntimeMeta } from "./store-meta.wire.js";
-import { assertMirrorSyncVerifiableSync } from "./store-policy.core.js";
 import { buildCellIndexDdlCore } from "./store-schema.core.js";
-import { bumpMutationSeq, inImmediateTxn, withEngineDb } from "./store-txn.wire.js";
+import { bumpMutationSeq, inImmediateTxn, withStoreDb } from "./store-txn.wire.js";
 import type { CellSqlRow, EngineStore, SignalIdTargetSqlRow, StaleSignalSqlRow } from "./store.types.js";
 
 export function readPendingUpcastCells(store: EngineStore): readonly PendingCellUpcastRow[] {
-  return withEngineDb(store, "ro", (db) =>
+  return withStoreDb(store, "ro", (db) =>
     db.all<CellSqlRow>("SELECT * FROM cells WHERE deleted_at IS NULL").map((row) => {
       const d = decodeCellRow(row);
       return {
@@ -37,7 +36,7 @@ export function readPendingUpcastCells(store: EngineStore): readonly PendingCell
   );
 }
 export function readPendingUpcastSignals(store: EngineStore): readonly PendingSignalUpcastRow[] {
-  return withEngineDb(store, "ro", (db) =>
+  return withStoreDb(store, "ro", (db) =>
     db
       .all<SignalIdTargetSqlRow>("SELECT id, target, schema_ver, payload_ref FROM signals WHERE status IN ('queued','leased')")
       .map((r) => ({
@@ -217,6 +216,5 @@ async function commitCutoverInTxn(
   return result;
 }
 export function expireStaleSignals(store: EngineStore): number {
-  assertMirrorSyncVerifiableSync(store);
   return store.txn.bumpedCount((db) => expireStaleQueuedSignalsInTxn(db));
 }

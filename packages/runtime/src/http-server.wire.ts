@@ -9,13 +9,13 @@ import {
   assertHttpBindPolicy,
   createCapcliError,
   formatJsonHttpError,
-  formatRawHttpResponse,
   hostHeaderOk,
   httpRequireBearer,
-  parseRawHttpRequest,
 } from "@capcli/protocol";
 import { classifyBearerAuth } from "./crypto.adapter.js";
-import { startRawHttpServer } from "./http-server.adapter.js";
+import { startHttpServerWithDeps } from "./http-server.adapter.js";
+import { createSemaphore } from "./semaphore.wire.js";
+import { collectCappedBytes } from "./stream.adapter.js";
 import { materializeTlsOptions } from "./tls.wire.js";
 
 interface PolicyHttpServerOptions {
@@ -61,6 +61,7 @@ export function formatTypedHttpError(status: number, message: string, code?: str
 
 const DEFAULT_HTTPS_MESSAGE = "https bind requires TLS cert/key options";
 const DEFAULT_PLAINTEXT_MESSAGE = "refusing plaintext non-loopback bind; configure TLS or explicit allow-plaintext";
+const DEFAULT_MAX_CONNECTIONS = 32;
 
 export function startPolicyHttpServer(
   opts: PolicyHttpServerOptions,
@@ -84,12 +85,13 @@ export function startPolicyHttpServer(
       culprit: "caller",
     });
   }
-  const server = startRawHttpServer(
+  const gate = createSemaphore(opts.maxConnections ?? DEFAULT_MAX_CONNECTIONS);
+  const server = startHttpServerWithDeps(
+    collectCappedBytes,
     {
       hostname: opts.hostname,
       port: opts.port,
       maxBodyBytes: opts.maxBodyBytes ?? FROZEN_LIMITS.MAX_RPC_BYTES,
-      maxConnections: opts.maxConnections ?? 32,
       ...(tlsPresent
         ? {
             tls: materializeTlsOptions(opts.tls, {
@@ -103,12 +105,18 @@ export function startPolicyHttpServer(
       if (!hostHeaderOk(req.headers["host"], opts.hostname, serverPort)) return formatErr(403, "host header rejected");
       const auth = classifyBearerAuth(req.headers, { requireBearer, expectedToken: opts.permitToken });
       if (auth.kind === "malformed") return formatErr(401, "Authorization header must be Bearer <permit-token>");
-      if (auth.kind === "required") return formatErr(401, "Authorization Bearer permit token required");
-      if (auth.kind === "mismatch") return formatErr(401, "Authorization Bearer token does not match permit token");
-      return handler({ req, serverPort, bearerToken: auth.token ?? null });
+      if (auth.kind === "required") return formatErr(401, "Authorization Bearer token required");
+      if (auth.kind === "mismatch") return formatErr(401, "Authorization Bearer does not match permit token");
+      if (req.headers["origin"] !== undefined) return formatErr(403, "browser origin rejected");
+      const release = gate.tryAcquire();
+      if (release === null) return formatErr(503, "server saturated");
+      try {
+        return await handler({ req, serverPort, bearerToken: auth.token ?? null });
+      } finally {
+        release();
+      }
     },
     formatErr,
-    { parse: parseRawHttpRequest, format: formatRawHttpResponse },
   );
   return {
     hostname: server.hostname,

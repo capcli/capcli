@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type EngineStore, type ServerSupervisor, bumpMutationSeq, openEngineStore, withEngineDb } from "@capcli/engine";
+import { type EngineStore, type ServerSupervisor, bumpMutationSeq, inImmediateTxn, openEngineStore } from "@capcli/engine";
 import { type JcsObject, type QueryRouteResult, utf8Bytes } from "@capcli/protocol";
 import { zstdCompressBytes } from "@capcli/runtime";
 import { handleDaemonControlVerb } from "../src/daemon-control.wire.js";
@@ -42,9 +42,9 @@ const fakeSupervisor = (stateDir: string): ServerSupervisor => ({
   }),
   repair: async () => ({ rebuilt: true, high_water_commit_seq: 0, quarantined_count: 0 }),
   vaultScan: async () => ({ leaked: false }),
-  vaultSecretSet: async () => ({}),
-  vaultReload: async () => ({}),
-  vaultCheck: async () => undefined,
+  vaultSecretSet: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+  vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+  vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
   serverConfig: () => undefined,
   profile: "embedded",
   sqlViewQuery: async () => ({
@@ -264,7 +264,7 @@ const seedRows = (target: EngineStore): void => {
       epoch: 2,
     },
   ];
-  withEngineDb(target, "immediate", (db) => {
+  inImmediateTxn(target, (db) => {
     let n = 0;
     for (const row of rows) {
       n += 1;

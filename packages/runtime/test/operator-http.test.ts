@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { type Socket, createServer } from "node:net";
-import { OperatorHttpError, operatorHttpRequest } from "../src/index.js";
+import { OperatorHttpError, operatorHttpRequest, startPolicyHttpServer } from "../src/index.js";
 
 const capture = async (promise: Promise<unknown>): Promise<unknown> => {
   try {
@@ -396,6 +396,81 @@ describe("operatorHttpRequest TLS material", () => {
       expect(optedOut.status).toBe(200);
     } finally {
       await server.stop(true);
+    }
+  });
+});
+
+describe("policy http server TLS and mTLS shape", () => {
+  test("ca with requestCertWhenCa requires a client certificate; bearer still enforced", async () => {
+    const server = startPolicyHttpServer(
+      {
+        hostname: "127.0.0.1",
+        port: 0,
+        https: true,
+        tls: { cert: TEST_SERVER_CERT, key: TEST_SERVER_KEY, ca: TEST_CA },
+        requestCertWhenCa: true,
+        permitToken: "permit-token-value",
+      },
+      async () => ({ status: 200, headers: { "content-type": "text/plain" }, body: "mtls-ok" }),
+      (status, message) => ({ status, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: message }) }),
+    );
+    try {
+      const url = `https://127.0.0.1:${server.port}/rpc`;
+      let handshakeFailed = false;
+      try {
+        await fetch(url, {
+          method: "POST",
+          headers: { authorization: "Bearer permit-token-value" },
+          body: "{}",
+          tls: { ca: TEST_CA },
+        });
+      } catch {
+        handshakeFailed = true;
+      }
+      expect(handshakeFailed).toBe(true);
+      const noBearer = await fetch(url, {
+        method: "POST",
+        body: "{}",
+        tls: { ca: TEST_CA, cert: TEST_CLIENT_CERT, key: TEST_CLIENT_KEY },
+      });
+      expect(noBearer.status).toBe(401);
+      await noBearer.text();
+      const ok = await fetch(url, {
+        method: "POST",
+        headers: { authorization: "Bearer permit-token-value" },
+        body: "{}",
+        tls: { ca: TEST_CA, cert: TEST_CLIENT_CERT, key: TEST_CLIENT_KEY },
+      });
+      expect(ok.status).toBe(200);
+      expect(await ok.text()).toBe("mtls-ok");
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test("tls without ca does not request a client certificate", async () => {
+    const server = startPolicyHttpServer(
+      {
+        hostname: "127.0.0.1",
+        port: 0,
+        https: true,
+        tls: { cert: TEST_SERVER_CERT, key: TEST_SERVER_KEY },
+        permitToken: "permit-token-value",
+      },
+      async () => ({ status: 200, headers: {}, body: "tls-ok" }),
+      (status, message) => ({ status, body: message }),
+    );
+    try {
+      const ok = await fetch(`https://127.0.0.1:${server.port}/rpc`, {
+        method: "POST",
+        headers: { authorization: "Bearer permit-token-value" },
+        body: "{}",
+        tls: { ca: TEST_CA },
+      });
+      expect(ok.status).toBe(200);
+      expect(await ok.text()).toBe("tls-ok");
+    } finally {
+      await server.stop();
     }
   });
 });

@@ -5,6 +5,7 @@ import {
   assertSafeRelativePath,
   createCapcliError,
   decodeUtf8Lossy,
+  normPosix,
   parseSystemManifest,
 } from "@capcli/protocol";
 import {
@@ -16,7 +17,6 @@ import {
   isBunfsPath,
   joinPath,
   makeTempDir,
-  normPosix,
   parentDir,
   pathExists,
   readOptionalTextFile,

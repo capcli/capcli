@@ -6,6 +6,7 @@ export type {
   CellMessageSpecBase,
   CellSubscribeShape,
   CellSubscribeSpec,
+  CellTurnCtx,
   ContractCellId,
   ContractCellStates,
   ContractExternalViewsMap,

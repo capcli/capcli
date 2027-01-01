@@ -2,7 +2,12 @@
   "$schema": "https://unpkg.com/knip@5/schema.json",
   "workspaces": {
     ".": {
-      "entry": ["scripts/test-invariants.wire.ts", "scripts/gate/package-graph.wire.ts", "scripts/test-preload.wire.ts"],
+      "entry": [
+        "scripts/test-invariants.wire.ts",
+        "scripts/gate/package-graph.wire.ts",
+        "scripts/test-preload.wire.ts",
+        "scripts/gate/*.test.ts"
+      ],
       "project": ["scripts/**/*.ts"]
     },
     "packages/*": {

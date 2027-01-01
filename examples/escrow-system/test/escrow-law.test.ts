@@ -1,43 +1,136 @@
 import { describe, expect, test } from "bun:test";
-import type { Effect, Int } from "@capcli/protocol";
-import { int } from "@capcli/sdk";
+import type { CellAwaitIoOptions, CellAwaitSendOptions, CellSendOptions, Effect, Int, JcsObject, JcsValue } from "@capcli/protocol";
+import { type ContractSendMap, int } from "@capcli/sdk";
 import {
-  type EscrowBaseCtx,
+  type EscrowOrderCtx,
   type EscrowOrderState,
   type EscrowSelfMsg,
   fraudFlaggedEffects,
 } from "../cells/escrow_order/src/logic.core.js";
 import { computePlatformSplits, isValidBuyerEmail, isValidMerchantSplits } from "../lib/escrow_math.core.js";
 
-const fraudCtx = (partitionKey: string): EscrowBaseCtx => ({
-  partitionKey,
-  corrId: "corr_law_test",
-  ts: 0,
-  fail: (reason: string): Effect => ({ kind: "Fail", terminal_reason: reason }),
-  cancelSelfCorr: (corrId?: string): Effect => ({ kind: "Cancel", match_kind: "corr_id", match_value: corrId ?? "" }),
-  mutate: (next: EscrowOrderState): Effect => ({ kind: "Mutate", mode: "set", next_state: { status: next.status } }),
-  self: <TMsg extends EscrowSelfMsg>(msg: TMsg): `escrow_order.${TMsg}` => `escrow_order.${msg}`,
-  send: (
-    target: "ledger.commit" | "ledger.release" | "ledger.refund" | "topic.escrow_event",
-    payload: { readonly order_id: string; readonly settled_cents?: Int } | { readonly account_id: string; readonly kind: string },
-  ): Effect => ({
-    kind: "Send",
-    target,
-    payload: { ...payload },
-  }),
-  io: (
-    resourceId: "stripe",
-    op: "cancel_intent" | "refund",
-    request: { id: string } | { payment_intent: string },
-    replyTo: "escrow_order.stripe_terminal_reply",
-  ): Effect => ({
+const jcsValue = (value: unknown): JcsValue => {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new Error("non-finite number is not a JCS value");
+    return value;
+  }
+  if (Array.isArray(value)) return value.map((item) => jcsValue(item));
+  if (typeof value === "object") {
+    const entries: [string, JcsValue][] = [];
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry !== undefined) entries.push([key, jcsValue(entry)]);
+    }
+    const object: JcsObject = Object.fromEntries(entries);
+    return object;
+  }
+  throw new Error(`value of type ${typeof value} is not a JCS value`);
+};
+
+const fraudCtx = (partitionKey: string): EscrowOrderCtx => {
+  const corrId = "corr_law_test";
+  const ts = 0;
+  const logs: string[] = [];
+  let uuidSeq = 0;
+  const nonEmpty = (value: string, label: string): string => {
+    if (value.length === 0) throw new Error(`${label} must be non-empty`);
+    return value;
+  };
+  const routeSelf = (target: string): string =>
+    partitionKey.length > 0 && target.startsWith("escrow_order.")
+      ? `escrow_order:${partitionKey}.${target.slice("escrow_order.".length)}`
+      : target;
+  const makeSend = (target: string, payload: unknown, opts?: CellSendOptions): Effect => {
+    let resolved = target;
+    if (opts?.partitionKey !== undefined) {
+      const dot = target.indexOf(".");
+      const cellId = dot === -1 ? target : target.slice(0, dot);
+      const msgName = dot === -1 ? "" : target.slice(dot + 1);
+      if (cellId === "topic" || cellId.includes(":") || msgName.length === 0 || msgName.includes(".")) {
+        throw new Error(`invalid partitionKey override for ${target}`);
+      }
+      resolved = `${cellId}:${nonEmpty(opts.partitionKey, "send partitionKey")}.${msgName}`;
+    }
+    if (opts?.deliverAt !== undefined && !Number.isFinite(opts.deliverAt)) throw new Error("deliverAt must be finite");
+    return {
+      kind: "Send",
+      target: resolved,
+      payload: jcsValue(payload),
+      ...(opts?.deliverAt !== undefined ? { deliver_at: opts.deliverAt } : {}),
+      ...(opts?.replyTo !== undefined ? { reply_to: routeSelf(opts.replyTo) } : {}),
+      ...(opts?.cancelKey !== undefined ? { cancel_key: nonEmpty(opts.cancelKey, "cancelKey") } : {}),
+      ...(opts?.dedupKey !== undefined ? { dedup_key: nonEmpty(opts.dedupKey, "dedupKey") } : {}),
+      ...(opts?.precondition !== undefined ? { precondition: opts.precondition } : {}),
+    };
+  };
+  const makeCancel = (matchKind: "cancel_key" | "corr_id", matchValue: string): Effect => ({
+    kind: "Cancel",
+    match_kind: matchKind,
+    match_value: nonEmpty(matchValue, matchKind === "cancel_key" ? "cancelKey" : "corrId"),
+  });
+  const makeIo = (resourceId: string, op: string, request: unknown, replyTo: string): Effect => ({
     kind: "Io",
-    resource_id: resourceId,
-    op,
-    request: { ...request },
-    reply_to: replyTo,
-  }),
-});
+    resource_id: nonEmpty(resourceId, "io resourceId"),
+    op: nonEmpty(op, "io op"),
+    request: jcsValue(request),
+    reply_to: routeSelf(replyTo),
+  });
+  const makeAwaitTimeout = (slot: string, delayMs: number, onTimeout: string, payload: unknown): readonly Effect[] => {
+    if (!Number.isFinite(delayMs) || delayMs < 0) throw new Error("timeout delayMs must be >= 0");
+    return [makeCancel("cancel_key", slot), makeSend(routeSelf(onTimeout), payload, { deliverAt: ts + delayMs, cancelKey: slot })];
+  };
+  const withTimeout = (
+    first: Effect,
+    opts: CellAwaitIoOptions<`escrow_order.${EscrowSelfMsg}`> | CellAwaitSendOptions<`escrow_order.${EscrowSelfMsg}`>,
+  ): readonly Effect[] => [
+    first,
+    ...(opts.timeoutSlot !== undefined ? makeAwaitTimeout(opts.timeoutSlot, opts.timeoutMs, opts.onTimeout, opts.timeoutPayload) : []),
+  ];
+  return {
+    ts,
+    scopeKey: "tenant_acme",
+    taint: "clean",
+    corrId,
+    epoch: 0,
+    partitionKey,
+    uuid: () => {
+      const seq = uuidSeq;
+      uuidSeq += 1;
+      return `00000000-0000-5000-8000-${String(seq).padStart(12, "0")}`;
+    },
+    log: (message: string) => {
+      logs.push(String(message));
+    },
+    self: <TMsg extends EscrowSelfMsg>(msg: TMsg): `escrow_order.${TMsg}` => `escrow_order.${msg}`,
+    mutate: (nextState: EscrowOrderState): Effect => ({ kind: "Mutate", mode: "set", next_state: jcsValue(nextState) }),
+    delete: (): Effect => ({ kind: "Mutate", mode: "delete" }),
+    send: <TTarget extends keyof ContractSendMap & string>(
+      target: TTarget,
+      payload: ContractSendMap[TTarget],
+      opts?: CellSendOptions,
+    ): Effect => makeSend(target, payload, opts),
+    cancel: (cancelKey: string): Effect => makeCancel("cancel_key", cancelKey),
+    cancelSelfCorr: (cancelCorrId?: string): Effect => makeCancel("corr_id", cancelCorrId ?? corrId),
+    io: (resourceId, op, request, replyTo) => makeIo(resourceId, op, request, replyTo),
+    fail: (reason: string): Effect => ({ kind: "Fail", terminal_reason: nonEmpty(reason, "fail reason") }),
+    awaitIo: (resourceId, op, request, opts) => withTimeout(makeIo(resourceId, op, request, opts.replyTo), opts),
+    awaitSend: <TTarget extends keyof ContractSendMap & string, TTimeoutMsg extends EscrowSelfMsg = EscrowSelfMsg>(
+      target: TTarget,
+      payload: ContractSendMap[TTarget],
+      opts: CellAwaitSendOptions<
+        `escrow_order.${EscrowSelfMsg}`,
+        `escrow_order.${TTimeoutMsg}`,
+        ContractSendMap[`escrow_order.${TTimeoutMsg}`]
+      >,
+    ): readonly Effect[] => withTimeout(makeSend(target, payload, opts), opts),
+    awaitTimeout: <TTimeoutMsg extends EscrowSelfMsg>(
+      slot: string,
+      delayMs: number,
+      onTimeout: `escrow_order.${TTimeoutMsg}`,
+      payload: ContractSendMap[`escrow_order.${TTimeoutMsg}`],
+    ): readonly Effect[] => makeAwaitTimeout(slot, delayMs, onTimeout, payload),
+  };
+};
 
 const orderState = (status: EscrowOrderState["status"]): EscrowOrderState => ({
   status,

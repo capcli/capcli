@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type JcsValue, decodeIpcFrame, decodeIpcRequestFrame, encodeIpcFrame } from "@capcli/protocol";
+import { CapcliDomainError, DiagCode, type JcsValue, decodeIpcFrame, decodeIpcRequestFrame, encodeIpcFrame } from "@capcli/protocol";
 import type { WireTransport } from "@capcli/protocol";
 import { createWireClient, handleWireFrame } from "../src/index.js";
 
@@ -52,8 +52,36 @@ describe("wire client strict closed decoders", () => {
   test("unknown result keys reject", async () => {
     const client = createWireClient(transportOf({ ok: true, high_water_commit_seq: 1, bogus: 1 }));
     await expect(client.health()).rejects.toThrow("unknown server health key");
-    const degraded = createWireClient(transportOf({ ok: true, high_water_commit_seq: 1, degraded: false }));
-    expect((await degraded.health()).degraded).toBe(false);
+    const up = createWireClient(
+      transportOf({
+        status: "up",
+        ok: true,
+        high_water_commit_seq: 1,
+        lag_commit_seq: 0,
+        quarantined_count: 0,
+        degraded: false,
+        rebuilding: false,
+      }),
+    );
+    expect((await up.health()).degraded).toBe(false);
+    const partial = createWireClient(transportOf({ ok: true, high_water_commit_seq: 1, degraded: false }));
+    await expect(partial.health()).rejects.toThrow("status");
+  });
+
+  test("malformed upstream result maps to E_IO_UPSTREAM, invalid local request stays contract violation", async () => {
+    const client = createWireClient(transportOf({ leaked: true }));
+    const upstream: unknown = await client.vaultScan({ text: "x" }).catch((err: unknown) => err);
+    expect(upstream instanceof CapcliDomainError).toBe(true);
+    if (upstream instanceof CapcliDomainError) {
+      expect(upstream.diagnostic.code).toBe(DiagCode.E_IO_UPSTREAM);
+      expect(upstream.diagnostic.culprit).toBe("engine");
+    }
+    const local: unknown = await client.repair({ provider: "" }).catch((err: unknown) => err);
+    expect(local instanceof CapcliDomainError).toBe(true);
+    if (local instanceof CapcliDomainError) {
+      expect(local.diagnostic.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
+      expect(local.diagnostic.culprit).toBe("caller");
+    }
   });
 
   test("frame handler does not leak raw error text or codes", async () => {

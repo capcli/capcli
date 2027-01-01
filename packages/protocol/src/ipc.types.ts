@@ -6,18 +6,32 @@ import type { DiagnosticCode, JcsObject, JcsValue, JournalOutcome, RpcErrorPaylo
 
 export type ServerStatus = "up" | "down" | "degraded" | "rebuilding";
 
-export interface ServerHealth {
+interface ServerHealthLive {
   readonly id?: string | undefined;
-  readonly status?: ServerStatus | undefined;
   readonly ok: boolean;
   readonly high_water_commit_seq: number;
-  readonly lag_commit_seq?: number | undefined;
-  readonly quarantined_count?: number | undefined;
-  readonly degraded?: boolean | undefined;
-  readonly rebuilding?: boolean | undefined;
-  readonly last_exit_code?: number | undefined;
-  readonly last_crash_at?: number | undefined;
+  readonly lag_commit_seq: number;
+  readonly quarantined_count: number;
+  readonly degraded: boolean;
+  readonly rebuilding: boolean;
 }
+
+export type ServerHealth =
+  | (ServerHealthLive & { readonly status: "up"; readonly ok: true; readonly degraded: false; readonly rebuilding: false })
+  | (ServerHealthLive & { readonly status: "degraded"; readonly degraded: true; readonly rebuilding: false })
+  | (ServerHealthLive & { readonly status: "rebuilding"; readonly rebuilding: true })
+  | {
+      readonly id?: string | undefined;
+      readonly status: "down";
+      readonly ok: false;
+      readonly high_water_commit_seq: number;
+      readonly lag_commit_seq?: number | undefined;
+      readonly quarantined_count?: number | undefined;
+      readonly degraded?: true | undefined;
+      readonly rebuilding?: false | undefined;
+      readonly last_exit_code?: number | undefined;
+      readonly last_crash_at?: number | undefined;
+    };
 
 export type IpcRight = "view:journal" | `view:${string}.${string}` | `outbox:claim:${string}` | "bundle:swap";
 

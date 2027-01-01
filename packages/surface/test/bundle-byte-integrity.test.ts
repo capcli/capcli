@@ -43,9 +43,9 @@ describe("surface bundle byte integrity", () => {
       }),
       repair: async () => ({ rebuilt: true, high_water_commit_seq: 0, quarantined_count: 0 }),
       vaultScan: async () => ({ leaked: false }),
-      vaultSecretSet: async () => ({}),
-      vaultReload: async () => ({}),
-      vaultCheck: async () => undefined,
+      vaultSecretSet: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+      vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+      vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
       serverConfig: (id: string) => ({
         id,
         kind: "io",

@@ -4,24 +4,20 @@ import {
   type ChangefeedEntry,
   type ChangefeedRowEntry,
   DiagCode,
+  type IpcMethod,
+  type IpcRequestMap,
+  type IpcResponseMap,
   type JcsObject,
   type JcsValue,
   type JournalOutcome,
+  type LogSnapshotRequest,
+  type LogTailRequest,
   type QueryRouteResult,
   type SchemaMetaMap,
-  type ServerHealth,
   createCapcliError,
-  decodeSchemaMetaMapCore,
+  decodeIpcRequest,
   isJcsObject,
   matchesMetaTagsCore,
-  optBool,
-  optEnum,
-  optField,
-  optInt,
-  optStr,
-  optStrArr,
-  reqStr,
-  serverHealthOptionalsCore,
   toJcsValue,
   validateSchemaNode,
 } from "@capcli/protocol";
@@ -60,11 +56,17 @@ interface LogFilter {
   readonly metaTags: SchemaMetaMap | undefined;
 }
 
-const logFilterOf = (params: JcsObject): LogFilter => ({
-  cellTypes: optStrArr(params, "cell_types"),
-  scopeKeys: optStrArr(params, "scope_keys"),
-  metaTags: decodeSchemaMetaMapCore(params["meta_tags"], "meta_tags"),
+const logFilterOf = (req: LogSnapshotRequest | LogTailRequest): LogFilter => ({
+  cellTypes: req.cell_types,
+  scopeKeys: req.scope_keys,
+  metaTags: req.meta_tags,
 });
+
+type HarnessMethod = "server.register" | "log.snapshot" | "log.tail" | "health";
+
+type HarnessHandlers = {
+  readonly [M in HarnessMethod]: (req: IpcRequestMap[M]) => Promise<IpcResponseMap[M]>;
+};
 
 const entryMatchesLogFilter = (entry: ChangefeedRowEntry, filter: LogFilter): boolean =>
   (filter.cellTypes === undefined || filter.cellTypes.includes(entry.cell_type)) &&
@@ -136,69 +138,67 @@ export function createMemoryWireTransport(options: MemoryTransportOptions = {}):
     return seq;
   };
 
-  const snapshotResult = (params: JcsObject): JcsValue => {
-    snapshotCallCount += 1;
-    const mode = optEnum(params, "mode", ["state", "history"]) ?? "state";
-    const filter = logFilterOf(params);
-    const source: readonly ChangefeedRowEntry[] =
-      mode === "history"
-        ? journal.flatMap((item) => (item.entry.kind === "row" ? [item.entry] : []))
-        : [...stateRows.values()].map((entry) => ({ ...entry, commit_seq: seq, seq }));
-    const entries = source.filter((entry) => entryMatchesLogFilter(entry, filter));
-    return toJcsValue({ entries, snapshot_commit_seq: seq, bundle_sha: bundleSha });
-  };
-
-  const tailResult = (params: JcsObject): JcsValue => {
-    tailCallCount += 1;
-    const afterSeq = optInt(params, "after_seq", { min: 0 }) ?? 0;
-    const limit = optInt(params, "limit", { min: 1 }) ?? 100;
-    if (afterSeq > 0 && ((minRetainedSeq !== null && afterSeq < minRetainedSeq - 1) || afterSeq > seq)) {
-      throw createCapcliError({
-        code: DiagCode.E_CURSOR_EXPIRED,
-        remedy: `log cursor after_seq=${afterSeq} expired (retained from ${minRetainedSeq ?? "none"}, high_water=${seq}); re-bootstrap via log.snapshot`,
-        culprit: "engine",
-      });
-    }
-    const filter = logFilterOf(params);
-    const outcomes = optStrArr(params, "outcomes");
-    const matching = journal.filter((item) => {
-      if (item.entry.commit_seq <= afterSeq) return false;
-      if (item.entry.kind === "bundle_changed") return true;
-      return (outcomes === undefined || outcomes.includes(item.outcome)) && entryMatchesLogFilter(item.entry, filter);
-    });
-    const entries = matching.slice(0, limit).map((item) => item.entry);
-    const exhausted = matching.length <= limit;
-    const last = entries[entries.length - 1];
-    return toJcsValue({
-      entries,
-      high_water_commit_seq: exhausted || last === undefined ? seq : last.commit_seq,
-    });
-  };
-
-  const dispatch = async (method: string, params: JcsObject): Promise<JcsValue> => {
-    methodLog.push(method);
-    if (method === "server.register") {
-      const healthRaw = params["health"];
-      const views = optStrArr(params, "views");
-      const record: RegistrationRecord = {
-        id: reqStr(params, "id"),
-        kind: reqStr(params, "kind"),
-        ...(views !== undefined ? { views } : {}),
-        ...(isJcsObject(healthRaw) ? { health: healthOf(healthRaw) } : {}),
-      };
+  const handlers: HarnessHandlers = {
+    "server.register": async (req) => {
+      const record: RegistrationRecord = { ...req };
       registrationLog.push(record);
-      return toJcsValue({ registered: true, commit_seq: seq });
-    }
-    if (method === "log.snapshot") {
+      return { registered: true, commit_seq: seq };
+    },
+    "log.snapshot": async (req) => {
       if (snapshotGate !== null) {
         const gate = snapshotGate;
         snapshotGate = null;
         await gate;
       }
-      return snapshotResult(params);
-    }
-    if (method === "log.tail") return tailResult(params);
-    if (method === "health") return toJcsValue({ ok: true, high_water_commit_seq: seq });
+      snapshotCallCount += 1;
+      const filter = logFilterOf(req);
+      const source: readonly ChangefeedRowEntry[] =
+        req.mode === "history"
+          ? journal.flatMap((item) => (item.entry.kind === "row" ? [item.entry] : []))
+          : [...stateRows.values()].map((entry) => ({ ...entry, commit_seq: seq, seq }));
+      const entries = source.filter((entry) => entryMatchesLogFilter(entry, filter));
+      return { entries, snapshot_commit_seq: seq, bundle_sha: bundleSha };
+    },
+    "log.tail": async (req) => {
+      tailCallCount += 1;
+      if (req.after_seq > 0 && ((minRetainedSeq !== null && req.after_seq < minRetainedSeq - 1) || req.after_seq > seq)) {
+        throw createCapcliError({
+          code: DiagCode.E_CURSOR_EXPIRED,
+          remedy: `log cursor after_seq=${req.after_seq} expired (retained from ${minRetainedSeq ?? "none"}, high_water=${seq}); re-bootstrap via log.snapshot`,
+          culprit: "engine",
+        });
+      }
+      const filter = logFilterOf(req);
+      const matching = journal.filter((item) => {
+        if (item.entry.commit_seq <= req.after_seq) return false;
+        if (item.entry.kind === "bundle_changed") return true;
+        return (req.outcomes === undefined || req.outcomes.includes(item.outcome)) && entryMatchesLogFilter(item.entry, filter);
+      });
+      const entries = matching.slice(0, req.limit).map((item) => item.entry);
+      const exhausted = matching.length <= req.limit;
+      const last = entries[entries.length - 1];
+      return {
+        entries,
+        high_water_commit_seq: exhausted || last === undefined ? seq : last.commit_seq,
+      };
+    },
+    health: async () => ({
+      status: "up",
+      ok: true,
+      high_water_commit_seq: seq,
+      lag_commit_seq: 0,
+      quarantined_count: 0,
+      degraded: false,
+      rebuilding: false,
+    }),
+  };
+
+  const dispatch = async (method: IpcMethod, params: JcsObject): Promise<JcsValue> => {
+    methodLog.push(method);
+    if (method === "server.register") return toJcsValue(await handlers[method](decodeIpcRequest(method, params)));
+    if (method === "log.snapshot") return toJcsValue(await handlers[method](decodeIpcRequest(method, params)));
+    if (method === "log.tail") return toJcsValue(await handlers[method](decodeIpcRequest(method, params)));
+    if (method === "health") return toJcsValue(await handlers[method](decodeIpcRequest(method, params)));
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
       remedy: `memory transport does not serve ${method}`,
@@ -271,13 +271,6 @@ export function createMemoryWireTransport(options: MemoryTransportOptions = {}):
   };
   return Object.freeze(transport);
 }
-
-const healthOf = (raw: JcsObject): ServerHealth => ({
-  ...optField("id", optStr(raw, "id")),
-  ok: optBool(raw, "ok") ?? false,
-  high_water_commit_seq: optInt(raw, "high_water_commit_seq", { min: 0 }) ?? 0,
-  ...serverHealthOptionalsCore(raw, false),
-});
 
 export async function testExtension(spec: ExtensionSpec<string, unknown>, options: TestExtensionOptions = {}): Promise<ExtensionHarness> {
   const transport = options.transport ?? createMemoryWireTransport({ manual_sleep: options.manual_sleep });
