@@ -1,4 +1,4 @@
-import { DiagCode, type Diagnostic, createDiagnostic, dirOfPath, joinPosix, normPosix } from "@capcli/protocol";
+import { DiagCode, type Diagnostic, type ModuleManifestEntry, createDiagnostic, dirOfPath, joinPosix, normPosix } from "@capcli/protocol";
 import ts from "typescript";
 import {
   ALLOWED_IMPORTS,
@@ -10,7 +10,24 @@ import {
   memberBlocked,
   memberOfAliasedCall,
 } from "./ast-alias.core.js";
-import { hasAsyncMod, hasMutableContainer, isFuncLike, isNonRefIdent, spanOf } from "./ast-util.core.js";
+import {
+  type CtxAliases,
+  collectCtxAliasesCore,
+  ctxCallMethodCore,
+  hasAsyncMod,
+  hasMutableContainer,
+  isCtxSelfCallCore,
+  isFuncLike,
+  isNonRefIdent,
+  spanOf,
+} from "./ast-util.core.js";
+import {
+  type ModuleIndexCore,
+  buildModuleIndexCore,
+  isPrivateModuleEntityCore,
+  moduleOwnerOfPathCore,
+  qualifiedModuleOfCore,
+} from "./modules.core.js";
 
 const CELL_PATH_RE = /(?:^|\/)cells\/([^/]+)(?:\.ts|\/.*\.ts)$/;
 const NON_CELL_RE = /(?:^|\/)(?:resources|scenarios)\/[^/]+\.ts$/;
@@ -24,10 +41,28 @@ interface PurityCtx {
   readonly sliceCell: string | undefined;
   readonly aliases: ReadonlyMap<string, AliasEntry>;
   readonly sdkNamespaces: ReadonlySet<string>;
+  readonly owner: string | undefined;
+  readonly index: ModuleIndexCore;
+  readonly ctxAliases: CtxAliases;
+}
+
+interface PurityModuleOptions {
+  readonly modules?: readonly ModuleManifestEntry[] | undefined;
+  readonly owner?: string | undefined;
 }
 
 const purityDiag = (sf: ts.SourceFile, node: ts.Node, remedy: string, code: Diagnostic["code"] = DiagCode.E_VERIFY_AST): Diagnostic =>
   createDiagnostic({ code, remedy, culprit: "cell", span: spanOf(sf, node) });
+
+const resolvedOwnerOf = (ctx: PurityCtx, resolved: string): string | undefined => {
+  const segments = resolved.split("/");
+  for (let i = segments.length - 3; i >= 0; i -= 1) {
+    if (segments[i] !== "modules") continue;
+    const candidate = segments[i + 1];
+    if (candidate !== undefined && ctx.index.by_id.has(candidate)) return candidate;
+  }
+  return undefined;
+};
 
 const checkModuleSpec = (ctx: PurityCtx, node: ts.Node, spec: string): readonly Diagnostic[] => {
   if (ALLOWED_IMPORTS.includes(spec)) return [];
@@ -35,6 +70,17 @@ const checkModuleSpec = (ctx: PurityCtx, node: ts.Node, spec: string): readonly 
   const resolved = joinPosix(dirOfPath(ctx.normFile), spec).replace(/\.ts$/, "");
   const targetCell = CELL_PATH_RE.exec(`${resolved}.ts`)?.[1];
   const out: Diagnostic[] = [];
+  const targetOwner = resolvedOwnerOf(ctx, resolved);
+  if (ctx.index.ids.length > 0 && targetOwner !== ctx.owner) {
+    out.push(
+      purityDiag(
+        ctx.sf,
+        node,
+        `relative import '${spec}' escapes ${ctx.owner === undefined ? "root" : `module ${ctx.owner}`} into ${targetOwner === undefined ? "root" : `module ${targetOwner}`}`,
+        DiagCode.E_VERIFY_SCOPE,
+      ),
+    );
+  }
   if (ctx.sliceCell !== undefined && ctx.sliceCell.length > 0 && targetCell !== undefined && targetCell !== ctx.sliceCell) {
     out.push(purityDiag(ctx.sf, node, `slice ${ctx.sliceCell} cannot import cell ${targetCell}`, DiagCode.E_VERIFY_SCOPE));
   }
@@ -91,20 +137,155 @@ const rightsBuilderDiags = (ctx: PurityCtx, node: ts.CallExpression): readonly D
       ts.isSpreadElement(el) ||
       (ts.isCallExpression(el) && ts.isPropertyAccessExpression(el.expression) && DYNAMIC_RIGHTS_METHODS.includes(el.expression.name.text)),
   );
-  return dynamic !== undefined ? [purityDiag(ctx.sf, dynamic, ".rights() entries must be static string literals")] : [];
+  if (dynamic !== undefined) return [purityDiag(ctx.sf, dynamic, ".rights() entries must be static string literals")];
+  const out: Diagnostic[] = [];
+  for (const el of arg0.elements) {
+    const folded = foldStaticString(el);
+    if (folded !== null && /__\*($|\.)/.test(folded))
+      out.push(
+        purityDiag(ctx.sf, el, `.rights() namespace wildcard ${folded} forbidden; declare explicit entity rights`, DiagCode.E_VERIFY_SCOPE),
+      );
+    if (ctx.owner !== undefined && folded === null)
+      out.push(purityDiag(ctx.sf, el, ".rights() entries must be static string literals in modules"));
+    if (ctx.owner !== undefined && folded !== null && ["*", "emit:*", "view:*", "io:*"].includes(folded))
+      out.push(purityDiag(ctx.sf, el, `.rights() wildcard ${folded} forbidden in modules`, DiagCode.E_VERIFY_SCOPE));
+  }
+  return out;
+};
+
+const propertyNameText = (prop: ts.PropertyAssignment): string | null =>
+  ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) ? prop.name.text : null;
+
+const staticOnlyDiags = (ctx: PurityCtx, node: ts.Node, remedy: string): readonly Diagnostic[] =>
+  ctx.owner !== undefined ? [purityDiag(ctx.sf, node, remedy)] : [];
+
+const privateRefDiags = (
+  ctx: PurityCtx,
+  node: ts.Node,
+  kind: "cells" | "resources",
+  target: string,
+  remedy: string,
+): readonly Diagnostic[] =>
+  isPrivateModuleEntityCore(ctx.index, kind, target, ctx.owner) ? [purityDiag(ctx.sf, node, remedy, DiagCode.E_VERIFY_SCOPE)] : [];
+
+const propertyAssignmentsOf = (node: ts.ObjectLiteralExpression): readonly ts.PropertyAssignment[] =>
+  node.properties.filter((prop): prop is ts.PropertyAssignment => ts.isPropertyAssignment(prop));
+
+const replyToDiags = (ctx: PurityCtx, node: ts.CallExpression, method: string): readonly Diagnostic[] => {
+  const opts = node.arguments[method === "io" ? 3 : 2];
+  if (opts === undefined || !ts.isObjectLiteralExpression(opts)) return [];
+  const out: Diagnostic[] = [];
+  for (const prop of propertyAssignmentsOf(opts)) {
+    const name = propertyNameText(prop);
+    if (name !== "replyTo") continue;
+    const folded = foldStaticString(prop.initializer);
+    if (folded === null) {
+      out.push(...staticOnlyDiags(ctx, prop, `ctx.${method} replyTo must be a static string literal in modules`));
+      continue;
+    }
+    const targetCell = folded.split(".")[0] ?? "";
+    out.push(...privateRefDiags(ctx, prop, "cells", targetCell, `ctx.${method} replyTo references private module cell ${targetCell}`));
+  }
+  return out;
+};
+
+const sendTargetDiags = (ctx: PurityCtx, node: ts.CallExpression, method: string): readonly Diagnostic[] => {
+  const arg0 = node.arguments[0];
+  if (arg0 === undefined) return [];
+  if (isCtxSelfCallCore(arg0, ctx.ctxAliases)) return replyToDiags(ctx, node, method);
+  const folded = foldStaticString(arg0);
+  if (folded === null) return staticOnlyDiags(ctx, node, `ctx.${method} target must be a static string literal in modules`);
+  const out: Diagnostic[] = [...replyToDiags(ctx, node, method)];
+  if (folded.startsWith("topic.")) {
+    const head = folded.slice(6).split(".")[0] ?? "";
+    const topicOwner = qualifiedModuleOfCore(head);
+    if (topicOwner !== undefined && ctx.index.by_id.has(topicOwner) && ctx.owner !== topicOwner)
+      out.push(purityDiag(ctx.sf, node, `ctx.${method} references private module topic ${folded}`, DiagCode.E_VERIFY_SCOPE));
+    if (ctx.owner !== undefined && topicOwner !== ctx.owner)
+      out.push(
+        purityDiag(
+          ctx.sf,
+          node,
+          `ctx.${method} in module ${ctx.owner} sends to un-namespaced root topic ${folded}`,
+          DiagCode.E_VERIFY_SCOPE,
+        ),
+      );
+    return out;
+  }
+  const targetCell = folded.split(/[:.]/)[0] ?? "";
+  out.push(...privateRefDiags(ctx, node, "cells", targetCell, `ctx.${method} references private module cell ${targetCell}`));
+  return out;
+};
+
+const ioTargetDiags = (ctx: PurityCtx, node: ts.CallExpression, method: string): readonly Diagnostic[] => {
+  const resource = node.arguments[0] === undefined ? null : foldStaticString(node.arguments[0]);
+  const op = node.arguments[1] === undefined ? null : foldStaticString(node.arguments[1]);
+  if (resource === null || op === null)
+    return staticOnlyDiags(ctx, node, `ctx.${method} resource and op must be static string literals in modules`);
+  const out: Diagnostic[] = [...replyToDiags(ctx, node, method)];
+  out.push(...privateRefDiags(ctx, node, "resources", resource, `ctx.${method} references private module resource ${resource}`));
+  return out;
+};
+
+const refCallDiags = (ctx: PurityCtx, node: ts.CallExpression): readonly Diagnostic[] => {
+  if (!ts.isPropertyAccessExpression(node.expression) || node.expression.name.text !== "ref") return [];
+  const arg0 = node.arguments[0];
+  if (arg0 === undefined) return [];
+  const folded = foldStaticString(arg0);
+  if (folded === null) return staticOnlyDiags(ctx, node, "s.ref target must be a static string literal in modules");
+  return privateRefDiags(ctx, node, "cells", folded, `s.ref references private module cell ${folded}`);
+};
+
+const methodTargetDiags = (ctx: PurityCtx, node: ts.CallExpression, method: string): readonly Diagnostic[] =>
+  method === "io" || method === "awaitIo" ? ioTargetDiags(ctx, node, method) : sendTargetDiags(ctx, node, method);
+
+const moduleCallDiags = (ctx: PurityCtx, node: ts.CallExpression): readonly Diagnostic[] => {
+  const method = ctxCallMethodCore(node, ctx.ctxAliases);
+  const own = method === null ? [] : methodTargetDiags(ctx, node, method);
+  return [...own, ...refCallDiags(ctx, node)];
+};
+
+const REF_SCHEMES: readonly ("endpoint://" | "vault://")[] = Object.freeze(["endpoint://", "vault://"]);
+
+const refSchemeOf = (text: string): "endpoint://" | "vault://" | null => REF_SCHEMES.find((scheme) => text.startsWith(scheme)) ?? null;
+
+const refLiteralDiags = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
+  if (ctx.index.ids.length === 0) return [];
+  if (ts.isTemplateExpression(node)) {
+    const head = node.head.text;
+    if (ctx.owner !== undefined && (head.startsWith("endpoint://") || head.startsWith("vault://")))
+      return [purityDiag(ctx.sf, node, "dynamic endpoint/vault reference forbidden in modules")];
+    return [];
+  }
+  if (!ts.isStringLiteralLike(node)) return [];
+  const text = node.text;
+  const scheme = refSchemeOf(text);
+  if (scheme === null) return [];
+  const name = text.slice(scheme.length).split("/")[0] ?? "";
+  const namespace = qualifiedModuleOfCore(name);
+  if (ctx.owner !== undefined && namespace !== ctx.owner)
+    return [
+      purityDiag(
+        ctx.sf,
+        node,
+        `${scheme} reference ${text} in module ${ctx.owner} must be qualified as ${scheme}${ctx.owner}__<local>`,
+        DiagCode.E_VERIFY_SCOPE,
+      ),
+    ];
+  if (ctx.owner === undefined && namespace !== undefined && ctx.index.by_id.has(namespace))
+    return [purityDiag(ctx.sf, node, `root ${scheme} reference ${text} uses module ${namespace} prefix`, DiagCode.E_VERIFY_SCOPE)];
+  return [];
 };
 
 const checkCallNode = (ctx: PurityCtx, node: ts.CallExpression): readonly Diagnostic[] => {
   const aliased = aliasedCallDiags(ctx, node);
-  if (aliased.length > 0) return [...forbiddenCallDiags(ctx, node), ...aliased, ...rightsBuilderDiags(ctx, node)];
-  return [...forbiddenCallDiags(ctx, node), ...rightsBuilderDiags(ctx, node)];
+  return [...forbiddenCallDiags(ctx, node), ...aliased, ...rightsBuilderDiags(ctx, node), ...moduleCallDiags(ctx, node)];
 };
 
 const checkProtoKey = (sf: ts.SourceFile, node: ts.ObjectLiteralExpression): readonly Diagnostic[] => {
   const out: Diagnostic[] = [];
-  for (const prop of node.properties) {
-    if (!ts.isPropertyAssignment(prop)) continue;
-    const name = ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) ? prop.name.text : null;
+  for (const prop of propertyAssignmentsOf(node)) {
+    const name = propertyNameText(prop);
     if (name !== null && FORBIDDEN_PROPS.includes(name)) out.push(purityDiag(sf, prop, `${name} key forbidden in object literal`));
     if (ts.isComputedPropertyName(prop.name)) {
       const folded = foldStaticString(prop.name.expression);
@@ -175,13 +356,16 @@ const externalViewImportDiags = (ctx: PurityCtx, node: ts.Node): readonly Diagno
 
 const importExportDiags = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
   const out: Diagnostic[] = [];
-  if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier))
-    out.push(...checkModuleSpec(ctx, node, node.moduleSpecifier.text));
+  if (ts.isImportDeclaration(node)) {
+    if (ts.isStringLiteral(node.moduleSpecifier)) out.push(...checkModuleSpec(ctx, node, node.moduleSpecifier.text));
+    else out.push(purityDiag(ctx.sf, node, "import specifier must be a static string literal"));
+  }
   if (ts.isExportDeclaration(node)) {
     if (node.exportClause === undefined && node.moduleSpecifier !== undefined)
       out.push(purityDiag(ctx.sf, node, "wildcard export forbidden"));
     if (node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier))
       out.push(...checkModuleSpec(ctx, node, node.moduleSpecifier.text));
+    else if (node.moduleSpecifier !== undefined) out.push(purityDiag(ctx.sf, node, "export specifier must be a static string literal"));
   }
   return out;
 };
@@ -224,7 +408,7 @@ const forbiddenPropDiags = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[
 };
 
 const checkNode = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
-  const out: Diagnostic[] = [...importExportDiags(ctx, node), ...externalViewImportDiags(ctx, node)];
+  const out: Diagnostic[] = [...importExportDiags(ctx, node), ...externalViewImportDiags(ctx, node), ...refLiteralDiags(ctx, node)];
   if (ts.isCallExpression(node)) out.push(...checkCallNode(ctx, node));
   out.push(...forbiddenPropDiags(ctx, node));
   if (ts.isObjectLiteralExpression(node)) out.push(...checkProtoKey(ctx.sf, node));
@@ -232,7 +416,7 @@ const checkNode = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
   return [...out, ...node.getChildren(ctx.sf).flatMap((child) => checkNode(ctx, child))];
 };
 
-export function checkCellAstPurityCore(sf: ts.SourceFile, sliceCell?: string): readonly Diagnostic[] {
+export function checkCellAstPurityCore(sf: ts.SourceFile, sliceCell?: string, opts?: PurityModuleOptions): readonly Diagnostic[] {
   const file_path = sf.fileName;
   const normFile = normPosix(file_path);
   const cellHit = CELL_PATH_RE.exec(normFile);
@@ -248,6 +432,8 @@ export function checkCellAstPurityCore(sf: ts.SourceFile, sliceCell?: string): r
       sdkNamespaces.add(stmt.importClause.namedBindings.name.text);
     }
   }
+  const index = buildModuleIndexCore(opts?.modules);
+  const owner = opts?.owner ?? (normFile.startsWith("/") ? undefined : moduleOwnerOfPathCore(normFile));
   const ctx: PurityCtx = {
     sf,
     normFile,
@@ -256,11 +442,16 @@ export function checkCellAstPurityCore(sf: ts.SourceFile, sliceCell?: string): r
     sliceCell,
     aliases: collectAliasEntries(sf),
     sdkNamespaces,
+    owner,
+    index,
+    ctxAliases: collectCtxAliasesCore(sf),
   };
-  const sliceDiags =
-    sliceCell !== undefined && sliceCell.length > 0 && cellHit !== null && cellHit[1] !== sliceCell
-      ? [purityDiag(sf, sf, `slice ${sliceCell} excludes ${file_path}`, DiagCode.E_VERIFY_SCOPE)]
-      : [];
+  const sliceIsModule = sliceCell !== undefined && index.by_id.has(sliceCell);
+  const sliceExcluded =
+    sliceCell !== undefined &&
+    sliceCell.length > 0 &&
+    ((sliceIsModule && owner !== sliceCell) || (!sliceIsModule && cellHit !== null && cellHit[1] !== sliceCell));
+  const sliceDiags = sliceExcluded ? [purityDiag(sf, sf, `slice ${sliceCell ?? ""} excludes ${file_path}`, DiagCode.E_VERIFY_SCOPE)] : [];
   const aliasDiags = [...ctx.aliases.entries()]
     .filter(([, entry]) => entry.member === null && FORBIDDEN_GLOBALS.includes(entry.ns))
     .map(([name, entry]) =>

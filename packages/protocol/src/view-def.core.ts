@@ -1,5 +1,6 @@
 import { assertClosedKeys, optBool, optField, optStr, reqBool, reqNonEmptyStr, reqStr, reqStrArr } from "./decode.core.js";
 import { contractFail } from "./diagnostics.core.js";
+import { decodeModuleFieldsCore } from "./module.core.js";
 import { isArrayOf, isJcsObject, pickOneOf } from "./object.core.js";
 import type {
   RegistryColumnType,
@@ -114,6 +115,8 @@ export const resolvedViewSpecOfJcsCore = (raw: JcsValue | undefined): ResolvedVi
     raw,
     [
       "id",
+      "module",
+      "visibility",
       "sql",
       "key_col",
       "key_cell",
@@ -128,8 +131,10 @@ export const resolvedViewSpecOfJcsCore = (raw: JcsValue | undefined): ResolvedVi
     ],
     "view def",
   );
+  const id = reqNonEmptyStr(raw, "id", { label: "view def id" });
   return {
-    id: reqNonEmptyStr(raw, "id", { label: "view def id" }),
+    id,
+    ...decodeModuleFieldsCore(raw, id, "view def"),
     sql: reqNonEmptyStr(raw, "sql", { label: "view def sql" }),
     ...viewKeyFieldsCore(raw, true),
     ...(raw["params"] !== undefined ? { params: objArrOf(raw, "params", paramOf) } : {}),

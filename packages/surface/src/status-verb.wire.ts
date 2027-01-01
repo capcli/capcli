@@ -15,7 +15,7 @@ import { startDispatchInterval } from "./dispatch-timer.wire.js";
 import { runCapsProjection, runDriftProjection } from "./registry-projection.wire.js";
 import { listPendingAppliesForSurface, readAttentionForSurface } from "./store.wire.js";
 
-import { assertKnownSlice } from "./surface-policy.core.js";
+import { assertStatusModuleSliceCore } from "./surface-policy.core.js";
 import type { SurfaceContext } from "./surface.types.js";
 
 const WATCH_INTERVAL_MS = 1_000;
@@ -40,7 +40,7 @@ export async function runStatusVerb(store: EngineStore, ctx: SurfaceContext, opt
   assertRuntimeEnvConfig();
   const config = readInstanceConfig(store);
   assertWorkspaceSystemManifest(ctx.workspaceDir);
-  if (opts.slice !== undefined) assertKnownSlice(new Set(Object.keys(readActiveRegistry(store)?.cells ?? {})), opts.slice);
+  assertStatusModuleSliceCore(readActiveRegistry(store), opts);
   const { auth, scopeKey } = resolveScopedPermit(store, ctx, opts);
   const session = opts.session;
   if (opts.caps || opts.attention) {

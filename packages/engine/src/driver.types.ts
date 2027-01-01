@@ -6,6 +6,7 @@ import type {
   ClockFn,
   Culprit,
   DiagnosticCode,
+  EntityVisibility,
   JcsObject,
   MirrorConfig,
   MirrorLease,
@@ -52,7 +53,13 @@ export interface RawAdmissionRows {
   readonly registryJson: string | null;
 }
 
-export interface AdmissionContext {
+interface ModuleTargetContext {
+  readonly targetModule?: string | undefined;
+  readonly targetVisibility?: EntityVisibility | undefined;
+  readonly callerModule?: string | undefined;
+}
+
+export interface AdmissionContext extends ModuleTargetContext {
   readonly instanceEnv: RuntimeEnv;
   readonly resolvedTarget: string;
   readonly cellType: string;
@@ -77,6 +84,7 @@ export interface RawTurnRows {
   readonly rootPermit: PermitRow | null;
   readonly corrTurnCount: number;
   readonly registryJson: string | null;
+  readonly callerModule?: string | undefined;
 }
 
 export interface ClaimedCellContext {
@@ -89,6 +97,8 @@ export interface ClaimedCellContext {
   readonly preStateJson: string | null;
   readonly preStateStatus: string | null;
   readonly allowedTransitions: readonly TransitionPair[];
+  readonly module?: string | undefined;
+  readonly visibility?: EntityVisibility | undefined;
 }
 
 export interface ClaimedPermitContext {
@@ -136,6 +146,7 @@ export interface ClaimedRoutingContext {
   readonly partitionedByCell: Readonly<Record<string, string>>;
   readonly cellSchemaVers: Readonly<Record<string, number>>;
   readonly vaultRefs: readonly VaultRef[];
+  readonly callerModule?: string | undefined;
 }
 
 export interface ClaimedTurnContext {
@@ -217,7 +228,7 @@ export interface PendingSignalUpcastRow {
   readonly payloadRef: string;
 }
 
-export interface PreTurnPolicyInput {
+export interface PreTurnPolicyInput extends ModuleTargetContext {
   readonly permitRevoked: boolean;
   readonly rootRevoked: boolean;
   readonly permitExpiresAt: number | null;

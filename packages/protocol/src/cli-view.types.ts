@@ -34,6 +34,15 @@ export type ServerProjection = {
   readonly health_error?: string | undefined;
 };
 
+export interface CapsModuleEntry {
+  readonly id: string;
+  readonly cells_total: number;
+  readonly exported_cells: number;
+  readonly quarantined: number;
+  readonly dlq: number;
+  readonly ambiguous: number;
+}
+
 export interface CapsResult {
   readonly session?: string | undefined;
   readonly attention_only: boolean;
@@ -45,6 +54,8 @@ export interface CapsResult {
   readonly resources: readonly CapsResourceEntry[];
   readonly pending_applies: readonly QueuedApplyRow[];
   readonly servers: readonly ServerProjection[];
+  readonly modules?: readonly CapsModuleEntry[] | undefined;
+  readonly module_filter?: string | undefined;
 }
 
 export interface InspectHandleEntry {

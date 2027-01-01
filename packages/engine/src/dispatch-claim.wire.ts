@@ -213,6 +213,21 @@ export function reclaimExpiredLeases(store: EngineStore, atMs: number): number {
   });
 }
 
+const callerModuleOf = (db: SqliteSession, signal: SignalRow, reg: RegistryJson | null): string | undefined => {
+  if (signal.causation_id === null) return undefined;
+  const parent = db.get<{ target: string; target_cell: string | null }>("SELECT target, target_cell FROM signals WHERE id = ? LIMIT 1", [
+    signal.causation_id,
+  ]);
+  if (parent === null) return undefined;
+  try {
+    const parsed = parseSignalTarget(parent.target);
+    const callerCellId = parent.target_cell ?? (parsed.kind === "cell" ? parsed.cellId : undefined);
+    return callerCellId === undefined ? undefined : reg?.cells[callerCellId]?.module;
+  } catch {
+    return undefined;
+  }
+};
+
 export function readTurnRows(store: EngineStore, signal: SignalRow): RawTurnRows {
   return withStoreDb(store, "ro", (db) => {
     const registryRaw = store.txn.activeRegistryJson(db);
@@ -230,6 +245,7 @@ export function readTurnRows(store: EngineStore, signal: SignalRow): RawTurnRows
       rootPermit: rootRow === null ? null : decodePermitRow(rootRow),
       corrTurnCount,
       registryJson: registryRaw,
+      callerModule: callerModuleOf(db, signal, reg),
     };
   });
 }

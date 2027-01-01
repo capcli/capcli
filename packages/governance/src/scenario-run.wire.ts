@@ -40,6 +40,7 @@ import {
 } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
 import { buildViewDefinition, executeSqlViewQueryInput, executeViewQuery } from "@capcli/sql-view-server";
+import { buildModuleIndexCore, isPrivateModuleEntityCore } from "./modules.core.js";
 import { type ScenarioMockState, ioKey, processScenarioOutbox } from "./scenario-outbox.wire.js";
 import { proveViewEntryCore } from "./sql-proof.core.js";
 import type { ScenarioHarnessArtifacts } from "./verify.types.js";
@@ -88,7 +89,23 @@ export function createScenarioHarness(
   artifacts: ScenarioHarnessArtifacts,
   scopeKey: string,
   startMs: number,
+  scenarioModule?: string,
 ): ScenarioHarness {
+  const moduleIndex = buildModuleIndexCore(artifacts.systemManifest.modules);
+  if (scenarioModule !== undefined && !moduleIndex.by_id.has(scenarioModule))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `scenario module ${scenarioModule} is not declared in system.manifest modules[]`,
+      culprit: "caller",
+    });
+  const assertScenarioAccess = (kind: "cells" | "views" | "external_views" | "resources", key: string): void => {
+    if (isPrivateModuleEntityCore(moduleIndex, kind, key, scenarioModule))
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `private module target ${key} is not callable from ${scenarioModule ?? "external"}`,
+        culprit: "caller",
+      });
+  };
   let clock = startMs;
   let seq = 0;
   const cleanPermit = grantPermit(store, {
@@ -151,6 +168,7 @@ export function createScenarioHarness(
     } else {
       throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: `unknown scenario target ${target}`, culprit: "cell" });
     }
+    if (parsed.kind === "io") assertScenarioAccess("resources", parsed.resourceId);
     seq += 1;
     emittedSignalIds.push(`scen_sig_${seq}`);
     await admitSignal(
@@ -170,10 +188,12 @@ export function createScenarioHarness(
       },
       clock,
       admitDeps,
+      { callerModule: scenarioModule },
     );
   };
 
   const assertIoOp = (resourceId: string, op: string, body?: JcsValue): void => {
+    assertScenarioAccess("resources", resourceId);
     const spec = artifacts.resources[resourceId]?.operations[op];
     if (spec === undefined)
       throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: `unknown scenario io op ${resourceId}.${op}`, culprit: "cell" });
@@ -193,6 +213,7 @@ export function createScenarioHarness(
   const queryExternalView = (viewId: string, params: JcsObject): ScenarioQueryResult | null => {
     const spec = artifacts.externalViews[viewId];
     if (spec === undefined) return null;
+    assertScenarioAccess("external_views", viewId);
     const parsed = parseScenarioQueryOpts(params, viewId, false);
     const errs = validateSchemaNode(spec.params, parsed.params);
     if (errs.length > 0)
@@ -222,6 +243,7 @@ export function createScenarioHarness(
   const queryScoped = (targetScope: string, viewId: string, params: JcsObject): ScenarioQueryResult => {
     const external = queryExternalView(viewId, params);
     if (external !== null) return external;
+    assertScenarioAccess("views", viewId);
     let def = viewCache.get(viewId);
     if (def === undefined) {
       const view = artifacts.views[viewId];
@@ -352,6 +374,7 @@ export function createScenarioHarness(
       await emitTarget(target, extracted.payload, "untrusted", extracted.scopeKey, deriveWebhookDedupKey(resourceId, rawBody));
     },
     assertCell: (cellId, partitionKey, pred) => {
+      assertScenarioAccess("cells", cellId);
       if (artifacts.registryCells[cellId] === undefined)
         throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: `unknown scenario cell ${cellId}`, culprit: "cell" });
       const state = readCellJsonState(store, cellId, scopeKey, partitionKey);

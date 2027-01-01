@@ -184,7 +184,7 @@ function parseArgs(argv: readonly string[]): CliArgs {
       help = true;
       continue;
     }
-    const key = VALUE_FLAGS[flag];
+    const key = Object.hasOwn(VALUE_FLAGS, flag) ? VALUE_FLAGS[flag] : undefined;
     if (key === undefined) failTransport(`unknown argument ${JSON.stringify(flag)}; run with --help`);
     const value = argv[index + 1];
     if (value === undefined || value.length === 0) failTransport(`${flag} requires a value`);

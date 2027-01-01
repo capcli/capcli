@@ -124,7 +124,7 @@ export async function buildCapsSnapshot(
     ambiguousByResource: ambiguousByRes,
     pendingApplies: pending,
     servers,
-    opts: { attentionOnly: Boolean(opts.attention), slice: opts.slice, sessionId: opts.session, scopeKey, limit },
+    opts: { attentionOnly: Boolean(opts.attention), slice: opts.slice, module: opts.module, sessionId: opts.session, scopeKey, limit },
     matchRight: matchPermitRightCore,
   });
   return { caps, writeSeq: meta.write_seq, activeBundleSha: meta.active_bundle_sha ?? "" };

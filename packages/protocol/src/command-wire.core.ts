@@ -396,6 +396,7 @@ export interface McpCommandOptions extends SharedCommandOptions {
 }
 
 export interface StatusCommandOptions extends SharedCommandOptions {
+  readonly module?: string | undefined;
   readonly slice?: string | undefined;
   readonly attention?: boolean | undefined;
   readonly caps?: boolean | undefined;
@@ -508,6 +509,7 @@ const UP_OPTION_SPEC = { mirror: optStrSpec, recovery: optBoolSpec, webhook_addr
 const DOWN_OPTION_SPEC = { mirror: optStrSpec } as const;
 const MCP_OPTION_SPEC = { mcp_addr: optStrSpec } as const;
 const STATUS_OPTION_SPEC = {
+  module: optStrSpec,
   slice: optStrSpec,
   attention: optBoolSpec,
   caps: optBoolSpec,

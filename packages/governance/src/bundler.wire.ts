@@ -20,7 +20,7 @@ import {
 } from "@capcli/runtime";
 import { CELL_BOOTSTRAP, SCENARIO_BOOTSTRAP } from "./bundler-bootstrap.core.js";
 import { type StagedLoadResult, parseLoadResult, parseScenarioOutcomes } from "./bundler.core.js";
-import type { ScenarioHarnessArtifacts, ScenarioRunOutcome } from "./verify.types.js";
+import type { ScenarioHarnessArtifacts, ScenarioRunOutcome, StagedScenarioFile } from "./verify.types.js";
 
 const CELL_BOOTSTRAP_PATH = ".capcli/load-bootstrap.ts";
 const CELL_REQUEST_PATH = ".capcli/descriptors.request.json";
@@ -129,7 +129,7 @@ export async function runScenarioBundle(input: {
   readonly stagingDir: string;
   readonly bundleDir: string;
   readonly snapPath: string;
-  readonly scenarioFiles: readonly string[];
+  readonly scenarioFiles: readonly StagedScenarioFile[];
   readonly harnessArtifacts: ScenarioHarnessArtifacts;
   readonly startMs: number;
 }): Promise<readonly ScenarioRunOutcome[]> {
@@ -144,7 +144,11 @@ export async function runScenarioBundle(input: {
       snapPath,
       startMs,
       artifacts: harnessArtifacts,
-      scenarios: scenarioFiles.map((file_path) => ({ id: file_path, file_path })),
+      scenarios: scenarioFiles.map((entry) => ({
+        id: entry.file_path,
+        file_path: entry.file_path,
+        module_id: entry.module_id ?? null,
+      })),
     }),
   );
   const outcome = await spawnIsolatedLoader(stagingDir, SCENARIO_BOOTSTRAP_PATH, SCENARIO_TIMEOUT_MS, false);

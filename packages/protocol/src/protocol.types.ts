@@ -193,7 +193,8 @@ export type CliFlagValueRule =
   | "sync_token"
   | "sync_have"
   | "after_cursor"
-  | "fields_list";
+  | "fields_list"
+  | "module_id";
 
 export interface CliFlagSpec {
   readonly cli_flag: string;

@@ -40,6 +40,7 @@ function buildScenarioHarnessArtifacts(artifacts: ExtractedBundleArtifacts): Sce
     views: artifacts.views,
     resources: artifacts.resources,
     externalViews: artifacts.externalViews,
+    resourceOwners: fromEntries(objectEntries(artifacts.resourceOwners).map(([id, owner]) => [id, owner ?? null])),
     cellManifests,
   };
 }

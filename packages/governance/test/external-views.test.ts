@@ -148,7 +148,7 @@ describe("external view spec decode + validate (offline)", () => {
 
   test("loaded descriptors key by provider.view and reject duplicates; loader spawns no provider binary", () => {
     const raw = [{ spec: JSON.parse(JSON.stringify(spec())), file_path: "/stage/contracts/views/graph.ts" }];
-    expect(Object.keys(parseLoadedExternalViewsCore(raw, (p) => p))).toEqual(["graph.neighbors"]);
+    expect(Object.keys(parseLoadedExternalViewsCore(raw, (p) => p).externalViews)).toEqual(["graph.neighbors"]);
     expect(() => parseLoadedExternalViewsCore([...raw, ...raw], (p) => p)).toThrow(/duplicate external view/);
     expect(CELL_BOOTSTRAP).toContain("request.externalViews");
     expect(CELL_BOOTSTRAP).not.toContain("Bun.spawn");
@@ -398,6 +398,7 @@ describe("scenario sim_mock external query", () => {
             ],
           }),
         },
+        resourceOwners: {},
         cellManifests: {},
       };
       const harness = createScenarioHarness(store, dir, artifacts, "tenant_a", 1_700_000_000_000);

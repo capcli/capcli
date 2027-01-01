@@ -770,16 +770,82 @@ function proveSelectAt(input: {
 const comparableViewSpecCore = (
   entry: ViewSpec & { readonly canonical_sql?: string | undefined; readonly distinct?: boolean | undefined },
 ): string => {
-  const { key_cell, priority_col, params, canonical_sql: _canonical_sql, distinct: _distinct, ...rest } = entry;
+  const {
+    key_cell,
+    priority_col,
+    params,
+    canonical_sql: _canonical_sql,
+    distinct: _distinct,
+    module: _module,
+    visibility: _visibility,
+    ...rest
+  } = entry;
   return canonicalizeJcs({ ...rest, key_cell: key_cell ?? null, priority_col: priority_col ?? null, params: params ?? [] });
 };
 
-export function proveViewEntryCore(
+const eqCellTypeRefs = (left: Expr, right: Expr): readonly string[] => {
+  const l = unwrap(left);
+  const r = unwrap(right);
+  if (l.k === "col" && l.name === "cell_type" && r.k === "str") return [r.val];
+  if (r.k === "col" && r.name === "cell_type" && l.k === "str") return [l.val];
+  return [];
+};
+
+const binCellTypeRefs = (u: Extract<Expr, { k: "bin" }>): readonly string[] => {
+  const pair = eqOperands(u);
+  const eqRefs = pair === null ? [] : eqCellTypeRefs(pair[0], pair[1]);
+  const neRefs = u.op === "<>" || u.op === "!=" ? eqCellTypeRefs(u.left, u.right) : [];
+  return [...eqRefs, ...neRefs, ...collectCellTypeRefsExpr(u.left), ...collectCellTypeRefsExpr(u.right)];
+};
+
+const inCellTypeRefs = (u: Extract<Expr, { k: "in" }>): readonly string[] => {
+  const target = unwrap(u.expr);
+  const listed =
+    target.k === "col" && target.name === "cell_type"
+      ? u.items.flatMap((item) => {
+          const value = unwrap(item);
+          return value.k === "str" ? [value.val] : [];
+        })
+      : [];
+  return [...listed, ...collectCellTypeRefsExpr(u.expr), ...u.items.flatMap((item) => collectCellTypeRefsExpr(item))];
+};
+
+const caseCellTypeRefs = (u: Extract<Expr, { k: "case" }>): readonly string[] => [
+  ...u.branches.flatMap((branch) => [...collectCellTypeRefsExpr(branch.when), ...collectCellTypeRefsExpr(branch.thenExpr)]),
+  ...(u.elseExpr === null ? [] : collectCellTypeRefsExpr(u.elseExpr)),
+];
+
+const collectCellTypeRefsExpr = (expr: Expr): readonly string[] => {
+  const u = unwrap(expr);
+  if (u.k === "bin") return binCellTypeRefs(u);
+  if (u.k === "in") return inCellTypeRefs(u);
+  if (u.k === "not" || u.k === "neg" || u.k === "cast" || u.k === "is_null") return collectCellTypeRefsExpr(u.expr);
+  if (u.k === "call") return u.args.flatMap((arg) => collectCellTypeRefsExpr(arg));
+  if (u.k === "case") return caseCellTypeRefs(u);
+  return [];
+};
+
+const collectCellTypeRefsSelect = (select: ProvenSelect): readonly string[] => [
+  ...select.ast.projs.flatMap((proj) => collectCellTypeRefsExpr(proj.expr)),
+  ...select.ast.onExprs.flatMap((onExpr) => collectCellTypeRefsExpr(onExpr)),
+  ...(select.ast.where === null ? [] : collectCellTypeRefsExpr(select.ast.where)),
+  ...(select.ast.having === null ? [] : collectCellTypeRefsExpr(select.ast.having)),
+  ...select.ast.sources.flatMap((source) => (source.kind === "table" ? [] : collectCellTypeRefsSelect(source.sub))),
+  ...Object.values(select.ctes).flatMap((cte) => collectCellTypeRefsSelect(cte)),
+  ...(select.keyCell === undefined ? [] : [select.keyCell]),
+];
+
+interface ProvenViewWithRefs {
+  readonly entry: ProvenViewEntry;
+  readonly cell_type_refs: readonly string[];
+}
+
+export function proveViewEntryWithRefsCore(
   viewId: string,
   sqlText: string,
   stateSchemas: Readonly<Record<string, SchemaNode>>,
   expected?: ViewSpec,
-): ProvenViewEntry {
+): ProvenViewWithRefs {
   assertEntityId(viewId, "view id");
   const toks = tokenizeSql(viewId, sqlText);
   if (toks.length === 0) throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: empty SQL`, culprit: "cell" });
@@ -818,7 +884,19 @@ export function proveViewEntryCore(
       culprit: "engine",
     });
   }
-  return entry;
+  const refs = new Set<string>([
+    ...collectCellTypeRefsSelect(proven.value),
+    ...(directives["cell"] === undefined ? [] : [directives["cell"]]),
+    ...(resolved.keyCell === undefined ? [] : [resolved.keyCell]),
+  ]);
+  return { entry, cell_type_refs: [...refs].sort(cmpLex) };
 }
+
+export const proveViewEntryCore = (
+  id: string,
+  sql: string,
+  schemas: Readonly<Record<string, SchemaNode>>,
+  exp?: ViewSpec,
+): ProvenViewEntry => proveViewEntryWithRefsCore(id, sql, schemas, exp).entry;
 
 export const SQL_PROOF_TABLES: Readonly<Record<string, Readonly<Record<string, ColType>>>> = { ...SQL_TABLES };

@@ -19,7 +19,9 @@ export type {
   CellTurnHandlerArgs,
   CellViewSlot,
   EffectLike,
+  EntityVisibility,
   ExpectedEffectSpec,
+  ModuleFields,
   PrefetchBindingSpec,
   PrefetchParamBinding,
   TransitionPair,
@@ -363,7 +365,25 @@ export type {
   UnwrappedSchemaMeta,
 } from "./schema-traverse.core.js";
 export { RESOURCE_AUTH_SPEC, rankApprovalGateMessage, validateResourceSpec, validateWebhookScopeCore } from "./resource-validate.core.js";
-export { STARTER_CONTRACTS_DTS, normalizeVaultBackendCore, parseRootConfig, parseSystemManifest } from "./system-manifest.core.js";
+export {
+  STARTER_CONTRACTS_DTS,
+  normalizeVaultBackendCore,
+  parseRootConfig,
+  parseSystemManifest,
+  parseSystemModulesCore,
+} from "./system-manifest.core.js";
+export {
+  ENTITY_VISIBILITIES,
+  MODULE_FIELD_SPEC,
+  MODULE_SOURCE_DIRS,
+  assertModulePrefixCore,
+  decodeModuleFieldsCore,
+  decodeModuleFieldsOfCore,
+  isModuleIdCore,
+  isModuleIdQualifiedCore,
+  isPrivateModuleTargetCore,
+} from "./module.core.js";
+export type { PrivateModuleTargetInput } from "./module.core.js";
 export { assertSafeEgressUrl, isBlockedIp } from "./ssrf.core.js";
 export type { EgressUrlOpts } from "./ssrf.core.js";
 export {
@@ -605,6 +625,8 @@ export type {
   WorkerConfig,
   WorkerSandboxMode,
   JournalArchiveMode,
+  ModuleExportsSpec,
+  ModuleManifestEntry,
   OutputFormat,
   RegistryCellEntry,
   RegistryColumnType,
@@ -696,6 +718,7 @@ export type {
 export type {
   CapsCellEntry,
   CapsCoverage,
+  CapsModuleEntry,
   CapsResourceEntry,
   CapsResult,
   DriftEntry,

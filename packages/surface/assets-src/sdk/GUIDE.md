@@ -92,6 +92,31 @@ declared in `resources/<id>.ts` with `resource()`; the io-server executes
 HTTP with vault secrets — cells never see secret values. Mark secret-bearing
 reply fields `.secret()` so redaction and leak scans cover them.
 
+## Modules
+
+- A module vendors flat at `modules/<id>/` (same `cells/ views/ resources/
+  contracts/views/ lib/ scenarios/` layout) and is declared in
+  `system.manifest` `modules[]` with `source: "modules/<id>"`, its canonical
+  `sha256`, and `exports`. No module-to-module dependencies.
+- Author every module entity with the explicit `<id>__<local>` prefix spelled
+  out — cells, views, external-view providers, resources, `topic.<id>__*`,
+  `endpoint://<id>__*`, `vault://<id>__*`. Exactly one `__`; there is no AST
+  linker or renaming pass.
+- `modules[].exports` (`cells`, `views`, `external_views`, `resources`) is the
+  sole visibility SSOT: listed = `public`, unlisted = `private`. There is no
+  `.visibility()`/`.module()` builder call; `.meta("module", "<id>")` is
+  passive CDC `meta_tags` filtering only, with zero auth semantics.
+- Inside a module, `ctx.send`/`ctx.io`/`ctx.awaitSend`/`ctx.awaitIo` and
+  `s.ref()` targets must be static string literals: dynamic targets fail
+  verify with `E_VERIFY_AST`. Root or cross-module
+  references to a `private` target fail verify with `E_VERIFY_SCOPE`; runtime
+  emits to `private` from outside the module fail `E_CONTRACT_VIOLATION`
+  (exit 1), even under wildcard rights.
+- Grant public exports by exact right (`emit:<id>__<cell>.<msg>`); namespace
+  wildcards like `emit:<id>__*` are rejected. Per-module `lib/` budget:
+  300 LOC/file, 1,500 LOC/module. Root `contracts.d.ts` shows public exports
+  only; the module-local tier shows the module's full surface.
+
 ## Workflow
 
 1. `capcli status --caps` → `capcli inspect <cell>` → `capcli help <verb>`.

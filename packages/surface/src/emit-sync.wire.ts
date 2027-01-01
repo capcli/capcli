@@ -15,6 +15,7 @@ import { type ScopeMetadata, type TransportInvocationInput, ViewSigError } from 
 import { parseToken } from "@dyffr/viewsig";
 import { extractFenceTargetKeyCore } from "./fence-key.core.js";
 import { runQueryCycle } from "./query-sync.wire.js";
+import { assertExternalViewQueryableCore } from "./surface-policy.core.js";
 
 import { buildSyncCryptoProvider } from "./sync-cache.wire.js";
 import { checkEmitIfState } from "./sync-emit.wire.js";
@@ -88,6 +89,7 @@ export async function checkEmitPreFlight(
   if (scopeMeta.command === "caps" || scopeMeta.command === "turns") {
     throw new ViewSigError("SCOPE_MISMATCH", `${scopeMeta.command} token cannot be used as --if-state fence`);
   }
+  assertExternalViewQueryableCore(registry, scopeMeta.command);
   const viewEntry = resolveRegisteredViewEntryCore(registry, scopeMeta.command);
   const targetKey = extractFenceTargetKeyCore(target, payloadObj, viewEntry, registry);
   const scopedParams = extractScopeParamsCore(scopeMeta);

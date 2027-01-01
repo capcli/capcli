@@ -1,10 +1,19 @@
 import { assertClosedKeys, decodeStruct, reqObjValue } from "./decode.core.js";
 import { DiagCode, contractFail, createCapcliError } from "./diagnostics.core.js";
-import { assertEntityId } from "./ids.core.js";
+import { SHA256_HEX_RE, assertEntityId } from "./ids.core.js";
 import { parseJcsObjectCore } from "./jcs.core.js";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, FROZEN_LIMITS, SYSTEM_MANIFEST_VERSION } from "./limits.core.js";
-import { isArrayOf } from "./object.core.js";
-import type { CapcliRootConfig, SystemBlobConfig, SystemLimits, SystemManifest, VaultBackend } from "./system.types.js";
+import { isModuleIdCore, isModuleIdQualifiedCore } from "./module.core.js";
+import { isArrayOf, isJcsObject } from "./object.core.js";
+import type {
+  CapcliRootConfig,
+  ModuleExportsSpec,
+  ModuleManifestEntry,
+  SystemBlobConfig,
+  SystemLimits,
+  SystemManifest,
+  VaultBackend,
+} from "./system.types.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
 export const STARTER_CONTRACTS_DTS: string = `declare module "@capcli/sdk" {
@@ -107,6 +116,60 @@ export function parseViewProvidersCore(raw: JcsValue | undefined, label: string)
   return Object.freeze(providers);
 }
 
+const MODULE_ENTRY_KEYS: readonly string[] = ["id", "source", "sha256", "exports"];
+const MODULE_EXPORT_KEYS: readonly string[] = ["cells", "views", "external_views", "resources"];
+
+const parseModuleExportList = (raw: JcsValue | undefined, moduleId: string, key: string, owner: string): readonly string[] => {
+  const label = `${owner} modules.${moduleId}.exports.${key}`;
+  if (!isArrayOf(raw) || !raw.every((item): item is string => typeof item === "string"))
+    contractFail(`${label} must be an array of entity id strings`);
+  for (const entry of raw) {
+    const qualified =
+      key === "external_views"
+        ? entry.split(".").length === 2 &&
+          isModuleIdQualifiedCore(entry.split(".")[0] ?? "", moduleId) &&
+          isModuleIdCore(entry.split(".")[1] ?? "")
+        : isModuleIdQualifiedCore(entry, moduleId);
+    if (!qualified) contractFail(`${label} entry ${JSON.stringify(entry)} must be qualified as ${JSON.stringify(`${moduleId}__<local>`)}`);
+  }
+  if (new Set(raw).size !== raw.length) contractFail(`${label} must be unique`);
+  return Object.freeze([...raw]);
+};
+
+const parseModuleExports = (raw: JcsValue | undefined, moduleId: string, owner: string): ModuleExportsSpec => {
+  const obj = reqObjValue(raw, `${owner} modules.${moduleId}.exports`);
+  assertClosedKeys(obj, MODULE_EXPORT_KEYS, `${owner} modules.${moduleId}.exports`);
+  return Object.freeze({
+    cells: parseModuleExportList(obj["cells"], moduleId, "cells", owner),
+    views: parseModuleExportList(obj["views"], moduleId, "views", owner),
+    external_views: parseModuleExportList(obj["external_views"], moduleId, "external_views", owner),
+    resources: parseModuleExportList(obj["resources"], moduleId, "resources", owner),
+  });
+};
+
+const parseModuleEntry = (raw: JcsValue, index: number, owner: string): ModuleManifestEntry => {
+  const label = `${owner} modules[${index}]`;
+  if (!isJcsObject(raw)) contractFail(`${label} must be an object`);
+  assertClosedKeys(raw, MODULE_ENTRY_KEYS, label);
+  const id = raw["id"];
+  if (typeof id !== "string" || !isModuleIdCore(id))
+    contractFail(`${label}.id ${JSON.stringify(id)} must be a snake_case module id without __`);
+  const source = raw["source"];
+  if (source !== `modules/${id}`) contractFail(`${label}.source must be ${JSON.stringify(`modules/${id}`)}`);
+  const sha256 = raw["sha256"];
+  if (typeof sha256 !== "string" || !SHA256_HEX_RE.test(sha256)) contractFail(`${label}.sha256 must be a lowercase 64-hex sha256 digest`);
+  return Object.freeze({ id, source, sha256, exports: parseModuleExports(raw["exports"], id, owner) });
+};
+
+export function parseSystemModulesCore(raw: JcsValue | undefined, owner = "system.manifest"): readonly ModuleManifestEntry[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!isArrayOf(raw)) contractFail(`${owner} modules must be an array of module entries`);
+  const modules = raw.map((entry, index) => parseModuleEntry(entry, index, owner));
+  const ids = modules.map((entry) => entry.id);
+  if (new Set(ids).size !== ids.length) contractFail(`${owner} modules ids must be unique`);
+  return Object.freeze(modules);
+}
+
 export function parseSystemManifest(rawJson: string | null): SystemManifest {
   if (rawJson === null) {
     return Object.freeze({
@@ -118,7 +181,7 @@ export function parseSystemManifest(rawJson: string | null): SystemManifest {
   if (rawJson.length === 0 || rawJson.length > FROZEN_LIMITS.MAX_RPC_BYTES)
     contractFail(`system.manifest must be 1..${FROZEN_LIMITS.MAX_RPC_BYTES} bytes`);
   const doc = parseJcsObjectCore(rawJson, "system.manifest");
-  assertClosedKeys(doc, ["capcli_version", "view_providers", "limits", "blobs"], "system.manifest");
+  assertClosedKeys(doc, ["capcli_version", "view_providers", "modules", "limits", "blobs"], "system.manifest");
   const version = doc["capcli_version"];
   if (typeof version !== "string" || version.length === 0) contractFail("system.manifest capcli_version must be a non-empty string");
   if (version !== SYSTEM_MANIFEST_VERSION)
@@ -127,9 +190,11 @@ export function parseSystemManifest(rawJson: string | null): SystemManifest {
   const blobsRaw = doc["blobs"];
   if (limitsRaw === undefined || blobsRaw === undefined) contractFail("system.manifest requires limits and blobs");
   const viewProviders = parseViewProvidersCore(doc["view_providers"], "system.manifest");
+  const modules = parseSystemModulesCore(doc["modules"]);
   return Object.freeze({
     capcli_version: version,
     ...(viewProviders !== undefined ? { view_providers: viewProviders } : {}),
+    ...(modules !== undefined ? { modules } : {}),
     limits: parseLimits(limitsRaw),
     blobs: parseBlobs(blobsRaw),
   });

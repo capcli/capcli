@@ -32,6 +32,10 @@ export {
   transitionPendingApply,
 } from "./pending-apply.wire.js";
 
+export type { ContractsAudience } from "./contracts-dts.core.js";
+export { emitContractsDtsCore } from "./contracts-dts.core.js";
+export type { ModuleDigestEntry } from "./modules.core.js";
+export { computeModuleDigestCore } from "./modules.core.js";
 export { createScenarioHarness } from "./scenario-run.wire.js";
 export { recordDenialAndCheckThrash } from "./thrash.wire.js";
 export type {

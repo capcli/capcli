@@ -62,6 +62,7 @@ const artifacts: ScenarioHarnessArtifacts = {
   views: {},
   resources: { stripe },
   externalViews: {},
+  resourceOwners: {},
   cellManifests: {},
 };
 

@@ -2,11 +2,16 @@ import {
   type CapcliVerb,
   type CliCommandSpec,
   DiagCode,
+  type EntityVisibility,
   FROZEN_LIMITS,
   type InspectCommandOptions,
+  type ModuleManifestEntry,
   type ParsedCommand,
+  type RegistryJson,
   type VerbResult,
+  cmpLex,
   createCapcliError,
+  isModuleIdQualifiedCore,
   parseRootConfig,
   resolveCommandSpec,
   stripBearerPrefix,
@@ -123,4 +128,143 @@ export function assertKnownSlice(known: ReadonlySet<string>, sliceCell: string):
     remedy: `unknown --slice cell ${JSON.stringify(sliceCell)}; known cells: ${[...known].sort().join(", ") || "(none)"}`,
     culprit: "caller",
   });
+}
+
+type ModuleEntityKind = "cells" | "views" | "external_views" | "resources";
+
+export function moduleIdsOfRegistryCore(registry: RegistryJson | null): readonly string[] {
+  return (registry?.modules ?? []).map((entry) => entry.id).sort(cmpLex);
+}
+
+function moduleEntryOfCore(registry: RegistryJson | null, moduleId: string): ModuleManifestEntry | undefined {
+  return registry?.modules?.find((entry) => entry.id === moduleId);
+}
+
+export function qualifiedModuleOwnerCore(registry: RegistryJson | null, entityId: string): string | undefined {
+  if (!isModuleIdQualifiedCore(entityId)) return undefined;
+  const owner = entityId.slice(0, entityId.indexOf("__"));
+  return moduleEntryOfCore(registry, owner) === undefined ? undefined : owner;
+}
+
+export function entityModuleOwnerCore(
+  registry: RegistryJson | null,
+  entityId: string,
+  stampedModule: string | undefined,
+): string | undefined {
+  if (stampedModule !== undefined && moduleEntryOfCore(registry, stampedModule) !== undefined) return stampedModule;
+  return qualifiedModuleOwnerCore(registry, entityId);
+}
+
+function isPrivateModuleEntityCore(
+  registry: RegistryJson | null,
+  kind: ModuleEntityKind,
+  entityId: string,
+  stampedModule: string | undefined,
+  stampedVisibility: EntityVisibility | undefined,
+): boolean {
+  if (stampedVisibility === "private") return true;
+  const owner = entityModuleOwnerCore(registry, entityId, stampedModule);
+  if (owner === undefined) return false;
+  const entry = moduleEntryOfCore(registry, owner);
+  if (entry === undefined) return false;
+  return !entry.exports[kind].includes(entityId);
+}
+
+export function isPrivateCellCore(registry: RegistryJson | null, cellId: string): boolean {
+  const cell = registry?.cells[cellId];
+  if (cell === undefined) return false;
+  return isPrivateModuleEntityCore(registry, "cells", cellId, cell.module, cell.visibility);
+}
+
+export function isPrivateViewCore(registry: RegistryJson | null, viewId: string): boolean {
+  const view = registry?.views[viewId];
+  if (view !== undefined) return isPrivateModuleEntityCore(registry, "views", viewId, view.module, view.visibility);
+  const external = registry?.external_views?.[viewId];
+  if (external !== undefined) return isPrivateModuleEntityCore(registry, "external_views", viewId, external.module, external.visibility);
+  return false;
+}
+
+export function isPrivateResourceCore(registry: RegistryJson | null, resourceId: string): boolean {
+  if (registry?.resources[resourceId] === undefined) return false;
+  return isPrivateModuleEntityCore(registry, "resources", resourceId, undefined, undefined);
+}
+
+const privateTargetRemedy = (kind: string, entityId: string): string =>
+  `private module ${kind} ${JSON.stringify(entityId)} is not callable from external or cross-module callers; emit/query a public export instead`;
+
+export function assertExternalCellCallableCore(registry: RegistryJson | null, cellId: string): void {
+  if (isPrivateCellCore(registry, cellId))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: privateTargetRemedy("cell", cellId), culprit: "caller" });
+}
+
+export function assertExternalViewQueryableCore(registry: RegistryJson | null, viewId: string): void {
+  if (isPrivateViewCore(registry, viewId))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: privateTargetRemedy("view", viewId), culprit: "caller" });
+}
+
+export function assertExternalResourceCallableCore(registry: RegistryJson | null, resourceId: string): void {
+  if (isPrivateResourceCore(registry, resourceId))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: privateTargetRemedy("resource", resourceId),
+      culprit: "caller",
+    });
+}
+
+export function assertKnownModuleCore(registry: RegistryJson | null, moduleId: string): void {
+  if (moduleEntryOfCore(registry, moduleId) !== undefined) return;
+  throw createCapcliError({
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    remedy: `unknown --module ${JSON.stringify(moduleId)}; known modules: ${moduleIdsOfRegistryCore(registry).join(", ") || "(none)"}`,
+    culprit: "caller",
+  });
+}
+
+export function assertKnownSliceOrModuleCore(knownCells: ReadonlySet<string>, knownModules: ReadonlySet<string>, slice: string): void {
+  if (slice.length === 0 || knownCells.has(slice) || knownModules.has(slice)) return;
+  throw createCapcliError({
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    remedy: `unknown --slice ${JSON.stringify(slice)}; known cells: ${[...knownCells].sort(cmpLex).join(", ") || "(none)"}; known modules: ${[...knownModules].sort(cmpLex).join(", ") || "(none)"}`,
+    culprit: "caller",
+  });
+}
+
+const NAMESPACE_WILDCARD_RE = /^(emit|view|io|approve):([a-z][a-z0-9_]*)__(\*.*|\*\..*)$/;
+
+function namespaceWildcardModuleCore(right: string): string | undefined {
+  const match = NAMESPACE_WILDCARD_RE.exec(right);
+  return match?.[2];
+}
+
+export function assertGrantableModuleRightCore(registry: RegistryJson | null, right: string): void {
+  const wildcardModule = namespaceWildcardModuleCore(right);
+  if (wildcardModule !== undefined)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `module namespace wildcard right ${JSON.stringify(right)} is not grantable; grant explicit public exports only, never ${JSON.stringify(`${right.split(":")[0]}:${wildcardModule}__*`)}`,
+      culprit: "caller",
+    });
+  if (registry === null) return;
+  const tokens = right.split(/[:.]/).filter((token) => token.length > 0 && token !== "*");
+  const privateToken = tokens.some(
+    (token) => isPrivateCellCore(registry, token) || isPrivateViewCore(registry, token) || isPrivateResourceCore(registry, token),
+  );
+  const externalHit = Object.keys(registry.external_views ?? {}).some(
+    (externalId) => right === `view:${externalId}` && isPrivateViewCore(registry, externalId),
+  );
+  if (privateToken || externalHit)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `private module target in right ${JSON.stringify(right)} is not grantable; grant explicit public exports only`,
+      culprit: "caller",
+    });
+}
+
+export function assertStatusModuleSliceCore(
+  registry: RegistryJson | null,
+  opts: { readonly module?: string | undefined; readonly slice?: string | undefined },
+): void {
+  if (opts.module !== undefined) assertKnownModuleCore(registry, opts.module);
+  if (opts.slice !== undefined)
+    assertKnownSliceOrModuleCore(new Set(Object.keys(registry?.cells ?? {})), new Set(moduleIdsOfRegistryCore(registry)), opts.slice);
 }

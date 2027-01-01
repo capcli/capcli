@@ -41,6 +41,9 @@ import { reproveBundleViewsCore } from "./bundle-views-reprove.core.js";
 import { bundleCellWorkers, loadStagedExports } from "./bundler.wire.js";
 import { emitContractsDtsCore } from "./contracts-dts.core.js";
 import {
+  type LoadedCellDescriptor,
+  type LoadedExternalViewsCore,
+  type LoadedResourcesCore,
   type ResourceSpecDecoder,
   buildCellModulesCore,
   entryPathsForCore,
@@ -48,6 +51,16 @@ import {
   parseLoadedExternalViewsCore,
   parseLoadedResourcesCore,
 } from "./loaded-cells.core.js";
+import {
+  type EntityStampCore,
+  type ModuleIndexCore,
+  assertNoDiagsCore,
+  buildModuleIndexCore,
+  checkEntityPrefixCore,
+  checkModuleExportsResolveCore,
+  checkSelfDeclaredStampCore,
+  deriveStampCore,
+} from "./modules.core.js";
 import { resolveRepoPackagesDir, stageSourceArchive } from "./staging.wire.js";
 import type { ExtractedBundleArtifacts, SignedStagedBundle, StagedSourceTexts } from "./verify.types.js";
 
@@ -165,6 +178,102 @@ export function materializeStagedBundle(bundlesDir: string, staged: SignedStaged
   return signed;
 }
 
+type LoadedCells = Readonly<Record<string, LoadedCellDescriptor>>;
+
+type OwnersByPath = ReadonlyMap<string, string | undefined>;
+
+function stampLoadedCells(
+  index: ModuleIndexCore,
+  loadedCells: LoadedCells,
+  ownersByPath: OwnersByPath,
+  cellFileIdByPath: ReadonlyMap<string, string>,
+  displayPath: (filePath: string) => string,
+): ReadonlyMap<string, EntityStampCore | undefined> {
+  const stampsByCellId = new Map<string, EntityStampCore | undefined>();
+  for (const [cellId, descriptor] of objectEntries(loadedCells)) {
+    const owner = ownersByPath.get(descriptor.file_path);
+    assertNoDiagsCore(checkEntityPrefixCore(index, "cell", cellId, owner));
+    const stamp = deriveStampCore(index, "cells", cellId, owner);
+    assertNoDiagsCore(checkSelfDeclaredStampCore(`cell ${cellId}`, descriptor.manifest, stamp));
+    const metaModule = descriptor.manifest.meta?.["module"];
+    if (owner !== undefined && metaModule !== undefined && metaModule !== owner)
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_COMPILE,
+        remedy: `cell ${cellId} meta.module ${JSON.stringify(metaModule)} contradicts owning module ${owner}`,
+        culprit: "cell",
+      });
+    if (owner === undefined && typeof metaModule === "string" && index.by_id.has(metaModule))
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_COMPILE,
+        remedy: `root cell ${cellId} meta.module ${JSON.stringify(metaModule)} claims module ownership`,
+        culprit: "cell",
+      });
+    if (owner !== undefined && cellFileIdByPath.get(descriptor.file_path) !== cellId)
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_COMPILE,
+        remedy: `module cell file ${displayPath(descriptor.file_path)} must be named for cell ${cellId}`,
+        culprit: "cell",
+      });
+    stampsByCellId.set(cellId, stamp);
+  }
+  return stampsByCellId;
+}
+
+function assertLoadedResourcesCore(
+  index: ModuleIndexCore,
+  loadedResources: LoadedResourcesCore,
+  resourceFileIdByPath: ReadonlyMap<string, string>,
+  displayPath: (filePath: string) => string,
+): void {
+  for (const [resourceId, owner] of objectEntries(loadedResources.owners)) {
+    assertNoDiagsCore(checkEntityPrefixCore(index, "resource", resourceId, owner));
+    const path = loadedResources.paths[resourceId];
+    if (owner !== undefined && path !== undefined && resourceFileIdByPath.get(path) !== resourceId)
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_COMPILE,
+        remedy: `module resource file ${displayPath(path)} must be named for resource ${resourceId}`,
+        culprit: "cell",
+      });
+  }
+}
+
+function stampLoadedExternalViewsCoreViews(
+  index: ModuleIndexCore,
+  loadedExternal: LoadedExternalViewsCore,
+): LoadedExternalViewsCore["externalViews"] {
+  const externalViews: Record<string, LoadedExternalViewsCore["externalViews"][string]> = {};
+  for (const [key, spec] of objectEntries(loadedExternal.externalViews)) {
+    const owner = loadedExternal.owners[key];
+    assertNoDiagsCore(checkEntityPrefixCore(index, "external view provider", spec.provider, owner));
+    const stamp = deriveStampCore(index, "external_views", key, owner);
+    assertNoDiagsCore(checkSelfDeclaredStampCore(`external view ${key}`, spec, stamp));
+    externalViews[key] = stamp === undefined ? spec : { ...spec, module: stamp.module, visibility: stamp.visibility };
+  }
+  return externalViews;
+}
+
+function sliceBundleCellIds(
+  loadedCells: LoadedCells,
+  ownersByPath: OwnersByPath,
+  slice: string | undefined,
+  sliceModule: string | undefined,
+): ReadonlySet<string> | undefined {
+  if (sliceModule !== undefined)
+    return new Set(
+      objectEntries(loadedCells)
+        .filter(([, descriptor]) => ownersByPath.get(descriptor.file_path) === sliceModule)
+        .map(([cellId]) => cellId),
+    );
+  if (slice === undefined) return undefined;
+  if (!Object.hasOwn(loadedCells, slice))
+    throw new CapcliDomainError(
+      "VerifySliceError",
+      EXIT_CODES.ERROR,
+      createDiagnostic({ code: DiagCode.E_VERIFY_SCOPE, remedy: `slice ${slice} not found`, culprit: "caller" }),
+    );
+  return new Set([slice]);
+}
+
 export async function loadAndBundleArtifacts(
   stagingDir: string,
   sources: StagedSourceTexts,
@@ -179,29 +288,51 @@ export async function loadAndBundleArtifacts(
   if (firstError !== undefined)
     throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `${firstError[0]}: ${firstError[1]}`, culprit: "cell" });
   const displayPath = (filePath: string): string => normPosix(relativizeWorkspacePath(stagingDir, filePath));
+  const index = buildModuleIndexCore(sources.systemManifest.modules);
+  const ownersByPath = new Map<string, string | undefined>([
+    ...objectValues(sources.cellSources).map((s) => [s.file_path, s.module_id] as const),
+    ...objectValues(sources.resourceSources).map((s) => [s.file_path, s.module_id] as const),
+    ...objectValues(sources.externalViewSources).map((s) => [s.file_path, s.module_id] as const),
+  ]);
   const loadedCells = parseLoadedCellsCore(loaded.rawCells, displayPath);
-  const loadedResources = parseLoadedResourcesCore(loaded.rawResources, displayPath, decodeResource);
-  const loadedExternalViews = parseLoadedExternalViewsCore(loaded.rawExternalViews, displayPath);
+  const cellFileIdByPath = new Map(objectEntries(sources.cellSources).map(([id, s]) => [s.file_path, id]));
+  const stampsByCellId = stampLoadedCells(index, loadedCells, ownersByPath, cellFileIdByPath, displayPath);
+  const loadedResources = parseLoadedResourcesCore(loaded.rawResources, displayPath, decodeResource, ownersByPath);
+  const resourceFileIdByPath = new Map(objectEntries(sources.resourceSources).map(([id, s]) => [s.file_path, id]));
+  assertLoadedResourcesCore(index, loadedResources, resourceFileIdByPath, displayPath);
+  const loadedExternal = parseLoadedExternalViewsCore(loaded.rawExternalViews, displayPath, ownersByPath);
+  const externalViews = stampLoadedExternalViewsCoreViews(index, loadedExternal);
   const slice = sliceCell !== undefined && sliceCell.length > 0 ? sliceCell : undefined;
-  if (slice !== undefined && !Object.hasOwn(loadedCells, slice)) {
-    throw new CapcliDomainError(
-      "VerifySliceError",
-      EXIT_CODES.ERROR,
-      createDiagnostic({ code: DiagCode.E_VERIFY_SCOPE, remedy: `slice ${slice} not found`, culprit: "caller" }),
-    );
-  }
-  const bundled = bundleCellWorkers(stagingDir, entryPathsForCore(loadedCells, slice));
+  const sliceModule = slice !== undefined && index.by_id.has(slice) ? slice : undefined;
+  assertNoDiagsCore(
+    checkModuleExportsResolveCore(
+      index,
+      {
+        cells: new Set(Object.keys(loadedCells)),
+        views: new Set(sources.views.map((view) => view.id)),
+        external_views: new Set(Object.keys(externalViews)),
+        resources: new Set(Object.keys(loadedResources.resources)),
+      },
+      sliceModule,
+    ),
+  );
+  const bundleCellIds = sliceBundleCellIds(loadedCells, ownersByPath, slice, sliceModule);
+  const bundled = bundleCellWorkers(stagingDir, entryPathsForCore(loadedCells, bundleCellIds));
   const sourceTextByPath = new Map<string, string>(objectValues(sources.cellSources).map((s) => [s.file_path, s.source_text]));
-  const { cellModules, registryCells } = buildCellModulesCore(loadedCells, slice, sourceTextByPath, bundled);
+  const { cellModules, registryCells } = buildCellModulesCore(loadedCells, bundleCellIds, sourceTextByPath, bundled, stampsByCellId);
   return {
     systemManifest: sources.systemManifest,
     libFileLocs: sources.libFileLocs,
     cellModules,
     registryCells,
     views: fromEntries(sources.views.map((v) => [v.id, v])),
-    resources: loadedResources,
-    externalViews: loadedExternalViews,
-    scenarioFiles: objectValues(sources.scenarioSources).map((s) => s.file_path),
+    resources: loadedResources.resources,
+    externalViews,
+    resourceOwners: loadedResources.owners,
+    scenarioFiles: objectValues(sources.scenarioSources).map((s) => ({
+      file_path: s.file_path,
+      ...(s.module_id !== undefined ? { module_id: s.module_id } : {}),
+    })),
   };
 }
 
@@ -224,7 +355,7 @@ export function buildBundleMetadata(input: BundleMetadataInput): SignedStagedBun
     bundleSha,
     bundleDir,
     registry,
-    contractsDts: emitContractsDtsCore(registry),
+    contractsDts: emitContractsDtsCore(registry, { kind: "public" }, systemManifest.modules),
     cellJsFiles: canonicalFiles,
     vaultRefs: [...new Set([...vaultRefs, ...collectVaultRefsCore(resources)])].sort(cmpLex),
   });

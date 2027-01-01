@@ -29,6 +29,7 @@ import {
   decodeUtf8,
   fromEntries,
   objectEntries,
+  parseSystemManifest,
   utf8Bytes,
 } from "@capcli/protocol";
 import { collectWorktreeArchive, createSemaphore, encodeBase64, joinPath, nowMs, readOptionalTextFile } from "@capcli/runtime";
@@ -39,7 +40,7 @@ import { projectCaps } from "./caps-projection.core.js";
 import { writeBundleFiles } from "./materialize.wire.js";
 import { checkSkillDriftCore, readSkillMdFile, renderSkillMd } from "./skill.wire.js";
 
-import { assertKnownSlice } from "./surface-policy.core.js";
+import { assertKnownSliceOrModuleCore, moduleIdsOfRegistryCore } from "./surface-policy.core.js";
 import type { SurfaceContext } from "./surface.types.js";
 
 const verifyGate = createSemaphore(2);
@@ -227,12 +228,19 @@ async function executeVerifyArchive(
     assertSurfaceAssetsIntegrity();
     const archive = remoteArchive ?? collectWorktreeArchive(ctx.workspaceDir, opts.slice);
     if (opts.slice !== undefined && opts.slice.length > 0) {
-      const known = new Set<string>(Object.keys(readActiveRegistry(store)?.cells ?? {}));
+      const registry = readActiveRegistry(store);
+      const knownCells = new Set<string>(Object.keys(registry?.cells ?? {}));
+      const knownModules = new Set<string>(moduleIdsOfRegistryCore(registry));
       for (const entry of archive.entries) {
         const match = /^cells\/([^/]+?)(?:\.ts|\/index\.ts)$/.exec(entry.path);
-        if (match?.[1] !== undefined) known.add(match[1]);
+        if (match?.[1] !== undefined) knownCells.add(match[1]);
+        const moduleMatch = /^modules\/([^/]+)\/cells\/([^/]+?)(?:\.ts|\/index\.ts)$/.exec(entry.path);
+        if (moduleMatch?.[2] !== undefined) knownCells.add(moduleMatch[2]);
+        if (entry.path === "system.manifest") {
+          for (const moduleEntry of parseSystemManifest(decodeUtf8(entry.bytes)).modules ?? []) knownModules.add(moduleEntry.id);
+        }
       }
-      assertKnownSlice(known, opts.slice);
+      assertKnownSliceOrModuleCore(knownCells, knownModules, opts.slice);
     }
     return await verifySystemArchive(store, archive, {
       fast: opts.fast,

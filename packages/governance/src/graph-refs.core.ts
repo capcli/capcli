@@ -14,6 +14,7 @@ import {
   objectEntries,
   schemaAtPath,
 } from "@capcli/protocol";
+import { type PrefetchMapCore, prefetchSlotsCore } from "./modules.core.js";
 
 const isCellEdge = (edge: string): boolean => !edge.startsWith("io.") && !edge.startsWith("topic.");
 
@@ -43,23 +44,21 @@ const SCHEMA_SHAPE_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode) =
 
 const schemaShape = (node: SchemaNode): JcsValue => SCHEMA_SHAPE_MAP[node.kind](node);
 
-const checkPrefetchViews = (
-  registry: RegistryJson,
-  label: string,
-  prefetch: Readonly<Record<string, { readonly view_id: string }>> | undefined,
-): readonly Diagnostic[] =>
-  objectEntries(prefetch ?? {})
-    .filter(([, p]) => !hasOwn(registry.views, p.view_id))
-    .map(([slot, p]) =>
-      createDiagnostic({
-        code: DiagCode.E_VERIFY_VIEW,
-        remedy:
-          registry.external_views !== undefined && hasOwn(registry.external_views, p.view_id)
-            ? `cell ${label} prefetch.${slot} references external view ${p.view_id}; Cell.prefetch[] accepts SQL Views only, ExternalViews are banned from prefetch`
-            : `cell ${label} prefetch.${slot} references non-workspace view ${p.view_id}`,
-        culprit: "cell",
-      }),
-    );
+const checkPrefetchViews = (registry: RegistryJson, label: string, prefetch: PrefetchMapCore | undefined): readonly Diagnostic[] =>
+  prefetchSlotsCore(prefetch).flatMap(({ slot, view_id: p_view_id }) =>
+    hasOwn(registry.views, p_view_id)
+      ? []
+      : [
+          createDiagnostic({
+            code: DiagCode.E_VERIFY_VIEW,
+            remedy:
+              registry.external_views !== undefined && hasOwn(registry.external_views, p_view_id)
+                ? `cell ${label} prefetch.${slot} references external view ${p_view_id}; Cell.prefetch[] accepts SQL Views only, ExternalViews are banned from prefetch`
+                : `cell ${label} prefetch.${slot} references non-workspace view ${p_view_id}`,
+            culprit: "cell",
+          }),
+        ],
+  );
 
 const checkExternalViewRegistryCore = (registry: RegistryJson): readonly Diagnostic[] =>
   objectEntries(registry.external_views ?? {}).flatMap(([key, spec]) => [

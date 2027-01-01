@@ -16,7 +16,7 @@ import {
   syncInstanceConfigFromFile,
   synthesizePii,
 } from "@capcli/engine";
-import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
+import { emitContractsDtsCore, fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
 import { ensureVaultKeyFile } from "@capcli/io-server";
 import {
   DiagCode,
@@ -37,6 +37,7 @@ import {
   isJcsObject,
   parseJcs,
   parseSignalTarget,
+  parseSystemManifest,
   utf8Bytes,
 } from "@capcli/protocol";
 import {
@@ -51,6 +52,7 @@ import {
   nowMs,
   pathExists,
   readConfinedBytes,
+  readOptionalTextFile,
   relativePath,
   removeTree,
   resolveCanonicalPath,
@@ -71,6 +73,7 @@ import { createS3Deps } from "./mirror-controller.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 import {
   renderInstanceConfig,
+  renderModuleTsconfig,
   renderRootConfig,
   renderScaffoldFromCorr,
   renderScaffoldTarget,
@@ -79,7 +82,7 @@ import {
 } from "./scaffold.core.js";
 import { syncSkillMd } from "./skill.wire.js";
 import { openReadonlyStore } from "./store-open.wire.js";
-import { assertKnownSlice } from "./surface-policy.core.js";
+import { assertKnownSliceOrModuleCore, moduleIdsOfRegistryCore } from "./surface-policy.core.js";
 import type { RemoteControlRpc, SurfaceContext } from "./surface.types.js";
 
 export function activeContracts(ctx: SurfaceContext): {
@@ -111,6 +114,19 @@ export function knownCellIds(ctx: SurfaceContext): ReadonlySet<string> {
   return known;
 }
 
+function knownModuleIds(ctx: SurfaceContext, registry?: RegistryJson | null): ReadonlySet<string> {
+  const known = new Set<string>(moduleIdsOfRegistryCore(registry ?? activeContracts(ctx).registry));
+  const manifestText = readOptionalTextFile(`${ctx.workspaceDir}/system.manifest`);
+  if (manifestText !== null) {
+    for (const entry of parseSystemManifest(manifestText).modules ?? []) known.add(entry.id);
+  }
+  return known;
+}
+
+function assertKnownInitSlice(ctx: SurfaceContext, slice: string, registry?: RegistryJson | null): void {
+  assertKnownSliceOrModuleCore(knownCellIds(ctx), knownModuleIds(ctx, registry), slice);
+}
+
 function initModeOf(head: string | undefined, options: InitCommandOptions): string {
   if (head === "scaffold" || options.from_corr !== undefined) return "scaffold";
   if (head === "resource" || options.openapi !== undefined) return "resource";
@@ -122,7 +138,7 @@ export function dryRunPlan(ctx: SurfaceContext, options: InitCommandOptions, pos
   if (options.profile !== undefined || options.template !== undefined) return templateDryRunResult(ctx, options);
   const head = positional[0];
   const mode = initModeOf(head, options);
-  if (options.slice !== undefined && options.slice.length > 0) assertKnownSlice(knownCellIds(ctx), options.slice);
+  if (options.slice !== undefined && options.slice.length > 0) assertKnownInitSlice(ctx, options.slice);
   const mirror = mode === "workspace" ? resolveWorkspaceMirror(ctx.workspaceDir, options.mirror) : undefined;
   const wouldWrite: Record<string, readonly string[]> = {
     workspace: [
@@ -135,7 +151,15 @@ export function dryRunPlan(ctx: SurfaceContext, options: InitCommandOptions, pos
     ],
     scaffold: ["<scaffold file>"],
     resource: [`resources/${positional[1] ?? "api"}.ts`],
-    worktree: [".capcli/worktree/sdk", ".capcli/worktree/contracts.d.ts"],
+    worktree:
+      options.slice !== undefined && knownModuleIds(ctx).has(options.slice)
+        ? [
+            ".capcli/worktree/sdk",
+            ".capcli/worktree/contracts.d.ts",
+            `modules/${options.slice}/contracts.d.ts`,
+            `modules/${options.slice}/tsconfig.json`,
+          ]
+        : [".capcli/worktree/sdk", ".capcli/worktree/contracts.d.ts"],
     "refresh-surface": [
       ".capcli/worktree/contracts.d.ts",
       "tsconfig.json",
@@ -441,20 +465,47 @@ function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: Ini
 }
 
 async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string, rpc: RemoteControlRpc): Promise<VerbResult> {
-  assertKnownSlice(knownCellIds(ctx), sliceCell);
-  const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
   const local = activeContracts(ctx);
-  materializeWorktreeSdk(worktreeDir, local.dts);
+  assertKnownInitSlice(ctx, sliceCell, local.registry);
+  const sliceModule = sliceCell.length > 0 && knownModuleIds(ctx, local.registry).has(sliceCell) ? sliceCell : undefined;
+  const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
+  const localDts =
+    sliceModule !== undefined && local.registry !== null
+      ? emitContractsDtsCore(local.registry, { kind: "module", module_id: sliceModule }, local.registry.modules)
+      : local.dts;
+  materializeWorktreeSdk(worktreeDir, localDts);
+  let contractsDts = localDts;
   if (ctx.endpoint !== undefined) {
     const res = await rpc.invokeControlVerb(ctx.endpoint, "worktree_sync", { slice: sliceCell }, ctx.permitToken);
     const dts = isJcsObject(res.data) && typeof res.data["contracts_dts"] === "string" ? res.data["contracts_dts"] : "";
-    if (dts.length > 0) writeTextFile(`${worktreeDir}/contracts.d.ts`, dts);
+    if (dts.length > 0) {
+      contractsDts = dts;
+      writeTextFile(`${worktreeDir}/contracts.d.ts`, dts);
+    }
   }
+  const moduleFiles =
+    sliceModule === undefined
+      ? {}
+      : (() => {
+          const moduleDir = `${ctx.workspaceDir}/modules/${sliceModule}`;
+          writeTextFile(`${moduleDir}/contracts.d.ts`, contractsDts);
+          writeTextFile(`${moduleDir}/tsconfig.json`, renderModuleTsconfig());
+          return {
+            module: sliceModule,
+            module_contracts_dts: `${moduleDir}/contracts.d.ts`,
+            module_tsconfig: `${moduleDir}/tsconfig.json`,
+          };
+        })();
   return {
     ok: true,
     verb: "init",
     stateModified: true,
-    data: { worktree: worktreeDir, slice: sliceCell.length > 0 ? sliceCell : null, contracts_dts: `${worktreeDir}/contracts.d.ts` },
+    data: {
+      worktree: worktreeDir,
+      slice: sliceCell.length > 0 ? sliceCell : null,
+      contracts_dts: `${worktreeDir}/contracts.d.ts`,
+      ...moduleFiles,
+    },
     nextCommand: "capcli verify --fast",
   };
 }

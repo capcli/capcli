@@ -47,6 +47,14 @@ const diffViews = (prev: RegistryJson | null, next: RegistryJson): DeltaAcc => {
       acc = mergeDelta(acc, { tightening: true, authority: [`-view:${vid}`] });
       continue;
     }
+    const pv = prev.views[vid];
+    if (pv !== undefined && (pv.module !== nv.module || pv.visibility !== nv.visibility)) {
+      acc = mergeDelta(acc, {
+        loosening: pv.visibility === "private" && nv.visibility !== "private",
+        tightening: pv.visibility !== "private" && nv.visibility === "private",
+        authority: [`view_visibility:${vid}:${pv.visibility ?? "root"}->${nv.visibility ?? "root"}`],
+      });
+    }
     const vc = classifyViewChangeCore(prev.views[vid]?.columns ?? [], nv.columns);
     if (vc === "tightening") acc = mergeDelta(acc, { tightening: true, authority: [`view_tightened:${vid}`] });
     else if (vc === "loosening") acc = mergeDelta(acc, { additiveSurface: true, authority: [`view_added_cols:${vid}`] });
@@ -130,6 +138,12 @@ const diffCell = (cid: string, pCell: RegistryCellEntry | undefined, nCell: Regi
   let acc: DeltaAcc = { ...EMPTY_DELTA, additiveSurface: nCell.schema_ver > pCell.schema_ver };
   if (nCell.schema_ver < pCell.schema_ver)
     acc = mergeDelta(acc, { tightening: true, authority: [`schema_ver_down:${cid}:${pCell.schema_ver}->${nCell.schema_ver}`] });
+  if (pCell.module !== nCell.module || pCell.visibility !== nCell.visibility)
+    acc = mergeDelta(acc, {
+      loosening: pCell.visibility === "private" && nCell.visibility !== "private",
+      tightening: pCell.visibility !== "private" && nCell.visibility === "private",
+      authority: [`visibility:${cid}:${pCell.visibility ?? "root"}->${nCell.visibility ?? "root"}`],
+    });
   if (canonicalizeJcs(pCell.concurrency) !== canonicalizeJcs(nCell.concurrency))
     acc = mergeDelta(acc, { tightening: true, authority: [`concurrency_changed:${cid}`] });
   if (pCell.turn_budget_ceiling !== nCell.turn_budget_ceiling)
@@ -200,14 +214,26 @@ const externalViewProviders = (registry: RegistryJson | null): readonly string[]
 
 const diffExternalViewSpec = (key: string, p: ExternalViewSpec, n: ExternalViewSpec): DeltaAcc => {
   const authorityShape = (spec: ExternalViewSpec): string =>
-    canonicalizeJcs({ provider: spec.provider, view: spec.view, taint_policy: spec.taint_policy, params: spec.params, row: spec.row });
+    canonicalizeJcs({
+      provider: spec.provider,
+      view: spec.view,
+      module: spec.module ?? null,
+      visibility: spec.visibility ?? null,
+      taint_policy: spec.taint_policy,
+      params: spec.params,
+      row: spec.row,
+    });
   if (authorityShape(p) === authorityShape(n)) return EMPTY_DELTA;
   const paramsChange = classifySchemaChangeCore(p.params, n.params);
   const rowChange = classifySchemaChangeCore(p.row, n.row);
   const loosening = paramsChange === "loosening" || rowChange === "loosening";
   return mergeDelta(EMPTY_DELTA, {
-    loosening,
-    tightening: paramsChange === "tightening" || rowChange === "tightening" || p.taint_policy !== n.taint_policy,
+    loosening: loosening || (p.visibility === "private" && n.visibility !== "private"),
+    tightening:
+      paramsChange === "tightening" ||
+      rowChange === "tightening" ||
+      p.taint_policy !== n.taint_policy ||
+      (p.visibility !== "private" && n.visibility === "private"),
     authority: [`external_view_changed:${key}`],
   });
 };

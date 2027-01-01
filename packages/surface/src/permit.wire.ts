@@ -36,6 +36,13 @@ import { shipMirrorWriteVerbResult } from "./mirror-sync.wire.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "./permit-secret.wire.js";
 import { listPendingAppliesForSurface } from "./store.wire.js";
 
+import {
+  assertExternalCellCallableCore,
+  assertGrantableModuleRightCore,
+  isPrivateCellCore,
+  isPrivateResourceCore,
+  isPrivateViewCore,
+} from "./surface-policy.core.js";
 import type { SurfaceContext } from "./surface.types.js";
 
 function runPermitListVerb(store: EngineStore, auth: AuthenticatedPermit, opts: PermitCommandOptions): VerbResult {
@@ -110,6 +117,7 @@ async function runPermitApproveVerb(input: {
   if (!matchPermitRightCore(auth.rights, match.requireRight))
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right ${match.requireRight}` });
   const msgSpec = match.messageSpec;
+  assertExternalCellCallableCore(reg, match.target.split(/[:.]/)[0] ?? match.target);
   return runAdmitVerb(
     store,
     ctx,
@@ -277,6 +285,7 @@ function knownRights(registry: RegistryJson | null): ReadonlySet<string> {
   ]);
   if (registry === null) return known;
   for (const [cellId, cell] of objectEntries(registry.cells)) {
+    if (isPrivateCellCore(registry, cellId)) continue;
     known.add(`view:${cellId}`);
     known.add(`emit:${cellId}.*`);
     for (const right of cell.required_rights) known.add(right);
@@ -285,9 +294,14 @@ function knownRights(registry: RegistryJson | null): ReadonlySet<string> {
       if (spec.require_right !== undefined) known.add(spec.require_right);
     }
   }
-  for (const viewId of Object.keys(registry.views)) known.add(`view:${viewId}`);
-  for (const externalId of Object.keys(registry.external_views ?? {})) known.add(`view:${externalId}`);
+  for (const viewId of Object.keys(registry.views)) {
+    if (!isPrivateViewCore(registry, viewId)) known.add(`view:${viewId}`);
+  }
+  for (const externalId of Object.keys(registry.external_views ?? {})) {
+    if (!isPrivateViewCore(registry, externalId)) known.add(`view:${externalId}`);
+  }
   for (const [resourceId, resource] of objectEntries(registry.resources)) {
+    if (isPrivateResourceCore(registry, resourceId)) continue;
     known.add(`view:resource:${resourceId}`);
     known.add(`outbox:claim:${resourceId}`);
     for (const op of Object.keys(resource.operations)) known.add(`io:${resourceId}.${op}`);
@@ -316,6 +330,7 @@ export function assertGrantableRightsCore(
     });
   const known = knownRights(registry);
   for (const right of rights) {
+    assertGrantableModuleRightCore(registry, right);
     assertRightGrammarCore(right);
     if (!known.has(right))
       throw createCapcliError({

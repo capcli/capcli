@@ -44,6 +44,7 @@ interface AdmitInTxnInput {
   readonly partitionKey: string;
   readonly preVaultSet: ReadonlySet<string>;
   readonly now: number;
+  readonly callerModule?: string | undefined;
 }
 
 function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
@@ -57,7 +58,7 @@ function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
     corrId: input.corr_id,
   });
   const reg = cachedRegistry(store, rawAdm.registryJson);
-  const adm = buildAdmissionContextCore(env, input.target, input.payload, reg, rawAdm);
+  const adm = buildAdmissionContextCore(env, input.target, input.payload, reg, rawAdm, { callerModule: admit.callerModule });
   validateAdmissionChecks({ input, adm, reg, preVaultSet });
   const idempotencyKey = input.dedup_key ?? deriveTurnUuid(input.permit_id, input.signal_id, 0, hmacSha256Hex);
   const dup = resolveDedupSignalInTxn(db, {
@@ -92,12 +93,17 @@ function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
   );
 }
 
+export interface AdmitSignalInternalOptions {
+  readonly callerModule?: string | undefined;
+}
+
 function planAdmission(
   store: EngineStore,
   input: AdmissionEmitInput,
   auditPayloadJson: string,
   now: number,
   deps: EngineExecDeps,
+  internal?: AdmitSignalInternalOptions,
 ): AdmissionEmitResult {
   assertDiskMarginCore(readFreeDiskPct(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
   const exec = loadExecutionContext(store, deps);
@@ -120,6 +126,7 @@ function planAdmission(
       partitionKey,
       preVaultSet: new Set(preVaultRefs),
       now,
+      callerModule: internal?.callerModule,
     }),
   );
 }
@@ -190,11 +197,12 @@ export async function admitSignal(
   input: AdmissionEmitInput,
   now: number,
   deps: EngineExecDeps,
+  internal?: AdmitSignalInternalOptions,
 ): Promise<AdmissionEmitResult> {
   if (deps.vaultScan === null) {
     const rawPayloadJson = canonicalizeJcs(input.payload);
     try {
-      return planAdmission(store, input, rawPayloadJson, now, deps);
+      return planAdmission(store, input, rawPayloadJson, now, deps, internal);
     } catch (err) {
       return throwDeniedOrRethrow(
         store,
@@ -210,7 +218,7 @@ export async function admitSignal(
   const exec = loadExecutionContext(store, deps);
   try {
     await assertVaultScanClean(exec, leakScanTextOf(input, rawPayloadJson));
-    const admitted = planAdmission(store, input, rawPayloadJson, now, deps);
+    const admitted = planAdmission(store, input, rawPayloadJson, now, deps, internal);
     if (admitted.state_modified) await shipMirrorForWrite(store, deps.mirror ?? undefined, now, lease);
     return admitted;
   } catch (err) {

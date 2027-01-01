@@ -121,6 +121,13 @@ export const CLI_COMBO_RULES: Readonly<Partial<Record<CapcliVerb, readonly CliCo
       usage: "capcli status [flags]",
     },
     {
+      kind: "requires_any",
+      key: "module",
+      requires: ["caps"],
+      message: "--module requires --caps",
+      usage: "capcli status --caps --module <id>",
+    },
+    {
       kind: "forbid_any_with",
       key: "slice",
       others: ["drift", "receipt", "watch"],

@@ -64,6 +64,8 @@ const projectCell = (cell: RegistryCellEntry): BundleCellSchema => ({
   concurrency: cell.concurrency,
   state_schema: cell.state_schema,
   ...(cell.meta !== undefined ? { meta: cell.meta } : {}),
+  ...(cell.module !== undefined ? { module: cell.module } : {}),
+  ...(cell.visibility !== undefined ? { visibility: cell.visibility } : {}),
   retired: cell.retired ?? false,
   field_classes: fieldClassesOf(cell),
   messages: fromEntries(
@@ -110,6 +112,8 @@ export function projectBundleSchemaCore(input: {
           {
             key_col: view.key_col,
             ...(view.key_cell !== undefined ? { key_cell: view.key_cell } : {}),
+            ...(view.module !== undefined ? { module: view.module } : {}),
+            ...(view.visibility !== undefined ? { visibility: view.visibility } : {}),
             optional_params: view.optional_params,
             columns: view.columns,
           },

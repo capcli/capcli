@@ -9,7 +9,7 @@ import {
   readActiveRegistry,
   readInstanceConfig,
 } from "@capcli/engine";
-import { loadStagedBundle } from "@capcli/governance";
+import { emitContractsDtsCore, loadStagedBundle } from "@capcli/governance";
 import {
   type AuthenticatedPermit,
   DiagCode,
@@ -28,6 +28,7 @@ import { scheduleAfterReply } from "./dispatch-timer.wire.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { parseLogSnapshotPayloadCore, parseLogTailPayloadCore } from "./log-control.core.js";
 import { renderSkillMd } from "./skill.wire.js";
+import { assertKnownSliceOrModuleCore, moduleIdsOfRegistryCore } from "./surface-policy.core.js";
 
 import type { SurfaceContext } from "./surface.types.js";
 
@@ -44,7 +45,7 @@ const LOG_SPEC_BASE = {
 
 const CONTROL_PAYLOAD_SPECS = {
   blob_put: { b64: { kind: "string", non_empty: true }, scope_key: OPT_NON_EMPTY_STR, mime: OPT_NON_EMPTY_STR },
-  worktree_sync: { bundle_sha: { kind: "string", optional: true, nullable: true } },
+  worktree_sync: { bundle_sha: { kind: "string", optional: true, nullable: true }, slice: OPT_NON_EMPTY_STR },
   down: { mirror: { kind: "string", optional: true, nullable: true, non_empty: true } },
   "bundle.schema": { cell_types: OPT_STR_ARR, views: OPT_STR_ARR },
   "log.snapshot": { ...LOG_SPEC_BASE, after_key: OPT_NON_EMPTY_STR },
@@ -93,10 +94,20 @@ const handleWorktreeSync = (activeStore: EngineStore, ctx: SurfaceContext, authR
     bundleSha !== undefined ? loadStagedBundle(`${ctx.stateDir}/public/bundles`, bundleSha, readInstanceConfig(activeStore).env) : null;
   const activeBundle = staged === null ? readActiveBundle(activeStore).bundle : null;
   const reg = staged?.registry ?? readActiveRegistry(activeStore);
+  const slice = typeof payload["slice"] === "string" && payload["slice"].length > 0 ? payload["slice"] : undefined;
+  if (slice !== undefined)
+    assertKnownSliceOrModuleCore(new Set(Object.keys(reg?.cells ?? {})), new Set(moduleIdsOfRegistryCore(reg)), slice);
+  const sliceModule = slice !== undefined && moduleIdsOfRegistryCore(reg).includes(slice) ? slice : undefined;
+  const contractsDts =
+    sliceModule !== undefined && reg !== null
+      ? emitContractsDtsCore(reg, { kind: "module", module_id: sliceModule }, reg.modules)
+      : (staged?.contracts_dts ?? activeBundle?.contracts_dts ?? "");
   return {
     state_modified: false,
     data: {
-      contracts_dts: staged?.contracts_dts ?? activeBundle?.contracts_dts ?? "",
+      contracts_dts: contractsDts,
+      ...(slice !== undefined ? { slice } : {}),
+      ...(sliceModule !== undefined ? { module: sliceModule } : {}),
       client_files: { [SKILL_MD_FILE]: encodeBase64(utf8Bytes(renderSkillMd(reg))) },
     },
   };

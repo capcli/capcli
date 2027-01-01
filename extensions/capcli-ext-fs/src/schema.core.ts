@@ -1,10 +1,12 @@
 import {
   assertClosedKeys,
   classifySchemaField,
+  decodeModuleFieldsCore,
   decodeSchemaNodeCore,
-  fromEntries,
   isArrayOf,
   isJcsObject,
+  isModuleIdCore,
+  isModuleIdQualifiedCore,
   objectSchemaPropertiesCore,
   optBool,
   partitionByOfCore,
@@ -27,6 +29,7 @@ import type {
   CellConcurrency,
   JcsObject,
   JcsValue,
+  ModuleFields,
   RegistryColumnType,
   RegistryFieldClass,
   RegistryViewColumn,
@@ -35,6 +38,9 @@ import type {
   TransitionPair,
 } from "@capcli/protocol";
 import { prefixedDecodeOpts } from "./transport.core.js";
+
+const stampFieldsOf = (fields: ModuleFields): ModuleFields =>
+  fields.module !== undefined && fields.visibility !== undefined ? { module: fields.module, visibility: fields.visibility } : {};
 
 const FIELD_CLASSES: readonly RegistryFieldClass[] = ["key", "identity", "semantic", "volatile", "secret", "noise"];
 const COLUMN_TYPES: readonly RegistryColumnType[] = ["string", "int", "number", "boolean", "json"];
@@ -50,15 +56,21 @@ export const isStripFieldClass = (fieldClass: RegistryFieldClass | undefined): b
 const opts = prefixedDecodeOpts("bundle.schema decode failed");
 const fail = (message: string): never => opts("$").fail(message);
 
-const SNAKE_NAME = /^[a-z][a-z0-9_]*$/;
-const FORBIDDEN_NAMES: readonly string[] = Object.freeze(["__proto__", "constructor", "prototype", "con", "prn", "aux", "nul"]);
+const FORBIDDEN_META_NAMES: readonly string[] = Object.freeze(["__proto__", "constructor", "prototype", "con", "prn", "aux", "nul"]);
 
-export const isSnakeName = (name: string): boolean => SNAKE_NAME.test(name) && !FORBIDDEN_NAMES.includes(name);
+export const isSnakeName = (name: string): boolean => isModuleIdCore(name) || isModuleIdQualifiedCore(name);
+
+export const ownValue = <Value>(record: Readonly<Record<string, Value>> | undefined, key: string): Value | undefined =>
+  record !== undefined && Object.hasOwn(record, key) ? record[key] : undefined;
 
 const reqSnakeName = (name: string, path: string): string =>
   isSnakeName(name) ? name : fail(`${path} name ${JSON.stringify(name)} must be snake_case and not a reserved name`);
 
-const nullRecord = <Value>(): Record<string, Value> => fromEntries<Value>([]);
+const nullRecord = <Value>(): Record<string, Value> => {
+  const out: Record<string, Value> = {};
+  Reflect.setPrototypeOf(out, null);
+  return out;
+};
 
 const scalarOf = (value: unknown, label: string): string | number | boolean =>
   typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? value : fail(`${label} must be a scalar`);
@@ -67,7 +79,7 @@ const metaMap = (value: JcsObject, key: string, path: string): SchemaMetaMap => 
   const record = reqObj(value, key, opts(path));
   const out = nullRecord<string | number | boolean>();
   for (const [entryKey, item] of Object.entries(record)) {
-    if (FORBIDDEN_NAMES.includes(entryKey)) fail(`${path}.${entryKey} is a reserved name`);
+    if (FORBIDDEN_META_NAMES.includes(entryKey)) fail(`${path}.${entryKey} is a reserved name`);
     out[entryKey] = scalarOf(item, `${path}.${entryKey}`);
   }
   return out;
@@ -135,9 +147,15 @@ const messageSchema = (value: unknown, path: string): BundleMessageSchema => {
   };
 };
 
-const cellSchema = (value: unknown, path: string): BundleCellSchema => {
+const cellSchema = (value: unknown, path: string, cellType: string): BundleCellSchema => {
   const record = reqObjValue(value, path, { fail });
-  assertClosedKeys(record, ["schema_ver", "concurrency", "state_schema", "meta", "retired", "field_classes", "messages"], path, { fail });
+  assertClosedKeys(
+    record,
+    ["schema_ver", "concurrency", "state_schema", "meta", "retired", "field_classes", "messages", "module", "visibility"],
+    path,
+    { fail },
+  );
+  const moduleFields = decodeModuleFieldsCore(record, cellType, path, fail);
   const messagesRecord = reqObj(record, "messages", opts(`${path}.messages`));
   const messages = nullRecord<BundleMessageSchema>();
   for (const [key, item] of Object.entries(messagesRecord)) {
@@ -152,6 +170,7 @@ const cellSchema = (value: unknown, path: string): BundleCellSchema => {
     retired: reqBool(record, "retired", opts(`${path}.retired`)),
     field_classes: fieldClasses(record, `${path}.field_classes`),
     messages,
+    ...stampFieldsOf(moduleFields),
   };
 };
 
@@ -168,9 +187,10 @@ const viewColumn = (value: JcsObject, path: string): RegistryViewColumn => {
   );
 };
 
-const viewSchema = (value: unknown, path: string): BundleViewSchema => {
+const viewSchema = (value: unknown, path: string, viewId: string): BundleViewSchema => {
   const record = reqObjValue(value, path, { fail });
-  assertClosedKeys(record, ["key_col", "key_cell", "optional_params", "columns"], path, { fail });
+  assertClosedKeys(record, ["key_col", "key_cell", "optional_params", "columns", "module", "visibility"], path, { fail });
+  const moduleFields = decodeModuleFieldsCore(record, viewId, path, fail);
   const keyCell = record["key_cell"];
   const optionalParams = reqStrArr(record, "optional_params", opts(`${path}.optional_params`));
   const seenParams = new Set<string>();
@@ -195,6 +215,7 @@ const viewSchema = (value: unknown, path: string): BundleViewSchema => {
       : {}),
     optional_params: optionalParams,
     columns,
+    ...stampFieldsOf(moduleFields),
   };
 };
 
@@ -217,13 +238,13 @@ export function decodeBundleSchema(value: unknown): BundleSchema {
   }
   for (const [key, item] of Object.entries(cellsRecord)) {
     reqSnakeName(key, "$.cells");
-    cells[key] = cellSchema(item, `$.cells.${key}`);
+    cells[key] = cellSchema(item, `$.cells.${key}`, key);
   }
   const viewsRecord = reqObj(record, "views", opts("$.views"));
   const views = nullRecord<BundleViewSchema>();
   for (const [key, item] of Object.entries(viewsRecord)) {
     reqSnakeName(key, "$.views");
-    views[key] = viewSchema(item, `$.views.${key}`);
+    views[key] = viewSchema(item, `$.views.${key}`, key);
   }
   return { bundle_sha256: sha, cells, views };
 }
@@ -277,7 +298,7 @@ export function projectViewRow(columns: readonly RegistryViewColumn[], row: JcsO
   const out = nullRecord<JcsValue>();
   for (const column of columns) {
     if (!isPickFieldClass(column.field_class)) continue;
-    const value = row[column.name];
+    const value = ownValue(row, column.name);
     if (value !== undefined) out[column.name] = value;
   }
   return out;

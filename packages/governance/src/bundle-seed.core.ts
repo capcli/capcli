@@ -1,5 +1,6 @@
 import {
   type ExternalViewSpec,
+  type ModuleManifestEntry,
   type RegistryCellEntry,
   type RegistryJson,
   type ResourceSpec,
@@ -21,8 +22,12 @@ import {
 const NON_RUNTIME_FILE_RE = /(?:^|\/)SKILL\.md$/;
 const NON_RUNTIME_DIR_RE = /(?:^|\/)scenarios\//;
 const INSTANCE_CONFIG_RE = /(?:^|\/)(?:\.capcli-root|instance\.json)$/;
-export const isRuntimeArchiveEntry = (entryPath: string): boolean =>
-  !NON_RUNTIME_FILE_RE.test(entryPath) && !NON_RUNTIME_DIR_RE.test(entryPath) && !INSTANCE_CONFIG_RE.test(entryPath);
+const MODULE_SOURCE_ENTRY_RE = /^modules\/[a-z][a-z0-9_]*\/(?:(?:cells|views|resources|lib|scenarios)\/.+|contracts\/views\/.+)$/;
+export const isRuntimeArchiveEntry = (entryPath: string): boolean => {
+  if (NON_RUNTIME_FILE_RE.test(entryPath) || NON_RUNTIME_DIR_RE.test(entryPath) || INSTANCE_CONFIG_RE.test(entryPath)) return false;
+  if (entryPath.startsWith("modules/")) return MODULE_SOURCE_ENTRY_RE.test(entryPath);
+  return true;
+};
 export const runtimeArchiveEntries = (archive: SourceArchive): readonly SourceArchiveEntry[] =>
   archive.entries.filter((e) => isRuntimeArchiveEntry(e.path));
 export interface BundleSeedInput extends Pick<RegistryJson, "cells" | "views" | "resources"> {
@@ -36,6 +41,21 @@ type RegistrySeedFields = Pick<BundleSeedInput, "cells" | "views" | "resources" 
   readonly systemManifest: SystemManifest;
 };
 
+const sortedModuleEntriesCore = (modules: readonly ModuleManifestEntry[]): readonly ModuleManifestEntry[] =>
+  [...modules]
+    .sort((a, b) => cmpLex(a.id, b.id))
+    .map((entry) => ({
+      id: entry.id,
+      source: entry.source,
+      sha256: entry.sha256,
+      exports: {
+        cells: [...entry.exports.cells].sort(cmpLex),
+        views: [...entry.exports.views].sort(cmpLex),
+        external_views: [...entry.exports.external_views].sort(cmpLex),
+        resources: [...entry.exports.resources].sort(cmpLex),
+      },
+    }));
+
 const registrySeedFields = (input: RegistrySeedFields) => ({
   limits: input.systemManifest.limits,
   blobs: input.systemManifest.blobs,
@@ -43,6 +63,9 @@ const registrySeedFields = (input: RegistrySeedFields) => ({
   views: registryViewsCore(input.views),
   resources: sortRecord(input.resources),
   ...(Object.keys(input.externalViews).length > 0 ? { external_views: sortRecord(input.externalViews) } : {}),
+  ...(input.systemManifest.modules !== undefined && input.systemManifest.modules.length > 0
+    ? { modules: sortedModuleEntriesCore(input.systemManifest.modules) }
+    : {}),
 });
 
 export const buildManifestSeedJsonCore = (input: BundleSeedInput): string => {

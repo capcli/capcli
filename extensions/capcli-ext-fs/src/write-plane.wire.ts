@@ -24,7 +24,7 @@ import { isRwMount, resolveMapper, validateMountConfig } from "./mount-config.co
 import type { CellMapper, CellMountConfig, MountConfig } from "./mount-config.core.js";
 import { FsNamespaceError, decodePk, encodePk, isWindowsReservedStem } from "./namespace.wire.js";
 import type { CellFormat, FsNamespace, FsNode, WriteBufferStore } from "./namespace.wire.js";
-import { isPickFieldClass, isStripFieldClass } from "./schema.core.js";
+import { isPickFieldClass, isStripFieldClass, ownValue } from "./schema.core.js";
 import { asTransportError } from "./transport.core.js";
 import { FsTransportError } from "./transport.core.js";
 import type { RpcInvoker } from "./transport.types.js";
@@ -227,7 +227,7 @@ export class FsWritePlane implements WriteBufferStore {
   }
 
   configFor(cellType: string): CellMountConfig | undefined {
-    return this.mounts[cellType];
+    return ownValue(this.mounts, cellType);
   }
 
   private fail(path: string, nfsStatus: number, code: string, exitCode: number, remedy: string, nextCommand?: string): never {
@@ -393,7 +393,7 @@ export class FsWritePlane implements WriteBufferStore {
   }
 
   private stateSchema(cellType: string): SchemaNode {
-    const cell = this.index.schema?.cells[cellType];
+    const cell = ownValue(this.index.schema?.cells, cellType);
     if (cell === undefined || cell.state_schema === null) {
       const properties = fromEntries(
         Object.keys(cell?.field_classes ?? {}).map((key): readonly [string, SchemaNode] => [key, { kind: "opaque", meta: {} }]),
@@ -553,14 +553,14 @@ export class FsWritePlane implements WriteBufferStore {
   }
 
   private requireConfig(ref: TargetRef): CellMountConfig {
-    const config = this.mounts[ref.cellType];
+    const config = ownValue(this.mounts, ref.cellType);
     if (config === undefined) this.failUnmapped(ref.path, `${ref.path} is not a rw cell row file`);
     return config;
   }
 
   private validMessages(cellType: string): string {
     return (
-      Object.keys(this.index.schema?.cells[cellType]?.messages ?? {})
+      Object.keys(ownValue(this.index.schema?.cells, cellType)?.messages ?? {})
         .sort()
         .join(", ") || "none"
     );
@@ -659,7 +659,7 @@ export class FsWritePlane implements WriteBufferStore {
     value: JcsValue,
     ancestorPick: boolean,
   ): void {
-    const fieldClass = path.length === 0 ? undefined : classes[path];
+    const fieldClass = path.length === 0 ? undefined : ownValue(classes, path);
     const reject = (): never =>
       this.failInvalid(
         ref.path,
@@ -680,7 +680,7 @@ export class FsWritePlane implements WriteBufferStore {
   }
 
   private assertWritableFields(ref: TargetRef, decoded: JcsObject): void {
-    const classes = this.index.schema?.cells[ref.cellType]?.field_classes ?? {};
+    const classes = ownValue(this.index.schema?.cells, ref.cellType)?.field_classes ?? {};
     this.assertWritableValue(ref, classes, "", decoded, false);
   }
 
@@ -706,7 +706,7 @@ export class FsWritePlane implements WriteBufferStore {
     } catch (error) {
       this.failUnmapped(ref.path, `mapper for ${ref.cellType}.${op} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-    const messageSchema = this.index.schema?.cells[ref.cellType]?.messages[message];
+    const messageSchema = ownValue(ownValue(this.index.schema?.cells, ref.cellType)?.messages, message);
     if (messageSchema === undefined)
       this.failUnmapped(
         ref.path,

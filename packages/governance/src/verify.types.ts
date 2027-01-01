@@ -12,15 +12,26 @@ export interface CellModuleDescriptor {
   readonly fixtures: BuiltCellModule["fixtures"];
 }
 
+export interface StagedSourceRecord {
+  readonly file_path: string;
+  readonly source_text: string;
+  readonly module_id?: string | undefined;
+}
+
+export interface StagedCellSupportSource extends StagedSourceRecord {
+  readonly cell_id: string;
+}
+
 export interface StagedSourceTexts {
   readonly systemManifest: SystemManifest;
   readonly libFileLocs: readonly number[];
-  readonly libSources: Readonly<Record<string, { readonly file_path: string; readonly source_text: string }>>;
-  readonly cellSources: Readonly<Record<string, { readonly file_path: string; readonly source_text: string }>>;
-  readonly cellSupportSources: readonly { readonly cell_id: string; readonly file_path: string; readonly source_text: string }[];
-  readonly resourceSources: Readonly<Record<string, { readonly file_path: string; readonly source_text: string }>>;
-  readonly externalViewSources: Readonly<Record<string, { readonly file_path: string; readonly source_text: string }>>;
-  readonly scenarioSources: Readonly<Record<string, { readonly file_path: string; readonly source_text: string }>>;
+  readonly moduleLibFileLocs: Readonly<Record<string, readonly number[]>>;
+  readonly libSources: Readonly<Record<string, StagedSourceRecord>>;
+  readonly cellSources: Readonly<Record<string, StagedSourceRecord>>;
+  readonly cellSupportSources: readonly StagedCellSupportSource[];
+  readonly resourceSources: Readonly<Record<string, StagedSourceRecord>>;
+  readonly externalViewSources: Readonly<Record<string, StagedSourceRecord>>;
+  readonly scenarioSources: Readonly<Record<string, StagedSourceRecord>>;
   readonly views: readonly StagedExtractedView[];
 }
 
@@ -34,6 +45,12 @@ export interface StagedCellModuleEntry {
 export interface StagedExtractedView {
   readonly id: string;
   readonly sql: string;
+  readonly module_id?: string | undefined;
+}
+
+export interface StagedScenarioFile {
+  readonly file_path: string;
+  readonly module_id?: string | undefined;
 }
 
 export interface ExtractedBundleArtifacts extends Pick<RegistryJson, "resources"> {
@@ -43,11 +60,16 @@ export interface ExtractedBundleArtifacts extends Pick<RegistryJson, "resources"
   readonly registryCells: Readonly<Record<string, RegistryCellEntry>>;
   readonly views: Readonly<Record<string, StagedExtractedView>>;
   readonly externalViews: NonNullable<RegistryJson["external_views"]>;
-  readonly scenarioFiles: readonly string[];
+  readonly resourceOwners: Readonly<Record<string, string | undefined>>;
+  readonly scenarioFiles: readonly StagedScenarioFile[];
 }
 
-export type ScenarioHarnessArtifacts = Omit<ExtractedBundleArtifacts, "libFileLocs" | "cellModules" | "scenarioFiles"> & {
+export type ScenarioHarnessArtifacts = Omit<
+  ExtractedBundleArtifacts,
+  "libFileLocs" | "cellModules" | "scenarioFiles" | "resourceOwners"
+> & {
   readonly cellManifests: Readonly<Record<string, CellManifest>>;
+  readonly resourceOwners: Readonly<Record<string, string | null>>;
 };
 
 export interface ScenarioRunOutcome {

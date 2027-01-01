@@ -2,8 +2,10 @@ import type { RegistryJson } from "@capcli/protocol";
 import {
   type AdmissionEmitInput,
   CapcliDomainError,
+  type Culprit,
   DiagCode,
   type DiagnosticCode,
+  type EntityVisibility,
   type HmacFn,
   type JcsValue,
   type ParsedSignalTarget,
@@ -14,6 +16,8 @@ import {
   createCapcliError,
   deriveRequiredRightCore,
   deriveTurnUuid,
+  isModuleIdQualifiedCore,
+  isPrivateModuleTargetCore,
   objectValues,
   parseSignalTarget,
   resolvePartition,
@@ -32,10 +36,63 @@ import {
 import { resolveRegistry } from "./registry.core.js";
 import type { JournalInsert } from "./store.types.js";
 
-const denial = (code: DiagnosticCode, remedy: string, measured?: number, ceiling?: number): PreTurnDenial => ({
+const denial = (code: DiagnosticCode, remedy: string, measured?: number, ceiling?: number, culprit: Culprit = "caller"): PreTurnDenial => ({
   code,
-  error: createCapcliError({ code, remedy, culprit: "caller", measured, ceiling }),
+  error: createCapcliError({ code, remedy, culprit, measured, ceiling }),
 });
+
+export interface PrivateModuleTargetAuthInput {
+  readonly entity: string;
+  readonly targetModule?: string | undefined;
+  readonly visibility?: EntityVisibility | undefined;
+  readonly callerModule?: string | undefined;
+  readonly culprit?: Culprit | undefined;
+}
+
+export function privateModuleDenialCore(input: PrivateModuleTargetAuthInput): PreTurnDenial | null {
+  const denied = isPrivateModuleTargetCore({
+    target_module: input.targetModule,
+    visibility: input.visibility,
+    caller_module: input.callerModule,
+  });
+  if (!denied) return null;
+  return denial(
+    DiagCode.E_CONTRACT_VIOLATION,
+    `private module target ${input.entity} is not callable from ${input.callerModule ?? "external"}`,
+    undefined,
+    undefined,
+    input.culprit ?? "caller",
+  );
+}
+
+export function assertPrivateModuleTargetCore(input: PrivateModuleTargetAuthInput): void {
+  const found = privateModuleDenialCore(input);
+  if (found !== null) throw found.error;
+}
+
+export function assertFenceViewModuleCore(
+  registry: RegistryJson | null,
+  fenceViewId: string | undefined,
+  callerModule: string | undefined,
+  culprit?: Culprit | undefined,
+): void {
+  if (fenceViewId === undefined) return;
+  const fenceView = registry?.views[fenceViewId];
+  assertPrivateModuleTargetCore({
+    entity: fenceViewId,
+    targetModule: fenceView?.module,
+    visibility: fenceView?.visibility,
+    callerModule,
+    culprit,
+  });
+}
+
+export function moduleTopicOfCore(target: string): string | undefined {
+  if (!target.startsWith("topic.")) return undefined;
+  const head = target.slice(6).split(".")[0] ?? "";
+  if (!isModuleIdQualifiedCore(head)) return undefined;
+  return head.slice(0, head.indexOf("__"));
+}
 
 type AdmissionFenceInput =
   | {
@@ -95,17 +152,33 @@ const assertAdmissionPermit = (raw: RawAdmissionRows): NonNullable<RawAdmissionR
   return raw.permit;
 };
 
+export interface AdmissionContextInternalOptions {
+  readonly callerModule?: string | undefined;
+  readonly deferModuleDenial?: boolean | undefined;
+}
+
 export function buildAdmissionContextCore(
   instanceEnv: RuntimeEnv,
   target: string,
   payload: JcsValue,
   registry: RegistryJson | null,
   raw: RawAdmissionRows,
+  internal?: AdmissionContextInternalOptions,
 ): AdmissionContext {
-  const permit = assertAdmissionPermit(raw);
+  const callerModule = internal?.callerModule;
   const reg = resolveRegistry(registry, raw.registryJson);
   const parsed = parseSignalTarget(target);
   const cell = parsed.kind === "cell" ? reg?.cells[parsed.cellId] : undefined;
+  if (internal?.deferModuleDenial !== true) {
+    if (parsed.kind === "topic")
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `topic targets are internal fan-out; emit a cell message instead: ${target}`,
+        culprit: "caller",
+      });
+    assertPrivateModuleTargetCore({ entity: target, targetModule: cell?.module, visibility: cell?.visibility, callerModule });
+  }
+  const permit = assertAdmissionPermit(raw);
   const msgSpec = parsed.kind === "cell" ? cell?.messages[parsed.msgName] : undefined;
   const partitionKey = resolvePartition({ parsed, concurrency: cell?.concurrency, payload }, "admission").partition_key ?? "";
   if (parsed.kind === "cell" && cell?.concurrency.mode === "partitioned" && partitionKey.length === 0) {
@@ -132,6 +205,9 @@ export function buildAdmissionContextCore(
     turnBudgetCeiling: cell?.turn_budget_ceiling ?? null,
     queueFull: raw.queueFull,
     vaultRefs: resourceVaultRefsOf(reg, target),
+    targetModule: parsed.kind === "topic" ? moduleTopicOfCore(target) : cell?.module,
+    targetVisibility: parsed.kind === "topic" ? (moduleTopicOfCore(target) !== undefined ? "private" : undefined) : cell?.visibility,
+    callerModule,
   };
 }
 
@@ -254,7 +330,18 @@ const contextDenials = (input: PreTurnPolicyInput): readonly (PreTurnDenial | nu
 
 export function collectPreTurnDenialsCore(input: PreTurnPolicyInput, stage: PreTurnPolicyStage = "all"): readonly PreTurnDenial[] {
   const candidates = [
-    ...(stage === "fence" ? [] : [...permitStateDenials(input), ...contextDenials(input)]),
+    ...(stage === "fence"
+      ? []
+      : [
+          privateModuleDenialCore({
+            entity: input.target,
+            targetModule: input.targetModule,
+            visibility: input.targetVisibility,
+            callerModule: input.callerModule,
+          }),
+          ...permitStateDenials(input),
+          ...contextDenials(input),
+        ]),
     ...(stage === "permit" ? [] : fenceDenialsCore(input)),
   ];
   const seen = new Set<DiagnosticCode>();
@@ -290,6 +377,19 @@ export function validateAdmissionChecks(args: {
   readonly preVaultSet: ReadonlySet<string>;
 }): void {
   const { input, adm, reg, preVaultSet } = args;
+  if (adm.resolvedTarget.startsWith("topic."))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `topic targets are internal fan-out; emit a cell message instead: ${adm.resolvedTarget}`,
+      culprit: "caller",
+    });
+  assertPrivateModuleTargetCore({
+    entity: adm.resolvedTarget,
+    targetModule: adm.targetModule,
+    visibility: adm.targetVisibility,
+    callerModule: adm.callerModule,
+  });
+  assertFenceViewModuleCore(reg, input.precondition?.view_fence?.view_id, adm.callerModule);
   const requireClean = (input.require_clean ?? false) || (adm.instanceEnv === "prod" && adm.resolvedTarget.startsWith("io."));
   if (!canSatisfyTaintCore(input.taint, requireClean)) {
     throw createCapcliError({

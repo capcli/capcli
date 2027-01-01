@@ -4,23 +4,132 @@ import {
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
+  MODULE_SOURCE_DIRS,
   type SourceArchive,
+  type SourceArchiveEntry,
   assertClosedKeys,
   createCapcliError,
   fromEntries,
   isArrayOf,
   isJcsObject,
+  isModuleIdCore,
+  isPortableRelativePathCore,
   mapBlobRefs,
   normalizeArchiveEntries,
   objectEntries,
   parseJcs,
+  pathFoldKeyCore,
 } from "@capcli/protocol";
 import { readPayloadText, readWorktreeBlobBytes } from "./blob-source.wire.js";
 import { decodeBase64, encodeBase64 } from "./crypto.adapter.js";
+import { lstat, walkDir } from "./fs.adapter.js";
+import { joinPath } from "./path.adapter.js";
 import { walkWorktreeEntries } from "./worktree.wire.js";
 
+function assertArchiveFileCount(fileCount: number): void {
+  if (fileCount <= ARCHIVE_LIMITS.MAX_FILES) return;
+  throw createCapcliError({
+    code: DiagCode.E_EGRESS_OVERFLOW,
+    remedy: `archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} files`,
+    culprit: "caller",
+    measured: fileCount,
+    ceiling: ARCHIVE_LIMITS.MAX_FILES,
+  });
+}
+
+function archivePathModule(path: string): string | undefined {
+  const segments = path.split("/");
+  if (!isPortableRelativePathCore(path))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `forbidden archive path ${path}`, culprit: "caller" });
+  if (segments.some((segment) => segment.toLowerCase() === "private"))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `forbidden private archive path ${path}`, culprit: "caller" });
+  if (segments[0] !== "modules") {
+    if (segments[0]?.toLowerCase() === "modules")
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `malformed module archive path ${path}`,
+        culprit: "caller",
+      });
+    return undefined;
+  }
+  const moduleId = segments[1];
+  if (moduleId === undefined || segments.length < 3 || !isModuleIdCore(moduleId))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `malformed module archive path ${path}`, culprit: "caller" });
+  return moduleId;
+}
+
+const isModuleSourcePath = (path: string): boolean => {
+  const segments = path.split("/");
+  const head = segments[2];
+  if (head !== undefined && MODULE_SOURCE_DIRS.includes(head)) return segments.length > 3;
+  return head === "contracts" && segments[3] === "views" && segments.length > 4;
+};
+
+function filterArchiveEntries(entries: readonly SourceArchiveEntry[], slice?: string): readonly SourceArchiveEntry[] {
+  const folded = new Set<string>();
+  for (const entry of entries) {
+    const key = pathFoldKeyCore(entry.path);
+    if (folded.has(key))
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `duplicate archive path ${entry.path}`,
+        culprit: "caller",
+      });
+    folded.add(key);
+  }
+  const classified = entries.map((entry) => ({ entry, module_id: archivePathModule(entry.path) }));
+  const sliceModule = slice !== undefined && slice.length > 0 && classified.some((item) => item.module_id === slice) ? slice : undefined;
+  return classified
+    .filter((item) => {
+      if (sliceModule !== undefined)
+        return item.entry.path === "system.manifest" || (item.module_id === sliceModule && isModuleSourcePath(item.entry.path));
+      return item.module_id === undefined || isModuleSourcePath(item.entry.path);
+    })
+    .map((item) => item.entry);
+}
+
+function assertWorktreeConfinement(worktreeDir: string): void {
+  let fileCount = 0;
+  walkDir(
+    worktreeDir,
+    (entry) => {
+      if (ARCHIVE_LIMITS.SKIP_DIRS.includes(entry.name)) return undefined;
+      if (entry.kind === "symlink")
+        throw createCapcliError({
+          code: DiagCode.E_CONTRACT_VIOLATION,
+          remedy: `symlink forbidden: ${entry.relPath}`,
+          culprit: "caller",
+        });
+      if (entry.kind === "file") fileCount += 1;
+      return undefined;
+    },
+    { skipDirs: new Set(ARCHIVE_LIMITS.SKIP_DIRS) },
+  );
+  assertArchiveFileCount(fileCount);
+}
+
+function assertNoCrossBoundaryHardlinks(worktreeDir: string, entries: readonly SourceArchiveEntry[]): void {
+  const ownerByIno = new Map<number, string>();
+  for (const entry of entries) {
+    const ino = lstat(joinPath(worktreeDir, ...entry.path.split("/"))).ino;
+    if (ino === 0) continue;
+    const owner = archivePathModule(entry.path) ?? "";
+    const seen = ownerByIno.get(ino);
+    if (seen !== undefined && seen !== owner)
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `hardlink crosses archive boundary: ${entry.path}`,
+        culprit: "caller",
+      });
+    ownerByIno.set(ino, owner);
+  }
+}
+
 export function collectWorktreeArchive(worktreeDir: string, slice?: string): SourceArchive {
-  return normalizeArchiveEntries(walkWorktreeEntries(worktreeDir), slice);
+  assertWorktreeConfinement(worktreeDir);
+  const entries = walkWorktreeEntries(worktreeDir);
+  assertNoCrossBoundaryHardlinks(worktreeDir, entries);
+  return normalizeArchiveEntries(filterArchiveEntries(entries, slice), slice);
 }
 
 export async function resolveBlobRefsAsync(value: JcsValue, readAndUpload: (blobPath: string) => Promise<string>): Promise<JcsValue> {
@@ -62,13 +171,7 @@ export function decodeTransportArchive(rawArchive: JcsValue | undefined): Source
   assertArchiveShape(rawArchive);
   const rawSlice = rawArchive["slice_cell"];
   if (rawArchive["entries"].length > ARCHIVE_LIMITS.MAX_FILES) {
-    throw createCapcliError({
-      code: DiagCode.E_EGRESS_OVERFLOW,
-      remedy: `archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} files`,
-      culprit: "caller",
-      measured: rawArchive["entries"].length,
-      ceiling: ARCHIVE_LIMITS.MAX_FILES,
-    });
+    assertArchiveFileCount(rawArchive["entries"].length);
   }
   let totalB64 = 0;
   const entries = rawArchive["entries"].map((e) => {
@@ -88,7 +191,7 @@ export function decodeTransportArchive(rawArchive: JcsValue | undefined): Source
     return { path: e["path"], bytes: decodeBase64(e["b64"]) };
   });
   const slice = typeof rawSlice === "string" && rawSlice.length > 0 ? rawSlice : undefined;
-  const normalized = normalizeArchiveEntries(entries, slice);
+  const normalized = normalizeArchiveEntries(filterArchiveEntries(entries, slice), slice);
   return { entries: normalized.entries, ...(slice !== undefined ? { slice } : {}) };
 }
 

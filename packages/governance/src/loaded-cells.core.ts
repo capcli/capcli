@@ -14,10 +14,11 @@ import {
   objectEntries,
   registeredViewKeyCore,
 } from "@capcli/protocol";
+import type { EntityStampCore } from "./modules.core.js";
 import { toRegistryCell } from "./registry-mapper.core.js";
 import type { CellModuleDescriptor, StagedCellModuleEntry } from "./verify.types.js";
 
-interface LoadedCellDescriptor extends CellModuleDescriptor {
+export interface LoadedCellDescriptor extends CellModuleDescriptor {
   readonly file_path: string;
 }
 const decodeLoadedCellDescriptor = (raw: JcsValue): LoadedCellDescriptor | null => {
@@ -78,12 +79,27 @@ const decodeLoadedResource = (raw: JcsValue, decodeResource: ResourceSpecDecoder
   }
 };
 
+interface LoadedOwnedCore {
+  readonly owners: Readonly<Record<string, string | undefined>>;
+  readonly paths: Readonly<Record<string, string>>;
+}
+
+export interface LoadedResourcesCore extends LoadedOwnedCore {
+  readonly resources: Readonly<Record<string, ResourceSpec>>;
+}
+
+export interface LoadedExternalViewsCore extends LoadedOwnedCore {
+  readonly externalViews: Readonly<Record<string, ExternalViewSpec>>;
+}
+
 export const parseLoadedResourcesCore = (
   rawResources: readonly JcsValue[],
   displayPath: DisplayPath,
   decodeResource: ResourceSpecDecoder,
-): Readonly<Record<string, ResourceSpec>> => {
+  ownersByPath: ReadonlyMap<string, string | undefined> = new Map(),
+): LoadedResourcesCore => {
   const resources: Record<string, ResourceSpec> = {};
+  const owners: Record<string, string | undefined> = {};
   const pathById: Record<string, string> = {};
   for (const raw of rawResources) {
     const descriptor = decodeLoadedResource(raw, decodeResource);
@@ -103,31 +119,33 @@ export const parseLoadedResourcesCore = (
     }
     pathById[descriptor.spec.id] = descriptor.file_path;
     resources[descriptor.spec.id] = descriptor.spec;
+    owners[descriptor.spec.id] = ownersByPath.get(descriptor.file_path);
   }
-  return resources;
+  return { resources, owners, paths: pathById };
 };
 export const entryPathsForCore = (
   loadedCells: Readonly<Record<string, LoadedCellDescriptor>>,
-  slice: string | undefined,
+  bundleCellIds: ReadonlySet<string> | undefined,
 ): Record<string, string> => {
   const entryPaths: Record<string, string> = {};
   for (const [id, descriptor] of objectEntries(loadedCells)) {
-    if (slice === undefined || id === slice) entryPaths[id] = descriptor.file_path;
+    if (bundleCellIds === undefined || bundleCellIds.has(id)) entryPaths[id] = descriptor.file_path;
   }
   return entryPaths;
 };
 export const buildCellModulesCore = (
   loadedCells: Readonly<Record<string, LoadedCellDescriptor>>,
-  slice: string | undefined,
+  bundleCellIds: ReadonlySet<string> | undefined,
   sourceTextByPath: ReadonlyMap<string, string>,
   bundled: Readonly<Record<string, Uint8Array>>,
+  stampsByCellId: ReadonlyMap<string, EntityStampCore | undefined> = new Map(),
 ): { readonly cellModules: Record<string, StagedCellModuleEntry>; readonly registryCells: Record<string, RegistryCellEntry> } => {
   const cellModules: Record<string, StagedCellModuleEntry> = {};
   const registryCells: Record<string, RegistryCellEntry> = {};
   for (const [id, descriptor] of objectEntries(loadedCells)) {
     const module = { manifest: descriptor.manifest, fixtures: descriptor.fixtures };
-    registryCells[id] = toRegistryCell(module);
-    if (slice !== undefined && id !== slice) continue;
+    registryCells[id] = toRegistryCell(module, stampsByCellId.get(id));
+    if (bundleCellIds !== undefined && !bundleCellIds.has(id)) continue;
     cellModules[id] = {
       file_path: descriptor.file_path,
       source_text: sourceTextByPath.get(descriptor.file_path) ?? "",
@@ -141,8 +159,10 @@ export const buildCellModulesCore = (
 export const parseLoadedExternalViewsCore = (
   rawExternalViews: readonly JcsValue[],
   displayPath: DisplayPath,
-): Readonly<Record<string, ExternalViewSpec>> => {
+  ownersByPath: ReadonlyMap<string, string | undefined> = new Map(),
+): LoadedExternalViewsCore => {
   const externalViews: Record<string, ExternalViewSpec> = {};
+  const owners: Record<string, string | undefined> = {};
   const pathByKey: Record<string, string> = {};
   for (const raw of rawExternalViews) {
     let decoded: { readonly file_path: string; readonly spec: JcsValue };
@@ -172,6 +192,7 @@ export const parseLoadedExternalViewsCore = (
       });
     pathByKey[key] = filePath;
     externalViews[key] = spec;
+    owners[key] = ownersByPath.get(filePath);
   }
-  return externalViews;
+  return { externalViews, owners, paths: pathByKey };
 };

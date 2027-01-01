@@ -16,6 +16,7 @@ import {
   fileUrlToPath,
   isBunfsPath,
   joinPath,
+  lstat,
   makeTempDir,
   parentDir,
   pathExists,
@@ -24,11 +25,21 @@ import {
   resolveEntryPath,
   resolvePkgRoot,
   tempDir,
+  walkDir,
   walkWorktreeEntries,
   writeAtomicBytes,
 } from "@capcli/runtime";
+import {
+  type ModuleDigestEntry,
+  type ModuleIndexCore,
+  assertNoDiagsCore,
+  buildModuleIndexCore,
+  checkEntityPrefixCore,
+  classifyModulePathCore,
+  computeModuleDigestCore,
+} from "./modules.core.js";
 import { countCodeLoc, externalViewSourceId, isExternalViewSourcePath, parseCellPath } from "./staging.core.js";
-import type { StagedSourceTexts } from "./verify.types.js";
+import type { StagedCellSupportSource, StagedExtractedView, StagedSourceRecord, StagedSourceTexts } from "./verify.types.js";
 
 const stagePrefix = (): string => joinPath(tempDir(), "capcli-verify-");
 const moduleDir = (): string => parentDir(fileUrlToPath(import.meta.url));
@@ -107,105 +118,231 @@ export const readDirectoryTsFiles = (dirPath: string): Readonly<Record<string, s
 
 interface StageAcc {
   readonly stagingDir: string;
-  readonly sliceCell: string | undefined;
-  readonly cellSources: Record<string, { readonly file_path: string; readonly source_text: string }>;
-  readonly cellSupportSources: { readonly cell_id: string; readonly file_path: string; readonly source_text: string }[];
-  readonly resourceSources: Record<string, { readonly file_path: string; readonly source_text: string }>;
-  readonly externalViewSources: Record<string, { readonly file_path: string; readonly source_text: string }>;
-  readonly scenarioSources: Record<string, { readonly file_path: string; readonly source_text: string }>;
-  readonly views: { readonly id: string; readonly sql: string }[];
+  readonly slice: string | undefined;
+  readonly sliceModule: string | undefined;
+  readonly collectAll: boolean;
+  readonly index: ModuleIndexCore;
+  readonly cellSources: Record<string, StagedSourceRecord>;
+  readonly cellSupportSources: StagedCellSupportSource[];
+  readonly resourceSources: Record<string, StagedSourceRecord>;
+  readonly externalViewSources: Record<string, StagedSourceRecord>;
+  readonly scenarioSources: Record<string, StagedSourceRecord>;
+  readonly views: StagedExtractedView[];
   readonly libFileLocs: number[];
-  readonly libSources: Record<string, { readonly file_path: string; readonly source_text: string }>;
+  readonly moduleLibFileLocs: Record<string, number[]>;
+  readonly libSources: Record<string, StagedSourceRecord>;
 }
 
-type StagedSourceRecord = { readonly file_path: string; readonly source_text: string };
-
-const stagedSource = (acc: StageAcc, rel: string, text: string): StagedSourceRecord => ({
+const stagedSource = (acc: StageAcc, rel: string, text: string, owner: string | undefined): StagedSourceRecord => ({
   file_path: joinPath(acc.stagingDir, rel),
   source_text: text,
+  ...(owner !== undefined ? { module_id: owner } : {}),
 });
 
-const recordStageHandler = (
-  match: (rel: string) => boolean,
-  target: (acc: StageAcc) => Record<string, StagedSourceRecord>,
-  idOf: (rel: string) => string,
-): { readonly match: (rel: string) => boolean; readonly apply: (acc: StageAcc, rel: string, text: string) => void } => ({
-  match,
-  apply: (acc, rel, text) => {
-    target(acc)[idOf(rel)] = stagedSource(acc, rel, text);
-  },
-});
+const collectsOwner = (acc: StageAcc, owner: string | undefined): boolean =>
+  acc.collectAll || acc.sliceModule === undefined || owner === acc.sliceModule;
 
-const STAGE_HANDLERS: readonly {
-  readonly match: (rel: string) => boolean;
-  readonly apply: (acc: StageAcc, rel: string, text: string) => void;
-}[] = [
-  {
-    match: (r) => r.startsWith("lib/") && r.endsWith(".ts"),
-    apply: (a, r, t) => {
-      a.libFileLocs.push(countCodeLoc(t));
-      a.libSources[r] = stagedSource(a, r, t);
-    },
-  },
-  {
-    match: (r) => r.startsWith("cells/") && r.endsWith(".ts"),
-    apply: (a, r, t) => {
-      const { cellId, isEntry } = parseCellPath(r);
-      if (a.sliceCell !== undefined && a.sliceCell.length > 0 && cellId !== a.sliceCell) return;
-      if (!isEntry) {
-        a.cellSupportSources.push({ cell_id: cellId, ...stagedSource(a, r, t) });
-        return;
-      }
-      if (Object.hasOwn(a.cellSources, cellId))
-        throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `duplicate entrypoint for cell ${cellId}`, culprit: "cell" });
-      a.cellSources[cellId] = stagedSource(a, r, t);
-    },
-  },
-  recordStageHandler(
-    (r) => r.startsWith("resources/") && r.endsWith(".ts"),
-    (a) => a.resourceSources,
-    (r) => assertEntityId(r.slice(10, -3), "resource id"),
-  ),
-  recordStageHandler(
-    (r) => isExternalViewSourcePath(r),
-    (a) => a.externalViewSources,
-    (r) => externalViewSourceId(r),
-  ),
-  recordStageHandler(
-    (r) => r.startsWith("scenarios/") && r.endsWith(".ts"),
-    (a) => a.scenarioSources,
-    (r) => assertEntityId(r.slice(10, -3), "scenario id"),
-  ),
-  {
-    match: (r) => r.startsWith("views/") && r.endsWith(".sql"),
-    apply: (a, r, t) => {
-      a.views.push({ id: assertEntityId(r.slice(6, -4), "view id"), sql: t });
-    },
-  },
-];
+const assertPrefix = (acc: StageAcc, kindLabel: string, entityId: string, owner: string | undefined): void =>
+  assertNoDiagsCore(checkEntityPrefixCore(acc.index, kindLabel, entityId, owner));
 
-export function readStagedSourceTexts(stagingDir: string, sliceCell?: string): StagedSourceTexts {
+const recordSource = (
+  acc: StageAcc,
+  target: Record<string, StagedSourceRecord>,
+  kindLabel: string,
+  id: string,
+  rel: string,
+  text: string,
+  owner: string | undefined,
+): void => {
+  assertPrefix(acc, kindLabel, id, owner);
+  if (!collectsOwner(acc, owner)) return;
+  if (Object.hasOwn(target, id))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `duplicate entrypoint for ${kindLabel} ${id}`, culprit: "cell" });
+  target[id] = stagedSource(acc, rel, text, owner);
+};
+
+const applyLibSource = (acc: StageAcc, rel: string, text: string, owner: string | undefined): void => {
+  if (!collectsOwner(acc, owner)) return;
+  if (owner === undefined) acc.libFileLocs.push(countCodeLoc(text));
+  else {
+    const locs = acc.moduleLibFileLocs[owner] ?? [];
+    locs.push(countCodeLoc(text));
+    acc.moduleLibFileLocs[owner] = locs;
+  }
+  acc.libSources[rel] = stagedSource(acc, rel, text, owner);
+};
+
+const applyCellSource = (acc: StageAcc, rel: string, inner: string, text: string, owner: string | undefined): void => {
+  const { cellId, isEntry } = parseCellPath(inner);
+  assertPrefix(acc, "cell", cellId, owner);
+  if (!acc.collectAll && acc.sliceModule !== undefined && owner !== acc.sliceModule) return;
+  if (!acc.collectAll && acc.sliceModule === undefined && acc.slice !== undefined && acc.slice.length > 0 && cellId !== acc.slice) return;
+  if (!isEntry) {
+    acc.cellSupportSources.push({ cell_id: cellId, ...stagedSource(acc, rel, text, owner) });
+    return;
+  }
+  if (Object.hasOwn(acc.cellSources, cellId))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `duplicate entrypoint for cell ${cellId}`, culprit: "cell" });
+  acc.cellSources[cellId] = stagedSource(acc, rel, text, owner);
+};
+
+const applyViewSource = (acc: StageAcc, inner: string, text: string, owner: string | undefined): void => {
+  const id = assertEntityId(inner.slice(6, -4), "view id");
+  assertPrefix(acc, "view", id, owner);
+  if (!collectsOwner(acc, owner)) return;
+  if (acc.views.some((view) => view.id === id))
+    throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `duplicate entrypoint for view ${id}`, culprit: "cell" });
+  acc.views.push({ id, sql: text, ...(owner !== undefined ? { module_id: owner } : {}) });
+};
+
+const applyScenarioSource = (acc: StageAcc, rel: string, inner: string, text: string, owner: string | undefined): void => {
+  assertEntityId(inner.slice(10, -3), "scenario id");
+  if (!collectsOwner(acc, owner)) return;
+  acc.scenarioSources[rel] = stagedSource(acc, rel, text, owner);
+};
+
+type SourceApplier = (acc: StageAcc, rel: string, inner: string, text: string, owner: string | undefined) => void;
+
+const SOURCE_APPLIERS: Readonly<Record<string, SourceApplier>> = {
+  "lib/.ts": (acc, rel, _inner, text, owner) => applyLibSource(acc, rel, text, owner),
+  "cells/.ts": (acc, rel, inner, text, owner) => applyCellSource(acc, rel, inner, text, owner),
+  "resources/.ts": (acc, rel, inner, text, owner) =>
+    recordSource(acc, acc.resourceSources, "resource", assertEntityId(inner.slice(10, -3), "resource id"), rel, text, owner),
+  "scenarios/.ts": (acc, rel, inner, text, owner) => applyScenarioSource(acc, rel, inner, text, owner),
+  "views/.sql": (acc, _rel, inner, text, owner) => applyViewSource(acc, inner, text, owner),
+};
+
+const applySource = (acc: StageAcc, rel: string, inner: string, text: string, owner: string | undefined): void => {
+  if (isExternalViewSourcePath(inner)) {
+    recordSource(acc, acc.externalViewSources, "external view", externalViewSourceId(inner), rel, text, owner);
+    return;
+  }
+  const head = inner.split("/")[0] ?? "";
+  const ext = [".ts", ".sql"].find((candidate) => inner.endsWith(candidate)) ?? "";
+  SOURCE_APPLIERS[`${head}/${ext}`]?.(acc, rel, inner, text, owner);
+};
+
+const assertNoModuleSymlinks = (stagingDir: string): void => {
+  const modulesDir = joinPath(stagingDir, "modules");
+  if (!pathExists(modulesDir)) return;
+  if (lstat(modulesDir).isSymbolicLink)
+    throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: "symlink forbidden: modules", culprit: "cell" });
+  walkDir(modulesDir, (entry) => {
+    if (entry.kind === "symlink")
+      throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `symlink forbidden: modules/${entry.relPath}`, culprit: "cell" });
+    return undefined;
+  });
+};
+
+const ROOT_SOURCE_HEADS: readonly string[] = Object.freeze(["cells", "views", "resources", "lib", "scenarios", "contracts"]);
+
+const validateModuleStructure = (
+  stagingDir: string,
+  index: ModuleIndexCore,
+  sliceModule: string | undefined,
+  entries: readonly { readonly path: string; readonly bytes: Uint8Array }[],
+): void => {
+  assertNoModuleSymlinks(stagingDir);
+  const digestEntries = new Map<string, ModuleDigestEntry[]>();
+  for (const entry of entries) {
+    const segments = entry.path.split("/");
+    const head = segments[0] ?? "";
+    if (head.toLowerCase() !== "modules") {
+      if (ROOT_SOURCE_HEADS.includes(head) && segments.some((segment) => segment.toLowerCase() === "private"))
+        throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `private path forbidden: ${entry.path}`, culprit: "cell" });
+      continue;
+    }
+    if (head !== "modules")
+      throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `malformed module path ${entry.path}`, culprit: "cell" });
+    const classified = classifyModulePathCore(entry.path);
+    if (classified === null)
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_COMPILE,
+        remedy: `malformed module path ${entry.path}; expected modules/<id>/<source-dir>/<file>`,
+        culprit: "cell",
+      });
+    const moduleId = classified.module_id;
+    if (!index.by_id.has(moduleId))
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_COMPILE,
+        remedy: `module ${moduleId} at ${entry.path} is not declared in system.manifest modules[]`,
+        culprit: "cell",
+      });
+    const innerSegments = classified.inner_path.split("/");
+    if (innerSegments.includes("modules"))
+      throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `nested module path forbidden: ${entry.path}`, culprit: "cell" });
+    if (innerSegments.some((segment) => segment.toLowerCase() === "private"))
+      throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `private path forbidden: ${entry.path}`, culprit: "cell" });
+    if (classified.excluded) continue;
+    if (!classified.source)
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_COMPILE,
+        remedy: `unexpected module file ${entry.path}; module sources live under cells/, views/, resources/, contracts/views/, lib/, scenarios/`,
+        culprit: "cell",
+      });
+    const list = digestEntries.get(moduleId) ?? [];
+    list.push({ rel_path: classified.inner_path, bytes: entry.bytes });
+    digestEntries.set(moduleId, list);
+  }
+  for (const moduleEntry of index.by_id.values()) {
+    const present = digestEntries.get(moduleEntry.id) ?? [];
+    if (present.length === 0) {
+      if (sliceModule !== undefined && moduleEntry.id !== sliceModule) continue;
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_COMPILE,
+        remedy: `module ${moduleEntry.id} declared in system.manifest has no sources at modules/${moduleEntry.id}/`,
+        culprit: "cell",
+      });
+    }
+    const digest = computeModuleDigestCore(present);
+    if (digest !== moduleEntry.sha256)
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_COMPILE,
+        remedy: `module ${moduleEntry.id} sha256 mismatch: system.manifest declares ${moduleEntry.sha256}, staged sources digest to ${digest}`,
+        culprit: "cell",
+      });
+  }
+};
+
+export function readStagedSourceTexts(
+  stagingDir: string,
+  slice?: string,
+  opts?: { readonly collect_all?: boolean | undefined },
+): StagedSourceTexts {
   const manifestRaw = readOptionalTextFile(joinPath(stagingDir, "system.manifest"));
   const systemManifest = parseSystemManifest(manifestRaw);
+  const index = buildModuleIndexCore(systemManifest.modules);
+  const sliceModule = slice !== undefined && index.by_id.has(slice) ? slice : undefined;
+  const entries = walkWorktreeEntries(stagingDir);
+  validateModuleStructure(stagingDir, index, sliceModule, entries);
   const acc: StageAcc = {
     stagingDir,
-    sliceCell,
+    slice,
+    sliceModule,
+    collectAll: opts?.collect_all === true,
+    index,
     cellSources: {},
     resourceSources: {},
     externalViewSources: {},
     scenarioSources: {},
     views: [],
     libFileLocs: [],
+    moduleLibFileLocs: {},
     libSources: {},
     cellSupportSources: [],
   };
-  for (const entry of walkWorktreeEntries(stagingDir)) {
-    const handler = STAGE_HANDLERS.find((h) => h.match(entry.path));
-    if (handler !== undefined) handler.apply(acc, entry.path, decodeUtf8Lossy(entry.bytes));
+  for (const entry of entries) {
+    const classified = classifyModulePathCore(entry.path);
+    if (classified !== null) {
+      if (classified.source) applySource(acc, entry.path, classified.inner_path, decodeUtf8Lossy(entry.bytes), classified.module_id);
+      continue;
+    }
+    applySource(acc, entry.path, entry.path, decodeUtf8Lossy(entry.bytes), undefined);
   }
   return {
     systemManifest,
     libFileLocs: acc.libFileLocs,
+    moduleLibFileLocs: acc.moduleLibFileLocs,
     libSources: acc.libSources,
     cellSources: acc.cellSources,
     cellSupportSources: acc.cellSupportSources,

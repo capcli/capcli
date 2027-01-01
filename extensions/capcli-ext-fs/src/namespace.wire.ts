@@ -10,6 +10,7 @@ import { NFS3ERR_IO, NFS3ERR_ISDIR, NFS3ERR_NOENT, NFS3ERR_NOTDIR, NFS3ERR_STALE
 import type { FsStateIndex, IndexRow } from "./index-state.wire.js";
 import { isRwMount, validateMountConfig } from "./mount-config.core.js";
 import type { MountConfig } from "./mount-config.core.js";
+import { ownValue } from "./schema.core.js";
 import { asTransportError } from "./transport.core.js";
 
 export class FsNamespaceError extends Error {
@@ -288,12 +289,12 @@ export class FsNamespace {
   }
 
   formatFor(cellType: string): CellFormat {
-    const mountFormat = this.mounts[cellType]?.format;
+    const mountFormat = ownValue(this.mounts, cellType)?.format;
     if (mountFormat !== undefined) return mountFormat;
-    const override = this.cellFormats[cellType];
+    const override = ownValue(this.cellFormats, cellType);
     if (override !== undefined) return override;
-    const meta = this.index.schema?.cells[cellType]?.meta;
-    const hint = meta?.["fs.format"] ?? meta?.["fs"];
+    const meta = ownValue(this.index.schema?.cells, cellType)?.meta;
+    const hint = ownValue(meta, "fs.format") ?? ownValue(meta, "fs");
     return hint === "yaml" ? "yaml" : "json";
   }
 
@@ -435,16 +436,16 @@ export class FsNamespace {
 
   private resolveRootEntry(path: string, name: string | undefined, schema: BundleSchema): FsNode | null {
     if (name === undefined) return null;
-    if (schema.cells[name] !== undefined) return this.cellNode(name);
+    if (ownValue(schema.cells, name) !== undefined) return this.cellNode(name);
     if (!name.endsWith(".toon")) return null;
     const viewId = name.slice(0, -".toon".length);
-    if (schema.views[viewId] === undefined) return null;
+    if (ownValue(schema.views, viewId) === undefined) return null;
     return viewFileNode(path, name, viewId);
   }
 
   private resolveCellEntry(path: string, cellType: string | undefined, name: string | undefined, schema: BundleSchema): FsNode | null {
     if (cellType === undefined || name === undefined) return null;
-    if (schema.cells[cellType] === undefined) return null;
+    if (ownValue(schema.cells, cellType) === undefined) return null;
     if (name === "_all.jsonl") return cellFileNode(path, name, "all_jsonl", cellType);
     if (name === "_all.toon") return cellFileNode(path, name, "all_toon", cellType);
     if (this.writeStore?.bufferBytes(path) !== undefined) return cellFileNode(path, name, "buffer_file", cellType);
@@ -581,11 +582,11 @@ export class FsNamespace {
   }
 
   private cellSchemaFor(cellType: string): BundleCellSchema {
-    return requireField(this.index.schema?.cells[cellType], `stale cell ${cellType}`);
+    return requireField(ownValue(this.index.schema?.cells, cellType), `stale cell ${cellType}`);
   }
 
   private viewSchemaFor(viewId: string): BundleViewSchema {
-    return requireField(this.index.schema?.views[viewId], `stale view ${viewId}`);
+    return requireField(ownValue(this.index.schema?.views, viewId), `stale view ${viewId}`);
   }
 
   private encodeRow(cellType: string, row: IndexRow): Uint8Array {

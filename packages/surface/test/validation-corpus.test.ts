@@ -114,7 +114,7 @@ const CASES: readonly CorpusCase[] = [
     ["verify", "--slice", "Bogus!"],
     ["verify", { slice: "Bogus!" }],
     CONTRACT,
-    'invalid --slice value "Bogus!"; expected a cell id like escrow_order',
+    'invalid --slice value "Bogus!"; expected a cell id like escrow_order or kb__node',
   ],
   [
     "flip transport mime regex",

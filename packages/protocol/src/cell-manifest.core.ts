@@ -13,6 +13,7 @@ import type {
 import { decodeStruct, optField, optionalRecordSpecCore } from "./decode.core.js";
 import { DiagCode, createCapcliError, decodeFail } from "./diagnostics.core.js";
 import { EFFECT_KINDS, TAINT_VALUES } from "./enums.core.js";
+import { MODULE_FIELD_SPEC, decodeModuleFieldsOfCore } from "./module.core.js";
 import { fromEntries, isArrayOf, isJcsObject, objectEntries } from "./object.core.js";
 import { decodeSchemaMetaMapCore, decodeSchemaNodeCore } from "./schema-decode.core.js";
 import type { SchemaNode } from "./schema.types.js";
@@ -145,6 +146,7 @@ export function decodeCellManifestCore(raw: JcsValue): CellManifest {
     raw,
     {
       id: { kind: "string", non_empty: true },
+      ...MODULE_FIELD_SPEC,
       doc: { kind: "string" },
       ...CELL_IDENTITY_SPEC,
       retired: { kind: "boolean" },
@@ -162,8 +164,10 @@ export function decodeCellManifestCore(raw: JcsValue): CellManifest {
     { label: "cell manifest" },
   );
   const limits: CellLimits = obj.limits.turn_budget_ceiling !== undefined ? { turn_budget_ceiling: obj.limits.turn_budget_ceiling } : {};
+  const moduleFields = decodeModuleFieldsOfCore(obj, obj.id, "cell manifest");
   return {
     id: obj.id,
+    ...moduleFields,
     doc: obj.doc,
     ...optField("summary", obj.summary),
     ...optField("supersedes", obj.supersedes),

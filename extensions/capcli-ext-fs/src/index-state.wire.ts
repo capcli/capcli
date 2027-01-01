@@ -15,7 +15,7 @@ import type { ChangefeedEntry, ChangefeedRowEntry, JcsObject, JcsValue, Taint } 
 import type { BundleCellSchema, BundleSchema } from "@capcli/protocol";
 import { everyMs } from "@capcli/runtime";
 import type { TimerHandle } from "@capcli/runtime";
-import { decodeBundleSchema, projectDoc, projectViewRow } from "./schema.core.js";
+import { decodeBundleSchema, ownValue, projectDoc, projectViewRow } from "./schema.core.js";
 import { FsTransportError, asTransportError, decodeOpts, failTransport } from "./transport.core.js";
 import type { RpcInvoker } from "./transport.types.js";
 
@@ -200,7 +200,7 @@ function decideRow(
   entry: ChangefeedRowEntry,
   maxTaint: "clean" | "untrusted",
 ): IndexRow | null {
-  const cell = schema.cells[entry.cell_type];
+  const cell = ownValue(schema.cells, entry.cell_type);
   const orphan = isOrphan(entry);
   if (orphan && cell === undefined) return null;
   if (existing !== undefined && isStale(existing, entry)) return null;
@@ -491,7 +491,7 @@ export class FsStateIndex {
     if (this.state === null) await this.bootstrap();
     const state = this.state;
     if (state === null) return failTransport("state index is not bootstrapped");
-    const view = state.schema.views[viewId];
+    const view = ownValue(state.schema.views, viewId);
     if (view === undefined) return failTransport(`state index view ${JSON.stringify(viewId)} is not in bundle.schema for this permit`);
     const cacheKey = `${viewId}\0${canonicalizeJcs(params)}`;
     const cached = state.viewCache.get(cacheKey);

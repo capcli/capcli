@@ -50,7 +50,7 @@ export { classifySyncError, mapViewSigCode } from "./sync.core.js";
 export { computeSnapshotSha } from "./caps-projection.core.js";
 export { receiptOutResult } from "./transport.wire.js";
 export { hydrateBundleDir, listPendingAppliesForSurface, readAttentionForSurface } from "./store.wire.js";
-export { runApplyVerb } from "./surface-apply.wire.js";
+export { buildApplyVerbResult, runApplyVerb } from "./surface-apply.wire.js";
 export { runVerifyVerb } from "./surface-verify.wire.js";
 export type {
   DaemonHandle,
@@ -74,6 +74,7 @@ export { runInitVerb } from "./init.wire.js";
 export { runUpCommand } from "./up-command.wire.js";
 export {
   renderInstanceConfig,
+  renderModuleTsconfig,
   renderRootConfig,
   renderScaffoldFromCorr,
   renderScaffoldTarget,

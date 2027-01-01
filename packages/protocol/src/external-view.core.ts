@@ -2,6 +2,7 @@ import { assertClosedKeys, optEnum, reqNonEmptyStr } from "./decode.core.js";
 import { DiagCode, decodeFail } from "./diagnostics.core.js";
 import type { ExternalViewSpec, TaintPolicy } from "./external-view.types.js";
 import { assertEntityId } from "./ids.core.js";
+import { decodeModuleFieldsCore } from "./module.core.js";
 import { isArrayOf, isJcsObject } from "./object.core.js";
 import { type SchemaDecodeFail, decodeSchemaNodeCore } from "./schema-decode.core.js";
 
@@ -14,7 +15,11 @@ export function decodeExternalViewSpecCore(
   fail: SchemaDecodeFail = decodeFail(DiagCode.E_VERIFY_VIEW, "cell"),
 ): ExternalViewSpec {
   if (!isJcsObject(raw)) return fail("external view descriptor must be an object");
-  assertClosedKeys(raw, ["provider", "view", "doc", "taint_policy", "params", "row", "sim_mock"], "external view descriptor");
+  assertClosedKeys(
+    raw,
+    ["provider", "view", "module", "visibility", "doc", "taint_policy", "params", "row", "sim_mock"],
+    "external view descriptor",
+  );
   const provider = assertEntityId(reqNonEmptyStr(raw, "provider", { label: "external view provider", fail }), "external view provider");
   const view = assertEntityId(reqNonEmptyStr(raw, "view", { label: "external view view", fail }), "external view view");
   const label = `external view ${registeredViewKeyCore(provider, view)}`;
@@ -29,6 +34,7 @@ export function decodeExternalViewSpecCore(
   return {
     provider,
     view,
+    ...decodeModuleFieldsCore(raw, provider, label, fail),
     doc: reqNonEmptyStr(raw, "doc", { label: `${label} doc`, fail }),
     taint_policy: taintPolicy,
     params: decodeSchemaNodeCore(paramsRaw, `${label} params`, fail),

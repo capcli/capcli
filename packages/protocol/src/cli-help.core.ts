@@ -44,6 +44,7 @@ const FLAG_NOTES: Readonly<Record<string, string>> = {
   "--template": "local init template directory with capcli-template.json; URLs rejected (init workspace mode only)",
   "--attention": "triage inbox projection (sync flags allowed)",
   "--caps": "capabilities projection (sync flags allowed)",
+  "--module": "module id; expand that module in the --caps projection (requires --caps)",
   "--drift": "bundle drift projection",
   "--receipt": "include last journal receipt",
   "--watch": "live refresh, interactive human TTY only",
@@ -167,7 +168,10 @@ const POSITIONAL_HELP: Readonly<Record<CapcliVerb, readonly string[]>> = {
     "<target> is <cell>.<msg>, <cell>:<key>.<msg>, or io.<resource>.<op>; or use --target, --fixture, --replay-dlq.",
     "[payload-json] is a JSON object, @file, or - for stdin (default {}). Positional target plus --target is an error.",
   ],
-  status: ["Usage: capcli status [flags]", "No positional. --caps/--attention/--drift/--receipt/--watch select projections."],
+  status: [
+    "Usage: capcli status [flags]",
+    "No positional. --caps/--attention/--drift/--receipt/--watch select projections. --module <id> requires --caps.",
+  ],
   verify: [
     "Usage: capcli verify [<cell>] [flags]",
     "Optional positional is a cell slice, same as --slice (supplying both with different values is an error).",

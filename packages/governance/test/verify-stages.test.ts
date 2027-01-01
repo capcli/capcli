@@ -131,6 +131,7 @@ describe("duplicate cell definitions", () => {
       const sources: StagedSourceTexts = {
         systemManifest: parseSystemManifest(null),
         libFileLocs: [],
+        moduleLibFileLocs: {},
         libSources: {},
         cellSources: {
           escrow_order: { file_path: entryPaths[0] ?? "", source_text: cellSource },
@@ -176,6 +177,7 @@ describe("duplicate resource definitions", () => {
       const sources: StagedSourceTexts = {
         systemManifest: parseSystemManifest(null),
         libFileLocs: [],
+        moduleLibFileLocs: {},
         libSources: {},
         cellSources: {},
         cellSupportSources: [],

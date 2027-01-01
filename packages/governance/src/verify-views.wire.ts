@@ -1,9 +1,18 @@
 import { type EngineStore, withReadonlyViewDb } from "@capcli/engine";
-import { DiagCode, type Diagnostic, type SchemaNode, type VerifyStageResult, fromEntries, objectEntries } from "@capcli/protocol";
+import {
+  DiagCode,
+  type Diagnostic,
+  type SchemaNode,
+  type VerifyStageResult,
+  createDiagnostic,
+  fromEntries,
+  objectEntries,
+} from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
 import { buildViewDefinition, executeViewQuery } from "@capcli/sql-view-server";
+import { buildModuleIndexCore, checkEntityPrefixCore, deriveStampCore, isPrivateModuleEntityCore, scopeDiagCore } from "./modules.core.js";
 import type { ProvenViewEntry } from "./sql-ast.types.js";
-import { proveViewEntryCore } from "./sql-proof.core.js";
+import { proveViewEntryWithRefsCore } from "./sql-proof.core.js";
 import { toStageDiagnosticCore } from "./verify-report.core.js";
 import type { ExtractedBundleArtifacts } from "./verify.types.js";
 import { assertViewTenantIsolationCore, buildViewTestParamsCore } from "./view-isolation.core.js";
@@ -33,11 +42,30 @@ export function proveWorkspaceViews(
   readonly stage: VerifyStageResult;
 } {
   const stateSchemas = buildStateSchemas(artifacts);
+  const index = buildModuleIndexCore(artifacts.systemManifest.modules);
   const provenViews: Record<string, ProvenViewEntry> = {};
   const diagnostics: Diagnostic[] = [];
   for (const [viewId, viewSpec] of objectEntries(artifacts.views)) {
     try {
-      provenViews[viewId] = proveViewEntryCore(viewId, viewSpec.sql, stateSchemas);
+      const { entry, cell_type_refs } = proveViewEntryWithRefsCore(viewId, viewSpec.sql, stateSchemas);
+      const owner = viewSpec.module_id;
+      diagnostics.push(...checkEntityPrefixCore(index, "view", viewId, owner));
+      for (const ref of cell_type_refs) {
+        const target = artifacts.registryCells[ref];
+        const stampedPrivate = target !== undefined && target.visibility === "private" && target.module !== owner;
+        if (stampedPrivate || isPrivateModuleEntityCore(index, "cells", ref, owner))
+          diagnostics.push(scopeDiagCore(`view ${viewId} references private module cell_type ${ref}`));
+      }
+      if (owner !== undefined && !entry.canonical_sql.includes(":scope_key"))
+        diagnostics.push(
+          createDiagnostic({
+            code: DiagCode.E_VERIFY_SCOPE,
+            remedy: `module view ${viewId} must bind :scope_key`,
+            culprit: "cell",
+          }),
+        );
+      const stamp = deriveStampCore(index, "views", viewId, owner);
+      provenViews[viewId] = stamp === undefined ? entry : { ...entry, module: stamp.module, visibility: stamp.visibility };
     } catch (err) {
       pushViewDiagnostic(diagnostics, err);
     }

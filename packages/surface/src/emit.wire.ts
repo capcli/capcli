@@ -52,6 +52,7 @@ import { engineOptionsFor } from "./engine-options.wire.js";
 import { projectDryRunMatch } from "./inspect.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { hydrateBundleDir } from "./store.wire.js";
+import { assertExternalCellCallableCore, assertExternalResourceCallableCore } from "./surface-policy.core.js";
 import type { SurfaceContext } from "./surface.types.js";
 
 interface ResolvedFixtureTarget {
@@ -498,6 +499,9 @@ export async function runEmitVerb(
   const registry = requireActiveBundle(readActiveRegistry(store));
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scope_key);
   const { fixResolved, effectiveTarget, payload } = resolveEmitRequest({ store, ctx, registry, target, rawPayload, scopeKey, opts });
+  const parsedTarget = parseSignalTarget(effectiveTarget);
+  if (parsedTarget.kind === "cell") assertExternalCellCallableCore(registry, parsedTarget.cellId);
+  if (parsedTarget.kind === "io") assertExternalResourceCallableCore(registry, parsedTarget.resourceId);
   const emit: EmitContext = {
     store,
     ctx,

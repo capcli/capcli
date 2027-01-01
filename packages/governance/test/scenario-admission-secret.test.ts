@@ -106,6 +106,7 @@ describe("scenario admission vault scan semantics", () => {
         views: {},
         resources: { probe },
         externalViews: {},
+        resourceOwners: {},
         cellManifests: {},
       };
       const harness = createScenarioHarness(store, bundleDir, artifacts, "tenant", 1_700_000_000_000);

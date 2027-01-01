@@ -18,6 +18,7 @@ import type { JsonObject } from "@dyffr/contracts";
 import { assertFieldsKnownCore } from "./args.core.js";
 import { runExternalQueryCycle } from "./external-query.wire.js";
 
+import { assertExternalViewQueryableCore } from "./surface-policy.core.js";
 import { runQueryEntitySyncCycle } from "./sync-read.wire.js";
 import { resolveRegisteredViewEntryCore } from "./sync.core.js";
 import type { SyncCycleActor } from "./transport.types.js";
@@ -92,6 +93,7 @@ export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult>
       culprit: "caller",
     });
   const resolved = resolveQueryParams(explicitParams, verb, limit);
+  if (verb === "query") assertExternalViewQueryableCore(readActiveRegistry(deps.store), viewId);
   if (verb === "query" && parseExternalViewTargetCore(viewId) !== undefined) {
     return runExternalQueryCycle({
       deps,

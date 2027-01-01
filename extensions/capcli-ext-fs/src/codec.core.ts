@@ -1,4 +1,4 @@
-import { assertStrictJcs, decodeUtf8, utf8Bytes, validateSchemaNode } from "@capcli/protocol";
+import { assertStrictJcs, decodeUtf8, fromEntries, utf8Bytes, validateSchemaNode } from "@capcli/protocol";
 import type { JcsValue, SchemaNode } from "@capcli/protocol";
 import type { CodecErrno, CodecErrorOptions, CodecMode, CodecOptions, FsCodec, SchemaValidator } from "./codec.types.js";
 
@@ -57,11 +57,13 @@ const partialHandlers: { readonly [K in SchemaNode["kind"]]: PartialHandler<K> }
   array: (schema) => ({ ...schema, items: partialSchemaNode(schema.items) }),
   optional: (schema) => ({ ...schema, inner: partialSchemaNode(schema.inner) }),
   nullable: (schema) => ({ ...schema, inner: partialSchemaNode(schema.inner) }),
-  object: (schema) => {
-    const properties: Record<string, SchemaNode> = {};
-    for (const [key, property] of Object.entries(schema.properties)) properties[key] = partialSchemaNode(property);
-    return { ...schema, properties, required: [] };
-  },
+  object: (schema) => ({
+    ...schema,
+    properties: fromEntries(
+      Object.entries(schema.properties).map(([key, property]): readonly [string, SchemaNode] => [key, partialSchemaNode(property)]),
+    ),
+    required: [],
+  }),
 };
 
 function applyPartial<K extends SchemaNode["kind"]>(schema: Extract<SchemaNode, { readonly kind: K }>): SchemaNode {

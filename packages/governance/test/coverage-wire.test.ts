@@ -397,6 +397,7 @@ describe("scenario harness and upcast", () => {
         views: {},
         resources: staged.registry.resources,
         externalViews: {},
+        resourceOwners: {},
         cellManifests: {
           order: {
             id: "order",
@@ -545,16 +546,16 @@ describe("bundler wire and loaded cells", () => {
       expect(() => parseLoadedCellsCore([...loaded.rawCells, ...loaded.rawCells], (p) => p)).toThrow("duplicate cell");
       expect(() => parseLoadedCellsCore([{ bad: true }], (p) => p)).toThrow("invalid staged cell");
       const resources = parseLoadedResourcesCore(loaded.rawResources, (p) => p, decodeResourceSpecCore);
-      expect(resources["probe"]?.id).toBe("probe");
+      expect(resources.resources["probe"]?.id).toBe("probe");
       expect(() => parseLoadedResourcesCore([...loaded.rawResources, ...loaded.rawResources], (p) => p, decodeResourceSpecCore)).toThrow(
         "duplicate resource",
       );
       expect(() => parseLoadedResourcesCore([{ spec: {}, file_path: "x.ts" }], (p) => p, decodeResourceSpecCore)).toThrow(
         "invalid staged resource",
       );
-      expect(parseLoadedExternalViewsCore([], (p) => p)).toEqual({});
+      expect(parseLoadedExternalViewsCore([], (p) => p).externalViews).toEqual({});
       expect(entryPathsForCore(cells, undefined)).toEqual({ order: cellPath });
-      expect(entryPathsForCore(cells, "other")).toEqual({});
+      expect(entryPathsForCore(cells, new Set(["other"]))).toEqual({});
       const bundled = bundleCellWorkers(stagingDir, { order: cellPath });
       expect(bundled["order"]?.byteLength).toBeGreaterThan(0);
       const modules = buildCellModulesCore(cells, undefined, new Map([[cellPath, cellSource]]), bundled);
@@ -567,13 +568,14 @@ describe("bundler wire and loaded cells", () => {
         stagingDir,
         bundleDir: stagingDir,
         snapPath: join(snapDir, "private", "capcli.db"),
-        scenarioFiles: [join(stagingDir, "scenarios", "basic.ts")],
+        scenarioFiles: [{ file_path: join(stagingDir, "scenarios", "basic.ts") }],
         harnessArtifacts: {
           systemManifest: { capcli_version: "1.0.0", limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS },
           registryCells: {},
           views: {},
           resources: {},
           externalViews: {},
+          resourceOwners: {},
           cellManifests: {},
         },
         startMs: 100_000,
@@ -591,6 +593,7 @@ describe("bundler wire and loaded cells", () => {
             views: {},
             resources: {},
             externalViews: {},
+            resourceOwners: {},
             cellManifests: {},
           },
           startMs: 0,

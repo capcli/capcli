@@ -103,7 +103,7 @@ export function enforceVerifyCeilingsCore(
   ];
 }
 
-export function enforceLibCeilingsCore(libFileLocs: readonly number[]): readonly Diagnostic[] {
+export function enforceLibCeilingsCore(libFileLocs: readonly number[], label = "lib"): readonly Diagnostic[] {
   const total = libFileLocs.reduce((sum, n) => sum + n, 0);
   return [
     ...libFileLocs.flatMap((loc, i) =>
@@ -111,7 +111,7 @@ export function enforceLibCeilingsCore(libFileLocs: readonly number[]): readonly
         ? [
             createDiagnostic({
               code: DiagCode.E_VERIFY_AST,
-              remedy: `lib file[${i}] ${loc} LOC exceeds ${FROZEN_LIMITS.MAX_LIB_FILE_LOC}`,
+              remedy: `${label} file[${i}] ${loc} LOC exceeds ${FROZEN_LIMITS.MAX_LIB_FILE_LOC}`,
               culprit: "cell",
               measured: loc,
               ceiling: FROZEN_LIMITS.MAX_LIB_FILE_LOC,
@@ -123,7 +123,7 @@ export function enforceLibCeilingsCore(libFileLocs: readonly number[]): readonly
       ? [
           createDiagnostic({
             code: DiagCode.E_VERIFY_AST,
-            remedy: `lib total ${total} LOC exceeds ${FROZEN_LIMITS.MAX_LIB_TOTAL_LOC}`,
+            remedy: `${label} total ${total} LOC exceeds ${FROZEN_LIMITS.MAX_LIB_TOTAL_LOC}`,
             culprit: "cell",
             measured: total,
             ceiling: FROZEN_LIMITS.MAX_LIB_TOTAL_LOC,
@@ -131,4 +131,10 @@ export function enforceLibCeilingsCore(libFileLocs: readonly number[]): readonly
         ]
       : []),
   ];
+}
+
+export function enforceModuleLibCeilingsCore(moduleLibFileLocs: Readonly<Record<string, readonly number[]>>): readonly Diagnostic[] {
+  return Object.keys(moduleLibFileLocs)
+    .sort()
+    .flatMap((moduleId) => enforceLibCeilingsCore(moduleLibFileLocs[moduleId] ?? [], `module ${moduleId} lib`));
 }

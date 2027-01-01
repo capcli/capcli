@@ -10,6 +10,13 @@ import type {
   ViewFenceSpec,
 } from "./wire.types.js";
 
+export type EntityVisibility = "public" | "private";
+
+export interface ModuleFields {
+  readonly module?: string | undefined;
+  readonly visibility?: EntityVisibility | undefined;
+}
+
 export type CellMode = "stateless" | "partitioned" | "singleton";
 
 export type CellConcurrency =
@@ -50,7 +57,7 @@ export interface CellSubscribeManifest {
   readonly transitions?: readonly TransitionPair[] | undefined;
 }
 
-export interface CellManifest {
+export interface CellManifest extends ModuleFields {
   readonly id: string;
   readonly doc: string;
   readonly summary?: string | undefined;

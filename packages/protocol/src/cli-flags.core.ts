@@ -1,6 +1,7 @@
 import { contractError, createCapcliError } from "./diagnostics.core.js";
 import { JOURNAL_OUTCOMES, OUTPUT_FORMATS, TRANSPORT_HEADERS } from "./enums.core.js";
 import { FROZEN_LIMITS, MAX_BUDGET_TOKENS, MAX_LIMIT_ROWS, MAX_TURN_BUDGET } from "./limits.core.js";
+import { isModuleIdCore } from "./module.core.js";
 import { isArrayOf, pickOneOf } from "./object.core.js";
 import type {
   CapcliLifecycleVerb,
@@ -348,6 +349,18 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
   f({ cli_flag: "--fetch", wire_key: "fetch", kind: "boolean", verbs: ["init"], description: "fetch remote openapi" }),
   f({ cli_flag: "--attention", wire_key: "attention", kind: "boolean", verbs: ["status"], description: "triage inbox" }),
   f({ cli_flag: "--caps", wire_key: "caps", kind: "boolean", verbs: ["status"], description: "capabilities" }),
+  f({
+    cli_flag: "--module",
+    wire_key: "module",
+    kind: "string",
+    verbs: ["status"],
+    description: "module id",
+    extra: {
+      value_hint: "<id>",
+      value_rule: "module_id",
+      value_rule_hint: "expected a module id like kb",
+    },
+  }),
   f({ cli_flag: "--drift", wire_key: "drift", kind: "boolean", verbs: ["status"], description: "bundle drift" }),
   f({ cli_flag: "--receipt", wire_key: "receipt", kind: "boolean", verbs: ["status"], description: "last receipt" }),
   f({ cli_flag: "--watch", wire_key: "watch", kind: "boolean", verbs: ["status"], description: "live refresh" }),
@@ -608,7 +621,10 @@ const VALUE_RULES: Readonly<Record<CliFlagValueRule, ValueRuleDef>> = Object.fre
   corr_id: { re: ID_RE, hint: "expected a correlation id" },
   pick_path: { re: /^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$/, hint: "expected a JSON field path like items.0.id" },
   session_label: { re: /^[A-Za-z0-9._:@/-]{1,64}$/, hint: "expected 1..64 chars of [A-Za-z0-9._:@/-]" },
-  cell_id: { re: /^[a-z][a-z0-9_]*$/, hint: "expected a cell id like escrow_order" },
+  cell_id: {
+    re: /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*(?:__[a-z][a-z0-9]*(?:_[a-z0-9]+)*)?$/,
+    hint: "expected a cell id like escrow_order or kb__node",
+  },
   mime_type: { re: /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/, hint: "expected a mime type like application/pdf" },
   within_duration: { re: /^[1-9]\d*(ms|s|m|h|d)$/, hint: "expected <N>(ms|s|m|h|d) like 30m or 1h" },
   mirror_uri: {
@@ -644,6 +660,7 @@ const VALUE_RULES: Readonly<Record<CliFlagValueRule, ValueRuleDef>> = Object.fre
     message: (_flag, raw) => `invalid --after cursor ${JSON.stringify(raw)}; expected the next_cursor value from a prior page`,
   },
   fields_list: { re: /^[a-z_][a-z0-9_]*$/, hint: "expected column names" },
+  module_id: { test: (raw) => isModuleIdCore(raw), hint: "expected a module id like kb" },
 });
 
 const usageFor = (verb: CapcliVerb | undefined): string | undefined => (verb === undefined ? undefined : `capcli ${verb} --help`);

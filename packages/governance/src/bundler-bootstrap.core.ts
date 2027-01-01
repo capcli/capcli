@@ -51,7 +51,7 @@ for (const s of request.scenarios) {
     const spec = Object.hasOwn(mod, "default")
       ? mod.default
       : Object.values(mod).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "run") && Object.hasOwn(v, "scopeKey"));
-    const harness = createScenarioHarness(store, request.bundleDir, request.artifacts, spec.scopeKey, request.startMs);
+    const harness = createScenarioHarness(store, request.bundleDir, request.artifacts, spec.scopeKey, request.startMs, s.module_id ?? undefined);
     await spec.run(harness);
     await harness.drain();
     out.push({ id: s.id, ok: true, code: "", message: "" });

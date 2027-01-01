@@ -3,6 +3,7 @@ import {
   type IpcResponseMap,
   type JcsObject,
   type JcsValue,
+  MODULE_FIELD_SPEC,
   type QueryRouteRequest,
   type QueryRouteResult,
   type RepairResponse,
@@ -17,6 +18,7 @@ import {
   canonicalizeJcs,
   contractError,
   decodeIpcRequest,
+  decodeModuleFieldsCore,
   decodeStruct,
   isJcsObject,
   stripUndefined,
@@ -117,10 +119,11 @@ const waitForCommitSeq = async (view: SqlViewHandle, minCommitSeq: number, waitM
 export function validateViewDefParam(raw: JcsValue | undefined): ResolvedViewSpec | undefined {
   if (raw === undefined) return undefined;
   if (!isJcsObject(raw)) throw contractError("query.route def must be an object");
-  return decodeStruct(
+  const def = decodeStruct(
     raw,
     {
       id: { kind: "string", non_empty: true },
+      ...MODULE_FIELD_SPEC,
       sql: { kind: "string", non_empty: true },
       key_col: { kind: "string", non_empty: true },
       key_cell: { kind: "string", optional: true, non_empty: true },
@@ -132,6 +135,7 @@ export function validateViewDefParam(raw: JcsValue | undefined): ResolvedViewSpe
     },
     { label: "query.route def" },
   );
+  return { ...def, ...decodeModuleFieldsCore(raw, def.id, "query.route def") };
 }
 
 export async function startSqlViewServer(options: StartSqlViewServerOptions): Promise<SqlViewServerHandle> {

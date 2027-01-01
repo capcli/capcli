@@ -74,6 +74,9 @@ export { checkpointSqliteTruncate, readDbInstanceId } from "./sqlite-file.wire.j
 export { createBackupSnapshot, restoreFromSnapshot, restoreSnapshotFile } from "./backup-snapshot.wire.js";
 export { runLifecycleSweep } from "./journal-archive.wire.js";
 export { admitSignal } from "./dispatch-admit.wire.js";
+export type { AdmitSignalInternalOptions } from "./dispatch-admit.wire.js";
+export { assertPrivateModuleTargetCore, moduleTopicOfCore, privateModuleDenialCore } from "./dispatch-admit.core.js";
+export type { AdmissionContextInternalOptions, PrivateModuleTargetAuthInput } from "./dispatch-admit.core.js";
 export { waitCorrSettled, waitForInFlightTurnsDrained } from "./wait.wire.js";
 export { governanceSnapshotWorkerOpts, loadExecutionContext } from "./execution-context.wire.js";
 export type { ExecutionContext } from "./execution-context.wire.js";

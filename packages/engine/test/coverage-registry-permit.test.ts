@@ -153,9 +153,14 @@ describe("registry decode", () => {
     if (summaryView === undefined) throw new Error("order.summary view missing");
     expect(summaryView.key_col).toBe("id");
     expect(summaryView.root_only).toBe(false);
-    expect(decodeRegistryView({ key_col: "id", optional_params: [], fence_cols: [], columns: [], sql: "SELECT 1" }).key_col).toBe("id");
+    expect(
+      decodeRegistryView({ key_col: "id", optional_params: [], fence_cols: [], columns: [], sql: "SELECT 1" }, "order_summary").key_col,
+    ).toBe("id");
     expect(() =>
-      decodeRegistryView({ key_col: "id", optional_params: [], fence_cols: [], columns: [], sql: "SELECT 1", root_only: "yes" }),
+      decodeRegistryView(
+        { key_col: "id", optional_params: [], fence_cols: [], columns: [], sql: "SELECT 1", root_only: "yes" },
+        "order_summary",
+      ),
     ).toThrow("root_only");
   });
   test("invalid registry variants throw typed", () => {

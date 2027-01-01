@@ -177,7 +177,7 @@ export async function runApplyVerb(store: EngineStore, ctx: SurfaceContext, opts
   return buildApplyVerbResult(res);
 }
 
-function buildApplyVerbResult(res: Awaited<ReturnType<typeof applyBundleCutover>>): VerbResult {
+export function buildApplyVerbResult(res: Awaited<ReturnType<typeof applyBundleCutover>>): VerbResult {
   return {
     ok: true,
     verb: "apply",
@@ -186,7 +186,14 @@ function buildApplyVerbResult(res: Awaited<ReturnType<typeof applyBundleCutover>
       outcome: res.outcome,
       bundle_sha256: res.bundle_sha256,
       change_class: res.change_class,
-      risk_card: { ...res.risk_card },
+      risk_card: {
+        authority_delta: [...res.risk_card.authority_delta],
+        egress_delta: [...res.risk_card.egress_delta],
+        golden_changed: [...res.risk_card.golden_changed],
+        affected_cells: res.risk_card.affected_cells,
+        ...(res.risk_card.unchanged_modules !== undefined ? { unchanged_modules: [...res.risk_card.unchanged_modules] } : {}),
+        ...(res.risk_card.changed_modules !== undefined ? { changed_modules: [...res.risk_card.changed_modules] } : {}),
+      },
       ...(res.pending_id !== undefined ? { pending_id: res.pending_id } : {}),
       ...(res.snapshot_id !== undefined ? { snapshot_id: res.snapshot_id } : {}),
     },

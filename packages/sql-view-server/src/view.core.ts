@@ -25,6 +25,8 @@ export function buildViewDefinitionCore(viewId: string, sql: string, entry: View
   }
   return {
     id: viewId,
+    ...(entry.module !== undefined ? { module: entry.module } : {}),
+    ...(entry.visibility !== undefined ? { visibility: entry.visibility } : {}),
     sql,
     key_col: entry.key_col,
     ...(entry.key_cell !== undefined ? { key_cell: entry.key_cell } : {}),

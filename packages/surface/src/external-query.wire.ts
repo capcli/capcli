@@ -18,6 +18,7 @@ import type { JsonObject } from "@dyffr/contracts";
 import { assertFieldsKnownCore } from "./args.core.js";
 import { createSurfaceBusClient } from "./bus-client.wire.js";
 
+import { assertExternalViewQueryableCore } from "./surface-policy.core.js";
 import { runQueryEntitySyncCycle } from "./sync-read.wire.js";
 import { externalViewEntryCore, resolveExternalViewSpecCore } from "./sync.core.js";
 import type { CapcliTransportDeps, SyncCycleActor } from "./transport.types.js";
@@ -62,6 +63,7 @@ export async function runExternalQueryCycle(cycle: ExternalQueryInput): Promise<
   if (parsed === undefined)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid external view target ${target}`, culprit: "caller" });
   const registry = readActiveRegistry(deps.store);
+  assertExternalViewQueryableCore(registry, target);
   const spec: ExternalViewSpec = resolveExternalViewSpecCore(registry, target);
   const viewEntry = externalViewEntryCore(spec);
   assertFieldsKnownCore(target, input.sync.fields, viewEntry);

@@ -73,7 +73,9 @@ export async function runSnapshotAndTailStages(input: SnapshotTailInput, startMs
             prevRegistry,
             staged.registry,
             readSafeRetireMetrics(snapStore),
-            countLiveCellsByType(snapStore, Object.keys(staged.registry.cells)),
+            countLiveCellsByType(snapStore, [
+              ...new Set([...Object.keys(prevRegistry?.cells ?? {}), ...Object.keys(staged.registry.cells)]),
+            ]),
           ),
         ];
   try {

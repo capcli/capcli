@@ -20,9 +20,11 @@ import {
 import {
   assertAdmissionTurnCeilingCore,
   assertCellTurnBudgetCore,
+  assertPrivateModuleTargetCore,
   buildAdmissionContextCore,
   collectPreTurnDenialsCore,
   evaluateAdmissionFenceCore,
+  privateModuleDenialCore,
 } from "./dispatch-admit.core.js";
 import { readAdmissionRowsStore } from "./dispatch-admit.wire.js";
 import {
@@ -86,6 +88,7 @@ type PrepareTurnExecutionInput =
       readonly now: number;
       readonly limits?: SystemLimits | undefined;
       readonly deps: EngineExecDeps;
+      readonly callerModule?: string | undefined;
     };
 
 const loadExecRegistry = (store: EngineStore, deps: EngineExecDeps) => {
@@ -110,6 +113,15 @@ export async function prepareTurnExecution(input: PrepareTurnExecutionInput): Pr
   assertCellTurnBudgetCore(sig.attempts, turnCtx.budget.maxAttempts);
   assertAdmissionTurnCeilingCore(turnCtx.budget.corrTurnCount, turnCtx.budget.turnBudgetCeiling);
   if (!sig.target.startsWith("io.")) {
+    if (turnCtx.fence.spec !== null) {
+      const fenceView = registry?.views[turnCtx.fence.spec.view_id];
+      assertPrivateModuleTargetCore({
+        entity: turnCtx.fence.spec.view_id,
+        targetModule: fenceView?.module,
+        visibility: fenceView?.visibility,
+        callerModule: turnCtx.routing.callerModule,
+      });
+    }
     const fenceSha =
       turnCtx.fence.spec !== null ? await resolveFenceViewSha(deps, bundleDir, turnCtx.fence.spec, sig.scope_key, registry) : null;
     const fenceDenial =
@@ -158,7 +170,10 @@ async function prepareDryRunTurn(args: Extract<PrepareTurnExecutionInput, { mode
   const cellId = resolved.cell_id ?? "";
   const partitionKey = resolved.partition_key ?? "";
   const rawAdm = readAdmissionRowsStore(store, cellId, partitionKey, input.scope_key, input.permit_id);
-  const adm = buildAdmissionContextCore(config.env, syntheticSig.target, input.payload, registry, rawAdm);
+  const adm = buildAdmissionContextCore(config.env, syntheticSig.target, input.payload, registry, rawAdm, {
+    callerModule: args.callerModule,
+    deferModuleDenial: true,
+  });
   const rawTurn = readTurnRows(store, syntheticSig);
   const turnCtx = buildDryRunTurnContextCore({
     signal: syntheticSig,
@@ -185,10 +200,21 @@ async function prepareDryRunTurn(args: Extract<PrepareTurnExecutionInput, { mode
   const prefetched =
     input.prefetched_override ??
     (await executeTurnPrefetches(deps, input.scope_key, turnCtx.routing.prefetchDefs, effectiveLimits.max_prefetch_bytes));
+  const fenceView = input.view_fence === undefined ? undefined : registry?.views[input.view_fence.view_id];
+  const fenceDenied =
+    input.view_fence !== undefined &&
+    privateModuleDenialCore({
+      entity: input.view_fence.view_id,
+      targetModule: fenceView?.module,
+      visibility: fenceView?.visibility,
+      callerModule: args.callerModule,
+    }) !== null;
   const actualViewFenceSha256 =
-    input.view_fence === undefined ? null : await resolveFenceViewSha(deps, bundleDir, input.view_fence, input.scope_key, registry);
+    input.view_fence === undefined || fenceDenied
+      ? null
+      : await resolveFenceViewSha(deps, bundleDir, input.view_fence, input.scope_key, registry);
   const baseWouldDeny = evaluateDryRunWouldDenyCore({
-    input,
+    input: fenceDenied ? { ...input, view_fence: undefined } : input,
     adm,
     turnCtx,
     signal: syntheticSig,
@@ -197,7 +223,7 @@ async function prepareDryRunTurn(args: Extract<PrepareTurnExecutionInput, { mode
     nowMs: now,
   });
   const wouldDeny =
-    schemaInvalid && !baseWouldDeny.includes(DiagCode.E_CONTRACT_VIOLATION)
+    (schemaInvalid || fenceDenied) && !baseWouldDeny.includes(DiagCode.E_CONTRACT_VIOLATION)
       ? [...baseWouldDeny, DiagCode.E_CONTRACT_VIOLATION]
       : baseWouldDeny;
   return {
@@ -285,8 +311,18 @@ export async function simulateTurn(
   now: number,
   limits: SystemLimits | undefined,
   deps: EngineExecDeps,
+  internal?: { readonly callerModule?: string | undefined },
 ): Promise<SimulateTurnResult> {
-  const prep = await prepareTurnExecution({ mode: "dry_run", store, bundleDir, input, now, limits, deps });
+  const prep = await prepareTurnExecution({
+    mode: "dry_run",
+    store,
+    bundleDir,
+    input,
+    now,
+    limits,
+    deps,
+    callerModule: internal?.callerModule,
+  });
   if (prep.kind === "dry_run_io") return prep.result;
   const output = await runColdCellWorker(
     coldWorkerArgs(prep, prep.workerFile, prep.turnInput, prep.effectiveLimits.timeout_ms, deps.vaultScan),

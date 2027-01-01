@@ -89,8 +89,8 @@ describe("budget continuation law", () => {
 describe("registry view root_only decode", () => {
   test("decodeRegistryView passes root_only through and rejects non-boolean", () => {
     const raw = { key_col: "id", optional_params: [], fence_cols: ["id"], columns: [], root_only: true };
-    expect(decodeRegistryView(raw).root_only).toBe(true);
-    expect(decodeRegistryView({ key_col: "id", optional_params: [], fence_cols: [], columns: [] }).root_only).toBe(false);
-    expect(() => decodeRegistryView({ ...raw, root_only: "yes" })).toThrow("root_only");
+    expect(decodeRegistryView(raw, "order_summary").root_only).toBe(true);
+    expect(decodeRegistryView({ key_col: "id", optional_params: [], fence_cols: [], columns: [] }, "order_summary").root_only).toBe(false);
+    expect(() => decodeRegistryView({ ...raw, root_only: "yes" }, "order_summary")).toThrow("root_only");
   });
 });

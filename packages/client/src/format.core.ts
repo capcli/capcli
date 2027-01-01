@@ -46,10 +46,22 @@ function formatCapsServerLine(server: CapsResult["servers"][number], w: (s: stri
   );
 }
 
+function formatCapsModuleLine(m: NonNullable<CapsResult["modules"]>[number], w: (s: string) => number): string {
+  return formatLine(
+    `  ${m.id}  cells ${m.exported_cells}/${m.cells_total} exported  quarantined ${m.quarantined}  dlq ${m.dlq}  ambiguous ${m.ambiguous}`,
+    w,
+  );
+}
+
 export function formatCapsResult(caps: CapsResult, w: (s: string) => number, nextCommand: string): string {
   const servers = caps.servers;
   const out: string[] = [];
   if (caps.session !== undefined) out.push(formatLine(`session: ${caps.session}`, w));
+  if (caps.module_filter !== undefined) out.push(formatLine(`module: ${caps.module_filter}`, w));
+  if (caps.modules !== undefined && caps.modules.length > 0) {
+    out.push(formatLine(`modules (${caps.modules.length})`, w));
+    for (const m of caps.modules) out.push(formatCapsModuleLine(m, w));
+  }
   out.push(formatLine(`cells (${caps.cells_total})`, w));
   for (const c of caps.cells) out.push(formatCapsCellLine(c, w));
   if (caps.has_more) out.push(formatLine(`  ... ${caps.cells.length}/${caps.cells_total}`, w));

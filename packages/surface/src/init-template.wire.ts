@@ -1,15 +1,19 @@
+import { type ModuleDigestEntry, computeModuleDigestCore } from "@capcli/governance";
 import {
   ARCHIVE_LIMITS,
   ENTITY_ID_RE,
   INIT_PROFILES,
   type InitCommandOptions,
   type InitTemplateManifest,
+  MODULE_SOURCE_DIRS,
+  type ModuleManifestEntry,
   SKILL_MD_FILE,
   type ServerConfig,
   type VerbResult,
   contractFail,
   decodeUtf8,
   isJcsObject,
+  isModuleIdQualifiedCore,
   parseJcs,
   parseSystemManifest,
   parseTemplateManifestCore,
@@ -152,6 +156,82 @@ export function mergeSystemManifestCore(baseText: string | null, viewProviders: 
   return `${JSON.stringify(out, null, 2)}\n`;
 }
 
+function scanTemplateModulePayload(
+  modules: readonly ModuleManifestEntry[],
+  declared: ReadonlySet<string>,
+  payload: ReadonlyMap<string, Uint8Array>,
+): ReadonlyMap<string, ModuleDigestEntry[]> {
+  const entriesByModule = new Map<string, ModuleDigestEntry[]>(modules.map((entry) => [entry.id, []]));
+  for (const [path, bytes] of payload) {
+    const segments = path.split("/");
+    if (segments[0] !== "modules") continue;
+    const moduleId = segments[1];
+    if (moduleId === undefined || segments.length < 3 || !declared.has(moduleId))
+      contractFail(`template module file ${JSON.stringify(path)} belongs to undeclared module ${JSON.stringify(moduleId ?? "")}`);
+    const inner = segments.slice(2).join("/");
+    if (segments[2] === "modules" || segments.includes("private"))
+      contractFail(`template module file ${JSON.stringify(path)} must not nest modules/ or use private/ paths`);
+    const head = segments[2] ?? "";
+    const isSource =
+      (MODULE_SOURCE_DIRS.includes(head) && segments.length > 3) ||
+      (head === "contracts" && segments[3] === "views" && segments.length > 4);
+    const isExcluded = head === "extensions" || inner === "tsconfig.json" || inner === "contracts.d.ts";
+    if (!isSource && !isExcluded)
+      contractFail(`template module file ${JSON.stringify(path)} is outside module source, extensions/, tsconfig.json, and contracts.d.ts`);
+    if (isSource) entriesByModule.get(moduleId)?.push({ rel_path: inner, bytes });
+  }
+  return entriesByModule;
+}
+
+function assertTemplateModuleDigests(
+  modules: readonly ModuleManifestEntry[],
+  entriesByModule: ReadonlyMap<string, ModuleDigestEntry[]>,
+): void {
+  for (const entry of modules) {
+    const digest = computeModuleDigestCore(entriesByModule.get(entry.id) ?? []);
+    if (digest !== entry.sha256)
+      contractFail(
+        `template module ${JSON.stringify(entry.id)} sha256 mismatch: system.manifest ${entry.sha256}, canonical digest ${digest}`,
+      );
+  }
+}
+
+function assertTemplateProviderId(kind: string, id: string, declared: ReadonlySet<string>, exportedProviders: ReadonlySet<string>): void {
+  if (isModuleIdQualifiedCore(id)) {
+    const owner = id.slice(0, id.indexOf("__"));
+    if (!declared.has(owner)) contractFail(`template ${kind} ${JSON.stringify(id)} names undeclared module ${JSON.stringify(owner)}`);
+    return;
+  }
+  const qualified = [...exportedProviders].find((provider) => provider.slice(provider.indexOf("__") + 2) === id);
+  if (qualified !== undefined)
+    contractFail(`template ${kind} ${JSON.stringify(id)} must use module-qualified provider id ${JSON.stringify(qualified)}`);
+}
+
+export function assertTemplateModulesCore(input: {
+  readonly systemManifestText: string;
+  readonly payload: ReadonlyMap<string, Uint8Array>;
+  readonly servers: readonly ServerConfig[];
+  readonly viewProviders: readonly string[];
+}): void {
+  const rawManifest = parseJcs(input.systemManifestText);
+  if (isJcsObject(rawManifest) && Object.hasOwn(rawManifest, "servers"))
+    contractFail("template extension servers install into instance.json.servers only, never system.manifest");
+  const manifest = parseSystemManifest(input.systemManifestText);
+  const modules = manifest.modules ?? [];
+  const declared = new Set(modules.map((entry) => entry.id));
+  assertTemplateModuleDigests(modules, scanTemplateModulePayload(modules, declared, input.payload));
+  const exportedProviders = new Set(
+    modules.flatMap((entry) => entry.exports.external_views.map((externalId) => externalId.split(".")[0] ?? "")),
+  );
+  const mergedProviders = new Set([...(manifest.view_providers ?? []), ...input.viewProviders]);
+  for (const provider of exportedProviders) {
+    if (!mergedProviders.has(provider))
+      contractFail(`template module external provider ${JSON.stringify(provider)} must be listed in system.manifest view_providers`);
+  }
+  for (const server of input.servers) assertTemplateProviderId("extension server", server.id, declared, exportedProviders);
+  for (const provider of mergedProviders) assertTemplateProviderId("view provider", provider, declared, exportedProviders);
+}
+
 export interface InitTemplatePlan extends InitTemplatePlanCore {
   readonly sourceLabel: string;
   readonly systemManifestText: string;
@@ -233,6 +313,7 @@ export function resolveInitTemplatePlan(ctx: SurfaceContext, options: InitComman
   const plan = planInitTemplateCore(manifest, digests);
   const baseManifest = payload.get("system.manifest");
   const systemManifestText = mergeSystemManifestCore(baseManifest === undefined ? null : decodeUtf8(baseManifest), plan.viewProviders);
+  assertTemplateModulesCore({ systemManifestText, payload, servers: plan.servers, viewProviders: plan.viewProviders });
   return { ...plan, sourceLabel: label, systemManifestText, payload, executable };
 }
 

@@ -240,7 +240,7 @@ User projects stay free of `node_modules/` and separate agent-writable source fr
 user-project/
 ├── .capcli-root                       # instance_id UUID, optional mirror URI (`none|s3://...`), endpoint profile
 ├── system.manifest                    # Portable limits, capcli_version pin, blob MIME/size rules
-├── tsconfig.json                      # Generated (`exactOptionalPropertyTypes: true`), resolves worktree -> public/sdk
+├── tsconfig.json                      # Generated (`exactOptionalPropertyTypes: true`), resolves worktree -> public/sdk; `exclude: ["modules/**"]`
 ├── SKILL.md                           # Generated <=500-token bootstrap card (verified by `surface_golden`)
 ├── lib/*.core.ts                      # [lazy] Pure shared helpers (`<= 300` LOC/file, `<= 1,500` total LOC)
 ├── cells/<id>.ts | cells/<id>/        # [lazy] Single-file or flat Cell (`index.ts`, `src/*.core.ts`, `fixtures/*.core.ts`; never nested)
@@ -249,6 +249,12 @@ user-project/
 ├── extensions/<id>.ext.ts             # [lazy] Extension source authored against @capcli/ext-sdk (viewExtension/sinkExtension)
 ├── views/*.sql                        # [lazy overrides] Parameterized single-SELECT views (`:scope_key`, `-- @key`); default `subsequences` ships from Surface — discovery flows through `status --caps` and `inspect <cell>`, not default views
 ├── scenarios/<name>.ts                # [lazy] Deterministic E2E tests (`advanceClockMs`, `mockIo`, `injectWebhook`)
+├── modules/<id>/                      # [lazy] Vendored composable module, flat depth-1, declared in system.manifest modules[] (source = "modules/<id>")
+│   ├── cells/ views/ resources/       # Module entities authored explicitly as <id>__<local> (zero AST linker)
+│   ├── contracts/views/ scenarios/    # Module ExternalView descriptors + scenarios (own private cells callable in verify)
+│   ├── lib/*.core.ts                  # Per-module lib budget: <= 300 LOC/file, <= 1,500 LOC/module, independent of root lib/
+│   ├── extensions/                    # Excluded from module sha256 and bundle_sha256
+│   └── tsconfig.json                  # Module-local program; root tsconfig.json excludes modules/**
 └── .capcli/                           # .gitignore'd; relocatable via CAPCLI_STATE_DIR
     ├── private/                       # POSIX 0700 capcli:capcli (UNREADABLE by agent UID)
     │   ├── instance.json              # Deployment-local env, profile (`embedded`\|`isolated`), servers[] (`bin_sha256`, `read_after_write`), endpoints, sim mode, workers, mirror_sync
@@ -267,3 +273,5 @@ user-project/
     │   └── capcli.sock                # Local `unix://` RPC socket
     └── worktree/                      # Agent-local slice state (`protocol/`, `sdk/` incl. GUIDE.md + minimal.cell.ts, local `contracts.d.ts`)
 ```
+
+Composable modules (`modules/<id>/`, `docs/capcli.architecture.md` §1.6) vendor flat into the workspace and compose into the single bundle; there are no module-to-module dependencies. The generated `contracts.d.ts` is two-tier: root/public (root entities + module `public` exports only, from `system.manifest` `modules[].exports`, the sole visibility SSOT) and module-local (that module's full public + private surface, used for module typechecking and `--slice <module>` worktrees, zero sibling-module leaks). Root and module `tsconfig.json` programs stay isolated — root carries `exclude: ["modules/**"]` — so `declare module "@capcli/sdk"` never merges private module types into root.

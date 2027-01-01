@@ -41,7 +41,7 @@ export const renderRootConfig = (instanceId: string, mirrorUri?: string, endpoin
 export const renderWorkspaceManifest = (): string =>
   toJson({ capcli_version: SYSTEM_MANIFEST_VERSION, limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS });
 
-export const renderWorktreeTsconfig = (): string =>
+const tsconfigCore = (prefix: string, include: readonly string[], exclude: readonly string[]): string =>
   toJson({
     compilerOptions: {
       target: "ES2022",
@@ -51,14 +51,21 @@ export const renderWorktreeTsconfig = (): string =>
       noUncheckedIndexedAccess: true,
       exactOptionalPropertyTypes: true,
       skipLibCheck: true,
-      paths: {
-        "@capcli/sdk": ["./.capcli/worktree/sdk/index.d.ts", "./.capcli/worktree/sdk/index.ts"],
-        "@capcli/protocol": ["./.capcli/worktree/protocol/index.d.ts", "./.capcli/worktree/protocol/index.ts"],
-        "@capcli/wire": ["./.capcli/worktree/wire/index.d.ts", "./.capcli/worktree/wire/index.ts"],
-        "@capcli/ext-sdk": ["./.capcli/worktree/ext-sdk/index.d.ts", "./.capcli/worktree/ext-sdk/index.ts"],
-      },
+      paths: Object.fromEntries(
+        ["sdk", "protocol", "wire", "ext-sdk"].map((name) => [
+          `@capcli/${name}`,
+          [`${prefix}.capcli/worktree/${name}/index.d.ts`, `${prefix}.capcli/worktree/${name}/index.ts`],
+        ]),
+      ),
     },
-    include: [
+    include,
+    exclude,
+  });
+
+export const renderWorktreeTsconfig = (): string =>
+  tsconfigCore(
+    "./",
+    [
       "cells/**/*.ts",
       "resources/**/*.ts",
       "scenarios/**/*.ts",
@@ -66,7 +73,15 @@ export const renderWorktreeTsconfig = (): string =>
       "extensions/**/*.ts",
       ".capcli/worktree/contracts.d.ts",
     ],
-  });
+    ["modules/**"],
+  );
+
+export const renderModuleTsconfig = (): string =>
+  tsconfigCore(
+    "../../",
+    ["cells/**/*.ts", "resources/**/*.ts", "scenarios/**/*.ts", "contracts/**/*.ts", "lib/**/*.ts", "./contracts.d.ts"],
+    ["extensions/**", "modules/**"],
+  );
 
 export const renderScaffoldFromCorr = (
   scrubbedPayload: JcsValue,

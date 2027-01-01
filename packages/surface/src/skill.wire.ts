@@ -31,11 +31,11 @@ export const SKILL_MD_CARD = `# capcli — SKILL.md (auto-generated; do not edit
 ## Hard Bans
 - No retry loops on \`E_PERMISSION_DENIED\` (triggers \`E_THRASH_COOLDOWN\`).
 - No re-emit on \`E_IO_AMBIGUOUS\`; run \`data reconcile-io\` first.
-- No external \`topic.*\` or \`io_reply\` emits; no banned flags (\`--force\`).
+- No external \`topic.*\` or \`io_reply\` emits; module \`private\` targets are not external emit/query targets; no banned flags (\`--force\`).
 - Never hand-edit \`SKILL.md\` or \`contracts.d.ts\`.
 
 ## Pointers
-\`status --caps|--drift|--attention\` | \`inspect <cell|trace|corr|session>\` | \`data repair <cell:pk|provider>\` | code authors: \`.capcli/worktree/sdk/GUIDE.md\`
+\`status --caps [--module <id>]|--drift|--attention\` | \`inspect <cell|trace|corr|session>\` | \`data repair <cell:pk|provider>\` | code authors: \`.capcli/worktree/sdk/GUIDE.md\`
 `;
 
 export function renderSkillMd(registry?: RegistryJson | null): string {

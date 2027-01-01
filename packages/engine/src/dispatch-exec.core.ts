@@ -33,7 +33,14 @@ import {
   partitionKeyOf,
   validateSchemaNode,
 } from "@capcli/protocol";
-import { assertPreTurnPolicyCore, collectPreTurnDenialsCore, evaluateAdmissionFenceCore } from "./dispatch-admit.core.js";
+import {
+  assertFenceViewModuleCore,
+  assertPreTurnPolicyCore,
+  assertPrivateModuleTargetCore,
+  collectPreTurnDenialsCore,
+  evaluateAdmissionFenceCore,
+  moduleTopicOfCore,
+} from "./dispatch-admit.core.js";
 import { ioResResolverOf, parsePrecondition, resourceVaultRefsOf, statusOfJson } from "./dispatch-shared.core.js";
 import type {
   AdmissionContext,
@@ -106,11 +113,21 @@ const collectPrefetchDefs = (
   resolveViewDef: (viewId: string) => ResolvedViewSpec | null,
   payload: JcsValue,
   state: JcsValue | null,
+  callerModule: string | undefined,
 ): readonly ClaimedPrefetchRequest[] => {
   const out: ClaimedPrefetchRequest[] = [];
   for (const [slot, spec] of bindings) {
     const def = resolveViewDef(spec.view_id);
-    if (def !== null) out.push({ slot, def, params: resolvePrefetchParamsCore(slot, spec, payload, state) });
+    if (def !== null) {
+      assertPrivateModuleTargetCore({
+        entity: spec.view_id,
+        targetModule: def.module,
+        visibility: def.visibility,
+        callerModule,
+        culprit: "cell",
+      });
+      out.push({ slot, def, params: resolvePrefetchParamsCore(slot, spec, payload, state) });
+    }
   }
   return out;
 };
@@ -152,6 +169,8 @@ const claimedCellContext = (
     preStateJson,
     preStateStatus: statusOfJson(preStateJson),
     allowedTransitions: cellTrans ?? specs.msgSpec?.transitions ?? specs.subSpec?.transitions ?? [],
+    module: specs.activeCell?.module,
+    visibility: specs.activeCell?.visibility,
   };
 };
 
@@ -196,6 +215,7 @@ const claimedRoutingContext = (
   topology: TurnTopology,
   preStateJson: string | null,
   resolveViewDef: (viewId: string) => ResolvedViewSpec | null,
+  callerModule: string | undefined,
 ): ClaimedTurnContext["routing"] => ({
   requiredRights: specs.activeCell?.required_rights ?? [],
   requireClean: specs.msgSpec?.require_clean ?? specs.subSpec?.require_clean ?? false,
@@ -207,11 +227,13 @@ const claimedRoutingContext = (
     resolveViewDef,
     parseSignalPayloadRefCore(signal.payload_ref),
     preStateJson !== null ? parseJcs(preStateJson) : null,
+    specs.activeCell?.module,
   ),
   topicSubscribers: topology.topicSubscribers,
   partitionedByCell: topology.partitionedByCell,
   cellSchemaVers: topology.cellSchemaVers,
   vaultRefs: resourceVaultRefsOf(reg, signal.target),
+  callerModule,
 });
 
 export function buildClaimedTurnContextCore(
@@ -233,7 +255,7 @@ export function buildClaimedTurnContextCore(
     budget: claimedBudgetContext(specs, raw, limits),
     fence: claimedFenceContext(parsePrecondition(signal.precondition_json), raw),
     schemas: claimedSchemasContext(specs, topology),
-    routing: claimedRoutingContext(signal, reg, specs, topology, preStateJson, resolveViewDef),
+    routing: claimedRoutingContext(signal, reg, specs, topology, preStateJson, resolveViewDef, raw.callerModule),
   };
 }
 
@@ -307,6 +329,57 @@ const assertRightForEffect = (e: Effect, requiredRights: readonly string[], self
   }
 };
 
+const assertCellTargetModuleCore = (registry: RegistryJson | null, target: string, callerModule: string | undefined): void => {
+  const parsed = parseSignalTarget(target);
+  if (parsed.kind !== "cell") return;
+  const entry = registry?.cells[parsed.cellId];
+  assertPrivateModuleTargetCore({
+    entity: target,
+    targetModule: entry?.module,
+    visibility: entry?.visibility,
+    callerModule,
+    culprit: "cell",
+  });
+};
+
+export function assertEffectsModuleTargetsCore(
+  effects: readonly Effect[],
+  registry: RegistryJson | null,
+  callerModule: string | undefined,
+  topicSubscribers: Readonly<Record<string, readonly string[]>>,
+): void {
+  for (const e of effects) {
+    if (e.kind === "Send") {
+      const parsed = parseSignalTarget(e.target);
+      if (parsed.kind === "topic") {
+        const topicModule = moduleTopicOfCore(e.target);
+        assertPrivateModuleTargetCore({
+          entity: e.target,
+          targetModule: topicModule,
+          visibility: topicModule !== undefined ? "private" : undefined,
+          callerModule,
+          culprit: "cell",
+        });
+        for (const subscriberId of topicSubscribers[e.target] ?? []) {
+          const subscriber = registry?.cells[subscriberId];
+          if (subscriber?.module !== topicModule)
+            throw createCapcliError({
+              code: DiagCode.E_CONTRACT_VIOLATION,
+              remedy: `topic fan-out ${e.target} crosses module boundary at subscriber ${subscriberId}`,
+              culprit: "cell",
+            });
+        }
+      } else {
+        assertCellTargetModuleCore(registry, e.target, callerModule);
+      }
+      if (e.reply_to !== undefined && e.reply_to.length > 0) assertCellTargetModuleCore(registry, e.reply_to, callerModule);
+      assertFenceViewModuleCore(registry, e.precondition?.view_fence?.view_id, callerModule, "cell");
+    } else if (e.kind === "Io" && e.reply_to.length > 0) {
+      assertCellTargetModuleCore(registry, e.reply_to, callerModule);
+    }
+  }
+}
+
 export function assertSignalEffectsAllowedCore(
   effects: readonly Effect[],
   cellMode: CellMode,
@@ -349,6 +422,9 @@ function preTurnPolicyInputCore(ctx: ClaimedTurnContext, signal: SignalRow, nowM
     liveEpoch: ctx.fence.liveEpoch,
     fenceViewId: ctx.fence.spec?.view_id,
     nowMs,
+    targetModule: ctx.cell.module,
+    targetVisibility: ctx.cell.visibility,
+    callerModule: ctx.routing.callerModule,
   };
 }
 
@@ -445,6 +521,7 @@ export function validateTurnOutputEffects(
   output: TurnOutputEnvelope,
   registry: RegistryJson | null,
 ): string | null {
+  assertEffectsModuleTargetsCore(output.effects, registry, turnCtx.cell.module, turnCtx.routing.topicSubscribers);
   assertSignalEffectsAllowedCore(
     output.effects,
     turnCtx.cell.cellMode,
@@ -552,6 +629,9 @@ export const evaluateDryRunWouldDenyCore = (deny: DryRunDenyInput): readonly Dia
     taint: deny.input.taint,
     target: deny.input.target,
     cellQuarantined: deny.rawCell?.status === "quarantined",
+    targetModule: deny.adm.targetModule,
+    targetVisibility: deny.adm.targetVisibility,
+    callerModule: deny.adm.callerModule,
   };
   const fenceDenials = [
     evaluateAdmissionFenceCore({

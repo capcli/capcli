@@ -6,6 +6,8 @@ import {
   type ExternalViewSpec,
   HTTP_METHODS,
   type JcsValue,
+  MODULE_FIELD_SPEC,
+  type ModuleManifestEntry,
   RESOURCE_AUTH_SPEC,
   type RegistryCellEntry,
   type RegistryFixtureEntry,
@@ -27,6 +29,7 @@ import {
   decodeExternalViewSpecCore,
   decodeFail,
   decodeIndexesCore,
+  decodeModuleFieldsOfCore,
   decodePrefetchCore,
   decodeSchemaMetaMapCore,
   decodeStruct,
@@ -41,6 +44,7 @@ import {
   optionalRecordSpecCore,
   parseJcs,
   parseSystemManifest,
+  parseSystemModulesCore,
   registeredViewKeyCore,
   sha256HexPure,
   validateResourceSpec,
@@ -62,28 +66,69 @@ export function parseRegistryJsonCore(rawJson: string): RegistryJson {
       bundle_sha256: { kind: "custom", decode: (value) => assertBundleSha64(typeof value === "string" ? value : "", "engine") },
       limits: { kind: "object" },
       blobs: { kind: "object" },
-      cells: { kind: "record", values: { kind: "custom", decode: (value) => decodeRegistryCell(value) } },
-      views: { kind: "record", values: { kind: "custom", decode: (value) => decodeRegistryView(value) } },
+      cells: { kind: "object" },
+      views: { kind: "object" },
       resources: { kind: "record", values: { kind: "custom", decode: (value) => decodeRegistryResource(value) } },
       external_views: { kind: "object", optional: true },
+      modules: { kind: "custom", optional: true, decode: (value) => parseSystemModulesCore(value, "registry") },
     },
     { label: "registry" },
   );
   const sys = parseSystemManifest(canonicalizeJcs({ capcli_version: SYSTEM_MANIFEST_VERSION, limits: top.limits, blobs: top.blobs }));
+  const cells = fromEntries(objectEntries(top.cells).map(([id, spec]) => [id, decodeRegistryCell(id, spec)]));
+  const views = fromEntries(objectEntries(top.views).map(([id, spec]) => [id, decodeRegistryView(spec, id)]));
+  const externalViews =
+    top.external_views === undefined
+      ? undefined
+      : fromEntries(objectEntries(top.external_views).map(([id, spec]) => [id, decodeRegistryExternalView(id, spec)]));
+  assertRegistryModuleStampsCore(top.modules, cells, views, externalViews ?? {});
   return {
     bundle_sha256: top.bundle_sha256,
     limits: sys.limits,
     blobs: sys.blobs,
-    cells: top.cells,
-    views: top.views,
+    cells,
+    views,
     resources: top.resources,
-    ...(top.external_views !== undefined
-      ? {
-          external_views: fromEntries(objectEntries(top.external_views).map(([id, spec]) => [id, decodeRegistryExternalView(id, spec)])),
-        }
-      : {}),
+    ...(externalViews !== undefined ? { external_views: externalViews } : {}),
+    ...(top.modules !== undefined ? { modules: top.modules } : {}),
   };
 }
+
+type RegistryStampKind = "cells" | "views" | "external_views";
+
+const assertRegistryModuleStampsCore = (
+  modules: readonly ModuleManifestEntry[] | undefined,
+  cells: Readonly<Record<string, RegistryCellEntry>>,
+  views: Readonly<Record<string, ViewSpec>>,
+  externalViews: Readonly<Record<string, ExternalViewSpec>>,
+): void => {
+  if (modules === undefined) return;
+  const byId = new Map(modules.map((entry) => [entry.id, entry]));
+  const check = (
+    kind: RegistryStampKind,
+    entries: Readonly<Record<string, { readonly module?: string | undefined; readonly visibility?: string | undefined }>>,
+  ): void => {
+    for (const [id, entry] of objectEntries(entries)) {
+      if (entry.module === undefined) continue;
+      const declared = byId.get(entry.module);
+      if (declared === undefined)
+        throw createCapcliError({
+          code: DiagCode.E_CONTRACT_VIOLATION,
+          remedy: `registry ${kind} ${id} stamps module ${entry.module} absent from registry modules`,
+          culprit: "engine",
+        });
+      if ((entry.visibility === "public") !== declared.exports[kind].includes(id))
+        throw createCapcliError({
+          code: DiagCode.E_CONTRACT_VIOLATION,
+          remedy: `registry ${kind} ${id} visibility ${entry.visibility ?? "none"} contradicts registry modules.${entry.module}.exports.${kind}`,
+          culprit: "engine",
+        });
+    }
+  };
+  check("cells", cells);
+  check("views", views);
+  check("external_views", externalViews);
+};
 
 const decodeRegistryExternalView = (id: string, raw: JcsValue): ExternalViewSpec => {
   if (!isJcsObject(raw))
@@ -118,11 +163,12 @@ const decodeFixture = (raw: JcsValue): RegistryFixtureEntry => {
   };
 };
 
-const decodeRegistryCell = (raw: JcsValue): RegistryCellEntry => {
+const decodeRegistryCell = (cellId: string, raw: JcsValue): RegistryCellEntry => {
   const obj = decodeStruct(
     raw,
     {
       doc: { kind: "string", optional: true },
+      ...MODULE_FIELD_SPEC,
       ...CELL_IDENTITY_SPEC,
       retired: { kind: "boolean", optional: true },
       turn_budget_ceiling: { kind: "int", min: 1, optional: true },
@@ -149,9 +195,11 @@ const decodeRegistryCell = (raw: JcsValue): RegistryCellEntry => {
       ...CELL_HANDLERS_SPEC,
       fixtures: { kind: "array", optional: true, items: { kind: "custom", decode: (value) => decodeFixture(value) } },
     },
-    { label: "cell" },
+    { label: `cell ${cellId}` },
   );
+  const moduleFields = decodeModuleFieldsOfCore(obj, cellId, `cell ${cellId}`);
   return {
+    ...moduleFields,
     doc: obj.doc ?? "",
     schema_ver: obj.schema_ver,
     concurrency: obj.concurrency,
@@ -173,10 +221,11 @@ const decodeRegistryCell = (raw: JcsValue): RegistryCellEntry => {
   };
 };
 
-export const decodeRegistryView = (raw: JcsValue): ViewSpec => {
+export const decodeRegistryView = (raw: JcsValue, viewId: string): ViewSpec => {
   const obj = decodeStruct(
     raw,
     {
+      ...MODULE_FIELD_SPEC,
       key_col: { kind: "string" },
       key_cell: { kind: "string", optional: true },
       priority_col: { kind: "string", optional: true },
@@ -186,10 +235,12 @@ export const decodeRegistryView = (raw: JcsValue): ViewSpec => {
       root_only: { kind: "boolean", optional: true },
       sql: { kind: "string", optional: true },
     },
-    { label: "view" },
+    { label: `view ${viewId}` },
   );
+  const moduleFields = decodeModuleFieldsOfCore(obj, viewId, `view ${viewId}`);
   const params: readonly RegistryViewParam[] | undefined = obj.params;
   return {
+    ...moduleFields,
     key_col: obj.key_col,
     ...optField("key_cell", obj.key_cell),
     ...optField("priority_col", obj.priority_col),

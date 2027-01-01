@@ -1,4 +1,4 @@
-import type { CellManifest, CellMessageManifest, ExpectedEffectSpec, TransitionPair } from "./cell.types.js";
+import type { CellManifest, CellMessageManifest, ExpectedEffectSpec, ModuleFields, TransitionPair } from "./cell.types.js";
 import type { ExternalViewSpec } from "./external-view.types.js";
 import type { ResourceSpec } from "./resource.types.js";
 import type { SchemaMetaMap } from "./schema.types.js";
@@ -97,9 +97,24 @@ export interface SystemBlobConfig {
   readonly strict_blob_isolation: boolean;
 }
 
+export interface ModuleExportsSpec {
+  readonly cells: readonly string[];
+  readonly views: readonly string[];
+  readonly external_views: readonly string[];
+  readonly resources: readonly string[];
+}
+
+export interface ModuleManifestEntry {
+  readonly id: string;
+  readonly source: string;
+  readonly sha256: string;
+  readonly exports: ModuleExportsSpec;
+}
+
 export interface SystemManifest {
   readonly capcli_version: string;
   readonly view_providers?: readonly string[] | undefined;
+  readonly modules?: readonly ModuleManifestEntry[] | undefined;
   readonly limits: SystemLimits;
   readonly blobs: SystemBlobConfig;
 }
@@ -137,6 +152,8 @@ export interface RiskCard {
   readonly egress_delta: readonly string[];
   readonly golden_changed: readonly string[];
   readonly affected_cells: number;
+  readonly unchanged_modules?: readonly string[] | undefined;
+  readonly changed_modules?: readonly string[] | undefined;
 }
 
 export interface RegistryRefEdge {
@@ -188,7 +205,7 @@ export interface RegistryViewParam {
   readonly optional: boolean;
 }
 
-export interface ViewSpec {
+export interface ViewSpec extends ModuleFields {
   readonly key_col: string;
   readonly key_cell?: string | undefined;
   readonly priority_col?: string | undefined;
@@ -214,16 +231,20 @@ export interface RegistryJson {
   readonly views: Readonly<Record<string, ViewSpec>>;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
   readonly external_views?: Readonly<Record<string, ExternalViewSpec>> | undefined;
+  readonly modules?: readonly ModuleManifestEntry[] | undefined;
 }
 
 export type BundleMessageSchema = Omit<CellMessageManifest, "prefetch">;
 
-export type BundleCellSchema = Pick<CellManifest, "schema_ver" | "concurrency" | "state_schema" | "meta" | "retired"> & {
+export type BundleCellSchema = Pick<
+  CellManifest,
+  "schema_ver" | "concurrency" | "state_schema" | "meta" | "retired" | "module" | "visibility"
+> & {
   readonly field_classes: Readonly<Record<string, RegistryFieldClass>>;
   readonly messages: Readonly<Record<string, BundleMessageSchema>>;
 };
 
-export type BundleViewSchema = Pick<ViewSpec, "key_col" | "key_cell" | "optional_params" | "columns">;
+export type BundleViewSchema = Pick<ViewSpec, "key_col" | "key_cell" | "optional_params" | "columns" | "module" | "visibility">;
 
 export interface BundleSchema {
   readonly bundle_sha256: string | null;

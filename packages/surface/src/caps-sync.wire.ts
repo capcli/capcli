@@ -7,7 +7,7 @@ import { CAPS_VIEW_ENTRY, computeSnapshotSha, toCapsSyncEntitiesCore } from "./c
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { buildCapsSnapshot } from "./registry-projection.wire.js";
 
-import { assertKnownSlice } from "./surface-policy.core.js";
+import { assertStatusModuleSliceCore } from "./surface-policy.core.js";
 
 import { runEntitySyncCycle } from "./sync-read.wire.js";
 import type { CapcliTransportDeps } from "./transport.types.js";
@@ -21,7 +21,7 @@ export async function runCapsSyncCycle(args: {
   readonly effectiveTty: boolean;
 }): Promise<VerbResult> {
   const { deps, input, auth, scopeKey, opts, effectiveTty } = args;
-  if (opts.slice !== undefined) assertKnownSlice(new Set(Object.keys(readActiveRegistry(deps.store)?.cells ?? {})), opts.slice);
+  assertStatusModuleSliceCore(readActiveRegistry(deps.store), opts);
   const {
     caps: fullCaps,
     writeSeq,
@@ -34,6 +34,7 @@ export async function runCapsSyncCycle(args: {
     attention: Boolean(opts.attention),
     permit_id: auth.id,
     ...(opts.slice !== undefined ? { slice: opts.slice } : {}),
+    ...(opts.module !== undefined ? { module: opts.module } : {}),
   };
   return runEntitySyncCycle(deps, input, {
     verb: "status",

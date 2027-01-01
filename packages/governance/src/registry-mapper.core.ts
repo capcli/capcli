@@ -1,5 +1,6 @@
 import { fromEntries, objectEntries } from "@capcli/protocol";
 import type { RegistryCellEntry, RegistryRefEdge, SchemaNode } from "@capcli/protocol";
+import type { EntityStampCore } from "./modules.core.js";
 import type { CellModuleDescriptor } from "./verify.types.js";
 
 const collectSchemaRefs = (node: SchemaNode | null, path = "$"): readonly RegistryRefEdge[] => {
@@ -11,7 +12,7 @@ const collectSchemaRefs = (node: SchemaNode | null, path = "$"): readonly Regist
   return self;
 };
 
-export function toRegistryCell(mod: CellModuleDescriptor): RegistryCellEntry {
+export function toRegistryCell(mod: CellModuleDescriptor, stamp?: EntityStampCore): RegistryCellEntry {
   const m = mod.manifest;
   const refs = [
     ...collectSchemaRefs(m.state_schema),
@@ -20,11 +21,13 @@ export function toRegistryCell(mod: CellModuleDescriptor): RegistryCellEntry {
   const transitions = fromEntries(
     objectEntries(m.messages).flatMap(([msg, spec]) => (spec.transitions !== undefined ? [[msg, spec.transitions]] : [])),
   );
+  const meta = stamp === undefined ? m.meta : { ...(m.meta ?? {}), module: stamp.module };
   return {
     doc: m.doc,
+    ...(stamp !== undefined ? { module: stamp.module, visibility: stamp.visibility } : {}),
     ...(m.summary !== undefined ? { summary: m.summary } : {}),
     ...(m.supersedes !== undefined ? { supersedes: m.supersedes } : {}),
-    ...(m.meta !== undefined ? { meta: m.meta } : {}),
+    ...(meta !== undefined ? { meta } : {}),
     schema_ver: m.schema_ver,
     concurrency: m.concurrency,
     ...(m.retired ? { retired: true } : {}),

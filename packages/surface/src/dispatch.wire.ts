@@ -62,6 +62,7 @@ import { runStatusVerb } from "./status-verb.wire.js";
 import { openExistingStore } from "./store-open.wire.js";
 import { runApplyVerb } from "./surface-apply.wire.js";
 import {
+  assertExternalViewQueryableCore,
   assertSyncFlagsAllowedCore,
   okTransportOutcomeCore,
   resolveTransportAuthTokenCore,
@@ -228,6 +229,7 @@ async function runQueryInspectVerb(
     });
   const readScope = narrowScopeKey(auth.scope_key, parsed.options.scope_key);
   if (verb === "query") {
+    assertExternalViewQueryableCore(readActiveRegistry(deps.store), targetArg);
     assertRootOnlyViewScope(deps, targetArg, auth);
     if (!matchPermitRightCore(auth.rights, `view:${targetArg}`))
       throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right view:${targetArg}` });
