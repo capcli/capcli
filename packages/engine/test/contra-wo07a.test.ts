@@ -4,13 +4,13 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, canonicalizeJcs } from "@capcli/protocol";
-import { putBlob } from "../src/cell.wire.js";
-import { pendingApplies } from "../src/cutover.wire.js";
+import { putBlob } from "../src/blob.wire.js";
 import type { ClaimedTurnContext, EngineExecDeps, MirrorBinding } from "../src/engine.types.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
-import { readSafeRetireMetrics } from "../src/journal.wire.js";
+import { readSafeRetireMetrics } from "../src/metrics.wire.js";
 import { encodeMirrorHeadCore } from "../src/mirror.core.js";
 import { assertMirrorFreshForWrite, shipMirrorForWrite } from "../src/mirror.wire.js";
+import { pendingApplies } from "../src/pending-apply.wire.js";
 import { parseS3ListXmlCore } from "../src/s3.core.js";
 import { inImmediateTxn, withReadonlyViewDb } from "../src/store.wire.js";
 
@@ -65,7 +65,7 @@ const fakeBinding = (): MirrorBinding => {
     lease: { head, etag: "etag1" },
     s3: {
       credentials: { access_key_id: "ak", secret_access_key: "sk", region: "us-east-1" },
-      nowMs: () => 2_000,
+      now_ms: () => 2_000,
       transport: async (req) =>
         req.method === "GET"
           ? { status: 200, headers: { etag: "etag1" }, body: encodeMirrorHeadCore(head) }
@@ -81,7 +81,7 @@ describe("sealed EngineStore", () => {
       expect("session" in store).toBe(false);
       expect("txn" in store).toBe(false);
       expect("caches" in store).toBe(false);
-      expect(Object.keys(store)).toEqual(["dbPath"]);
+      expect(Object.keys(store)).toEqual(["db_path"]);
       expect(withReadonlyViewDb(store, (db) => db.get<{ id: number }>("SELECT id FROM runtime_meta WHERE id = 1")?.id)).toBe(1);
       expect(codeOf(() => withReadonlyViewDb(store, (db) => db.run("UPDATE runtime_meta SET write_seq = 99 WHERE id = 1")))).not.toBe(
         "NO_ERROR",
@@ -106,8 +106,8 @@ describe("sealed EngineStore", () => {
       );
       expect(inserted.created_at).toBe(1);
       expect(pendingApplies(store).list("pending")).toHaveLength(1);
-      expect(pendingApplies(store).countForRoot("r")).toBe(1);
-      expect(pendingApplies(store).refreshBase("p1", "b".repeat(64), 2).base_bundle_sha).toBe("b".repeat(64));
+      expect(pendingApplies(store).count_for_root("r")).toBe(1);
+      expect(pendingApplies(store).refresh_base("p1", "b".repeat(64), 2).base_bundle_sha).toBe("b".repeat(64));
       expect(pendingApplies(store).transition("p1", "approved", 3).status).toBe("approved");
       expect(
         withReadonlyViewDb(store, (db) => db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1")?.write_seq),
@@ -273,27 +273,27 @@ describe("parseS3ListXmlCore adversarial", () => {
 describe("driver contracts", () => {
   test("EngineExecDeps variants and ClaimedTurnContext sub-records construct", () => {
     const deps: readonly EngineExecDeps[] = [
-      { mode: "isolated", mirror: null, vaultScan: async () => ({ leaked: false }), sqlViewQuery: null, requireVaultScan: true },
+      { mode: "isolated", mirror: null, vault_scan: async () => ({ leaked: false }), sql_view_query: null, require_vault_scan: true },
       {
         mode: "embedded",
         mirror: null,
-        vaultScan: null,
-        sqlViewQuery: async () => ({
+        vault_scan: null,
+        sql_view_query: async () => ({
           items: [],
           pagination: { has_more: false, next_cursor: null },
           view_sha256: "0".repeat(64),
           result_sha256: "0".repeat(64),
           read_epoch: 0,
         }),
-        requireVaultScan: false,
+        require_vault_scan: false,
       },
-      { mode: "governance_snapshot", mirror: null, vaultScan: null, sqlViewQuery: null, requireVaultScan: false },
+      { mode: "governance_snapshot", mirror: null, vault_scan: null, sql_view_query: null, require_vault_scan: false },
     ];
     expect(deps.map((d) => d.mode)).toEqual(["isolated", "embedded", "governance_snapshot"]);
     const ctx: ClaimedTurnContext = {
-      cellType: "c",
+      cell_type: "c",
       cellMode: "singleton",
-      partitionKey: "_singleton",
+      partition_key: "_singleton",
       cellTaint: "clean",
       lastTs: 0,
       preStateJson: null,
@@ -327,6 +327,6 @@ describe("driver contracts", () => {
       cellSchemaVers: {},
       vaultRefs: [],
     };
-    expect(ctx.cellType).toBe("c");
+    expect(ctx.cell_type).toBe("c");
   });
 });

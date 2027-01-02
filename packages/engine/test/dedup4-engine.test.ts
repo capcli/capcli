@@ -14,7 +14,7 @@ import { assertInstanceConfigNoDrift, syncInstanceConfigFromFile } from "../src/
 import { encodeMirrorHeadCore } from "../src/mirror.core.js";
 import { assertMirrorFreshForWrite, verifyMirrorHeadFreshness } from "../src/mirror.wire.js";
 
-import { restoreSnapshotFile } from "../src/cutover.wire.js";
+import { restoreSnapshotFile } from "../src/backup.wire.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { authorizeOutbox } from "../src/permit.wire.js";
 import { inImmediateTxn, mirrorFenced, readInstanceConfig, withStoreDb } from "../src/store.wire.js";
@@ -86,11 +86,11 @@ describe("dedup-4 engine", () => {
     } finally {
       store.close();
     }
-    expect(codeOf(() => openEngineStore(join(dir, "private", "capcli.db"), { kind: "existing", stateDir: dir }))).toBe(
+    expect(codeOf(() => openEngineStore(join(dir, "private", "capcli.db"), { kind: "existing", state_dir: dir }))).toBe(
       DiagCode.E_ENV_MISMATCH,
     );
     writeFileSync(join(dir, "private", "instance.json"), configJson({ max_workers: 4 }));
-    const reopened = openEngineStore(join(dir, "private", "capcli.db"), { kind: "existing", stateDir: dir });
+    const reopened = openEngineStore(join(dir, "private", "capcli.db"), { kind: "existing", state_dir: dir });
     reopened.close();
   });
 
@@ -99,7 +99,7 @@ describe("dedup-4 engine", () => {
     const store = openLive(dir);
     try {
       writeFileSync(join(dir, "private", "instance.json"), configJson());
-      const ro = openEngineStore(join(dir, "private", "capcli.db"), { kind: "readonly", stateDir: dir });
+      const ro = openEngineStore(join(dir, "private", "capcli.db"), { kind: "readonly", state_dir: dir });
       try {
         expect(readInstanceConfig(ro).max_workers).toBe(2);
         expect(codeOf(() => withStoreDb(ro, "rw", (db) => db.run("UPDATE runtime_meta SET write_seq = 1 WHERE id = 1")))).toBe(
@@ -109,13 +109,13 @@ describe("dedup-4 engine", () => {
         ro.close();
       }
       writeFileSync(join(dir, "private", "instance.json"), configJson({ max_workers: 9 }));
-      expect(codeOf(() => openEngineStore(join(dir, "private", "capcli.db"), { kind: "readonly", stateDir: dir }))).toBe(
+      expect(codeOf(() => openEngineStore(join(dir, "private", "capcli.db"), { kind: "readonly", state_dir: dir }))).toBe(
         DiagCode.E_ENV_MISMATCH,
       );
       const probe = openEngineStore(join(dir, "private", "capcli.db"), {
         kind: "readonly",
-        stateDir: dir,
-        allowDrift: true,
+        state_dir: dir,
+        allow_drift: true,
       });
       expect(readInstanceConfig(probe).max_workers).toBe(2);
       probe.close();
@@ -150,7 +150,7 @@ describe("dedup-4 engine", () => {
       });
       expect(authorizeOutbox(store, "io1", 1_000)).toEqual({ authorized: true, resource_id: "pay" });
       expect(authorizeOutbox(store, "missing", 1_000).authorized).toBe(false);
-      const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers: [], nowMs: () => 1_000 });
+      const bus = createKernelBus(store, { state_dir: dir, profile: "embedded", servers: [], now_ms: () => 1_000 });
       expect(await bus.handle("outbox.authorize", { io_id: "io1" }, { rights: ["outbox:claim:pay"] })).toEqual({ authorized: true });
       await expect(bus.handle("outbox.authorize", { io_id: "io1" }, { rights: ["outbox:claim:other"] })).rejects.toMatchObject({
         diagnostic: { code: DiagCode.E_PERMISSION_DENIED },
@@ -187,7 +187,7 @@ describe("dedup-4 engine", () => {
         lease: { head, etag: "etag1" },
         s3: {
           credentials: { access_key_id: "ak", secret_access_key: "sk", region: "us-east-1" },
-          nowMs: () => 1_000,
+          now_ms: () => 1_000,
           transport: async () => ({ status: 200, headers: { etag: "etag2" }, body: encodeMirrorHeadCore({ ...head, epoch }) }),
         },
       });
@@ -215,7 +215,7 @@ describe("dedup-4 engine", () => {
             scope_key: "tenant",
           },
           1_000,
-          { mode: "governance_snapshot", mirror: null, vaultScan: null, sqlViewQuery: null, requireVaultScan: false },
+          { mode: "governance_snapshot", mirror: null, vault_scan: null, sql_view_query: null, require_vault_scan: false },
         ),
       ).rejects.toMatchObject({ diagnostic: { code: DiagCode.E_MIRROR_FENCED } });
     } finally {

@@ -125,8 +125,8 @@ describe("sync cache empty and foreign rebuild", () => {
   test("0-byte cache quarantines with empty_file outcome", async () => {
     const dir = makeDir("empty");
     const config = buildSyncDbConfig(dir);
-    mkdirSync(dirname(config.dbPath), { recursive: true });
-    writeFileSync(config.dbPath, "");
+    mkdirSync(dirname(config.db_path), { recursive: true });
+    writeFileSync(config.db_path, "");
     const db = await openSyncCacheDb(config);
     expect(db.getScopeMeta("sc1")).toBe(null);
     const outcome = db.consumeRebuildOutcome();
@@ -138,8 +138,8 @@ describe("sync cache empty and foreign rebuild", () => {
   test("foreign sqlite cache quarantines instead of silent adoption", async () => {
     const dir = makeDir("foreign");
     const config = buildSyncDbConfig(dir);
-    mkdirSync(dirname(config.dbPath), { recursive: true });
-    const seed = new Database(config.dbPath, { create: true });
+    mkdirSync(dirname(config.db_path), { recursive: true });
+    const seed = new Database(config.db_path, { create: true });
     seed.exec("CREATE TABLE other_app (id TEXT); INSERT INTO other_app VALUES ('keep-me')");
     seed.close();
     const db = await openSyncCacheDb(config);
@@ -154,11 +154,11 @@ describe("sync cache empty and foreign rebuild", () => {
   test("rebuild outcome lands in result data and frame json exactly once", async () => {
     const dir = makeDir("outcome");
     const config = buildSyncDbConfig(dir);
-    mkdirSync(dirname(config.dbPath), { recursive: true });
-    writeFileSync(config.dbPath, "");
+    mkdirSync(dirname(config.db_path), { recursive: true });
+    writeFileSync(config.db_path, "");
     const handle = await openSyncCacheDb(config);
     expect(handle.getScopeMeta("sc1")).toBe(null);
-    const deps = { syncDbHandle: handle };
+    const deps = { sync_db_handle: handle };
     const base: VerbResult = {
       ok: true,
       verb: "query",

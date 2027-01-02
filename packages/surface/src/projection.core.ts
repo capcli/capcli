@@ -1,4 +1,4 @@
-import { type CellCountRecord, type EngineScopedCounts, moduleFieldsOfCore } from "@capcli/engine";
+import type { EngineScopedCounts } from "@capcli/engine";
 import {
   type AttentionSnapshot,
   type BundleCellSchema,
@@ -12,6 +12,7 @@ import {
   type DriftEntry,
   FROZEN_LIMITS,
   type JcsObject,
+  type LiveCellSummary,
   type QueuedApplyRow,
   type RegistryCellEntry,
   type RegistryFieldClass,
@@ -21,25 +22,24 @@ import {
   type ServerProjection,
   TOKEN_CAGE,
   type ViewSpec,
-  assertClosedKeys,
   canonicalizeJcs,
   classifySchemaField,
   cmpLex,
   contractFail,
+  decodeStruct,
   estimateTokenCountCore,
   fromEntries,
   objectEntries,
   objectSchemaPropertiesCore,
-  optStrArr,
   partitionByOfCore,
   projectServerHealthCore,
+  resolveModuleFieldsCore,
   unwrapSchemaMeta,
   utf8Bytes,
   viewColCore,
 } from "@capcli/protocol";
 import {
   assertKnownModuleCore,
-  entityModuleOwnerCore,
   isPrivateCellCore,
   isPrivateResourceCore,
   isPrivateViewCore,
@@ -73,7 +73,7 @@ export function summarizeCoverage(
   cellId: string,
   cellEntry: RegistryCellEntry,
   matchRight: (grantedRights: readonly string[], requiredRight: string) => boolean,
-  scopeKey?: string,
+  scope_key?: string,
 ): CellCoverageSummary {
   const covered: string[] = [];
   const missing: { readonly msg: string; readonly missing_right: string }[] = [];
@@ -83,8 +83,8 @@ export function summarizeCoverage(
     let missingRight: string | undefined;
     if (!matchRight(permit.rights, reqRight)) missingRight = reqRight;
     else if (spec.require_clean && permit.taint !== "clean") missingRight = "taint:clean";
-    else if (scopeKey !== undefined && scopeKey !== "*" && permit.scope_key !== "*" && permit.scope_key !== scopeKey) {
-      missingRight = `scope:${scopeKey}`;
+    else if (scope_key !== undefined && scope_key !== "*" && permit.scope_key !== "*" && permit.scope_key !== scope_key) {
+      missingRight = `scope:${scope_key}`;
     }
     if (missingRight === undefined) {
       covered.push(msg);
@@ -111,7 +111,7 @@ function sliceMembershipOf(
   cellId: string,
 ): boolean | undefined {
   if (slice === undefined) return undefined;
-  if (sliceModule !== undefined) return entityModuleOwnerCore(registry, "cells", cellId) === sliceModule;
+  if (sliceModule !== undefined) return resolveModuleFieldsCore(registry, "cells", cellId).module === sliceModule;
   return registry !== null && inCellSlice(registry, cellId, slice);
 }
 
@@ -125,11 +125,13 @@ interface CapsModuleRow extends CapsModuleEntry {
 
 function capsModuleRowsCore(
   registry: RegistryJson | null,
-  liveMap: ReadonlyMap<string, CellCountRecord>,
+  liveMap: ReadonlyMap<string, LiveCellSummary>,
   ambiguousByResource: Readonly<Record<string, number>>,
 ): readonly CapsModuleRow[] {
   return moduleIdsOfRegistryCore(registry).map((moduleId): CapsModuleRow => {
-    const cells = objectEntries(registry?.cells ?? {}).filter(([cellId]) => entityModuleOwnerCore(registry, "cells", cellId) === moduleId);
+    const cells = objectEntries(registry?.cells ?? {}).filter(
+      ([cellId]) => resolveModuleFieldsCore(registry, "cells", cellId).module === moduleId,
+    );
     const quarantined = cells.reduce((sum, [cellId]) => sum + (liveMap.get(cellId)?.quarantined ?? 0), 0);
     const dlq = cells.reduce((sum, [cellId]) => sum + (liveMap.get(cellId)?.dlq ?? 0), 0);
     const ambiguous = Object.keys(registry?.resources ?? {})
@@ -181,44 +183,53 @@ function fitCapsModuleRowsCore(
 export function projectCaps(input: {
   readonly registry: RegistryJson | null;
   readonly permit: CoveragePermitInput;
-  readonly liveCells: readonly CellCountRecord[];
-  readonly ambiguousByResource: Readonly<Record<string, number>>;
-  readonly pendingApplies: readonly QueuedApplyRow[];
+  readonly live_cells: readonly LiveCellSummary[];
+  readonly ambiguous_by_resource: Readonly<Record<string, number>>;
+  readonly pending_applies: readonly QueuedApplyRow[];
   readonly servers: readonly ServerProjection[];
   readonly opts: {
-    readonly attentionOnly: boolean;
+    readonly attention_only: boolean;
     readonly slice?: string | undefined;
     readonly module?: string | undefined;
-    readonly sessionId?: string | undefined;
-    readonly scopeKey?: string | undefined;
+    readonly session_id?: string | undefined;
+    readonly scope_key?: string | undefined;
     readonly limit?: number | undefined;
   };
-  readonly matchRight: (grantedRights: readonly string[], requiredRight: string) => boolean;
+  readonly match_right: (grantedRights: readonly string[], requiredRight: string) => boolean;
 }): CapsResult {
-  const { registry, permit, liveCells, ambiguousByResource, pendingApplies, servers, opts, matchRight } = input;
+  const {
+    registry,
+    permit,
+    live_cells: liveCells,
+    ambiguous_by_resource: ambiguousByResource,
+    pending_applies: pendingApplies,
+    servers,
+    opts,
+    match_right: matchRight,
+  } = input;
   if (opts.module !== undefined) assertKnownModuleCore(registry, opts.module);
   const knownModules = new Set(moduleIdsOfRegistryCore(registry));
   const sliceModule = opts.slice !== undefined && knownModules.has(opts.slice) ? opts.slice : undefined;
   const expandedModule = opts.module ?? sliceModule;
   const includePrivate = sliceModule !== undefined && sliceModule === expandedModule;
-  const liveMap = new Map(liveCells.map((c) => [c.cellType, c]));
+  const liveMap = new Map(liveCells.map((c) => [c.cell_type, c]));
   const ownerVisible = (owner: string | undefined, isPrivate: boolean): boolean =>
     owner === undefined || (owner === expandedModule && (includePrivate || !isPrivate));
   const cellVisible = (cellId: string): boolean =>
-    ownerVisible(entityModuleOwnerCore(registry, "cells", cellId), isPrivateCellCore(registry, cellId));
+    ownerVisible(resolveModuleFieldsCore(registry, "cells", cellId).module, isPrivateCellCore(registry, cellId));
   const allCells: CapsCellEntry[] = Object.keys(registry?.cells ?? {})
     .sort((a, b) => {
       const aEntry = registry?.cells[a];
       const bEntry = registry?.cells[b];
-      const aExpanded = aEntry !== undefined && entityModuleOwnerCore(registry, "cells", a) === expandedModule ? 0 : 1;
-      const bExpanded = bEntry !== undefined && entityModuleOwnerCore(registry, "cells", b) === expandedModule ? 0 : 1;
+      const aExpanded = aEntry !== undefined && resolveModuleFieldsCore(registry, "cells", a).module === expandedModule ? 0 : 1;
+      const bExpanded = bEntry !== undefined && resolveModuleFieldsCore(registry, "cells", b).module === expandedModule ? 0 : 1;
       return aExpanded !== bExpanded ? aExpanded - bExpanded : cmpLex(a, b);
     })
     .flatMap((id): CapsCellEntry[] => {
       const entry = registry?.cells[id];
       if (entry === undefined || !cellVisible(id)) return [];
       const live = liveMap.get(id);
-      const cov = summarizeCoverage(permit, id, entry, matchRight, opts.scopeKey);
+      const cov = summarizeCoverage(permit, id, entry, matchRight, opts.scope_key);
       const inSlice = sliceMembershipOf(registry, opts.slice, sliceModule, id);
       return [
         {
@@ -227,7 +238,7 @@ export function projectCaps(input: {
           summary: resolveCellSummaryCore(entry),
           retired: Boolean(entry.retired),
           rows: live?.rows ?? 0,
-          status_counts: live?.statusCounts ?? {},
+          status_counts: live?.status_counts ?? {},
           quarantined: live?.quarantined ?? 0,
           dlq: live?.dlq ?? 0,
           can_invoke: { covered: cov.covered.length, total: cov.total },
@@ -235,12 +246,12 @@ export function projectCaps(input: {
         },
       ];
     })
-    .filter((c) => !opts.attentionOnly || c.quarantined > 0 || c.dlq > 0 || (c.status_counts[AWAITING_APPROVAL] ?? 0) > 0);
+    .filter((c) => !opts.attention_only || c.quarantined > 0 || c.dlq > 0 || (c.status_counts[AWAITING_APPROVAL] ?? 0) > 0);
   const maxCells = opts.limit ?? DEFAULT_CAPS_LIMIT;
   const cells = allCells.slice(0, maxCells);
   const viewVisible = (viewId: string): boolean => {
     const view = registry?.views[viewId];
-    const owner = view === undefined ? undefined : entityModuleOwnerCore(registry, "views", viewId);
+    const owner = view === undefined ? undefined : resolveModuleFieldsCore(registry, "views", viewId).module;
     return ownerVisible(owner, isPrivateViewCore(registry, viewId));
   };
   const resourceVisible = (resourceId: string): boolean =>
@@ -248,7 +259,7 @@ export function projectCaps(input: {
   const resources: CapsResourceEntry[] = objectEntries(registry?.resources ?? {})
     .filter(([id]) => resourceVisible(id))
     .map(([id, spec]) => ({ id, ops_count: Object.keys(spec.operations).length, ambiguous: ambiguousByResource[id] ?? 0 }))
-    .filter((r) => !opts.attentionOnly || r.ambiguous > 0);
+    .filter((r) => !opts.attention_only || r.ambiguous > 0);
   const serverVisible = (serverId: string): boolean => {
     const owner = qualifiedModuleOwnerCore(registry, serverId);
     if (owner === undefined) return true;
@@ -257,10 +268,10 @@ export function projectCaps(input: {
       ([externalId, spec]) => spec.provider === serverId && !isPrivateViewCore(registry, externalId),
     );
   };
-  const fitted = fitCapsModuleRowsCore(capsModuleRowsCore(registry, liveMap, ambiguousByResource), expandedModule, opts.attentionOnly);
+  const fitted = fitCapsModuleRowsCore(capsModuleRowsCore(registry, liveMap, ambiguousByResource), expandedModule, opts.attention_only);
   return {
-    ...(opts.sessionId !== undefined ? { session: opts.sessionId } : {}),
-    attention_only: opts.attentionOnly,
+    ...(opts.session_id !== undefined ? { session: opts.session_id } : {}),
+    attention_only: opts.attention_only,
     ...(opts.slice !== undefined ? { slice: opts.slice } : {}),
     cells,
     cells_total: allCells.length,
@@ -414,17 +425,23 @@ export function computeSnapshotSha(viewId: string, items: readonly JcsObject[], 
 }
 
 interface BundleSchemaFilters {
-  readonly cellTypes?: readonly string[] | undefined;
+  readonly cell_types?: readonly string[] | undefined;
   readonly views?: readonly string[] | undefined;
 }
 
 export function parseBundleSchemaPayloadCore(payload: JcsObject): BundleSchemaFilters {
-  assertClosedKeys(payload, ["cell_types", "views"], "bundle.schema payload");
-  const cellTypes = optStrArr(payload, "cell_types", { label: "bundle.schema payload cell_types" });
-  const views = optStrArr(payload, "views", { label: "bundle.schema payload views" });
-  if (cellTypes?.some((item) => item.length === 0)) contractFail("bundle.schema payload cell_types must be an array of non-empty strings");
-  if (views?.some((item) => item.length === 0)) contractFail("bundle.schema payload views must be an array of non-empty strings");
-  return { ...(cellTypes !== undefined ? { cellTypes } : {}), ...(views !== undefined ? { views } : {}) };
+  const decoded = decodeStruct(
+    payload,
+    {
+      cell_types: { kind: "array", optional: true, items: { kind: "string" } },
+      views: { kind: "array", optional: true, items: { kind: "string" } },
+    },
+    { label: "bundle.schema payload" },
+  );
+  if (decoded.cell_types?.some((item) => item.length === 0))
+    contractFail("bundle.schema payload cell_types must be an array of non-empty strings");
+  if (decoded.views?.some((item) => item.length === 0)) contractFail("bundle.schema payload views must be an array of non-empty strings");
+  return decoded;
 }
 
 const walkFields = (
@@ -450,8 +467,7 @@ const fieldClassesOf = (cell: RegistryCellEntry): Readonly<Record<string, Regist
   return fromEntries(walkFields(properties, "", partitionByOfCore(cell.concurrency), false));
 };
 
-const projectCell = (registry: RegistryJson, cellId: string, cell: RegistryCellEntry): BundleCellSchema => ({
-  ...moduleFieldsOfCore(registry, "cells", cellId),
+const projectCell = (cell: RegistryCellEntry): BundleCellSchema => ({
   schema_ver: cell.schema_ver,
   concurrency: cell.concurrency,
   state_schema: cell.state_schema,
@@ -477,18 +493,18 @@ const projectCell = (registry: RegistryJson, cellId: string, cell: RegistryCellE
 export function projectBundleSchemaCore(input: {
   readonly registry: RegistryJson | null;
   readonly bundle_sha256: string | null;
-  readonly scopeKey: string;
+  readonly scope_key: string;
   readonly filters: BundleSchemaFilters;
-  readonly matchRight: (requiredRight: string) => boolean;
+  readonly match_right: (requiredRight: string) => boolean;
 }): BundleSchema {
-  const { registry, bundle_sha256, scopeKey, filters, matchRight } = input;
+  const { registry, bundle_sha256, scope_key: scopeKey, filters, match_right: matchRight } = input;
   if (registry === null || bundle_sha256 === null) return { bundle_sha256: null, cells: {}, views: {} };
   const allCells = matchRight("view:journal");
   const cells = fromEntries(
     objectEntries(registry.cells).flatMap(([cellId, cell]): readonly (readonly [string, BundleCellSchema])[] => {
-      if (filters.cellTypes !== undefined && !filters.cellTypes.includes(cellId)) return [];
+      if (filters.cell_types !== undefined && !filters.cell_types.includes(cellId)) return [];
       const visible = allCells || objectEntries(cell.messages).some(([msg_name]) => matchRight(`emit:${cellId}.${msg_name}`));
-      return visible ? [[cellId, projectCell(registry, cellId, cell)]] : [];
+      return visible ? [[cellId, projectCell(cell)]] : [];
     }),
   );
   const views = fromEntries(
@@ -500,7 +516,6 @@ export function projectBundleSchemaCore(input: {
         [
           viewId,
           {
-            ...moduleFieldsOfCore(registry, "views", viewId),
             key_col: view.key_col,
             ...(view.key_cell !== undefined ? { key_cell: view.key_cell } : {}),
             optional_params: view.optional_params,
@@ -515,9 +530,9 @@ export function projectBundleSchemaCore(input: {
 
 export function projectAttentionSnapshot(counts: EngineScopedCounts): AttentionSnapshot {
   return {
-    quarantined: counts.quarantinedCells,
-    dlq: counts.dlqDepth,
-    ambiguous_io: counts.ambiguousIo,
-    awaiting_approval: counts.statusCells,
+    quarantined: counts.quarantined_cells,
+    dlq: counts.dlq_depth,
+    ambiguous_io: counts.ambiguous_io,
+    awaiting_approval: counts.status_cells,
   };
 }

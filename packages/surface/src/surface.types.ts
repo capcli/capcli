@@ -7,7 +7,6 @@ import type {
   JcsObject,
   ParsedCommand,
   PermitSummary,
-  TransportApp as ProtocolTransportApp,
   RpcErrorPayload,
   RpcRemoteResult,
   RuntimeEnv,
@@ -30,22 +29,22 @@ import type {
   TransportInvocationInput,
 } from "@dyffr/contracts";
 
-export type SurfaceTextRenderer = (result: VerbResult, isTty: boolean) => string;
+export type SurfaceTextRenderer = (result: VerbResult, is_tty: boolean) => string;
 
 export interface RemoteControlRpc {
-  readonly invokeControlVerb: (endpoint: string, verb: string, payload: JcsObject, permitToken?: string) => Promise<RpcRemoteResult>;
+  readonly invoke_control_verb: (endpoint: string, verb: string, payload: JcsObject, permit_token?: string) => Promise<RpcRemoteResult>;
 }
 
 export interface UpBindPlan {
-  readonly webhookAddr: string;
-  readonly rpcAddr?: string | undefined;
+  readonly webhook_addr: string;
+  readonly rpc_addr?: string | undefined;
   readonly tls?: TlsOptions | undefined;
   readonly allow_plaintext_non_loopback?: boolean | undefined;
 }
 
 export interface UpCommandEmit {
   readonly render: SurfaceTextRenderer;
-  readonly writeLine: (text: string) => void;
+  readonly write_line: (text: string) => void;
 }
 
 export type LineErrorFormatter = (error: RpcErrorPayload) => string;
@@ -58,29 +57,29 @@ export interface RpcServerHandle {
 }
 
 interface SurfaceContextBase {
-  readonly workspaceDir: string;
-  readonly stateDir: string;
-  readonly storePath: string;
-  readonly isTty: boolean;
+  readonly workspace_dir: string;
+  readonly state_dir: string;
+  readonly store_path: string;
+  readonly is_tty: boolean;
   readonly endpoint?: string | undefined;
-  readonly permitToken?: string | undefined;
-  readonly preAuth?: AuthenticatedPermit | undefined;
-  readonly traceId?: string | undefined;
-  readonly viewFence?: ViewFenceSpec | undefined;
-  readonly onWatchTick?: ((result: VerbResult) => void) | undefined;
+  readonly permit_token?: string | undefined;
+  readonly pre_auth?: AuthenticatedPermit | undefined;
+  readonly trace_id?: string | undefined;
+  readonly view_fence?: ViewFenceSpec | undefined;
+  readonly on_watch_tick?: ((result: VerbResult) => void) | undefined;
   readonly supervisor?: ServerSupervisor | undefined;
   readonly mirror?: MirrorBinding | undefined;
-  readonly selfExe?: string | undefined;
+  readonly self_exe?: string | undefined;
 }
 
 export interface LocalSurfaceContext extends SurfaceContextBase {
   readonly mode: "local";
-  readonly hostUid?: number | undefined;
+  readonly host_uid?: number | undefined;
 }
 
 interface RemoteSurfaceContext extends SurfaceContextBase {
   readonly mode: "remote";
-  readonly hostUid?: number | undefined;
+  readonly host_uid?: number | undefined;
 }
 
 export type SurfaceContext = LocalSurfaceContext | RemoteSurfaceContext;
@@ -92,18 +91,18 @@ export interface RpcHttpOptions {
 
 export interface DaemonStartOptions extends UpBindPlan {
   readonly env: RuntimeEnv;
-  readonly workspaceDir: string;
-  readonly stateDir: string;
-  readonly mirrorUri?: string | undefined;
+  readonly workspace_dir: string;
+  readonly state_dir: string;
+  readonly mirror_uri?: string | undefined;
   readonly recovery?: boolean | undefined;
-  readonly selfExe?: string | undefined;
+  readonly self_exe?: string | undefined;
 }
 
 export interface DaemonHandle {
-  readonly rpcEndpoint: string;
-  readonly webhookAddr: string;
+  readonly rpc_endpoint: string;
+  readonly webhook_addr: string;
   readonly stop: () => Promise<void>;
-  readonly waitUntilStopped: () => Promise<void>;
+  readonly wait_until_stopped: () => Promise<void>;
 }
 
 export type InspectProjectionDispatch =
@@ -138,11 +137,11 @@ export interface SyncDbHandle {
 }
 
 export interface SurfaceSyncDbConfig {
-  readonly allowRebuild?: boolean | undefined;
-  readonly dbPath: string;
-  readonly hmacKeyPath: string;
-  readonly protocolVer: ProtocolVersion;
-  readonly maxBaselinesPerScope: number;
+  readonly allow_rebuild?: boolean | undefined;
+  readonly db_path: string;
+  readonly hmac_key_path: string;
+  readonly protocol_ver: ProtocolVersion;
+  readonly max_baselines_per_scope: number;
 }
 
 export interface CachedBaselineRecord extends BaselineCandidateRow {
@@ -158,17 +157,17 @@ export interface SyncScopeMeta {
 }
 
 export interface CapcliTransportDeps
-  extends Pick<SurfaceContextBase, "workspaceDir" | "stateDir" | "endpoint" | "onWatchTick" | "supervisor" | "mirror"> {
+  extends Pick<SurfaceContextBase, "workspace_dir" | "state_dir" | "endpoint" | "on_watch_tick" | "supervisor" | "mirror"> {
   readonly store: EngineStore;
-  readonly permitToken: string | undefined;
-  readonly trustedUid?: number | undefined;
+  readonly permit_token: string | undefined;
+  readonly trusted_uid?: number | undefined;
   readonly headers: Readonly<Record<string, string>>;
-  readonly isTty: boolean;
-  readonly syncDb: SurfaceSyncDbConfig;
-  readonly syncDbHandle: SyncDbHandle;
+  readonly is_tty: boolean;
+  readonly sync_db: SurfaceSyncDbConfig;
+  readonly sync_db_handle: SyncDbHandle;
   readonly mode: "local" | "remote";
-  readonly readonlyStore?: boolean | undefined;
-  readonly renderText?: SurfaceTextRenderer | undefined;
+  readonly readonly_store?: boolean | undefined;
+  readonly render_text?: SurfaceTextRenderer | undefined;
 }
 
 export interface VerbRouteEnv {
@@ -186,11 +185,11 @@ export interface SyncSnapshotPayload extends Omit<ViewEnvelope, "result_sha256">
 }
 
 export interface SyncSession {
-  readonly protocolVer: ProtocolVersion;
+  readonly protocol_ver: ProtocolVersion;
   readonly principal: string;
   readonly scopeKey: string;
   readonly crypto: CryptoProvider;
-  readonly syncDb: SyncDbHandle;
+  readonly sync_db: SyncDbHandle;
   readonly active_bundle_sha: string;
 }
 
@@ -210,7 +209,7 @@ export interface SyncReadCycleResult extends Omit<ViewEnvelope, "items" | "read_
 }
 
 export type EmitPreFlightResult =
-  | { readonly ok: true; readonly scopeKey: string; readonly scopeMeta: ScopeMetadata; readonly viewFence?: ViewFenceSpec | undefined }
+  | { readonly ok: true; readonly scopeKey: string; readonly scopeMeta: ScopeMetadata; readonly view_fence?: ViewFenceSpec | undefined }
   | {
       readonly ok: false;
       readonly code: DiagnosticCode;
@@ -231,8 +230,6 @@ export interface SyncCycleActor {
   readonly effectiveTty: boolean;
   readonly limit?: number | undefined;
 }
-
-export type TransportApp = ProtocolTransportApp<TransportInvocationInput>;
 
 export type CoveragePermitInput = Pick<AuthenticatedPermit, "id" | "principal" | "taint" | "scope_key" | "rights">;
 

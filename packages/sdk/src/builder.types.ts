@@ -66,13 +66,6 @@ export type ContractIoRes<R extends keyof ContractIoMap & string, O extends keyo
 }
   ? TRes
   : JcsValue;
-export type CellTurnCtx<
-  TCellId extends string,
-  TMode extends CellMode,
-  TState,
-  TSelfMsg extends string,
-  TTaint extends Taint = Taint,
-> = CellContext<TMode, TState, TSelfMsg, TTaint, ContractSendMap, ContractIoMap, TCellId>;
 export type ContractViewsMap = ResolveAugmentedMap<
   Views,
   Readonly<Record<string, { readonly params: JcsObject; readonly row: JcsObject }>>
@@ -139,22 +132,19 @@ export type InferMessagePayload<TSpec> = TSpec extends { readonly schema: Schema
 type PrefetchOf<TSpec> = TSpec extends { readonly prefetch: infer TPrefetch extends Readonly<Record<string, readonly [string, unknown]>> }
   ? TPrefetch
   : never;
-export type InferMessageViews<TSpec, TCellViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews> = [PrefetchOf<TSpec>] extends [
-  never,
-]
+type CellViewsArg = Readonly<Record<string, CellViewSlot>>;
+export type InferMessageViews<TSpec, TCellViews extends CellViewsArg = EmptyViews> = [PrefetchOf<TSpec>] extends [never]
   ? TCellViews
   : TCellViews & { readonly [K in keyof PrefetchOf<TSpec>]: CellViewSlot<ViewRowOf<PrefetchOf<TSpec>[K][0] & string>> };
-export type CellMessageShape = Omit<CellMessageSpecBase, "upcast">;
-export type CellSubscribeShape = Pick<CellMessageSpecBase, "schema" | "require_clean" | "transitions">;
-export type CellMessageMap = Readonly<Record<string, CellMessageShape>>;
-export type CellSubscribeMap = Readonly<Record<string, CellSubscribeShape>>;
+export type CellMessageMap = Readonly<Record<string, Omit<CellMessageSpecBase, "upcast">>>;
+export type CellSubscribeMap = Readonly<Record<string, Pick<CellMessageSpecBase, "schema" | "require_clean" | "transitions">>>;
 export type InferHandlerTaint<TSpec> = TSpec extends { readonly require_clean: true } ? "clean" : Taint;
 export type CellHandlersMap<
   TMode extends CellMode,
   TState,
-  TMsgs extends CellMessageMap,
-  TViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews,
-  TCellId extends string = string,
+  TMsgs,
+  TViews extends CellViewsArg = EmptyViews,
+  TId extends string = string,
 > = {
   readonly [K in keyof TMsgs]: (
     args: CellTurnHandlerArgs<
@@ -162,7 +152,7 @@ export type CellHandlersMap<
       TState,
       InferMessagePayload<TMsgs[K]>,
       InferMessageViews<TMsgs[K], TViews>,
-      CellTurnCtx<TCellId, TMode, TState, keyof TMsgs & string, InferHandlerTaint<TMsgs[K]>>
+      CellContext<TMode, TState, keyof TMsgs & string, InferHandlerTaint<TMsgs[K]>, ContractSendMap, ContractIoMap, TId>
     >,
   ) => readonly EffectLike[];
 };
@@ -170,16 +160,22 @@ export interface CellSubscribeSpec<
   TMode extends CellMode,
   TState,
   TPayload,
-  TViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews,
+  TViews extends CellViewsArg = EmptyViews,
   TSelfMsg extends string = string,
   TTaint extends Taint = Taint,
-  TCellId extends string = string,
+  TId extends string = string,
 > {
   readonly schema: SchemaDef<TPayload>;
   readonly require_clean?: boolean | undefined;
   readonly transitions?: readonly TransitionPair[] | undefined;
   readonly handle: (
-    args: CellTurnHandlerArgs<TMode, TState, NoInfer<TPayload>, TViews, CellTurnCtx<TCellId, TMode, TState, TSelfMsg, TTaint>>,
+    args: CellTurnHandlerArgs<
+      TMode,
+      TState,
+      NoInfer<TPayload>,
+      TViews,
+      CellContext<TMode, TState, TSelfMsg, TTaint, ContractSendMap, ContractIoMap, TId>
+    >,
   ) => readonly EffectLike[];
 }
 type FixturePrefetchOf<TPrefetch extends Readonly<Record<string, readonly [string, unknown]>>> = {
@@ -188,7 +184,12 @@ type FixturePrefetchOf<TPrefetch extends Readonly<Record<string, readonly [strin
 export type InferFixturePrefetch<TSpec> = [PrefetchOf<TSpec>] extends [never]
   ? Readonly<Record<string, { readonly items: readonly JcsObject[] }>>
   : FixturePrefetchOf<PrefetchOf<TSpec>>;
-export interface FixtureFactory<TMode extends CellMode, TState, TMsgs extends CellMessageMap, TSubs extends CellSubscribeMap> {
+type FixturePayload<TMsgs, TSubs, TMsg> = TMsg extends keyof TMsgs
+  ? InferMessagePayload<TMsgs[TMsg]>
+  : TMsg extends keyof TSubs
+    ? InferMessagePayload<TSubs[TMsg]>
+    : never;
+export interface FixtureFactory<TMode extends CellMode, TState, TMsgs, TSubs> {
   readonly turn: <
     const TMsg extends (keyof TMsgs & string) | (keyof TSubs & string),
     const TSchemaVer extends number | undefined = undefined,
@@ -196,28 +197,28 @@ export interface FixtureFactory<TMode extends CellMode, TState, TMsgs extends Ce
     spec: CellFixtureTurn<
       TSchemaVer extends number ? JcsValue : TMode extends "stateless" ? null : TState,
       TMsg,
-      TSchemaVer extends number
-        ? JcsValue
-        : TMsg extends keyof TMsgs
-          ? InferMessagePayload<TMsgs[TMsg]>
-          : TMsg extends keyof TSubs
-            ? InferMessagePayload<TSubs[TMsg]>
-            : never,
+      TSchemaVer extends number ? JcsValue : FixturePayload<TMsgs, TSubs, TMsg>,
       TMsg extends keyof TMsgs ? InferFixturePrefetch<TMsgs[TMsg]> : Readonly<Record<string, { readonly items: readonly JcsObject[] }>>
     >,
   ) => CellFixtureTurn;
 }
-export type PartitionKeyIn<TShape, TKey extends string> = string extends TKey ? true : TKey extends keyof TShape ? true : false;
-export type PartitionKeyInMessages<TMsgs extends CellMessageMap, TKey extends string> = true extends {
-  readonly [K in keyof TMsgs]: PartitionKeyIn<InferMessagePayload<TMsgs[K]>, TKey>;
-}[keyof TMsgs]
-  ? true
-  : false;
-export type PartitionKeyInSubscribes<TSubPayloads, TKey extends string> = true extends {
-  readonly [K in keyof TSubPayloads]: PartitionKeyIn<TSubPayloads[K], TKey>;
-}[keyof TSubPayloads]
-  ? true
-  : false;
+export type PartitionKeyIn<TShape, TKey> = TKey extends string
+  ? string extends TKey
+    ? true
+    : TKey extends keyof TShape
+      ? true
+      : false
+  : true;
+export type PartitionKeyInMessages<TMsgs, TKey> = TKey extends string
+  ? true extends { readonly [K in keyof TMsgs]: PartitionKeyIn<InferMessagePayload<TMsgs[K]>, TKey> }[keyof TMsgs]
+    ? true
+    : false
+  : true;
+export type PartitionKeyInSubscribes<TSubPayloads, TKey> = TKey extends string
+  ? true extends { readonly [K in keyof TSubPayloads]: PartitionKeyIn<TSubPayloads[K], TKey> }[keyof TSubPayloads]
+    ? true
+    : false
+  : true;
 export type StateIndexPath<TState, TDepth extends readonly 0[] = []> = TState extends Readonly<Record<string, unknown>>
   ? {
       [K in keyof TState & string]: TDepth["length"] extends 3
@@ -266,141 +267,118 @@ export interface SchemaDsl {
   readonly nullable: <TInner>(inner: SchemaDef<TInner>) => SchemaDef<TInner | null>;
 }
 
-export interface CellConfig<TSelf> {
-  readonly summary: (text: string) => TSelf;
-  readonly meta: (key: string, value: string | number | boolean) => TSelf;
-  readonly supersedes: (cell_id: string) => TSelf;
-  readonly retired: () => TSelf;
-  readonly limits: (limits: CellLimits) => TSelf;
-  readonly rights: (rights: readonly TypedCellRight[]) => TSelf;
+export interface CellConfig {
+  readonly summary: (text: string) => this;
+  readonly meta: (key: string, value: string | number | boolean) => this;
+  readonly supersedes: (cell_id: string) => this;
+  readonly retired: () => this;
+  readonly limits: (limits: CellLimits) => this;
+  readonly rights: (rights: readonly TypedCellRight[]) => this;
 }
-export interface CellDocStep<TCellId extends string> extends CellConfig<CellDocStep<TCellId>> {
-  readonly doc: (text: string) => CellModeStep<TCellId>;
-}
-export type CellViewsArg = Readonly<Record<string, CellViewSlot>>;
-export interface CellStepShape<
-  TCellId extends string = string,
-  TMode extends CellMode = CellMode,
-  TState = unknown,
-  TViews extends CellViewsArg = EmptyViews,
-  TMsgs extends CellMessageMap = NoSubs,
-  TKeyOk extends boolean = boolean,
-  TPartitionBy extends string = string,
-  TSubs extends CellSubscribeMap = NoSubs,
-> {
-  readonly cellId: TCellId;
-  readonly mode: TMode;
-  readonly state: TState;
-  readonly views: TViews;
-  readonly msgs: TMsgs;
-  readonly keyOk: TKeyOk;
-  readonly partitionBy: TPartitionBy;
-  readonly subs: TSubs;
-}
-type StepShapeAny = CellStepShape<string, CellMode, unknown, CellViewsArg, CellMessageMap, boolean, string, CellSubscribeMap>;
-type ShapeWith<S extends StepShapeAny, TPatch> = Omit<S, keyof TPatch> & TPatch;
+type NoSubs = Readonly<Record<never, never>>;
+type MessageSpecs = Readonly<Record<string, CellMessageSpec<unknown>>>;
+type UnsatisfiedKey<TKey extends string | null, TOk extends boolean> = TKey extends string ? (TOk extends true ? null : TKey) : null;
+type FixturesFn<TMode extends CellMode, TState, TMsgs, TSubs, TKey extends string | null> = (
+  fn: (f: FixtureFactory<TMode, TState, TMsgs, TSubs>) => readonly CellFixtureTurn[],
+) => TKey extends null ? CellBuildStep : CellUnkeyedStep;
 type SubscribesArg<
   TMode extends CellMode,
   TState,
   TViews extends CellViewsArg,
   TSelfMsg extends string,
-  TCellId extends string,
+  TId extends string,
   TSubPayloads,
 > = {
   readonly [K in keyof TSubPayloads]: K extends TopicKey
-    ? CellSubscribeSpec<TMode, TState, TSubPayloads[K], TViews, TSelfMsg, Taint, TCellId>
+    ? CellSubscribeSpec<TMode, TState, TSubPayloads[K], TViews, TSelfMsg, Taint, TId>
     : never;
 };
 type SubsMapOf<TSubPayloads> = { readonly [K in keyof TSubPayloads & TopicKey]: { readonly schema: SchemaDef<TSubPayloads[K]> } };
-type NoSubs = Readonly<Record<never, never>>;
-type KeyOkAfterSubs<TKeyOk extends boolean, TSubPayloads, TPartitionBy extends string> = TKeyOk extends true
-  ? true
-  : PartitionKeyInSubscribes<TSubPayloads, TPartitionBy>;
-type KeyOkAfterMsgs<TKeyOk extends boolean, TMsgs extends CellMessageMap, TPartitionBy extends string> = TKeyOk extends true
-  ? true
-  : PartitionKeyInMessages<TMsgs, TPartitionBy>;
-type FixturesFn<TMode extends CellMode, TState, TMsgs extends CellMessageMap, TSubs extends CellSubscribeMap, TKeyOk extends boolean> = (
-  fn: (f: FixtureFactory<TMode, TState, TMsgs, TSubs>) => readonly CellFixtureTurn[],
-) => TKeyOk extends true ? CellBuildStep : CellUnkeyedStep;
-type MessagesMember<S extends StepShapeAny> = {
-  readonly messages: <const TMsgs extends Readonly<Record<string, CellMessageSpec<unknown>>>>(
+export type CellDocStep<TId extends string> = CellConfig & { readonly doc: (text: string) => CellModeStep<TId> };
+export type CellModeStep<TId extends string> = CellConfig & {
+  readonly partitioned: <const TKey extends string>(partition_by: TKey) => CellStateStep<TId, "partitioned", TKey>;
+  readonly singleton: () => CellStateStep<TId, "singleton", null>;
+  readonly stateless: () => CellContentStep<TId, "stateless", null, EmptyViews, null>;
+};
+export type CellStateStep<TId extends string, TMode extends CellMode, TKey extends string | null> = CellConfig & {
+  readonly state: <TState>(
+    schema: SchemaDef<TState>,
+    configure?: (st: StateConfigBuilder<TState>) => StateConfigBuilder<TState>,
+  ) => CellContentStep<TId, TMode, TState, EmptyViews, UnsatisfiedKey<TKey, PartitionKeyIn<TState, TKey>>>;
+};
+export type CellContentStep<
+  TId extends string,
+  TMode extends CellMode,
+  TState,
+  TViews extends CellViewsArg,
+  TKey extends string | null,
+> = CellConfig & {
+  readonly prefetch: <const TMore extends PrefetchMap>(
+    views: TMore,
+  ) => CellContentStep<TId, TMode, TState, TViews & { readonly [K in keyof TMore]: CellViewSlot<ViewRowOf<TMore[K][0]>> }, TKey>;
+  readonly subscribes: <TSubPayloads>(
+    subs: SubscribesArg<TMode, TState, TViews, string, TId, TSubPayloads>,
+  ) => CellSubscribedStep<
+    TId,
+    TMode,
+    TState,
+    TViews,
+    SubsMapOf<TSubPayloads>,
+    UnsatisfiedKey<TKey, PartitionKeyInSubscribes<TSubPayloads, TKey>>
+  >;
+  readonly messages: <const TMsgs extends MessageSpecs>(
     messages: TMsgs,
-  ) => CellHandlersStep<ShapeWith<S, { readonly msgs: TMsgs; readonly keyOk: KeyOkAfterMsgs<S["keyOk"], TMsgs, S["partitionBy"]> }>>;
+  ) => CellHandlersStep<readonly [TId, TMode, TState, TViews, TMsgs, NoSubs, UnsatisfiedKey<TKey, PartitionKeyInMessages<TMsgs, TKey>>]>;
 };
-type FixturesMember<S extends StepShapeAny> = {
-  readonly fixtures: FixturesFn<S["mode"], S["state"], S["msgs"], S["subs"], S["keyOk"]>;
+export type CellSubscribedStep<
+  TId extends string,
+  TMode extends CellMode,
+  TState,
+  TViews extends CellViewsArg,
+  TSubs,
+  TKey extends string | null,
+> = CellConfig & {
+  readonly messages: <const TMsgs extends MessageSpecs>(
+    messages: TMsgs,
+  ) => CellHandlersStep<readonly [TId, TMode, TState, TViews, TMsgs, TSubs, UnsatisfiedKey<TKey, PartitionKeyInMessages<TMsgs, TKey>>]>;
+  readonly fixtures: FixturesFn<TMode, TState, NoSubs, TSubs, TKey>;
 };
-type SubscribedShape<S extends StepShapeAny, TSubPayloads> = ShapeWith<
-  S,
-  { readonly subs: SubsMapOf<TSubPayloads>; readonly keyOk: KeyOkAfterSubs<S["keyOk"], TSubPayloads, S["partitionBy"]> }
+export type CellStepTuple = readonly [
+  id: string,
+  mode: CellMode,
+  state: unknown,
+  views: CellViewsArg,
+  msgs: unknown,
+  subs: unknown,
+  key: string | null,
+];
+type CellSubscribedKey<TStep extends CellStepTuple, TSubPayloads> = UnsatisfiedKey<
+  TStep[6],
+  PartitionKeyInSubscribes<TSubPayloads, TStep[6]>
 >;
-type SubscribesMember<TPhase extends "handlers" | "afterHandlers", S extends StepShapeAny> = {
-  readonly subscribes: [keyof S["subs"]] extends [never]
+type CellSubscribedNextStep<TStep extends CellStepTuple, TSubPayloads, TPhase extends "handlers" | "fixtures"> = TPhase extends "handlers"
+  ? CellHandlersStep<
+      readonly [TStep[0], TStep[1], TStep[2], TStep[3], TStep[4], SubsMapOf<TSubPayloads>, CellSubscribedKey<TStep, TSubPayloads>]
+    >
+  : CellFixturesStep<TStep[1], TStep[2], TStep[4], SubsMapOf<TSubPayloads>, CellSubscribedKey<TStep, TSubPayloads>>;
+type CellPhaseStep<TStep extends CellStepTuple, TPhase extends "handlers" | "fixtures"> = CellConfig & {
+  readonly subscribes: [keyof TStep[5]] extends [never]
     ? <TSubPayloads>(
-        subs: SubscribesArg<S["mode"], S["state"], S["views"], keyof S["msgs"] & string, S["cellId"], TSubPayloads>,
-      ) => TPhase extends "handlers"
-        ? CellHandlersStep<SubscribedShape<S, TSubPayloads>>
-        : CellFixturesStep<SubscribedShape<S, TSubPayloads>>
+        subs: SubscribesArg<TStep[1], TStep[2], TStep[3], keyof TStep[4] & string, TStep[0], TSubPayloads>,
+      ) => CellSubscribedNextStep<TStep, TSubPayloads, TPhase>
     : never;
-};
-type CellStepPhase = "state" | "content" | "subscribed" | "handlers" | "afterHandlers" | "fixtures";
-type StepMembers<TPhase extends CellStepPhase, S extends StepShapeAny> = TPhase extends "state"
-  ? {
-      readonly state: <TNextState>(
-        schema: SchemaDef<TNextState>,
-        configure?: (st: StateConfigBuilder<TNextState>) => StateConfigBuilder<TNextState>,
-      ) => CellContentStep<
-        ShapeWith<
-          S,
-          {
-            readonly state: TNextState;
-            readonly keyOk: S["mode"] extends "partitioned" ? PartitionKeyIn<TNextState, S["partitionBy"]> : true;
-          }
-        >
-      >;
-    }
-  : TPhase extends "content"
+} & (TPhase extends "handlers"
     ? {
-        readonly prefetch: <const TNextViews extends PrefetchMap>(
-          views: TNextViews,
-        ) => CellContentStep<
-          ShapeWith<S, { readonly views: S["views"] & { readonly [K in keyof TNextViews]: CellViewSlot<ViewRowOf<TNextViews[K][0]>> } }>
-        >;
-        readonly subscribes: <TSubPayloads>(
-          subs: SubscribesArg<S["mode"], S["state"], S["views"], string, S["cellId"], TSubPayloads>,
-        ) => CellSubscribedStep<SubscribedShape<S, TSubPayloads>>;
-      } & MessagesMember<S>
-    : TPhase extends "subscribed"
-      ? MessagesMember<S> & FixturesMember<S>
-      : TPhase extends "handlers"
-        ? SubscribesMember<"handlers", S> & {
-            readonly handlers: (
-              handlers: CellHandlersMap<S["mode"], S["state"], S["msgs"], S["views"], S["cellId"]>,
-            ) => CellAfterHandlersStep<S>;
-          }
-        : TPhase extends "afterHandlers"
-          ? SubscribesMember<"afterHandlers", S> & FixturesMember<S>
-          : FixturesMember<S>;
-type CellStep<TPhase extends CellStepPhase, S extends StepShapeAny> = CellConfig<CellStep<TPhase, S>> & StepMembers<TPhase, S>;
-export type CellStateStep<S extends StepShapeAny> = CellStep<"state", S>;
-export type CellContentStep<S extends StepShapeAny> = CellStep<"content", S>;
-export type CellSubscribedStep<S extends StepShapeAny> = CellStep<"subscribed", S>;
-export type CellHandlersStep<S extends StepShapeAny> = CellStep<"handlers", S>;
-export type CellAfterHandlersStep<S extends StepShapeAny> = CellStep<"afterHandlers", S>;
-export type CellFixturesStep<S extends StepShapeAny> = CellStep<"fixtures", S>;
-export interface CellModeStep<TCellId extends string> extends CellConfig<CellModeStep<TCellId>> {
-  readonly partitioned: <const TKey extends string>(
-    partition_by: TKey,
-  ) => CellStateStep<CellStepShape<TCellId, "partitioned", null, EmptyViews, NoSubs, false, TKey, NoSubs>>;
-  readonly stateless: () => CellContentStep<CellStepShape<TCellId, "stateless", null, EmptyViews, NoSubs, true, string, NoSubs>>;
-  readonly singleton: () => CellStateStep<CellStepShape<TCellId, "singleton", null, EmptyViews, NoSubs, true, string, NoSubs>>;
-}
-export interface CellBuildStep extends CellConfig<CellBuildStep> {
-  readonly build: () => BuiltCellModule;
-}
-export interface CellUnkeyedStep extends CellConfig<CellUnkeyedStep> {
-  readonly build: never;
-}
+        readonly handlers: (handlers: CellHandlersMap<TStep[1], TStep[2], TStep[4], TStep[3], TStep[0]>) => CellAfterHandlersStep<TStep>;
+      }
+    : { readonly fixtures: FixturesFn<TStep[1], TStep[2], TStep[4], TStep[5], TStep[6]> });
+export type CellHandlersStep<TStep extends CellStepTuple> = CellPhaseStep<TStep, "handlers">;
+export type CellAfterHandlersStep<TStep extends CellStepTuple> = CellPhaseStep<TStep, "fixtures">;
+export type CellFixturesStep<TMode extends CellMode, TState, TMsgs, TSubs, TKey extends string | null> = CellConfig & {
+  readonly fixtures: FixturesFn<TMode, TState, TMsgs, TSubs, TKey>;
+};
+export type CellBuildStep = CellConfig & { readonly build: () => BuiltCellModule };
+export type CellUnkeyedStep = CellConfig & { readonly build: never };
 
 export type InferOpReq<TOp> = TOp extends { readonly req: SchemaDef<infer TReq> } ? TReq : JcsValue;
 export type InferOpRes<TOp> = TOp extends { readonly res: SchemaDef<infer TRes> } ? TRes : JcsValue;
@@ -414,39 +392,28 @@ type OperationsFn<TNext> = <
 >(
   ops: TOps,
 ) => TNext;
-export interface ResourceHttpStep {
-  readonly http: (spec: HttpTransportSpec) => ResourceOperationsStep;
-}
-export interface ResourceOperationsStep {
+export type ResourceHttpStep = { readonly http: (spec: HttpTransportSpec) => ResourceOperationsStep };
+export type ResourceOperationsStep = {
   readonly openapi_lock: (spec: OpenApiLockSpec) => ResourceLockedStep;
   readonly operations: OperationsFn<ResourceBuildStep>;
-}
-export interface ResourceLockedStep {
-  readonly operations: OperationsFn<ResourceBuildStep>;
-}
-export interface ResourceBuildStep {
-  readonly webhook: (spec: WebhookSpec) => ResourceBuildStep;
-  readonly build: () => ResourceSpec;
-}
+};
+export type ResourceLockedStep = { readonly operations: OperationsFn<ResourceBuildStep> };
+export type ResourceBuildStep = { readonly webhook: (spec: WebhookSpec) => ResourceBuildStep; readonly build: () => ResourceSpec };
 
 interface TaintStep<TSelf> {
   readonly taint_policy: (policy: TaintPolicy) => TSelf;
 }
-export interface ExternalViewDocStep extends TaintStep<ExternalViewDocStep> {
-  readonly doc: (text: string) => ExternalViewParamsStep;
-}
-export interface ExternalViewParamsStep extends TaintStep<ExternalViewParamsStep> {
+export type ExternalViewDocStep = TaintStep<ExternalViewDocStep> & { readonly doc: (text: string) => ExternalViewParamsStep };
+export type ExternalViewParamsStep = TaintStep<ExternalViewParamsStep> & {
   readonly params: <TParams>(schema: SchemaDef<TParams>) => ExternalViewRowStep;
-}
-export interface ExternalViewRowStep extends TaintStep<ExternalViewRowStep> {
+};
+export type ExternalViewRowStep = TaintStep<ExternalViewRowStep> & {
   readonly row: <TRow>(schema: SchemaDef<TRow>) => ExternalViewSimMockStep;
-}
-export interface ExternalViewSimMockStep extends TaintStep<ExternalViewSimMockStep> {
+};
+export type ExternalViewSimMockStep = TaintStep<ExternalViewSimMockStep> & {
   readonly sim_mock: (rows: readonly JcsObject[]) => ExternalViewBuildStep;
-}
-export interface ExternalViewBuildStep extends TaintStep<ExternalViewBuildStep> {
-  readonly build: () => ExternalViewSpec;
-}
+};
+export type ExternalViewBuildStep = TaintStep<ExternalViewBuildStep> & { readonly build: () => ExternalViewSpec };
 
 export type ScenarioEmitTarget = {
   readonly [K in keyof ContractSendMap & string]: K | (K extends `${infer TCell}.${infer TMsg}` ? `${TCell}:${string}.${TMsg}` : never);
@@ -470,30 +437,31 @@ export interface TypedScenarioScopeView {
     params: QueryableViewsMap[V]["params"] & { readonly limit?: number | undefined; readonly cursor?: string | undefined },
   ) => ScenarioQueryResult<QueryableViewsMap[V]["row"]>;
 }
-type IoPayload<R extends keyof ContractIoMap & string, O extends keyof ContractIoMap[R] & string, TKind> = TKind extends "steps"
-  ? readonly ScenarioIoSequenceStep<ContractIoRes<R, O>>[]
-  : TKind extends "fail"
-    ? DiagnosticCode
-    : TKind extends "fault"
-      ? ScenarioIoFault
-      : ContractIoRes<R, O>;
-type IoCallArgs<R extends keyof ContractIoMap & string, O extends keyof ContractIoMap[R] & string, TKind> = TKind extends "ok" | "fail"
-  ? readonly [resolution: TKind, payload?: IoPayload<R, O, TKind>]
-  : readonly [payload: IoPayload<R, O, TKind>];
-type ContractIoFn<TKind> = <R extends keyof ContractIoMap & string, O extends keyof ContractIoMap[R] & string>(
+type ScenarioEmitFn = <const TTarget extends ScenarioEmitTarget>(target: TTarget, payload: ScenarioEmitPayload<TTarget>) => Promise<void>;
+type ScenarioIoFn<TKind extends "res" | "sequence" | "fault" | "ok" | "fail"> = <
+  R extends keyof ContractIoMap & string,
+  O extends keyof ContractIoMap[R] & string,
+>(
   resource_id: R,
   op: O,
-  ...args: IoCallArgs<R, O, TKind>
+  ...args: TKind extends "res"
+    ? [payload: ContractIoRes<R, O>]
+    : TKind extends "sequence"
+      ? [steps: readonly ScenarioIoSequenceStep<ContractIoRes<R, O>>[]]
+      : TKind extends "fault"
+        ? [fault: ScenarioIoFault]
+        : TKind extends "ok"
+          ? [resolution: "ok", payload?: ContractIoRes<R, O>]
+          : [resolution: "fail", payload?: DiagnosticCode]
 ) => void;
-type ScenarioEmitFn = <const TTarget extends ScenarioEmitTarget>(target: TTarget, payload: ScenarioEmitPayload<TTarget>) => Promise<void>;
 export type TypedScenarioHarness = Pick<ScenarioHarness, "nowMs" | "advanceClockMs" | "assertDenied" | "assert"> & {
   readonly emit: ScenarioEmitFn;
   readonly emitUntrusted: ScenarioEmitFn;
   readonly drain: (opts?: ScenarioDrainOptions) => Promise<void>;
-  readonly mockIo: ContractIoFn<"res">;
-  readonly mockIoSequence: ContractIoFn<"steps">;
-  readonly mockIoFault: ContractIoFn<"fault">;
-  readonly reconcileIo: ContractIoFn<"ok"> & ContractIoFn<"fail">;
+  readonly mockIo: ScenarioIoFn<"res">;
+  readonly mockIoSequence: ScenarioIoFn<"sequence">;
+  readonly mockIoFault: ScenarioIoFn<"fault">;
+  readonly reconcileIo: ScenarioIoFn<"ok"> & ScenarioIoFn<"fail">;
   readonly injectWebhook: (resource_id: keyof ContractIoMap & string, body: JcsValue) => Promise<void>;
   readonly assertCell: <C extends keyof ContractCellStates & string>(
     cell_id: C,
@@ -503,9 +471,7 @@ export type TypedScenarioHarness = Pick<ScenarioHarness, "nowMs" | "advanceClock
   readonly query: TypedScenarioScopeView["query"];
   readonly asScope: (scope_key: string, fn: (scope: TypedScenarioScopeView) => void) => void;
 };
-export interface ScenarioScopedBuilder {
+export type ScenarioScopedBuilder = {
   readonly run: (fn: (t: TypedScenarioHarness) => Promise<void> | void) => ScenarioSpec<TypedScenarioHarness>;
-}
-export interface ScenarioBuilder {
-  readonly scope: (scope_key: string) => ScenarioScopedBuilder;
-}
+};
+export type ScenarioBuilder = { readonly scope: (scope_key: string) => ScenarioScopedBuilder };

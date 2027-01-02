@@ -8,28 +8,26 @@ import {
   type ServerSupervisor,
   busSocketPath,
   openEngineStore,
+  pendingApplies,
   readActiveRegistry,
   readBusToken,
+  readEngineScopedCounts,
   startServerSupervisor,
   writeBusToken,
 } from "@capcli/engine";
-import { hydrateBundleDir, loadRuntimeSnapshot } from "@capcli/governance";
+import { hydrateBundleDir, loadRuntimeSnapshot } from "@capcli/engine";
 import { type QueryRouteResult, extractErrCode } from "@capcli/protocol";
 import { createIpcSocketTransport, createSemaphore } from "@capcli/runtime";
 import { createIpcFrameCodec, createWireClient } from "@capcli/wire";
+import { engineOptionsFor, resolveRequestPermit } from "../src/bus.wire.js";
 import { handleDaemonControlVerb } from "../src/daemon-control.wire.js";
 import { runUpCommand } from "../src/daemon-control.wire.js";
 import { dispatchVerb } from "../src/dispatch.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "../src/permit.wire.js";
+import { AWAITING_APPROVAL, projectAttentionSnapshot } from "../src/projection.core.js";
 import { isStaleSocketCleanupAllowed, normalizeRpcSocketPath, startRpcSocketServer } from "../src/rpc-socket.wire.js";
-import {
-  engineOptionsFor,
-  listPendingAppliesForSurface,
-  readAttentionForSurface,
-  resolveRequestPermit,
-  startRpcHttpServer,
-} from "../src/rpc.wire.js";
+import { startRpcHttpServer } from "../src/rpc.wire.js";
 import {
   type RpcTransportHandler,
   createDaemonRpcLineHandler,
@@ -55,16 +53,16 @@ type CtxOver = Partial<Omit<LocalSurfaceContext, "mode">> & { mode?: "local" | "
 const ctxFor = (ws: string, over: CtxOver = {}): SurfaceContext => {
   const base: LocalSurfaceContext = {
     mode: "local",
-    workspaceDir: ws,
-    stateDir: join(ws, ".capcli"),
-    storePath: join(ws, ".capcli", "private", "capcli.db"),
-    isTty: false,
-    hostUid: process.getuid?.(),
+    workspace_dir: ws,
+    state_dir: join(ws, ".capcli"),
+    store_path: join(ws, ".capcli", "private", "capcli.db"),
+    is_tty: false,
+    host_uid: process.getuid?.(),
   };
   return over.mode === "remote" ? { ...base, ...over, mode: "remote" } : { ...base, ...over, mode: "local" };
 };
 const noRpc = {
-  invokeControlVerb: async (): Promise<never> => {
+  invoke_control_verb: async (): Promise<never> => {
     throw new Error("no rpc");
   },
 };
@@ -74,23 +72,23 @@ const strField = (value: unknown, key: string): string | undefined => {
   return typeof field === "string" ? field : undefined;
 };
 const fakeSupervisor = (stateDir: string, over: Partial<ServerSupervisor> = {}): ServerSupervisor => ({
-  stateDir,
+  state_dir: stateDir,
   token: "fake-token",
   projections: async () => [],
-  queryRoute: async (): Promise<QueryRouteResult> => ({
+  query_route: async (): Promise<QueryRouteResult> => ({
     items: [],
     pagination: { has_more: false, next_cursor: null },
     read_epoch: 0,
     taint: "clean",
   }),
   repair: async () => ({ rebuilt: true, high_water_commit_seq: 0, quarantined_count: 0 }),
-  vaultScan: async () => ({ leaked: false }),
-  vaultSecretSet: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
-  vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
-  vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
-  serverConfig: () => undefined,
+  vault_scan: async () => ({ leaked: false }),
+  vault_secret_set: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+  vault_reload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+  vault_check: async (refs) => ({ ok: true, checked_count: refs.length }),
+  server_config: () => undefined,
   profile: "embedded",
-  sqlViewQuery: async () => ({
+  sql_view_query: async () => ({
     items: [],
     pagination: { has_more: false, next_cursor: null },
     view_sha256: "0".repeat(64),
@@ -98,7 +96,7 @@ const fakeSupervisor = (stateDir: string, over: Partial<ServerSupervisor> = {}):
     read_epoch: 0,
     taint: "clean" as const,
   }),
-  restartServer: async () => undefined,
+  restart_server: async () => undefined,
   stop: async () => undefined,
   ...over,
 });
@@ -198,10 +196,10 @@ describe("daemon up/down over unix rpc", () => {
         ctx,
         { permit: rootToken },
         "json",
-        { webhookAddr: "127.0.0.1:0" },
+        { webhook_addr: "127.0.0.1:0" },
         {
           render: (result) => JSON.stringify(result.data),
-          writeLine: (text) => lines.push(text),
+          write_line: (text) => lines.push(text),
         },
       );
       await waitFor("daemon ready", () => lines.length > 0);
@@ -227,10 +225,10 @@ describe("daemon up/down over unix rpc", () => {
       const denied = await rpcLine(ready.rpc, transportLine("status", { caps: true }, "bogus-token"));
       expect(denied).toContain("ERROR");
       const down = await dispatchVerb(
-        ctxFor(ws, { endpoint: ready.rpc, permitToken: rootToken }),
+        ctxFor(ws, { endpoint: ready.rpc, permit_token: rootToken }),
         { verb: "down", positional: [], options: {} },
         {
-          invokeControlVerb: async (endpoint, verb, payload, token) => {
+          invoke_control_verb: async (endpoint, verb, payload, token) => {
             const line = await rpcLine(endpoint, JSON.stringify({ kind: "control", verb, payload, permit_token: token }));
             return JSON.parse(line);
           },
@@ -264,10 +262,10 @@ describe("daemon up/down over unix rpc", () => {
       httpCtx,
       { permit: httpRoot },
       "json",
-      { webhookAddr: "127.0.0.1:0", rpcAddr: `http://127.0.0.1:${port}` },
+      { webhook_addr: "127.0.0.1:0", rpc_addr: `http://127.0.0.1:${port}` },
       {
         render: (result) => `ready:${JSON.stringify(result.data)}`,
-        writeLine: (text) => lines.push(text),
+        write_line: (text) => lines.push(text),
       },
     );
     await waitFor("http daemon ready", () => lines.length > 0);
@@ -304,7 +302,7 @@ describe("daemon up/down over unix rpc", () => {
 
 describe("daemon control + permit-secret seams", () => {
   test.serial("control verb validation, blob_put, worktree_sync, down gates", async () => {
-    const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir });
+    const store = openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ws, state_dir: ctx.state_dir });
     try {
       const base = { activeStore: store, ctx: ctxFor(ws, { mode: "remote" }), stopFn: undefined };
       expect(await codeOf(handleDaemonControlVerb({ ...base, verb: "bogus", payload: {}, token: rootToken }))).toContain(
@@ -339,17 +337,17 @@ describe("daemon control + permit-secret seams", () => {
   });
 
   test.serial("permit secret reload/set via fake supervisor; gates without supervisor", async () => {
-    const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir });
+    const store = openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ws, state_dir: ctx.state_dir });
     const calls: string[] = [];
     const secretStateDir = join(tempWs(), ".capcli");
     const secretCtx: SurfaceContext = {
-      ...ctxFor(ws, { stateDir: secretStateDir }),
+      ...ctxFor(ws, { state_dir: secretStateDir }),
       supervisor: fakeSupervisor(secretStateDir, {
-        vaultSecretSet: async (ref) => {
+        vault_secret_set: async (ref) => {
           calls.push(`set:${ref}`);
           return { vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" };
         },
-        vaultReload: async (refs) => {
+        vault_reload: async (refs) => {
           calls.push(`reload:${refs.join(",")}`);
           return { reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] };
         },
@@ -362,7 +360,7 @@ describe("daemon control + permit-secret seams", () => {
       expect(await codeOf(runPermitSecretSetVerb(store, rootAuth, secretCtx, ""))).toContain("E_");
       expect(
         await codeOf(
-          runPermitSecretSetVerb(store, rootAuth, ctxFor(ws, { mode: "remote", stateDir: secretCtx.stateDir }), "vault://api_sk"),
+          runPermitSecretSetVerb(store, rootAuth, ctxFor(ws, { mode: "remote", state_dir: secretCtx.state_dir }), "vault://api_sk"),
         ),
       ).toContain("E_");
       expect(await codeOf(runPermitSecretReloadVerb(store, { ...rootAuth, scope_key: "tenant_a" }, secretCtx, ""))).toContain("root scope");
@@ -374,11 +372,11 @@ describe("daemon control + permit-secret seams", () => {
 
   test.serial("engine options vault scan + sql view query; store helpers", async () => {
     const fakeStateDir = join(tempWs(), ".capcli");
-    const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir });
+    const store = openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ws, state_dir: ctx.state_dir });
     try {
       expect(readActiveRegistry(store)?.cells["order"]?.schema_ver).toBeGreaterThanOrEqual(1);
-      expect(listPendingAppliesForSurface(store)).toEqual([]);
-      expect(readAttentionForSurface(store, "*").quarantined).toBe(0);
+      expect(pendingApplies(store).list("pending")).toEqual([]);
+      expect(projectAttentionSnapshot(readEngineScopedCounts(store, "*", AWAITING_APPROVAL)).quarantined).toBe(0);
       const sha = readActiveRegistry(store)?.bundle_sha256 ?? "";
       const dest = join(tempWs(), "bundle");
       expect(hydrateBundleDir(store, sha, dest)).toBe(dest);
@@ -386,12 +384,12 @@ describe("daemon control + permit-secret seams", () => {
       const options = engineOptionsFor(
         store,
         fakeStateDir,
-        fakeSupervisor(fakeStateDir, { vaultScan: async (text) => ({ leaked: text.includes("secret") }) }),
+        fakeSupervisor(fakeStateDir, { vault_scan: async (text) => ({ leaked: text.includes("secret") }) }),
       );
-      expect((await options.vaultScan?.("clean text"))?.leaked).toBe(false);
-      expect((await options.vaultScan?.("a secret here"))?.leaked).toBe(true);
-      const runtime = loadRuntimeSnapshot(store, ctx.stateDir);
-      expect(runtime.activeBundleSha).toBe(sha);
+      expect((await options.vault_scan?.("clean text"))?.leaked).toBe(false);
+      expect((await options.vault_scan?.("a secret here"))?.leaked).toBe(true);
+      const runtime = loadRuntimeSnapshot(store, ctx.state_dir);
+      expect(runtime.active_bundle_sha).toBe(sha);
     } finally {
       store.close();
     }
@@ -400,8 +398,8 @@ describe("daemon control + permit-secret seams", () => {
 
 describe("rpc server units", () => {
   test("bind socket resolution, peer uid, gate, drain", async () => {
-    expect(resolveDaemonBindSocket(ctx.stateDir)).toContain("capcli.sock");
-    expect(resolveDaemonBindSocket(ctx.stateDir, "127.0.0.1:0")).toBe("127.0.0.1:0");
+    expect(resolveDaemonBindSocket(ctx.state_dir)).toContain("capcli.sock");
+    expect(resolveDaemonBindSocket(ctx.state_dir, "127.0.0.1:0")).toBe("127.0.0.1:0");
     expect(trustedUidFromPeer(501)).toBe(501);
     expect(trustedUidFromPeer(null)).toBeUndefined();
     expect(trustedUidFromPeer(undefined)).toBeUndefined();
@@ -456,13 +454,13 @@ describe("server supervisor (engine) with injected vault handler", () => {
     mkdirSync(join(stateDir, "private"), { recursive: true });
     const seen: string[] = [];
     const supervisor = await startServerSupervisor({
-      stateDir,
-      workspaceDir: ws,
+      state_dir: stateDir,
+      workspace_dir: ws,
       profile: "embedded",
       servers: [],
-      spawnDefaults: false,
-      commitSeq: () => 42,
-      vaultHandler: {
+      spawn_defaults: false,
+      commit_seq: () => 42,
+      vault_handler: {
         health: async (req) => {
           seen.push("health");
           return {
@@ -497,7 +495,7 @@ describe("server supervisor (engine) with injected vault handler", () => {
       },
     });
     try {
-      expect(supervisor.stateDir).toBe(stateDir);
+      expect(supervisor.state_dir).toBe(stateDir);
       expect(readBusToken(stateDir)).toBe(supervisor.token);
       const bus = createWireClient(
         createIpcSocketTransport({
@@ -508,13 +506,13 @@ describe("server supervisor (engine) with injected vault handler", () => {
         }),
       );
       expect((await bus.health({})).ok).toBe(true);
-      expect((await bus.vaultScan({ text: "clean" })).leaked).toBe(false);
-      expect((await bus.vaultScan({ text: "a secret" })).leaked).toBe(true);
-      await bus.vaultSecretSet({ vault_ref: "vault://api_sk", secret: "s3cr3t" });
-      await bus.vaultReload({ vault_refs: ["vault://api_sk"] });
-      await bus.vaultCheck({ vault_refs: ["vault://api_sk"] });
-      expect(await codeOf(bus.serverRegister({ id: "graph", kind: "view" }))).toContain("E_");
-      expect(await codeOf(bus.queryRoute({ provider: "graph", view: "impact", scope_key: "*", params: {} }))).toContain("E_");
+      expect((await bus.vault_scan({ text: "clean" })).leaked).toBe(false);
+      expect((await bus.vault_scan({ text: "a secret" })).leaked).toBe(true);
+      await bus.vault_secret_set({ vault_ref: "vault://api_sk", secret: "s3cr3t" });
+      await bus.vault_reload({ vault_refs: ["vault://api_sk"] });
+      await bus.vault_check({ vault_refs: ["vault://api_sk"] });
+      expect(await codeOf(bus.server_register({ id: "graph", kind: "view" }))).toContain("E_");
+      expect(await codeOf(bus.query_route({ provider: "graph", view: "impact", scope_key: "*", params: {} }))).toContain("E_");
       expect(await codeOf(bus.repair({ provider: "graph" }))).toContain("E_");
       const wrong = createWireClient(
         createIpcSocketTransport({
@@ -528,15 +526,15 @@ describe("server supervisor (engine) with injected vault handler", () => {
       expect(extractErrCode(new Error("plain"))).toBeUndefined();
       const projections = await supervisor.projections();
       expect(projections).toEqual([]);
-      expect(supervisor.serverConfig("graph")).toBeUndefined();
-      expect(await codeOf(supervisor.queryRoute({ provider: "graph", view: "impact", scope_key: "*", params: {} }))).toContain(
+      expect(supervisor.server_config("graph")).toBeUndefined();
+      expect(await codeOf(supervisor.query_route({ provider: "graph", view: "impact", scope_key: "*", params: {} }))).toContain(
         "not a configured server",
       );
       expect(await codeOf(supervisor.repair({ provider: "graph" }))).toContain("unknown view provider");
-      expect((await supervisor.vaultScan("clean")).leaked).toBe(false);
-      expect((await supervisor.vaultSecretSet("vault://api_sk", "x")).set).toBe(true);
-      expect((await supervisor.vaultReload(["vault://api_sk"])).reloaded_count).toBe(1);
-      await supervisor.vaultCheck(["vault://api_sk"]);
+      expect((await supervisor.vault_scan("clean")).leaked).toBe(false);
+      expect((await supervisor.vault_secret_set("vault://api_sk", "x")).set).toBe(true);
+      expect((await supervisor.vault_reload(["vault://api_sk"])).reloaded_count).toBe(1);
+      await supervisor.vault_check(["vault://api_sk"]);
       expect(seen).toContain("vault.scan");
       expect(seen).toContain("vault.check");
     } finally {
@@ -560,59 +558,59 @@ describe("server supervisor (engine) with injected vault handler", () => {
     expect(
       await codeOf(
         startServerSupervisor({
-          stateDir,
-          workspaceDir: ws,
+          state_dir: stateDir,
+          workspace_dir: ws,
           profile: "embedded",
           servers: [
             { ...graph, bin: binPath, bin_sha256: "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb" },
             { ...graph, bin: binPath, bin_sha256: "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb" },
           ],
-          spawnDefaults: false,
-          commitSeq: () => 0,
+          spawn_defaults: false,
+          commit_seq: () => 0,
         }),
       ),
     ).toContain("duplicate server id");
     expect(
       await codeOf(
         startServerSupervisor({
-          stateDir,
-          workspaceDir: ws,
+          state_dir: stateDir,
+          workspace_dir: ws,
           profile: "embedded",
           servers: [graph],
-          spawnDefaults: false,
-          commitSeq: () => 0,
+          spawn_defaults: false,
+          commit_seq: () => 0,
         }),
       ),
     ).toContain("requires an external bin");
     expect(
       await codeOf(
         startServerSupervisor({
-          stateDir,
-          workspaceDir: ws,
+          state_dir: stateDir,
+          workspace_dir: ws,
           profile: "isolated",
           servers: [{ ...graph, bin: binPath }],
-          spawnDefaults: false,
-          commitSeq: () => 0,
+          spawn_defaults: false,
+          commit_seq: () => 0,
         }),
       ),
     ).toContain("bin_sha256");
     expect(
       await codeOf(
         startServerSupervisor({
-          stateDir,
-          workspaceDir: ws,
+          state_dir: stateDir,
+          workspace_dir: ws,
           profile: "embedded",
           servers: [{ ...graph, bin: binPath, bin_sha256: "0".repeat(64) }],
-          spawnDefaults: false,
-          commitSeq: () => 0,
+          spawn_defaults: false,
+          commit_seq: () => 0,
         }),
       ),
     ).toContain("bin_sha256 mismatch");
     expect(
       await codeOf(
         startServerSupervisor({
-          stateDir,
-          workspaceDir: ws,
+          state_dir: stateDir,
+          workspace_dir: ws,
           profile: "embedded",
           servers: [
             {
@@ -622,16 +620,16 @@ describe("server supervisor (engine) with injected vault handler", () => {
               bin_sha256: "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb",
             },
           ],
-          spawnDefaults: false,
-          commitSeq: () => 0,
+          spawn_defaults: false,
+          commit_seq: () => 0,
         }),
       ),
     ).toContain("must be private/servers/graph");
     expect(
       await codeOf(
         startServerSupervisor({
-          stateDir,
-          workspaceDir: ws,
+          state_dir: stateDir,
+          workspace_dir: ws,
           profile: "embedded",
           servers: [
             {
@@ -641,20 +639,20 @@ describe("server supervisor (engine) with injected vault handler", () => {
               bin_sha256: "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb",
             },
           ],
-          spawnDefaults: false,
-          commitSeq: () => 0,
+          spawn_defaults: false,
+          commit_seq: () => 0,
         }),
       ),
     ).toContain("data_dir must be private/servers/graph");
     expect(
       await codeOf(
         startServerSupervisor({
-          stateDir,
-          workspaceDir: ws,
+          state_dir: stateDir,
+          workspace_dir: ws,
           profile: "embedded",
           servers: [{ id: "audit", kind: "sink", data_dir: "private/servers/audit", read_after_write: false, max_restart_attempts: 1 }],
-          spawnDefaults: false,
-          commitSeq: () => 0,
+          spawn_defaults: false,
+          commit_seq: () => 0,
         }),
       ),
     ).toContain("requires an external bin");
@@ -699,8 +697,8 @@ setInterval(() => undefined, 60_000);
     );
     chmodSync(binPath, 0o755);
     const supervisor = await startServerSupervisor({
-      stateDir,
-      workspaceDir: ws,
+      state_dir: stateDir,
+      workspace_dir: ws,
       profile: "embedded",
       servers: [
         {
@@ -713,15 +711,15 @@ setInterval(() => undefined, 60_000);
           max_restart_attempts: 1,
         },
       ],
-      spawnDefaults: false,
-      commitSeq: () => 10,
+      spawn_defaults: false,
+      commit_seq: () => 10,
     });
     try {
       let routed: QueryRouteResult | undefined;
       const deadline = Date.now() + 15_000;
       while (routed === undefined) {
         try {
-          routed = await supervisor.queryRoute({ provider: "graph", view: "impact", scope_key: "*", params: { root: "n1" } });
+          routed = await supervisor.query_route({ provider: "graph", view: "impact", scope_key: "*", params: { root: "n1" } });
         } catch (err) {
           if (Date.now() > deadline) throw err;
           await new Promise((resolve) => setTimeout(resolve, 100));
@@ -731,7 +729,7 @@ setInterval(() => undefined, 60_000);
       expect((await supervisor.repair({ provider: "graph" })).rebuilt).toBe(true);
       const projections = await supervisor.projections();
       expect(projections.find((p) => p.id === "graph")?.status).toBe("up");
-      expect(supervisor.serverConfig("graph")?.kind).toBe("view");
+      expect(supervisor.server_config("graph")?.kind).toBe("view");
     } finally {
       await supervisor.stop();
     }
@@ -777,36 +775,36 @@ setInterval(() => undefined, 60_000);
     });
     const [supA, supB] = await Promise.all([
       startServerSupervisor({
-        stateDir: stateA,
-        workspaceDir: ws,
+        state_dir: stateA,
+        workspace_dir: ws,
         profile: "embedded",
         servers: [{ id: "io", kind: "io", data_dir: "private/servers/io", read_after_write: false, max_restart_attempts: 1 }],
-        spawnDefaults: false,
-        commitSeq: () => 5,
-        vaultHandler: vaultHandlerFor(seenA),
+        spawn_defaults: false,
+        commit_seq: () => 5,
+        vault_handler: vaultHandlerFor(seenA),
       }),
       startServerSupervisor({
-        stateDir: stateB,
-        workspaceDir: ws,
+        state_dir: stateB,
+        workspace_dir: ws,
         profile: "embedded",
         servers: [],
-        spawnDefaults: false,
-        commitSeq: () => 7,
-        vaultHandler: vaultHandlerFor(seenB),
+        spawn_defaults: false,
+        commit_seq: () => 7,
+        vault_handler: vaultHandlerFor(seenB),
       }),
     ]);
     try {
       expect(supA.token).not.toBe(supB.token);
       expect((await supA.projections()).map((p) => p.id)).toEqual(["io"]);
       expect(await supB.projections()).toEqual([]);
-      await supA.vaultCheck(["vault://api_sk"]);
+      await supA.vault_check(["vault://api_sk"]);
       expect(seenA).toContain("vault.check");
       expect(seenB).toEqual([]);
-      expect(await codeOf(supB.queryRoute({ provider: "io", view: "impact", scope_key: "*", params: {} }))).toContain(
+      expect(await codeOf(supB.query_route({ provider: "io", view: "impact", scope_key: "*", params: {} }))).toContain(
         "not a configured server",
       );
       await supA.stop();
-      expect((await supB.vaultScan("clean")).leaked).toBe(false);
+      expect((await supB.vault_scan("clean")).leaked).toBe(false);
       expect(seenB).toContain("vault.scan");
     } finally {
       await supB.stop();
@@ -847,11 +845,11 @@ describe("sync cache db + hmac key", () => {
     }
   });
 
-  test("corrupt cache file rebuilds; allowRebuild false refuses", async () => {
+  test("corrupt cache file rebuilds; allow_rebuild false refuses", async () => {
     const dir = tempWs();
     const config = buildSyncDbConfig(dir);
     mkdirSync(join(dir, "private"), { recursive: true });
-    writeFileSync(config.dbPath, "not a sqlite database at all, just junk bytes........");
+    writeFileSync(config.db_path, "not a sqlite database at all, just junk bytes........");
     const db = await openSyncCacheDb(config);
     try {
       expect(db.getBaseline("scope_x", "state_y")).toBeNull();
@@ -861,8 +859,8 @@ describe("sync cache db + hmac key", () => {
     const dir2 = tempWs();
     const config2 = buildSyncDbConfig(dir2);
     mkdirSync(join(dir2, "private"), { recursive: true });
-    writeFileSync(config2.dbPath, "junk junk junk junk junk junk junk junk");
-    const refusing = await openSyncCacheDb(config2, { allowRebuild: false });
+    writeFileSync(config2.db_path, "junk junk junk junk junk junk junk junk");
+    const refusing = await openSyncCacheDb(config2, { allow_rebuild: false });
     expect(() => refusing.getBaseline("scope_x", "state_y")).toThrow();
     refusing.close();
   });
@@ -893,7 +891,7 @@ describe("sync cache db + hmac key", () => {
       }),
     );
     expect(typeof client.health).toBe("function");
-    expect(typeof client.queryRoute).toBe("function");
+    expect(typeof client.query_route).toBe("function");
   });
 
   test("win32 hmac key: operator owns NTFS ACLs, no ACL enforcement; POSIX mode still enforced", async () => {

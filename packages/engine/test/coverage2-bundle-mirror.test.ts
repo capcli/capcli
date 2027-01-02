@@ -199,7 +199,7 @@ const makeFakeS3 = (): FakeS3 => {
         region: "us-east-1",
         endpoint: "http://127.0.0.1:9",
       },
-      nowMs: () => 1_700_000_000_000,
+      now_ms: () => 1_700_000_000_000,
       transport,
     },
   };

@@ -1,4 +1,7 @@
-import { type DefaultViewId, type RegistryViewColumn, type RegistryViewParam, type ViewSpec, hasOwn, viewColCore } from "@capcli/protocol";
+import type { DefaultViewId } from "./cli.types.js";
+import { hasOwn } from "./record.core.js";
+import type { RegistryViewColumn, RegistryViewParam, ViewSpec } from "./system.types.js";
+import { viewColCore } from "./view.core.js";
 
 const DEFAULT_VIEWS_SQL: Readonly<Record<DefaultViewId, string>> = {
   subsequences:

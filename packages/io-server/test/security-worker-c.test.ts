@@ -50,7 +50,7 @@ const record = {
   min_count: 0,
   month_count: 0,
 };
-const servers: ReturnType<typeof Bun.serve>[] = [];
+const servers: Bun.Server<undefined>[] = [];
 const roots: string[] = [];
 afterAll(async () => {
   for (const server of servers) await server.stop(true);

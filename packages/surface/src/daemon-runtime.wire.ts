@@ -22,7 +22,7 @@ import {
   shipWalChunks,
   touchHeartbeat,
 } from "@capcli/engine";
-import type { RuntimeSnapshot } from "@capcli/governance";
+import type { RuntimeSnapshot } from "@capcli/engine";
 import {
   type CapcliVerb,
   type CaughtFailure,
@@ -39,8 +39,8 @@ import {
 } from "@capcli/protocol";
 import { afterMs, nowMs, readEnvVar, readOptionalTextFile, resolveCanonicalPath, writeStderrJsonLog, writeTextFile } from "@capcli/runtime";
 import { materializeEmbeddedSdk } from "./assets.wire.js";
+import { engineOptionsFor } from "./bus.wire.js";
 import { fail, resolveMirrorUriCore, verbOk } from "./policy.core.js";
-import { engineOptionsFor } from "./rpc.wire.js";
 import type { DaemonHandle, DaemonStartOptions } from "./surface.types.js";
 import { classifySyncError } from "./sync.core.js";
 
@@ -51,24 +51,30 @@ export async function bootDaemonStore(
   assertEnvMatch(store, opts.env);
   let mirrorLease: MirrorLease | undefined;
   let activeStore = store;
-  if (opts.mirrorUri !== undefined && opts.recovery !== true) {
-    const root = parseRootConfig(readOptionalTextFile(`${opts.workspaceDir}/.capcli-root`));
+  if (opts.mirror_uri !== undefined && opts.recovery !== true) {
+    const root = parseRootConfig(readOptionalTextFile(`${opts.workspace_dir}/.capcli-root`));
     const expectedInstanceId = root !== null ? root.instance_id : readRuntimeMeta(store).instance_id;
     store.close();
-    mirrorLease = await claimMirrorOnBoot({ uri: opts.mirrorUri, sync: false }, store.dbPath, expectedInstanceId, nowMs(), createS3Deps());
-    activeStore = openEngineStore(store.dbPath, {
+    mirrorLease = await claimMirrorOnBoot(
+      { uri: opts.mirror_uri, sync: false },
+      store.db_path,
+      expectedInstanceId,
+      nowMs(),
+      createS3Deps(),
+    );
+    activeStore = openEngineStore(store.db_path, {
       kind: "existing",
-      workspaceDir: opts.workspaceDir,
-      stateDir: opts.stateDir,
-      requestedEnv: opts.env,
+      workspace_dir: opts.workspace_dir,
+      state_dir: opts.state_dir,
+      requested_env: opts.env,
     });
   }
   try {
-    if (opts.mirrorUri !== undefined) disableWalAutocheckpoint(activeStore);
-    if (resolveCanonicalPath(opts.stateDir) !== resolveCanonicalPath(`${opts.workspaceDir}/.capcli`)) {
-      materializeEmbeddedSdk(`${opts.workspaceDir}/.capcli/worktree`);
+    if (opts.mirror_uri !== undefined) disableWalAutocheckpoint(activeStore);
+    if (resolveCanonicalPath(opts.state_dir) !== resolveCanonicalPath(`${opts.workspace_dir}/.capcli`)) {
+      materializeEmbeddedSdk(`${opts.workspace_dir}/.capcli/worktree`);
       const dts = readActiveBundle(activeStore).bundle?.contracts_dts ?? "";
-      if (dts.length > 0) writeTextFile(`${opts.workspaceDir}/.capcli/worktree/contracts.d.ts`, dts);
+      if (dts.length > 0) writeTextFile(`${opts.workspace_dir}/.capcli/worktree/contracts.d.ts`, dts);
     }
   } catch (err) {
     if (activeStore !== store) activeStore.close();
@@ -89,25 +95,36 @@ export function closeDaemonStoreQuietly(store: EngineStore, activeStore: EngineS
 interface DaemonHandleInput {
   readonly store: EngineStore;
   readonly activeStore: EngineStore;
-  readonly rpcEndpoint: string;
-  readonly webhookAddr: string;
+  readonly rpc_endpoint: string;
+  readonly webhook_addr: string;
   readonly rpcStop: () => Promise<void>;
   readonly stopLoop: () => void;
   readonly waitActive: () => Promise<void>;
   readonly stopWebhooks: () => Promise<void>;
-  readonly mirrorUri: string | undefined;
+  readonly mirror_uri: string | undefined;
   readonly mirror: MirrorController;
   readonly withMirrorLock: Semaphore["run"];
 }
 
 export function createDaemonHandle(input: DaemonHandleInput): DaemonHandle {
-  const { store, activeStore, rpcEndpoint, webhookAddr, rpcStop, stopLoop, waitActive, stopWebhooks, mirrorUri, mirror, withMirrorLock } =
-    input;
+  const {
+    store,
+    activeStore,
+    rpc_endpoint,
+    webhook_addr,
+    rpcStop,
+    stopLoop,
+    waitActive,
+    stopWebhooks,
+    mirror_uri: mirrorUri,
+    mirror,
+    withMirrorLock,
+  } = input;
   const { promise: stoppedPromise, resolve: resolveStopped } = Promise.withResolvers<void>();
   let stopped = false;
   return {
-    rpcEndpoint,
-    webhookAddr,
+    rpc_endpoint: rpc_endpoint,
+    webhook_addr: webhook_addr,
     stop: async () => {
       if (stopped) return stoppedPromise;
       stopped = true;
@@ -136,7 +153,7 @@ export function createDaemonHandle(input: DaemonHandleInput): DaemonHandle {
       }
       if (tickErr !== undefined) throw tickErr;
     },
-    waitUntilStopped: () => stoppedPromise,
+    wait_until_stopped: () => stoppedPromise,
   };
 }
 
@@ -144,19 +161,19 @@ export function prepareDaemonBoot(
   store: EngineStore,
   opts: DaemonStartOptions,
   mirrorUri: string | undefined,
-): { readonly prevHeartbeatTs: number; readonly mirrorUri: string | undefined; readonly effectiveOpts: DaemonStartOptions } {
+): { readonly prevHeartbeatTs: number; readonly mirror_uri: string | undefined; readonly effectiveOpts: DaemonStartOptions } {
   const prevHeartbeatTs = readRuntimeMeta(store).heartbeat_ts;
-  assertInstanceConfigNoDrift(store, opts.stateDir);
-  return { prevHeartbeatTs, mirrorUri, effectiveOpts: { ...opts, mirrorUri } };
+  assertInstanceConfigNoDrift(store, opts.state_dir);
+  return { prevHeartbeatTs, mirror_uri: mirrorUri, effectiveOpts: { ...opts, mirror_uri: mirrorUri } };
 }
 
 export async function restartBundlePeers(supervisor: ServerSupervisor, servers: readonly ServerConfig[]): Promise<void> {
   const ids = ["io", "sql_view", ...servers.map((server) => server.id)];
   const failures: string[] = [];
   for (const id of [...new Set(ids)]) {
-    if (supervisor.serverConfig(id) === undefined) continue;
+    if (supervisor.server_config(id) === undefined) continue;
     try {
-      await supervisor.restartServer(id);
+      await supervisor.restart_server(id);
     } catch (err) {
       failures.push(`${id}: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -225,9 +242,9 @@ async function attemptBundleReload(
   if (bundleReload.sha() !== currSha) bundleReload.arm(currSha);
   try {
     const reloaded = input.reloadRuntime();
-    rt.bundleSha = reloaded.activeBundleSha;
+    rt.bundleSha = reloaded.active_bundle_sha;
     rt.resources = reloaded.resources;
-    peerRestart.arm(reloaded.activeBundleSha);
+    peerRestart.arm(reloaded.active_bundle_sha);
     await input.onReloadWebhooks(reloaded.webhooks);
     bundleReload.arm(null);
   } catch (err) {
@@ -247,7 +264,12 @@ async function attemptPeerRestart(input: DaemonLoopInput, peerRestart: RetryBack
   }
 }
 
-export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => void; readonly waitActive: () => Promise<void> } {
+export interface DaemonLoopHandle {
+  readonly stop: () => void;
+  readonly waitActive: () => Promise<void>;
+}
+
+export function startDaemonLoop(input: DaemonLoopInput): DaemonLoopHandle {
   const {
     activeStore,
     supervisor,
@@ -276,7 +298,7 @@ export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => 
         if (now - lastConfigSync >= 5000) {
           lastConfigSync = now;
           try {
-            assertInstanceConfigNoDrift(activeStore, opts.stateDir);
+            assertInstanceConfigNoDrift(activeStore, opts.state_dir);
           } catch (err) {
             writeStderrJsonLog("instance_config_drift", {
               message: err instanceof Error ? err.message : String(err),
@@ -291,22 +313,22 @@ export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => 
         await attemptBundleReload(input, rt, bundleReload, peerRestart, currSha, now);
         await attemptPeerRestart(input, peerRestart, now);
         const bundleDir = rt.bundleSha !== null ? `${bundlesDir}/${rt.bundleSha}` : bundlesDir;
-        const mirrorUri = opts.mirrorUri;
+        const mirrorUri = opts.mirror_uri;
         const activeMirror = () => mirror.activeMirror(mirrorUri);
         await runDispatchTick(
           activeStore,
           bundleDir,
           now,
           undefined,
-          engineOptionsFor(activeStore, opts.stateDir, supervisor, activeMirror()),
+          engineOptionsFor(activeStore, opts.state_dir, supervisor, activeMirror()),
         );
         if (mirrorUri !== undefined && mirror.lease() !== undefined) {
           await withMirrorLock(async () => {
             let lease = mirror.lease();
             if (lease === undefined) return;
-            lease = await shipWalChunks({ uri: mirrorUri }, activeStore.dbPath, lease, now, mirror.s3Deps());
+            lease = await shipWalChunks({ uri: mirrorUri }, activeStore.db_path, lease, now, mirror.s3Deps());
             if (lease.head.wal_bytes >= FROZEN_LIMITS.WAL_CHECKPOINT_TARGET_BYTES)
-              lease = await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.dbPath, lease, now, mirror.s3Deps());
+              lease = await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.db_path, lease, now, mirror.s3Deps());
             if (now - lastHeartbeat >= FROZEN_LIMITS.MIRROR_HEARTBEAT_MS) {
               lease = await refreshMirrorHeartbeat({ uri: mirrorUri }, lease, now, mirror.s3Deps());
               lastHeartbeat = now;
@@ -374,7 +396,7 @@ export function isFatalMirrorFailure(failure: CaughtFailure | undefined): boolea
 }
 
 export function createS3Deps(): S3Deps {
-  return { credentials: readS3CredentialsFromEnv(), nowMs };
+  return { credentials: readS3CredentialsFromEnv(), now_ms: nowMs };
 }
 
 export function createMirrorController(initialLease: MirrorLease | undefined): MirrorController {
@@ -422,8 +444,8 @@ export async function shipMirrorWriteVerbResult(input: {
   return verbOk(input.verb, input.data, input.next_command, { state_modified: true });
 }
 
-export function resolveWorkspaceMirror(workspaceDir: string, explicitMirror?: string): string | undefined {
-  const chosen = resolveMirrorUriCore(explicitMirror, readEnvVar("CAPCLI_MIRROR"), readOptionalTextFile(`${workspaceDir}/.capcli-root`));
+export function resolveWorkspaceMirror(workspace_dir: string, explicitMirror?: string): string | undefined {
+  const chosen = resolveMirrorUriCore(explicitMirror, readEnvVar("CAPCLI_MIRROR"), readOptionalTextFile(`${workspace_dir}/.capcli-root`));
   return chosen === undefined ? undefined : assertMirrorUri(chosen);
 }
 export async function syncMirrorOnCommit(
@@ -436,7 +458,7 @@ export async function syncMirrorOnCommit(
   if (mirrorUri !== undefined && mirror.lease() !== undefined && (force || readInstanceConfig(store).mirror_sync)) {
     await withMirrorLock(async () => {
       const lease = mirror.lease();
-      if (lease !== undefined) mirror.setLease(await shipWalChunks({ uri: mirrorUri }, store.dbPath, lease, nowMs(), mirror.s3Deps()));
+      if (lease !== undefined) mirror.setLease(await shipWalChunks({ uri: mirrorUri }, store.db_path, lease, nowMs(), mirror.s3Deps()));
     });
   }
 }
@@ -450,7 +472,7 @@ export async function flushMirrorOnStop(
   await withMirrorLock(async () => {
     const lease = mirror.lease();
     if (mirrorUri !== undefined && lease !== undefined && !mirror.hasFatalFailure()) {
-      mirror.setLease(await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.dbPath, lease, nowMs(), mirror.s3Deps()));
+      mirror.setLease(await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.db_path, lease, nowMs(), mirror.s3Deps()));
     }
   });
 }

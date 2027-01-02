@@ -40,7 +40,7 @@ export type ResolvedVaultSecrets = {
 };
 export type EgressFetchRequest = Omit<PinnedHttpRequest, "body" | "redirect"> & {
   readonly body?: string | undefined;
-  readonly maxRedirects?: number | undefined;
+  readonly max_redirects?: number | undefined;
 };
 export type RedirectState = Pick<PinnedHttpRequest, "url" | "method"> & {
   readonly headers: Record<string, string>;

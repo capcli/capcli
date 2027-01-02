@@ -331,11 +331,6 @@ export interface FullCutoverCommitInput {
 
 export type EntityVisibility = "public" | "private";
 
-export interface ModuleFields {
-  readonly module?: string | undefined;
-  readonly visibility?: EntityVisibility | undefined;
-}
-
 export type CellMode = "stateless" | "partitioned" | "singleton";
 
 export type CellConcurrency =

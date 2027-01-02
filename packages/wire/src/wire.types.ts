@@ -51,7 +51,7 @@ export type IpcHandlerTable<TMethods extends IpcMethod> = {
 
 export interface IpcServerRouterOptions {
   readonly token?: string | undefined;
-  readonly compareToken?: ((expected: string, presented: string) => boolean) | undefined;
+  readonly compare_token?: ((expected: string, presented: string) => boolean) | undefined;
   readonly authenticate?: ((frame: IpcRequestFrame) => Promise<IpcPeerIdentity> | IpcPeerIdentity) | undefined;
   readonly authorize?: ((ctx: IpcCallContext, params: JcsObject) => Promise<void> | void) | undefined;
   readonly server_label?: string | undefined;
@@ -59,7 +59,7 @@ export interface IpcServerRouterOptions {
 
 export interface IpcServerRouter<TMethods extends IpcMethod> {
   readonly methods: readonly TMethods[];
-  readonly handleFrame: (frame: Uint8Array) => Promise<Uint8Array>;
+  readonly handle_frame: (frame: Uint8Array) => Promise<Uint8Array>;
   readonly handle: <M extends TMethods>(method: M, params: JcsObject, peer?: IpcPeerIdentity) => Promise<IpcResponseMap[M]>;
   readonly call: <M extends TMethods>(method: M, req: IpcRequestMap[M], peer?: IpcPeerIdentity) => Promise<IpcResponseMap[M]>;
 }
@@ -143,8 +143,8 @@ export interface ChangefeedPoller {
   readonly high_water_commit_seq: () => number;
   readonly halted: () => boolean;
   readonly bootstrap: () => Promise<ChangefeedPollResult>;
-  readonly pollOnce: () => Promise<ChangefeedPollResult>;
-  readonly catchUp: (max_steps?: number) => Promise<ChangefeedPollResult>;
+  readonly poll_once: () => Promise<ChangefeedPollResult>;
+  readonly catch_up: (max_steps?: number) => Promise<ChangefeedPollResult>;
   readonly reset: (cursor: CursorState) => Promise<void>;
   readonly start: () => void;
   readonly stop: () => Promise<void>;

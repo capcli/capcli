@@ -43,7 +43,7 @@ describe("operatorHttpRequest loopback roundtrip", () => {
         method: "POST",
         headers: { "content-type": "application/json", authorization: "Bearer permit-1" },
         body: '{"kind":"control"}',
-        maxBytes: 1024,
+        max_bytes: 1024,
       });
       expect(seen).toEqual([{ method: "POST", auth: "Bearer permit-1", contentType: "application/json", body: '{"kind":"control"}' }]);
       expect(res.status).toBe(201);
@@ -68,7 +68,7 @@ describe("operatorHttpRequest loopback roundtrip", () => {
         url: `http://127.0.0.1:${server.port}/rpc`,
         method: "POST",
         body: new Uint8Array([0, 1, 2, 255]),
-        maxBytes: 1024,
+        max_bytes: 1024,
       });
       expect(res.status).toBe(503);
       expect(res.ok).toBe(false);
@@ -91,7 +91,7 @@ describe("operatorHttpRequest loopback roundtrip", () => {
     });
     try {
       const err = asOperatorError(
-        await capture(operatorHttpRequest({ url: `http://127.0.0.1:${server.port}/redir`, method: "POST", body: "{}", maxBytes: 1024 })),
+        await capture(operatorHttpRequest({ url: `http://127.0.0.1:${server.port}/redir`, method: "POST", body: "{}", max_bytes: 1024 })),
       );
       expect(err.phase).toBe("request");
       expect(err.code).toBe("UnexpectedRedirect");
@@ -100,7 +100,7 @@ describe("operatorHttpRequest loopback roundtrip", () => {
         url: `http://127.0.0.1:${server.port}/redir`,
         method: "GET",
         redirect: "follow",
-        maxBytes: 1024,
+        max_bytes: 1024,
       });
       expect(followed.status).toBe(200);
       expect(new TextDecoder().decode(followed.body)).toBe("target-body");
@@ -111,7 +111,7 @@ describe("operatorHttpRequest loopback roundtrip", () => {
 });
 
 describe("operatorHttpRequest timeout, abort and connect errors", () => {
-  test("timeoutMs aborts a slow response as request-phase TimeoutError", async () => {
+  test("timeout_ms aborts a slow response as request-phase TimeoutError", async () => {
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -123,7 +123,7 @@ describe("operatorHttpRequest timeout, abort and connect errors", () => {
     try {
       const err = asOperatorError(
         await capture(
-          operatorHttpRequest({ url: `http://127.0.0.1:${server.port}/rpc`, method: "POST", body: "{}", timeoutMs: 50, maxBytes: 1024 }),
+          operatorHttpRequest({ url: `http://127.0.0.1:${server.port}/rpc`, method: "POST", body: "{}", timeout_ms: 50, max_bytes: 1024 }),
         ),
       );
       expect(err.phase).toBe("request");
@@ -134,7 +134,7 @@ describe("operatorHttpRequest timeout, abort and connect errors", () => {
     }
   });
 
-  test("caller signal composes with timeoutMs and aborts in flight", async () => {
+  test("caller signal composes with timeout_ms and aborts in flight", async () => {
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -150,8 +150,8 @@ describe("operatorHttpRequest timeout, abort and connect errors", () => {
         method: "POST",
         body: "{}",
         signal: controller.signal,
-        timeoutMs: 5_000,
-        maxBytes: 1024,
+        timeout_ms: 5_000,
+        max_bytes: 1024,
       });
       setTimeout(() => controller.abort(), 30);
       const err = asOperatorError(await capture(pending));
@@ -167,7 +167,7 @@ describe("operatorHttpRequest timeout, abort and connect errors", () => {
     const deadPort = probe.port;
     await probe.stop(true);
     const err = asOperatorError(
-      await capture(operatorHttpRequest({ url: `http://127.0.0.1:${deadPort}/rpc`, method: "POST", body: "{}", maxBytes: 1024 })),
+      await capture(operatorHttpRequest({ url: `http://127.0.0.1:${deadPort}/rpc`, method: "POST", body: "{}", max_bytes: 1024 })),
     );
     expect(err.phase).toBe("request");
     expect(err.code).toBe("ECONNREFUSED");
@@ -192,8 +192,8 @@ describe("operatorHttpRequest timeout, abort and connect errors", () => {
             url: `http://127.0.0.1:${address.port}/rpc`,
             method: "POST",
             body: "{}",
-            timeoutMs: 2_000,
-            maxBytes: 1024,
+            timeout_ms: 2_000,
+            max_bytes: 1024,
           }),
         ),
       );
@@ -207,7 +207,7 @@ describe("operatorHttpRequest timeout, abort and connect errors", () => {
 });
 
 describe("operatorHttpRequest body cap", () => {
-  test("declared content-length over maxBytes throws the domain overflow", async () => {
+  test("declared content-length over max_bytes throws the domain overflow", async () => {
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("x".repeat(100)) });
     try {
       const err = await capture(
@@ -215,8 +215,8 @@ describe("operatorHttpRequest body cap", () => {
           url: `http://127.0.0.1:${server.port}/rpc`,
           method: "POST",
           body: "{}",
-          maxBytes: 10,
-          overflowMessage: "rpc response exceeds cap",
+          max_bytes: 10,
+          overflow_message: "rpc response exceeds cap",
         }),
       );
       expect(asError(err).name).toBe("CapcliDomainError");
@@ -226,7 +226,7 @@ describe("operatorHttpRequest body cap", () => {
     }
   });
 
-  test("streamed body over maxBytes without a declared length throws the domain overflow", async () => {
+  test("streamed body over max_bytes without a declared length throws the domain overflow", async () => {
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -242,7 +242,7 @@ describe("operatorHttpRequest body cap", () => {
     });
     try {
       const err = await capture(
-        operatorHttpRequest({ url: `http://127.0.0.1:${server.port}/rpc`, method: "POST", body: "{}", maxBytes: 10 }),
+        operatorHttpRequest({ url: `http://127.0.0.1:${server.port}/rpc`, method: "POST", body: "{}", max_bytes: 10 }),
       );
       expect(asError(err).name).toBe("CapcliDomainError");
       expect(asError(err).message).toContain("exceeded 10 bytes");
@@ -375,11 +375,11 @@ describe("operatorHttpRequest TLS material", () => {
     });
     try {
       const url = `https://127.0.0.1:${server.port}/rpc`;
-      const unverified = asOperatorError(await capture(operatorHttpRequest({ url, method: "POST", body: "{}", maxBytes: 1024 })));
+      const unverified = asOperatorError(await capture(operatorHttpRequest({ url, method: "POST", body: "{}", max_bytes: 1024 })));
       expect(unverified.phase).toBe("request");
       expect(unverified.code).toBe("UNABLE_TO_VERIFY_LEAF_SIGNATURE");
 
-      const withCa = await operatorHttpRequest({ url, method: "POST", body: "{}", maxBytes: 1024, tls: { ca: TEST_CA } });
+      const withCa = await operatorHttpRequest({ url, method: "POST", body: "{}", max_bytes: 1024, tls: { ca: TEST_CA } });
       expect(withCa.status).toBe(200);
       expect(new TextDecoder().decode(withCa.body)).toBe("tls-ok");
 
@@ -387,12 +387,12 @@ describe("operatorHttpRequest TLS material", () => {
         url,
         method: "POST",
         body: "{}",
-        maxBytes: 1024,
+        max_bytes: 1024,
         tls: { ca: TEST_CA, cert: TEST_CLIENT_CERT, key: TEST_CLIENT_KEY },
       });
       expect(mtls.status).toBe(200);
 
-      const optedOut = await operatorHttpRequest({ url, method: "POST", body: "{}", maxBytes: 1024, tls: { reject_unauthorized: false } });
+      const optedOut = await operatorHttpRequest({ url, method: "POST", body: "{}", max_bytes: 1024, tls: { reject_unauthorized: false } });
       expect(optedOut.status).toBe(200);
     } finally {
       await server.stop(true);
@@ -401,15 +401,15 @@ describe("operatorHttpRequest TLS material", () => {
 });
 
 describe("policy http server TLS and mTLS shape", () => {
-  test("ca with requestCertWhenCa requires a client certificate; bearer still enforced", async () => {
+  test("ca with request_cert_when_ca requires a client certificate; bearer still enforced", async () => {
     const server = startPolicyHttpServer(
       {
         hostname: "127.0.0.1",
         port: 0,
         https: true,
         tls: { cert: TEST_SERVER_CERT, key: TEST_SERVER_KEY, ca: TEST_CA },
-        requestCertWhenCa: true,
-        permitToken: "permit-token-value",
+        request_cert_when_ca: true,
+        permit_token: "permit-token-value",
       },
       async () => ({ status: 200, headers: { "content-type": "text/plain" }, body: "mtls-ok" }),
       (status, message) => ({ status, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: message }) }),
@@ -455,7 +455,7 @@ describe("policy http server TLS and mTLS shape", () => {
         port: 0,
         https: true,
         tls: { cert: TEST_SERVER_CERT, key: TEST_SERVER_KEY },
-        permitToken: "permit-token-value",
+        permit_token: "permit-token-value",
       },
       async () => ({ status: 200, headers: {}, body: "tls-ok" }),
       (status, message) => ({ status, body: message }),

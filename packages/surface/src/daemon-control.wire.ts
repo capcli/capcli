@@ -10,7 +10,8 @@ import {
   readActiveRegistry,
   readInstanceConfig,
 } from "@capcli/engine";
-import { emitContractsDtsCore, loadStagedBundle } from "@capcli/governance";
+import { loadStagedBundle } from "@capcli/engine";
+import { emitContractsDtsCore } from "@capcli/governance";
 import {
   type AuthenticatedPermit,
   DiagCode,
@@ -20,27 +21,21 @@ import {
   type UpCommandOptions,
   type VerbResult,
   assertSha256Hex,
+  contractFail,
   decodeStruct,
   pickJsonField,
   stripBearerPrefix,
   utf8Bytes,
 } from "@capcli/protocol";
 import { decodeBase64, encodeBase64, nowMs, registerShutdownHook, writeConfinedFile } from "@capcli/runtime";
-import { renderSkillMd } from "./assets.wire.js";
+import { SKILL_MD_CARD } from "./assets.wire.js";
+import { openExistingStore, scheduleAfterReply } from "./bus.wire.js";
 import { resolveWorkspaceMirror } from "./daemon-runtime.wire.js";
 import { runUpDaemon } from "./daemon.wire.js";
 import { uploadWorkspaceBlob } from "./data.wire.js";
-import {
-  assertKnownSliceOrModuleCore,
-  fail,
-  moduleIdsOfRegistryCore,
-  parseLogSnapshotPayloadCore,
-  parseLogTailPayloadCore,
-  toJcsObjectCore,
-  verbOk,
-} from "./policy.core.js";
+import { assertKnownSliceOrModuleCore, fail, moduleIdsOfRegistryCore, toJcsObjectCore, verbOk } from "./policy.core.js";
 import { parseBundleSchemaPayloadCore, projectBundleSchemaCore } from "./projection.core.js";
-import { openExistingStore, resolveDaemonBindSocket, scheduleAfterReply, trustedUidFromPeer } from "./rpc.wire.js";
+import { resolveDaemonBindSocket, trustedUidFromPeer } from "./rpc.wire.js";
 import type { SurfaceContext, SyncDbHandle, UpBindPlan, UpCommandEmit } from "./surface.types.js";
 import { openSyncCacheDb } from "./sync-cache.wire.js";
 import { buildSyncDbConfig } from "./sync.core.js";
@@ -61,10 +56,9 @@ const CONTROL_PAYLOAD_SPECS = {
   blob_put: { b64: { kind: "string", non_empty: true }, scope_key: OPT_NON_EMPTY_STR, mime: OPT_NON_EMPTY_STR },
   worktree_sync: { bundle_sha: { kind: "string", optional: true, nullable: true }, slice: OPT_NON_EMPTY_STR },
   down: { mirror: { kind: "string", optional: true, nullable: true, non_empty: true } },
-  "bundle.schema": { cell_types: OPT_STR_ARR, views: OPT_STR_ARR },
-  "log.snapshot": { ...LOG_SPEC_BASE, after_key: OPT_NON_EMPTY_STR },
-  "log.tail": { ...LOG_SPEC_BASE, after_seq: { kind: "int", optional: true, min: 0 } },
 } as const;
+
+const HANDLER_DECODED_VERBS: readonly string[] = ["bundle.schema", "log.snapshot", "log.tail"];
 
 const controlPayloadSpecOf = (verb: string): (typeof CONTROL_PAYLOAD_SPECS)[keyof typeof CONTROL_PAYLOAD_SPECS] | undefined => {
   for (const [known, spec] of Object.entries(CONTROL_PAYLOAD_SPECS)) if (known === verb) return spec;
@@ -72,6 +66,7 @@ const controlPayloadSpecOf = (verb: string): (typeof CONTROL_PAYLOAD_SPECS)[keyo
 };
 
 function assertControlPayload(verb: string, payload: JcsObject): void {
+  if (HANDLER_DECODED_VERBS.includes(verb)) return;
   const spec = controlPayloadSpecOf(verb);
   if (spec === undefined)
     fail(
@@ -104,7 +99,7 @@ const handleWorktreeSync = (activeStore: EngineStore, ctx: SurfaceContext, authR
   }
   const bundleSha = resolveWorktreeBundleSha(payload);
   const staged =
-    bundleSha !== undefined ? loadStagedBundle(`${ctx.stateDir}/public/bundles`, bundleSha, readInstanceConfig(activeStore).env) : null;
+    bundleSha !== undefined ? loadStagedBundle(`${ctx.state_dir}/public/bundles`, bundleSha, readInstanceConfig(activeStore).env) : null;
   const activeBundle = staged === null ? readActiveBundle(activeStore).bundle : null;
   const reg = staged?.registry ?? readActiveRegistry(activeStore);
   const slice = typeof payload["slice"] === "string" && payload["slice"].length > 0 ? payload["slice"] : undefined;
@@ -121,7 +116,7 @@ const handleWorktreeSync = (activeStore: EngineStore, ctx: SurfaceContext, authR
       contracts_dts: contractsDts,
       ...(slice !== undefined ? { slice } : {}),
       ...(sliceModule !== undefined ? { module: sliceModule } : {}),
-      client_files: { [SKILL_MD_FILE]: encodeBase64(utf8Bytes(renderSkillMd())) },
+      client_files: { [SKILL_MD_FILE]: encodeBase64(utf8Bytes(SKILL_MD_CARD)) },
     },
   };
 };
@@ -132,9 +127,9 @@ const handleBundleSchema = (activeStore: EngineStore, auth: AuthenticatedPermit,
   const projection = projectBundleSchemaCore({
     registry,
     bundle_sha256: registry?.bundle_sha256 ?? null,
-    scopeKey: auth.scope_key,
+    scope_key: auth.scope_key,
     filters,
-    matchRight: (requiredRight) => matchPermitRightCore(auth.rights, requiredRight),
+    match_right: (requiredRight) => matchPermitRightCore(auth.rights, requiredRight),
   });
   return { state_modified: false, data: toJcsObjectCore({ ...projection }) };
 };
@@ -143,28 +138,60 @@ const assertJournalRight = (auth: AuthenticatedPermit, verb: string): void => {
   if (!matchPermitRightCore(auth.rights, "view:journal")) fail(DiagCode.E_PERMISSION_DENIED, `${verb} requires the view:journal right`);
 };
 
+interface LogControlParams {
+  readonly scope_key?: string | undefined;
+  readonly cell_types?: readonly string[] | undefined;
+  readonly limit: number;
+  readonly max_taint: "clean" | "untrusted";
+}
+
+function parseLogPayloadCore(
+  verb: "log.snapshot" | "log.tail",
+  payload: JcsObject,
+): LogControlParams & {
+  readonly after_key?: string | undefined;
+  readonly after_seq: number;
+} {
+  const decoded =
+    verb === "log.snapshot"
+      ? decodeStruct(payload, { ...LOG_SPEC_BASE, after_key: OPT_NON_EMPTY_STR }, { label: `${verb} payload` })
+      : decodeStruct(payload, { ...LOG_SPEC_BASE, after_seq: { kind: "int", optional: true, min: 0 } }, { label: `${verb} payload` });
+  if (decoded.mode === "history")
+    fail(DiagCode.E_PERMISSION_DENIED, `${verb} mode history is not available on the control RPC; use mode state`, { culprit: "caller" });
+  if (decoded.mode !== undefined && decoded.mode !== "state") contractFail(`${verb} payload mode must be "state"`);
+  if (decoded.cell_types !== undefined && (decoded.cell_types.length === 0 || decoded.cell_types.some((item) => item.length === 0)))
+    contractFail(`${verb} payload cell_types must be a non-empty array of non-empty strings`);
+  if (decoded.max_taint !== undefined && decoded.max_taint !== "clean" && decoded.max_taint !== "untrusted")
+    contractFail(`${verb} payload max_taint must be "clean" or "untrusted"`);
+  return {
+    ...(decoded.scope_key !== undefined ? { scope_key: decoded.scope_key } : {}),
+    ...(decoded.cell_types !== undefined ? { cell_types: decoded.cell_types } : {}),
+    limit: decoded.limit ?? 200,
+    max_taint: decoded.max_taint === "untrusted" ? "untrusted" : "clean",
+    ...("after_key" in decoded && decoded.after_key !== undefined ? { after_key: decoded.after_key } : {}),
+    after_seq: "after_seq" in decoded ? (decoded.after_seq ?? 0) : 0,
+  };
+}
+
 const logScopeKeys = (auth: AuthenticatedPermit, requestedScope: string | undefined): readonly string[] | undefined => {
   const effective = narrowScopeKey(auth.scope_key, requestedScope);
   return effective === "*" ? undefined : [effective];
 };
 
-const logRequestBase = (
-  params: { readonly limit: number; readonly maxTaint: "clean" | "untrusted"; readonly cellTypes?: readonly string[] | undefined },
-  scopeKeys: readonly string[] | undefined,
-) => ({
+const logRequestBase = (params: LogControlParams, scopeKeys: readonly string[] | undefined) => ({
   mode: "state" as const,
   limit: params.limit,
-  max_taint: params.maxTaint,
-  ...(params.cellTypes !== undefined ? { cell_types: params.cellTypes } : {}),
+  max_taint: params.max_taint,
+  ...(params.cell_types !== undefined ? { cell_types: params.cell_types } : {}),
   ...(scopeKeys !== undefined ? { scope_keys: scopeKeys } : {}),
 });
 
 const handleLogSnapshotVerb = (activeStore: EngineStore, auth: AuthenticatedPermit, payload: JcsObject) => {
-  const params = parseLogSnapshotPayloadCore(payload);
+  const params = parseLogPayloadCore("log.snapshot", payload);
   assertJournalRight(auth, "log.snapshot");
   const result = handleLogSnapshot(activeStore, {
-    ...logRequestBase(params, logScopeKeys(auth, params.scopeKey)),
-    ...(params.afterKey !== undefined ? { after_key: params.afterKey } : {}),
+    ...logRequestBase(params, logScopeKeys(auth, params.scope_key)),
+    ...(params.after_key !== undefined ? { after_key: params.after_key } : {}),
   });
   return {
     state_modified: false,
@@ -179,9 +206,12 @@ const handleLogSnapshotVerb = (activeStore: EngineStore, auth: AuthenticatedPerm
 };
 
 const handleLogTailVerb = (activeStore: EngineStore, auth: AuthenticatedPermit, payload: JcsObject) => {
-  const params = parseLogTailPayloadCore(payload);
+  const params = parseLogPayloadCore("log.tail", payload);
   assertJournalRight(auth, "log.tail");
-  const result = handleLogTail(activeStore, { ...logRequestBase(params, logScopeKeys(auth, params.scopeKey)), after_seq: params.afterSeq });
+  const result = handleLogTail(activeStore, {
+    ...logRequestBase(params, logScopeKeys(auth, params.scope_key)),
+    after_seq: params.after_seq,
+  });
   return { state_modified: false, data: toJcsObjectCore({ entries: result.entries, high_water_commit_seq: result.high_water_commit_seq }) };
 };
 
@@ -194,7 +224,7 @@ export async function handleDaemonControlVerb(input: {
   readonly stopFn: (() => Promise<void>) | undefined;
 }): Promise<{ readonly state_modified: boolean; readonly data: JcsObject }> {
   const { verb, payload, token, activeStore, ctx, stopFn } = input;
-  const auth = authenticatePermit(activeStore, { bearer_token: stripBearerPrefix(token), host_uid: ctx.hostUid }, nowMs());
+  const auth = authenticatePermit(activeStore, { bearer_token: stripBearerPrefix(token), host_uid: ctx.host_uid }, nowMs());
   assertControlPayload(verb, payload);
   const handlers: Readonly<Record<string, () => { readonly state_modified: boolean; readonly data: JcsObject }>> = {
     blob_put: () => {
@@ -231,42 +261,42 @@ export async function runUpCommand(
   bind: UpBindPlan,
   emit: UpCommandEmit,
 ): Promise<VerbResult> {
-  const { webhookAddr, rpcAddr, tls, allow_plaintext_non_loopback } = bind;
-  const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
+  const { webhook_addr, rpc_addr: rpcAddr, tls, allow_plaintext_non_loopback } = bind;
+  const mirrorUri = resolveWorkspaceMirror(ctx.workspace_dir, opts.mirror);
   const store = openExistingStore(ctx, opts.env);
-  let syncDbHandle: SyncDbHandle | undefined;
+  let sync_db_handle: SyncDbHandle | undefined;
   let detach: (() => void) | undefined;
   let daemonStop: (() => Promise<void>) | undefined;
   try {
-    syncDbHandle = await openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
-    const handle = syncDbHandle;
+    sync_db_handle = await openSyncCacheDb(buildSyncDbConfig(ctx.state_dir));
+    const handle = sync_db_handle;
     const env = assertEnvMatch(store, opts.env);
-    const rpcEndpoint = resolveDaemonBindSocket(ctx.stateDir, rpcAddr);
-    const daemonCtx: SurfaceContext = { ...ctx, mode: "remote", endpoint: rpcEndpoint, hostUid: undefined };
+    const rpc_endpoint = resolveDaemonBindSocket(ctx.state_dir, rpcAddr);
+    const daemonCtx: SurfaceContext = { ...ctx, mode: "remote", endpoint: rpc_endpoint, host_uid: undefined };
     const d = await runUpDaemon(
       store,
       {
         env,
-        workspaceDir: ctx.workspaceDir,
-        stateDir: ctx.stateDir,
-        mirrorUri,
-        webhookAddr,
-        rpcAddr,
+        workspace_dir: ctx.workspace_dir,
+        state_dir: ctx.state_dir,
+        mirror_uri: mirrorUri,
+        webhook_addr: webhook_addr,
+        rpc_addr: rpcAddr,
         recovery: opts.recovery,
         tls,
         allow_plaintext_non_loopback,
-        ...(ctx.selfExe !== undefined ? { selfExe: ctx.selfExe } : {}),
+        ...(ctx.self_exe !== undefined ? { self_exe: ctx.self_exe } : {}),
       },
       (input, archive, activeStore, supervisor, mirror, peerUid) =>
         invokeCapcliTransportWithFiles(
           buildTransportDeps({
             store: activeStore ?? store,
-            syncDbHandle: handle,
-            ctx: { ...daemonCtx, hostUid: trustedUidFromPeer(peerUid), supervisor, mirror },
+            sync_db_handle: handle,
+            ctx: { ...daemonCtx, host_uid: trustedUidFromPeer(peerUid), supervisor, mirror },
             headers: {},
-            isTty: false,
+            is_tty: false,
             mode: "remote",
-            renderText: emit.render,
+            render_text: emit.render,
           }),
           input,
           archive,
@@ -277,19 +307,19 @@ export async function runUpCommand(
           payload,
           token,
           activeStore,
-          ctx: { ...ctx, mode: "remote", hostUid: trustedUidFromPeer(peerUid), supervisor, mirror },
+          ctx: { ...ctx, mode: "remote", host_uid: trustedUidFromPeer(peerUid), supervisor, mirror },
           stopFn: daemonStop,
         }),
     );
     daemonStop = d.stop;
     detach = registerShutdownHook(() => d.stop());
-    const ready: VerbResult = verbOk("up", { rpc: d.rpcEndpoint, webhook: d.webhookAddr }, "capcli status");
+    const ready: VerbResult = verbOk("up", { rpc: d.rpc_endpoint, webhook: d.webhook_addr }, "capcli status");
     const readyData = opts.pick !== undefined ? { picked: pickJsonField(ready.data, opts.pick) } : ready.data;
     if (opts.out !== undefined)
-      writeConfinedFile(ctx.workspaceDir, opts.out, utf8Bytes(JSON.stringify(readyData)), { mode: 0o644, dirMode: 0o755 });
-    const readyText = renderReadyText({ opts, format, ready, readyData, emit, isTty: ctx.isTty });
-    if (!opts.quiet) emit.writeLine(readyText);
-    await d.waitUntilStopped();
+      writeConfinedFile(ctx.workspace_dir, opts.out, utf8Bytes(JSON.stringify(readyData)), { mode: 0o644, dirMode: 0o755 });
+    const readyText = renderReadyText({ opts, format, ready, readyData, emit, is_tty: ctx.is_tty });
+    if (!opts.quiet) emit.write_line(readyText);
+    await d.wait_until_stopped();
     return verbOk("up", { stopped: true }, "capcli up");
   } catch (err) {
     await daemonStop?.().catch(() => undefined);
@@ -297,7 +327,7 @@ export async function runUpCommand(
   } finally {
     detach?.();
     try {
-      syncDbHandle?.close();
+      sync_db_handle?.close();
     } finally {
       store.close();
     }
@@ -310,10 +340,10 @@ function renderReadyText(input: {
   readonly ready: VerbResult;
   readonly readyData: VerbResult["data"];
   readonly emit: UpCommandEmit;
-  readonly isTty: boolean;
+  readonly is_tty: boolean;
 }): string {
-  const { opts, format, ready, readyData, emit, isTty } = input;
+  const { opts, format, ready, readyData, emit, is_tty } = input;
   if (opts.out !== undefined) return format === "json" ? JSON.stringify({ out: opts.out }) : `out=${JSON.stringify(opts.out)}`;
   if (format === "json") return JSON.stringify(readyData);
-  return emit.render({ ...ready, data: readyData }, isTty && opts.no_color !== true);
+  return emit.render({ ...ready, data: readyData }, is_tty && opts.no_color !== true);
 }

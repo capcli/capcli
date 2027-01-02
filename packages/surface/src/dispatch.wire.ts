@@ -12,15 +12,12 @@ import {
 } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
-  CLI_FLAG_SPECS,
   CapcliDomainError,
   type CapcliTransportVerb,
   type CapcliVerb,
   type CliCommandSpec,
   DATA_SUBCOMMANDS,
   DiagCode,
-  type JcsObject,
-  type JcsValue,
   PERMIT_SUBCOMMANDS,
   type ParsedCommand,
   type SharedCommandOptions,
@@ -29,24 +26,23 @@ import {
   type VerbResult,
   axisFlagFieldsCore,
   buildDivergenceConflict,
-  fromEntries,
   isOutputFormat,
-  objectEntries,
   parsedCommandOfWireCore,
   pickOneOf,
   positionalKeysForCore,
   resolveEffectiveTty,
   suggestionSuffix,
-  validateCliFlagValueCore,
   validateTransportArgs,
 } from "@capcli/protocol";
 import { detectStoreIsolation, fileExists, nowMs, writeStderrJsonLog } from "@capcli/runtime";
 import type { AxisFlags, TransportInvocationInput } from "@dyffr/contracts";
 import { runApplyVerb, runVerifyVerb } from "./bundle.wire.js";
+import { openExistingStore } from "./bus.wire.js";
 import { resolveWorkspaceMirror } from "./daemon-runtime.wire.js";
 import { runDataVerb } from "./data.wire.js";
 import { runEmitVerb } from "./emit.wire.js";
 import { runInitVerb } from "./init.wire.js";
+import { runInspectTargetProjection } from "./inspect.wire.js";
 import { DENIAL_CODES, recordDenialForFailure, runPermitVerb } from "./permit.wire.js";
 import {
   assertExternalViewQueryableCore,
@@ -57,8 +53,7 @@ import {
   resolveTransportCommandSpecCore,
   verbOk,
 } from "./policy.core.js";
-import { runInspectTargetProjection, runStatusVerb } from "./projection.wire.js";
-import { openExistingStore } from "./rpc.wire.js";
+import { runStatusVerb } from "./projection.wire.js";
 import type {
   CapcliTransportDeps,
   CommandRunOutcome,
@@ -69,40 +64,17 @@ import type {
 } from "./surface.types.js";
 import { checkEmitPreFlight, runCapsSyncCycle, runPostEmitSyncFrame, runQueryCycle } from "./sync-cycles.wire.js";
 
-function headerWireOf(verb: CapcliVerb, input: TransportInvocationInput): Record<string, JcsValue> {
-  const wire: Record<string, JcsValue> = {};
-  for (const [key, raw] of objectEntries(input.headers ?? {})) {
-    const spec = CLI_FLAG_SPECS.find((candidate) => candidate.header_key === key);
-    if (spec === undefined) continue;
-    wire[spec.wire_key] = validateCliFlagValueCore(spec, raw, verb);
-  }
-  return wire;
-}
-
-function parsedOfTransport(verb: CapcliVerb, input: TransportInvocationInput): ParsedCommand {
-  const positional: string[] = [];
-  for (const key of positionalKeysForCore(verb)) {
-    const value = input.args[key];
-    if (typeof value === "string" && value.length > 0) positional.push(value);
-  }
-  const wire: JcsObject = { ...headerWireOf(verb, input), ...input.args };
-  return parsedCommandOfWireCore(verb, positional, wire);
-}
-
-export function buildParsedCommandFromTransport(verb: CapcliVerb, input: TransportInvocationInput): ParsedCommand {
-  const cliOnlyKeys = new Set(CLI_FLAG_SPECS.filter((spec) => spec.cli_only === true).map((spec) => spec.wire_key));
-  const args = fromEntries(objectEntries(input.args).filter(([key]) => !cliOnlyKeys.has(key)));
-  const stripped: TransportInvocationInput = { ...input, args };
-  validateTransportArgs(verb, stripped);
-  return parsedOfTransport(verb, stripped);
-}
-
 export function parseTransportInvocationCore(
   verb: CapcliVerb,
   input: TransportInvocationInput,
 ): { readonly parsed: ParsedCommand; readonly sync: AxisFlags } {
-  const sync = validateTransportArgs(verb, input);
-  const parsed = parsedOfTransport(verb, input);
+  const { args, sync } = validateTransportArgs(verb, input);
+  const positional: string[] = [];
+  for (const key of positionalKeysForCore(verb)) {
+    const value = args[key];
+    if (typeof value === "string" && value.length > 0) positional.push(value);
+  }
+  const parsed = parsedCommandOfWireCore(verb, positional, args);
   const str = (key: string): string | undefined => (typeof sync[key] === "string" ? sync[key] : undefined);
   const axis: AxisFlags = {
     ...axisFlagFieldsCore(sync),
@@ -228,8 +200,8 @@ async function runQueryInspectVerb(
   });
 }
 
-export function assertOfflineDispatchAllowed(storePath: string, verb: string): void {
-  if (verb === "verify" || detectStoreIsolation(storePath) !== "host-confined") return;
+export function assertOfflineDispatchAllowed(store_path: string, verb: string): void {
+  if (verb === "verify" || detectStoreIsolation(store_path) !== "host-confined") return;
   fail(DiagCode.E_NEEDS_INPUT, "daemon offline in host-confined mode; connect via CAPCLI_ENDPOINT or start capcli up", {
     culprit: "caller",
     next_command: "capcli up",
@@ -241,13 +213,13 @@ const TRANSPORT_ONLY_VERBS: readonly string[] = Object.freeze(["up", "mcp", "que
 async function routeDownVerb(
   ctx: SurfaceContext,
   parsed: Extract<ParsedCommand, { verb: "down" }>,
-  permitToken: string | undefined,
+  permit_token: string | undefined,
   rpc: RemoteControlRpc,
 ): Promise<VerbResult> {
   if (ctx.endpoint === undefined) return verbOk("down", { stopped: false }, "capcli up");
-  const mirror = resolveWorkspaceMirror(ctx.workspaceDir, parsed.options.mirror);
+  const mirror = resolveWorkspaceMirror(ctx.workspace_dir, parsed.options.mirror);
   try {
-    const remote = await rpc.invokeControlVerb(ctx.endpoint, "down", { mirror: mirror ?? null }, permitToken);
+    const remote = await rpc.invoke_control_verb(ctx.endpoint, "down", { mirror: mirror ?? null }, permit_token);
     return verbOk("down", { stopped: true }, "capcli up", { state_modified: remote.state_modified });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -259,11 +231,11 @@ async function routeDownVerb(
 async function routeRemoteLifecycleVerb(
   ctx: SurfaceContext,
   parsed: ParsedCommand,
-  permitToken: string | undefined,
+  permit_token: string | undefined,
   rpc: RemoteControlRpc,
 ): Promise<VerbResult | undefined> {
   if (parsed.verb === "init") return runInitVerb(ctx, parsed.options, parsed.positional, rpc);
-  if (parsed.verb === "down") return routeDownVerb(ctx, parsed, permitToken, rpc);
+  if (parsed.verb === "down") return routeDownVerb(ctx, parsed, permit_token, rpc);
   if (TRANSPORT_ONLY_VERBS.includes(parsed.verb)) {
     fail(DiagCode.E_CONTRACT_VIOLATION, `${parsed.verb} routes through daemon/TransportApp`);
   }
@@ -275,8 +247,8 @@ const isRestoreVerb = (parsed: ParsedCommand): boolean => parsed.verb === "data"
 function assertExistingStoreDispatch(ctx: SurfaceContext, parsed: ParsedCommand, store: EngineStore): void {
   if (!isRestoreVerb(parsed)) {
     assertRuntimeEnvConfig();
-    assertInstanceConfigNoDrift(store, ctx.stateDir);
-    assertWorkspaceSystemManifest(ctx.workspaceDir);
+    assertInstanceConfigNoDrift(store, ctx.state_dir);
+    assertWorkspaceSystemManifest(ctx.workspace_dir);
   }
   if (isRestoreVerb(parsed) && !parsed.options.dry_run && !parsed.options.confirm)
     fail(DiagCode.E_NEEDS_INPUT, "data restore requires --dry-run or --confirm");
@@ -285,8 +257,8 @@ function assertExistingStoreDispatch(ctx: SurfaceContext, parsed: ParsedCommand,
 
 function assertLocalStoreConfig(ctx: SurfaceContext, parsed: ParsedCommand, store: EngineStore): void {
   assertRuntimeEnvConfig();
-  assertInstanceConfigNoDrift(store, ctx.stateDir);
-  assertWorkspaceSystemManifest(ctx.workspaceDir);
+  assertInstanceConfigNoDrift(store, ctx.state_dir);
+  assertWorkspaceSystemManifest(ctx.workspace_dir);
   assertEnvMatch(store, parsed.options.env);
 }
 
@@ -296,28 +268,28 @@ export async function dispatchVerb(
   rpc: RemoteControlRpc,
   existingStore?: EngineStore,
 ): Promise<VerbResult> {
-  const permitToken = ctx.permitToken ?? parsed.options.permit;
-  const routed = await routeRemoteLifecycleVerb(ctx, parsed, permitToken, rpc);
+  const permit_token = ctx.permit_token ?? parsed.options.permit;
+  const routed = await routeRemoteLifecycleVerb(ctx, parsed, permit_token, rpc);
   if (routed !== undefined) return routed;
   if (existingStore !== undefined) {
     assertExistingStoreDispatch(ctx, parsed, existingStore);
-    return dispatchControlVerb(existingStore, { ...ctx, permitToken }, parsed);
+    return dispatchControlVerb(existingStore, { ...ctx, permit_token }, parsed);
   }
   const restore = isRestoreVerb(parsed);
   const store = restore
-    ? openEngineStore(ctx.storePath, { kind: "bootstrap", mustExist: true })
+    ? openEngineStore(ctx.store_path, { kind: "bootstrap", must_exist: true })
     : openExistingStore(ctx, parsed.options.env);
   let storeOpen = true;
-  let preAuth = ctx.preAuth;
+  let pre_auth = ctx.pre_auth;
   try {
     if (restore) {
-      preAuth = authenticatePermit(store, { bearer_token: permitToken, host_uid: ctx.hostUid }, nowMs());
+      pre_auth = authenticatePermit(store, { bearer_token: permit_token, host_uid: ctx.host_uid }, nowMs());
       storeOpen = false;
       store.close();
-    } else if (fileExists(ctx.storePath)) {
+    } else if (fileExists(ctx.store_path)) {
       assertLocalStoreConfig(ctx, parsed, store);
     }
-    return await dispatchControlVerb(store, { ...ctx, permitToken, preAuth }, parsed);
+    return await dispatchControlVerb(store, { ...ctx, permit_token, pre_auth }, parsed);
   } finally {
     if (storeOpen) store.close();
   }
@@ -338,11 +310,11 @@ function buildTransportContext(
   input: TransportInvocationInput,
   parsed: ParsedCommand,
 ): { readonly ctx: SurfaceContext; readonly auth: AuthenticatedPermit; readonly effectiveTty: boolean } {
-  const authToken = resolveTransportAuthTokenCore(deps.mode === "remote", input.authHeader, parsed.options.permit, deps.permitToken);
-  const auth = authenticatePermit(deps.store, { bearer_token: authToken, host_uid: deps.trustedUid }, nowMs());
+  const authToken = resolveTransportAuthTokenCore(deps.mode === "remote", input.authHeader, parsed.options.permit, deps.permit_token);
+  const auth = authenticatePermit(deps.store, { bearer_token: authToken, host_uid: deps.trusted_uid }, nowMs());
   assertEnvMatch(deps.store, parsed.options.env);
   const headers = input.headers ?? {};
-  const clientTty = headers[TRANSPORT_HEADERS.TTY] !== undefined ? headers[TRANSPORT_HEADERS.TTY] === "1" : deps.isTty;
+  const clientTty = headers[TRANSPORT_HEADERS.TTY] !== undefined ? headers[TRANSPORT_HEADERS.TTY] === "1" : deps.is_tty;
   const effectiveTty = resolveEffectiveTty({
     is_tty: clientTty,
     principal: auth.principal,
@@ -353,17 +325,17 @@ function buildTransportContext(
   });
   return {
     ctx: {
-      workspaceDir: deps.workspaceDir,
-      stateDir: deps.stateDir,
-      storePath: deps.store.dbPath,
-      isTty: effectiveTty,
+      workspace_dir: deps.workspace_dir,
+      state_dir: deps.state_dir,
+      store_path: deps.store.db_path,
+      is_tty: effectiveTty,
       endpoint: deps.endpoint,
-      permitToken: authToken,
-      hostUid: deps.trustedUid,
-      preAuth: auth,
+      permit_token: authToken,
+      host_uid: deps.trusted_uid,
+      pre_auth: auth,
       mode: deps.mode,
-      traceId: input.traceId,
-      onWatchTick: deps.onWatchTick,
+      trace_id: input.traceId,
+      on_watch_tick: deps.on_watch_tick,
       supervisor: deps.supervisor,
       mirror: deps.mirror,
     },
@@ -439,7 +411,7 @@ async function runControlVerb(args: VerbRouteEnv): Promise<CommandRunOutcome> {
     };
   }
   const effectiveParsed = preFlight === undefined ? parsed : withSharedOptions(parsed, { scope_key: preFlight.scopeKey });
-  const effectiveCtx = preFlight?.viewFence !== undefined ? { ...ctx, viewFence: preFlight.viewFence } : ctx;
+  const effectiveCtx = preFlight?.view_fence !== undefined ? { ...ctx, view_fence: preFlight.view_fence } : ctx;
   const result = await dispatchControlVerb(deps.store, effectiveCtx, effectiveParsed, remoteArchive);
   if (parsed.verb === "emit" && parsed.options.wait && preFlight !== undefined && result.ok) {
     return runPostEmitOutcome({ deps, input: effectiveInput, parsed, auth, effectiveTty, preFlight, result });
@@ -450,20 +422,18 @@ async function runControlVerb(args: VerbRouteEnv): Promise<CommandRunOutcome> {
 export async function executeTransportCommand(
   deps: CapcliTransportDeps,
   input: TransportInvocationInput,
-  authRef: { permitId?: string | undefined },
   remoteArchive?: SourceArchive,
 ): Promise<CommandRunOutcome> {
   const cmdSpec = resolveTransportCommandSpecCore(input.command);
   const { parsed: parsedBase, sync } = parseTransportInvocationCore(cmdSpec.verb, input);
   const effectiveInput: TransportInvocationInput = { ...input, sync };
   if (deps.mode === "remote") {
-    const earlyToken = resolveTransportAuthTokenCore(true, effectiveInput.authHeader, parsedBase.options.permit, deps.permitToken);
-    authenticatePermit(deps.store, { bearer_token: earlyToken, host_uid: deps.trustedUid }, nowMs());
+    const earlyToken = resolveTransportAuthTokenCore(true, effectiveInput.authHeader, parsedBase.options.permit, deps.permit_token);
+    authenticatePermit(deps.store, { bearer_token: earlyToken, host_uid: deps.trusted_uid }, nowMs());
   }
   const parsed = parsedBase;
   assertSyncFlagsAllowedCore(cmdSpec.verb, effectiveInput.args, effectiveInput.sync);
   const { ctx, auth, effectiveTty } = buildTransportContext(deps, effectiveInput, parsed);
-  authRef.permitId = auth.id;
   try {
     return await runDispatchedVerb({ deps, input: effectiveInput, cmdSpec, parsed, ctx, auth, effectiveTty, remoteArchive });
   } catch (err) {

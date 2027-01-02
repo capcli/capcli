@@ -5,10 +5,10 @@ export {
   pageHelpTextCore,
   renderHelpTextCore,
 } from "./cli-help.core.js";
-export { formatErrLineCore } from "@capcli/protocol";
 export {
   type ParseArgvOptions,
-  invocationWithWireArg,
+  cliArgsOf,
+  invocationWithTransportArg,
   isAgentHarnessEnv,
   normalizeBindAddr,
   parseArgv,
@@ -32,7 +32,6 @@ export type {
   RpcTlsFlagOptions,
   ServeMcpOptions,
   ShellDispatch,
-  TransportApp,
   TransportAuthOptions,
 } from "./client.types.js";
 export {
@@ -66,7 +65,6 @@ export {
   collectVerifyArchive,
   deliverBlobPutResult,
   deliverRemoteResult,
-  filterArchiveEntries,
   handleRemoteBlobPut,
   mimeFromPath,
   readStdinText,

@@ -1,10 +1,19 @@
-import { DiagCode, type IpcFrameCodec, type WireTransport, concatBytes, createCapcliError, utf8Bytes } from "@capcli/protocol";
+import {
+  DiagCode,
+  type IpcFrameCodec,
+  type JcsValue,
+  type WireTransport,
+  concatBytes,
+  createCapcliError,
+  utf8Bytes,
+} from "@capcli/protocol";
 import { timingSafeTokenEq } from "./crypto.adapter.js";
 import { appendTextFile, ensureDir, readOptionalTextFile, unlinkFile, writeAtomicBytes } from "./fs.adapter.js";
 import { parentDir } from "./path.adapter.js";
 import { afterMs, sleepMs } from "./process.adapter.js";
 import {
   type RuntimeSocket,
+  type SocketWriter,
   awaitListenerReady,
   connectSocket,
   createSocketWriter,
@@ -68,7 +77,7 @@ export function unixSocketRequest(socketPath: string, payload: Uint8Array, opts:
     let settled = false;
     let opened = false;
     let socket: RuntimeSocket | null = null;
-    let writer: ReturnType<typeof createSocketWriter> | undefined;
+    let writer: SocketWriter | undefined;
     const settleOnce = (complete: () => void): void => {
       if (settled) return;
       settled = true;
@@ -118,7 +127,7 @@ export function unixSocketRequest(socketPath: string, payload: Uint8Array, opts:
         if (nl !== -1) succeed(all.subarray(0, nl), sock);
         return;
       }
-      let decoded: ReturnType<IpcFrameCodec["decodeFrames"]>;
+      let decoded: { readonly values: readonly JcsValue[]; readonly rest: Uint8Array };
       try {
         decoded = opts.codec.decodeFrames(all);
       } catch (err) {
@@ -221,7 +230,7 @@ export function createIpcSocketTransport(options: IpcSocketTransportOptions): Wi
   const quarantinePath = `${options.dataDir}/quarantine.ndjson`;
   return {
     ...(options.token !== undefined ? { token: options.token } : {}),
-    compareToken: timingSafeTokenEq,
+    compare_token: timingSafeTokenEq,
     request: (frame: Uint8Array) => ipcSocketRequest(options.kernelSocketPath, frame, options.codec, options.timeoutMs),
     serve: (handler: (frame: Uint8Array) => Promise<Uint8Array>): Promise<IpcServeHandle> => {
       if (options.chanSocketPath === undefined)
@@ -233,15 +242,15 @@ export function createIpcSocketTransport(options: IpcSocketTransportOptions): Wi
       ensureDir(options.dataDir, { mode: 0o700 });
       return serveIpcSocket(options.chanSocketPath, handler, options.codec);
     },
-    loadCursor: async (): Promise<string | null> => readOptionalTextFile(cursorPath),
-    saveCursorAtomic: async (text: string): Promise<void> => {
+    load_cursor: async (): Promise<string | null> => readOptionalTextFile(cursorPath),
+    save_cursor_atomic: async (text: string): Promise<void> => {
       writeAtomicBytes(cursorPath, utf8Bytes(text), { mode: 0o600, dirMode: 0o700 });
     },
-    appendQuarantine: async (line: string): Promise<void> => {
+    append_quarantine: async (line: string): Promise<void> => {
       ensureDir(options.dataDir, { mode: 0o700 });
       appendTextFile(quarantinePath, line.endsWith("\n") ? line : `${line}\n`);
     },
-    countQuarantine: async (): Promise<number> => {
+    count_quarantine: async (): Promise<number> => {
       const text = readOptionalTextFile(quarantinePath);
       if (text === null) return 0;
       return text.split("\n").filter((line) => line.trim().length > 0).length;

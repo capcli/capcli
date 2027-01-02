@@ -5,10 +5,10 @@ import { SVC_NAMES, readSvcEnv, runSvcMain } from "../src/svc.wire.js";
 
 const ctx: SurfaceContext = {
   mode: "local",
-  workspaceDir: "/tmp/capcli-svc-test",
-  stateDir: "/tmp/capcli-svc-test/.capcli",
-  storePath: "/tmp/capcli-svc-test/.capcli/private/capcli.db",
-  isTty: false,
+  workspace_dir: "/tmp/capcli-svc-test",
+  state_dir: "/tmp/capcli-svc-test/.capcli",
+  store_path: "/tmp/capcli-svc-test/.capcli/private/capcli.db",
+  is_tty: false,
 };
 
 describe("__svc multi-call dispatch", () => {
@@ -24,9 +24,9 @@ describe("__svc multi-call dispatch", () => {
   });
 
   test("env contract defaults derive from the state dir", () => {
-    const env = readSvcEnv(ctx.stateDir);
-    expect(env.stateDir.length).toBeGreaterThan(0);
-    expect(typeof env.kernelSocket).toBe("string");
-    expect(typeof env.chanSocket).toBe("string");
+    const env = readSvcEnv(ctx.state_dir);
+    expect(env.state_dir.length).toBeGreaterThan(0);
+    expect(typeof env.kernel_socket).toBe("string");
+    expect(typeof env.chan_socket).toBe("string");
   });
 });

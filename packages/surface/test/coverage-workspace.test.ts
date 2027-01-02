@@ -32,16 +32,16 @@ type CtxOver = Partial<Omit<LocalSurfaceContext, "mode">> & { mode?: "local" | "
 const ctxFor = (ws: string, over: CtxOver = {}): SurfaceContext => {
   const base: LocalSurfaceContext = {
     mode: "local",
-    workspaceDir: ws,
-    stateDir: join(ws, ".capcli"),
-    storePath: join(ws, ".capcli", "private", "capcli.db"),
-    isTty: false,
-    hostUid: process.getuid?.(),
+    workspace_dir: ws,
+    state_dir: join(ws, ".capcli"),
+    store_path: join(ws, ".capcli", "private", "capcli.db"),
+    is_tty: false,
+    host_uid: process.getuid?.(),
   };
   return over.mode === "remote" ? { ...base, ...over, mode: "remote" } : { ...base, ...over, mode: "local" };
 };
 const noRpc = {
-  invokeControlVerb: async (): Promise<never> => {
+  invoke_control_verb: async (): Promise<never> => {
     throw new Error("no rpc in coverage workspace test");
   },
 };
@@ -104,13 +104,13 @@ const run = (parsed: ParsedCommand): Promise<VerbResult> => dispatchVerb(ctx, pa
 const asRoot = (parsed: ParsedCommand): ParsedCommand => ({ ...parsed, options: { ...parsed.options, permit: rootToken } });
 
 const fakeSupervisorFor = (stateDir: string): ServerSupervisor => ({
-  stateDir,
+  state_dir: stateDir,
   token: "cov-supervisor-token",
   projections: async () => [
     { id: "io", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false },
     { id: "graph", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false },
   ],
-  queryRoute: async (req) => {
+  query_route: async (req) => {
     if (req.provider !== "graph" || req.view !== "impact") throw new Error(`unknown provider ${req.provider}.${req.view}`);
     return {
       items: [
@@ -123,16 +123,16 @@ const fakeSupervisorFor = (stateDir: string): ServerSupervisor => ({
     };
   },
   repair: async () => ({ rebuilt: true, high_water_commit_seq: 1, quarantined_count: 0 }),
-  vaultScan: async (text) => ({ leaked: text.includes("testsecret") }),
-  vaultSecretSet: async (vaultRef) => ({ vault_ref: vaultRef, set: true, vault_backend: "plaintext", source: "vault_file" }),
-  vaultReload: async (vaultRefs) => ({ reloaded_count: vaultRefs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
-  vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
-  serverConfig: (id) =>
+  vault_scan: async (text) => ({ leaked: text.includes("testsecret") }),
+  vault_secret_set: async (vaultRef) => ({ vault_ref: vaultRef, set: true, vault_backend: "plaintext", source: "vault_file" }),
+  vault_reload: async (vaultRefs) => ({ reloaded_count: vaultRefs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+  vault_check: async (refs) => ({ ok: true, checked_count: refs.length }),
+  server_config: (id) =>
     id === "graph"
       ? { id: "graph", kind: "view", data_dir: "private/servers/graph", read_after_write: false, max_restart_attempts: 1 }
       : undefined,
   profile: "embedded",
-  sqlViewQuery: async () => ({
+  sql_view_query: async () => ({
     items: [],
     pagination: { has_more: false, next_cursor: null },
     view_sha256: "0".repeat(64),
@@ -140,7 +140,7 @@ const fakeSupervisorFor = (stateDir: string): ServerSupervisor => ({
     read_epoch: 0,
     taint: "clean" as const,
   }),
-  restartServer: async () => undefined,
+  restart_server: async () => undefined,
   stop: async () => undefined,
 });
 
@@ -194,7 +194,7 @@ describe("init variants", () => {
     expect(dryRunPlan(ctx, { dry_run: true, slice: "order" }, []).ok).toBe(true);
     expect(activeContracts(ctx).registry).not.toBeNull();
     expect(knownCellIds(ctx).has("order")).toBe(true);
-    expect(ensureBundleSigningKey(ctx.stateDir).length).toBeGreaterThan(0);
+    expect(ensureBundleSigningKey(ctx.state_dir).length).toBeGreaterThan(0);
     const viaVerb = await runInitVerb(ctxFor(fresh), { dry_run: true, seed: true }, [], noRpc);
     expect(viaVerb.ok).toBe(true);
     expect(existsSync(join(fresh, "system.manifest"))).toBe(false);
@@ -291,25 +291,25 @@ describe("status + lifecycle dispatch", () => {
     const down = await run({ verb: "down", positional: [], options: {} });
     expect(down.data["stopped"]).toBe(false);
     const unreachable = {
-      invokeControlVerb: async (): Promise<never> => {
+      invoke_control_verb: async (): Promise<never> => {
         throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
       },
     };
     const downRemote = await dispatchVerb(
-      ctxFor(ws, { endpoint: join(ws, "nope.sock"), permitToken: rootToken }),
+      ctxFor(ws, { endpoint: join(ws, "nope.sock"), permit_token: rootToken }),
       { verb: "down", positional: [], options: {} },
       unreachable,
     );
     expect(downRemote.data["stopped"]).toBe(false);
     const boom = {
-      invokeControlVerb: async (): Promise<never> => {
+      invoke_control_verb: async (): Promise<never> => {
         throw new Error("kaboom");
       },
     };
     expect(
       await codeOf(
         dispatchVerb(
-          ctxFor(ws, { endpoint: join(ws, "x.sock"), permitToken: rootToken }),
+          ctxFor(ws, { endpoint: join(ws, "x.sock"), permit_token: rootToken }),
           { verb: "down", positional: [], options: {} },
           boom,
         ),
@@ -319,7 +319,7 @@ describe("status + lifecycle dispatch", () => {
     expect(await codeOf(run({ verb: "mcp", positional: [], options: {} }))).toContain("E_");
     expect(await codeOf(run({ verb: "query", positional: ["orders"], options: {} }))).toContain("E_");
     expect(() => assertRuntimeEnvConfig()).not.toThrow();
-    expect(() => assertOfflineDispatchAllowed(ctx.storePath, "status")).not.toThrow();
+    expect(() => assertOfflineDispatchAllowed(ctx.store_path, "status")).not.toThrow();
   });
 });
 
@@ -382,7 +382,7 @@ interface SyncFlags {
   readonly if_state?: string;
 }
 const invoke = async (command: string, args: JcsObject, sync: SyncFlags = {}, permit: string = rootToken): Promise<unknown> =>
-  withLocalTransportApp(ctx, { permitToken: permit, headers: {}, isTty: false }, async (app) =>
+  withLocalTransportApp(ctx, { permit_token: permit, headers: {}, is_tty: false }, async (app) =>
     app.invoke({
       command,
       args,

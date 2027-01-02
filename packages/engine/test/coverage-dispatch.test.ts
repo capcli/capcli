@@ -110,7 +110,7 @@ process.stdout.write(JSON.stringify({ effects, logs: ["ran " + msg] }));
 interface Fixture {
   readonly store: EngineStore;
   readonly bundleDir: string;
-  readonly permitId: string;
+  readonly permit_id: string;
 }
 
 const makeFixture = (): Fixture => {
@@ -135,7 +135,7 @@ const makeFixture = (): Fixture => {
     rights: ["*"],
     turn_budget: 100,
   });
-  return { store, bundleDir, permitId: grant.permit_id };
+  return { store, bundleDir, permit_id: grant.permit_id };
 };
 
 let signalSeq = 0;
@@ -147,7 +147,7 @@ const insertSignal = (fx: Fixture, target: string, payload: JcsValue, overrides?
       `INSERT INTO signals (id, target, target_cell, payload_ref, permit_id, root_id, scope_key, corr_id, causation_id, cancel_key,
         deliver_at, idempotency_key, priority, schema_ver, precondition_json, taint, attempts, leased_until, status, audit_meta_json, partition_key)
        VALUES (?, ?, NULL, ?, ?, ?, 'tenant', ?, NULL, ?, 1000, ?, 'WORK', 1, NULL, 'clean', 0, NULL, 'queued', NULL, NULL)`,
-      [id, target, canonicalizeJcs(payload), fx.permitId, fx.permitId, `corr_${signalSeq}`, overrides?.cancel_key ?? null, `idem_${id}`],
+      [id, target, canonicalizeJcs(payload), fx.permit_id, fx.permit_id, `corr_${signalSeq}`, overrides?.cancel_key ?? null, `idem_${id}`],
     );
   });
   return id;
@@ -156,11 +156,11 @@ const insertSignal = (fx: Fixture, target: string, payload: JcsValue, overrides?
 const DEPS: EngineExecDeps = {
   mode: "embedded",
   mirror: null,
-  vaultScan: async () => ({ leaked: false }),
-  sqlViewQuery: async () => {
+  vault_scan: async () => ({ leaked: false }),
+  sql_view_query: async () => {
     throw new Error("no sql view in dispatch fixture");
   },
-  requireVaultScan: false,
+  require_vault_scan: false,
 };
 const tick = (fx: Fixture, now: number) => runDispatchTick(fx.store, fx.bundleDir, now, undefined, DEPS);
 const query = <T>(fx: Fixture, sql: string, params: SqlScalar[] = []): T[] =>
@@ -218,7 +218,7 @@ describe("dispatch tick real turns", () => {
           target: "order.create",
           payload: { total: 7 },
           scope_key: "tenant",
-          permit_id: fx.permitId,
+          permit_id: fx.permit_id,
           taint: "clean",
         },
         2000,

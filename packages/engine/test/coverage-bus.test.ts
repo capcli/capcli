@@ -82,7 +82,7 @@ const makeBus = (servers: ServerConfig[], extra?: Partial<KernelBusOptions>) => 
     );
     db.run("UPDATE runtime_meta SET active_bundle_sha = ? WHERE id = 1", [sha64]);
   });
-  const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers, nowMs: () => 100_000, ...extra });
+  const bus = createKernelBus(store, { state_dir: dir, profile: "embedded", servers, now_ms: () => 100_000, ...extra });
   return { dir, store, bus };
 };
 
@@ -320,7 +320,7 @@ describe("kernel bus methods", () => {
   });
   test("frames, rights denial, vault handler seam, start/stop socket", async () => {
     const { store, bus } = makeBus([server("io1", "io")], {
-      vaultHandler: {
+      vault_handler: {
         health: async () => ({
           ok: true,
           status: "up",
@@ -446,7 +446,7 @@ describe("socket path cap", () => {
     const { dir, store } = makeBus([]);
     try {
       const longBus = createKernelBus(store, {
-        stateDir: join(dir, "x".repeat(96)),
+        state_dir: join(dir, "x".repeat(96)),
         profile: "embedded",
         servers: [server("view1", "view")],
       });
@@ -462,21 +462,21 @@ describe("serverBinCmdCore", () => {
   const selfExe = "/opt/bun";
   test("posix: script bins run via bun, other bins exec directly", () => {
     for (const platform of ["linux", "darwin"]) {
-      expect(serverBinCmdCore({ binPath: "/srv/graph.mjs", selfExe, platform })).toEqual([selfExe, "/srv/graph.mjs"]);
-      expect(serverBinCmdCore({ binPath: "/srv/graph.js", selfExe, platform })).toEqual([selfExe, "/srv/graph.js"]);
-      expect(serverBinCmdCore({ binPath: "/srv/graph-server", selfExe, platform })).toEqual(["/srv/graph-server"]);
-      expect(serverBinCmdCore({ binPath: "/srv/fake-server.sh", selfExe, platform })).toEqual(["/srv/fake-server.sh"]);
+      expect(serverBinCmdCore({ bin_path: "/srv/graph.mjs", self_exe: selfExe, platform })).toEqual([selfExe, "/srv/graph.mjs"]);
+      expect(serverBinCmdCore({ bin_path: "/srv/graph.js", self_exe: selfExe, platform })).toEqual([selfExe, "/srv/graph.js"]);
+      expect(serverBinCmdCore({ bin_path: "/srv/graph-server", self_exe: selfExe, platform })).toEqual(["/srv/graph-server"]);
+      expect(serverBinCmdCore({ bin_path: "/srv/fake-server.sh", self_exe: selfExe, platform })).toEqual(["/srv/fake-server.sh"]);
     }
   });
   test("win32: exe/com direct, cmd/bat via comspec, js/mjs via bun, hashed bin stays last", () => {
-    const win = { selfExe: "C:\\bun\\bun.exe", platform: "win32", comspec: "C:\\Windows\\System32\\cmd.exe" };
-    expect(serverBinCmdCore({ ...win, binPath: "C:\\srv\\graph.exe" })).toEqual(["C:\\srv\\graph.exe"]);
-    expect(serverBinCmdCore({ ...win, binPath: "C:\\srv\\graph.COM" })).toEqual(["C:\\srv\\graph.COM"]);
-    expect(serverBinCmdCore({ ...win, binPath: "C:\\srv\\graph.cmd" })).toEqual([win.comspec, "/c", "C:\\srv\\graph.cmd"]);
-    expect(serverBinCmdCore({ ...win, binPath: "C:\\srv\\graph.BAT" })).toEqual([win.comspec, "/c", "C:\\srv\\graph.BAT"]);
-    expect(serverBinCmdCore({ ...win, binPath: "C:\\srv\\graph.mjs" })).toEqual([win.selfExe, "C:\\srv\\graph.mjs"]);
-    expect(serverBinCmdCore({ ...win, binPath: "C:\\srv\\graph.JS" })).toEqual([win.selfExe, "C:\\srv\\graph.JS"]);
-    expect(serverBinCmdCore({ binPath: "C:\\srv\\graph.cmd", selfExe: win.selfExe, platform: "win32" })).toEqual([
+    const win = { self_exe: "C:\\bun\\bun.exe", platform: "win32", comspec: "C:\\Windows\\System32\\cmd.exe" };
+    expect(serverBinCmdCore({ ...win, bin_path: "C:\\srv\\graph.exe" })).toEqual(["C:\\srv\\graph.exe"]);
+    expect(serverBinCmdCore({ ...win, bin_path: "C:\\srv\\graph.COM" })).toEqual(["C:\\srv\\graph.COM"]);
+    expect(serverBinCmdCore({ ...win, bin_path: "C:\\srv\\graph.cmd" })).toEqual([win.comspec, "/c", "C:\\srv\\graph.cmd"]);
+    expect(serverBinCmdCore({ ...win, bin_path: "C:\\srv\\graph.BAT" })).toEqual([win.comspec, "/c", "C:\\srv\\graph.BAT"]);
+    expect(serverBinCmdCore({ ...win, bin_path: "C:\\srv\\graph.mjs" })).toEqual([win.self_exe, "C:\\srv\\graph.mjs"]);
+    expect(serverBinCmdCore({ ...win, bin_path: "C:\\srv\\graph.JS" })).toEqual([win.self_exe, "C:\\srv\\graph.JS"]);
+    expect(serverBinCmdCore({ bin_path: "C:\\srv\\graph.cmd", self_exe: win.self_exe, platform: "win32" })).toEqual([
       "cmd.exe",
       "/c",
       "C:\\srv\\graph.cmd",
@@ -484,43 +484,50 @@ describe("serverBinCmdCore", () => {
   });
   test("win32: extensionless and shell-script bins rejected typed", () => {
     for (const binPath of ["C:\\srv\\graph-server", "C:\\srv\\fake-server.sh", "C:\\srv\\graph.ps1"]) {
-      expect(() => serverBinCmdCore({ binPath, selfExe: "C:\\bun\\bun.exe", platform: "win32" })).toThrow("not executable on win32");
+      expect(() => serverBinCmdCore({ bin_path: binPath, self_exe: "C:\\bun\\bun.exe", platform: "win32" })).toThrow(
+        "not executable on win32",
+      );
     }
   });
   test("existence precedes extension and executable checks on injected win32 and posix", () => {
     const winSelf = "C:\\bun\\bun.exe";
     const file = { isFile: true, isSymbolicLink: false, mode: 0o755 };
-    expect(() => serverBinCmdCore({ binPath: "C:\\srv\\missing-bin", selfExe: winSelf, platform: "win32", stat: null })).toThrow(
+    expect(() => serverBinCmdCore({ bin_path: "C:\\srv\\missing-bin", self_exe: winSelf, platform: "win32", stat: null })).toThrow(
       "bin not found",
     );
-    expect(() => serverBinCmdCore({ binPath: "C:\\srv\\missing-bin", selfExe: winSelf, platform: "win32", stat: null })).not.toThrow(
+    expect(() => serverBinCmdCore({ bin_path: "C:\\srv\\missing-bin", self_exe: winSelf, platform: "win32", stat: null })).not.toThrow(
       "not executable",
     );
-    expect(() => serverBinCmdCore({ binPath: "C:\\srv\\missing-entry.exe", selfExe: winSelf, platform: "win32", stat: null })).toThrow(
+    expect(() => serverBinCmdCore({ bin_path: "C:\\srv\\missing-entry.exe", self_exe: winSelf, platform: "win32", stat: null })).toThrow(
       "bin not found",
     );
-    expect(() => serverBinCmdCore({ binPath: "C:\\srv\\graph-server", selfExe: winSelf, platform: "win32", stat: file })).toThrow(
+    expect(() => serverBinCmdCore({ bin_path: "C:\\srv\\graph-server", self_exe: winSelf, platform: "win32", stat: file })).toThrow(
       "not executable on win32",
     );
-    expect(() => serverBinCmdCore({ binPath: "C:\\srv\\fake-server.sh", selfExe: winSelf, platform: "win32", stat: file })).toThrow(
+    expect(() => serverBinCmdCore({ bin_path: "C:\\srv\\fake-server.sh", self_exe: winSelf, platform: "win32", stat: file })).toThrow(
       "not executable on win32",
     );
     expect(
-      serverBinCmdCore({ binPath: "C:\\srv\\graph.exe", selfExe: winSelf, platform: "win32", stat: { ...file, mode: 0o644 } }),
+      serverBinCmdCore({ bin_path: "C:\\srv\\graph.exe", self_exe: winSelf, platform: "win32", stat: { ...file, mode: 0o644 } }),
     ).toEqual(["C:\\srv\\graph.exe"]);
     expect(() =>
-      serverBinCmdCore({ binPath: "C:\\srv\\graph-server", selfExe: winSelf, platform: "win32", stat: { ...file, isSymbolicLink: true } }),
+      serverBinCmdCore({
+        bin_path: "C:\\srv\\graph-server",
+        self_exe: winSelf,
+        platform: "win32",
+        stat: { ...file, isSymbolicLink: true },
+      }),
     ).toThrow("regular non-symlink");
     for (const platform of ["linux", "darwin"]) {
-      expect(() => serverBinCmdCore({ binPath: "/srv/missing-bin", selfExe, platform, stat: null })).toThrow("bin not found");
-      expect(() => serverBinCmdCore({ binPath: "/srv/graph-server", selfExe, platform, stat: { ...file, mode: 0o644 } })).toThrow(
-        "is not executable",
-      );
-      expect(() => serverBinCmdCore({ binPath: "/srv/fake-server.sh", selfExe, platform, stat: { ...file, mode: 0o644 } })).toThrow(
-        "chmod +x",
-      );
-      expect(serverBinCmdCore({ binPath: "/srv/graph-server", selfExe, platform, stat: file })).toEqual(["/srv/graph-server"]);
-      expect(serverBinCmdCore({ binPath: "/srv/graph.mjs", selfExe, platform, stat: { ...file, mode: 0o644 } })).toEqual([
+      expect(() => serverBinCmdCore({ bin_path: "/srv/missing-bin", self_exe: selfExe, platform, stat: null })).toThrow("bin not found");
+      expect(() =>
+        serverBinCmdCore({ bin_path: "/srv/graph-server", self_exe: selfExe, platform, stat: { ...file, mode: 0o644 } }),
+      ).toThrow("is not executable");
+      expect(() =>
+        serverBinCmdCore({ bin_path: "/srv/fake-server.sh", self_exe: selfExe, platform, stat: { ...file, mode: 0o644 } }),
+      ).toThrow("chmod +x");
+      expect(serverBinCmdCore({ bin_path: "/srv/graph-server", self_exe: selfExe, platform, stat: file })).toEqual(["/srv/graph-server"]);
+      expect(serverBinCmdCore({ bin_path: "/srv/graph.mjs", self_exe: selfExe, platform, stat: { ...file, mode: 0o644 } })).toEqual([
         selfExe,
         "/srv/graph.mjs",
       ]);

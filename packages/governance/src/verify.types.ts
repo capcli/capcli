@@ -2,11 +2,12 @@ import type {
   BuiltCellModule,
   CellManifest,
   RegistryCellEntry,
+  RegistryColumnType,
   RegistryJson,
   RegistryViewColumn,
   RegistryViewParam,
-  StagedBundleArtifact,
   SystemManifest,
+  ViewKeyFields,
   ViewSpec,
 } from "@capcli/protocol";
 
@@ -26,22 +27,22 @@ export interface StagedCellSupportSource extends StagedSourceRecord {
 }
 
 export interface StagedSourceTexts {
-  readonly systemManifest: SystemManifest;
-  readonly libFileLocs: readonly number[];
-  readonly moduleLibFileLocs: Readonly<Record<string, readonly number[]>>;
-  readonly libSources: Readonly<Record<string, StagedSourceRecord>>;
-  readonly cellSources: Readonly<Record<string, StagedSourceRecord>>;
-  readonly cellSupportSources: readonly StagedCellSupportSource[];
-  readonly resourceSources: Readonly<Record<string, StagedSourceRecord>>;
-  readonly externalViewSources: Readonly<Record<string, StagedSourceRecord>>;
-  readonly scenarioSources: Readonly<Record<string, StagedSourceRecord>>;
+  readonly system_manifest: SystemManifest;
+  readonly lib_file_locs: readonly number[];
+  readonly module_lib_file_locs: Readonly<Record<string, readonly number[]>>;
+  readonly lib_sources: Readonly<Record<string, StagedSourceRecord>>;
+  readonly cell_sources: Readonly<Record<string, StagedSourceRecord>>;
+  readonly cell_support_sources: readonly StagedCellSupportSource[];
+  readonly resource_sources: Readonly<Record<string, StagedSourceRecord>>;
+  readonly external_view_sources: Readonly<Record<string, StagedSourceRecord>>;
+  readonly scenario_sources: Readonly<Record<string, StagedSourceRecord>>;
   readonly views: readonly StagedExtractedView[];
 }
 
 export interface StagedCellModuleEntry {
   readonly file_path: string;
   readonly source_text: string;
-  readonly workerJsBytes: Uint8Array;
+  readonly worker_js_bytes: Uint8Array;
   readonly module: CellModuleDescriptor;
 }
 
@@ -57,22 +58,22 @@ export interface StagedScenarioFile {
 }
 
 export interface ExtractedBundleArtifacts extends Pick<RegistryJson, "resources"> {
-  readonly systemManifest: SystemManifest;
-  readonly libFileLocs: readonly number[];
-  readonly cellModules: Readonly<Record<string, StagedCellModuleEntry>>;
-  readonly registryCells: Readonly<Record<string, RegistryCellEntry>>;
+  readonly system_manifest: SystemManifest;
+  readonly lib_file_locs: readonly number[];
+  readonly cell_modules: Readonly<Record<string, StagedCellModuleEntry>>;
+  readonly registry_cells: Readonly<Record<string, RegistryCellEntry>>;
   readonly views: Readonly<Record<string, StagedExtractedView>>;
-  readonly externalViews: NonNullable<RegistryJson["external_views"]>;
-  readonly resourceOwners: Readonly<Record<string, string | undefined>>;
-  readonly scenarioFiles: readonly StagedScenarioFile[];
+  readonly external_views: NonNullable<RegistryJson["external_views"]>;
+  readonly resource_owners: Readonly<Record<string, string | undefined>>;
+  readonly scenario_files: readonly StagedScenarioFile[];
 }
 
 export type ScenarioHarnessArtifacts = Omit<
   ExtractedBundleArtifacts,
-  "libFileLocs" | "cellModules" | "scenarioFiles" | "resourceOwners"
+  "lib_file_locs" | "cell_modules" | "scenario_files" | "resource_owners"
 > & {
-  readonly cellManifests: Readonly<Record<string, CellManifest>>;
-  readonly resourceOwners: Readonly<Record<string, string | null>>;
+  readonly cell_manifests: Readonly<Record<string, CellManifest>>;
+  readonly resource_owners: Readonly<Record<string, string | null>>;
 };
 
 export interface ScenarioRunOutcome {
@@ -82,12 +83,6 @@ export interface ScenarioRunOutcome {
   readonly message: string;
 }
 
-export interface SignedStagedBundle extends StagedBundleArtifact {
-  readonly bundle_sig_json?: string | null | undefined;
-  readonly bundle_unsigned?: boolean | undefined;
-}
-
-export type ColType = RegistryViewColumn["type"];
 type TokKind = "ident" | "param" | "str" | "num" | "op" | "punct";
 
 export interface Tok {
@@ -110,8 +105,12 @@ export type Expr =
   | { readonly k: "is_null"; readonly expr: Expr; readonly negated: boolean }
   | { readonly k: "in"; readonly expr: Expr; readonly items: readonly Expr[]; readonly negated: boolean }
   | { readonly k: "call"; readonly name: string; readonly args: readonly Expr[] }
-  | { readonly k: "cast"; readonly expr: Expr; readonly toType: ColType }
-  | { readonly k: "case"; readonly branches: readonly { readonly when: Expr; readonly thenExpr: Expr }[]; readonly elseExpr: Expr | null };
+  | { readonly k: "cast"; readonly expr: Expr; readonly to_type: RegistryColumnType }
+  | {
+      readonly k: "case";
+      readonly branches: readonly { readonly when: Expr; readonly then_expr: Expr }[];
+      readonly else_expr: Expr | null;
+    };
 
 export interface Proj {
   readonly expr: Expr;
@@ -120,7 +119,7 @@ export interface Proj {
 
 interface TableSrcBase {
   readonly alias: string | null;
-  readonly cols: Readonly<Record<string, ColType>>;
+  readonly cols: Readonly<Record<string, RegistryColumnType>>;
 }
 
 export type TableSrc =
@@ -142,11 +141,11 @@ export interface SelectAst {
   readonly distinct: boolean;
   readonly projs: readonly Proj[];
   readonly sources: readonly TableSrc[];
-  readonly onExprs: readonly Expr[];
+  readonly on_exprs: readonly Expr[];
   readonly where: Expr | null;
-  readonly groupBy: readonly Expr[];
+  readonly group_by: readonly Expr[];
   readonly having: Expr | null;
-  readonly orderBy: readonly OrderItem[];
+  readonly order_by: readonly OrderItem[];
   readonly limit: Expr | null;
 }
 
@@ -155,15 +154,11 @@ export interface ParseStep<T> {
   readonly pos: number;
 }
 
-export interface ProvenSelect {
+export interface ProvenSelect extends ViewKeyFields {
   readonly cols: readonly RegistryViewColumn[];
-  readonly keyCol: string;
-  readonly keyCell?: string | undefined;
-  readonly priorityCol?: string | undefined;
-  readonly optionalParams: readonly string[];
   readonly params: readonly RegistryViewParam[];
   readonly distinct: boolean;
-  readonly rootOnly: boolean;
+  readonly root_only: boolean;
   readonly ast: SelectAst;
   readonly ctes: Readonly<Record<string, ProvenSelect>>;
 }

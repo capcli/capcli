@@ -50,7 +50,7 @@ import type { ExtractedBundleArtifacts, ProvenViewEntry } from "./verify.types.j
 export const assembleVerifyReportCore = (
   staged: StagedBundleArtifact,
   stages: readonly VerifyStageResult[],
-  inferredRights?: Readonly<Record<string, readonly string[]>>,
+  inferred_rights?: Readonly<Record<string, readonly string[]>>,
 ): VerifyReport => {
   const ok = stages.every((s) => s.ok);
   return {
@@ -60,15 +60,15 @@ export const assembleVerifyReportCore = (
     contracts_dts: staged.contracts_dts,
     stages,
     ...(ok ? { staged_bundle: staged } : {}),
-    ...optField("inferred_rights", inferredRights),
+    ...optField("inferred_rights", inferred_rights),
   };
 };
 
 function runResourcesStage(store: EngineStore, artifacts: ExtractedBundleArtifacts, startMs: number): VerifyStageResult {
   try {
     const config = readInstanceConfig(store);
-    for (const spec of objectValues(artifacts.externalViews)) {
-      const diags = validateExternalViewSpecCore(spec, artifacts.systemManifest.view_providers ?? []);
+    for (const spec of objectValues(artifacts.external_views)) {
+      const diags = validateExternalViewSpecCore(spec, artifacts.system_manifest.view_providers ?? []);
       const first = diags[0];
       if (first !== undefined) failCore(DiagCode.E_VERIFY_VIEW, first.remedy, "cell");
     }
@@ -97,41 +97,41 @@ function runResourcesStage(store: EngineStore, artifacts: ExtractedBundleArtifac
 
 interface SnapshotTailInput {
   readonly store: EngineStore;
-  readonly snapStore: EngineStore;
+  readonly snap_store: EngineStore;
   readonly stagingDir: string;
-  readonly snapPath: string;
-  readonly bundleDir: string;
+  readonly snap_path: string;
+  readonly bundle_dir: string;
   readonly staged: StagedBundleArtifact;
   readonly artifacts: ExtractedBundleArtifacts;
-  readonly sliceCell?: string | undefined;
+  readonly slice_cell?: string | undefined;
 }
 
 async function runSnapshotAndTailStages(input: SnapshotTailInput, startMs: number): Promise<readonly VerifyStageResult[]> {
-  const { store, snapStore, stagingDir, snapPath, bundleDir, staged, artifacts, sliceCell } = input;
+  const { store, snap_store, stagingDir, snap_path, bundle_dir, staged, artifacts, slice_cell } = input;
   const snapStart = startMs;
   const prevRegistry: RegistryJson | null = readActiveRegistry(store);
   const snapDiags =
-    sliceCell !== undefined
+    slice_cell !== undefined
       ? []
       : [
           ...checkSafeRetireCore(
             prevRegistry,
             staged.registry,
-            readSafeRetireMetrics(snapStore),
-            countLiveCellsByType(snapStore, [
+            readSafeRetireMetrics(snap_store),
+            countLiveCellsByType(snap_store, [
               ...new Set([...Object.keys(prevRegistry?.cells ?? {}), ...Object.keys(staged.registry.cells)]),
             ]),
           ),
         ];
   try {
     const { cell_upgrades, signal_upgrades } = await collectPendingUpcasts(
-      snapStore,
-      bundleDir,
+      snap_store,
+      bundle_dir,
       staged.registry,
-      artifacts.systemManifest.limits.timeout_ms,
+      artifacts.system_manifest.limits.timeout_ms,
     );
     await commitStagedBundleCutover({
-      store: snapStore,
+      store: snap_store,
       staged,
       expected_base_sha: prevRegistry?.bundle_sha256 ?? null,
       cell_upgrades: cell_upgrades,
@@ -148,8 +148,8 @@ async function runSnapshotAndTailStages(input: SnapshotTailInput, startMs: numbe
     diagnostics: snapDiags,
   };
   const scenStart = nowMs();
-  const scenPath = sliceCell === undefined ? await buildScenarioStorePath(stagingDir, snapStore, staged, snapStart) : snapPath;
-  const scenRunDiags = sliceCell !== undefined ? [] : await runBundleScenarios(stagingDir, bundleDir, scenPath, artifacts, snapStart);
+  const scenPath = slice_cell === undefined ? await buildScenarioStorePath(stagingDir, snap_store, staged, snapStart) : snap_path;
+  const scenRunDiags = slice_cell !== undefined ? [] : await runBundleScenarios(stagingDir, bundle_dir, scenPath, artifacts, snapStart);
   const scenStage: VerifyStageResult = {
     stage: "scenarios",
     ok: scenRunDiags.length === 0,
@@ -157,7 +157,7 @@ async function runSnapshotAndTailStages(input: SnapshotTailInput, startMs: numbe
     diagnostics: scenRunDiags,
   };
   const goldStart = nowMs();
-  const goldDiags = sliceCell !== undefined ? [] : checkGoldenDiffCore(prevRegistry, staged.registry);
+  const goldDiags = slice_cell !== undefined ? [] : checkGoldenDiffCore(prevRegistry, staged.registry);
   const goldStage: VerifyStageResult = {
     stage: "surface_golden",
     ok: true,
@@ -174,16 +174,16 @@ interface FullVerifyInput {
   readonly staged: StagedBundleArtifact;
   readonly artifacts: ExtractedBundleArtifacts;
   readonly compileStage: VerifyStageResult;
-  readonly provenViews: Readonly<Record<string, ProvenViewEntry>>;
+  readonly proven_views: Readonly<Record<string, ProvenViewEntry>>;
   readonly viewProofStage: VerifyStageResult;
-  readonly inferredRights: Readonly<Record<string, readonly string[]>> | undefined;
-  readonly sliceCell?: string | undefined;
+  readonly inferred_rights: Readonly<Record<string, readonly string[]>> | undefined;
+  readonly slice_cell?: string | undefined;
 }
 
 interface VerifySnapshot {
-  readonly snapStore: EngineStore;
-  readonly snapPath: string;
-  readonly liveCopy: boolean;
+  readonly snap_store: EngineStore;
+  readonly snap_path: string;
+  readonly live_copy: boolean;
 }
 
 interface LiveEmptinessRow {
@@ -205,47 +205,50 @@ const liveDbIsEmpty = (store: EngineStore): boolean => {
 export function openVerifySnapshot(store: EngineStore, stagingDir: string, snapshotNowMs: number): VerifySnapshot {
   if (!liveDbIsEmpty(store)) {
     const snap = createBackupSnapshot(store, stagingDir, snapshotNowMs);
-    return { snapStore: openEngineStore(snap.file_path, { kind: "bootstrap" }), snapPath: snap.file_path, liveCopy: true };
+    return { snap_store: openEngineStore(snap.file_path, { kind: "bootstrap" }), snap_path: snap.file_path, live_copy: true };
   }
-  const snapPath = joinPath(stagingDir, "verify-snapshot.db");
-  const snapStore = openEngineStore(snapPath, { kind: "bootstrap" });
+  const snap_path = joinPath(stagingDir, "verify-snapshot.db");
+  const snap_store = openEngineStore(snap_path, { kind: "bootstrap" });
   try {
     const meta = readRuntimeMeta(store);
-    initRuntimeMeta(snapStore, meta.instance_id, meta.instance_config_json);
+    initRuntimeMeta(snap_store, meta.instance_id, meta.instance_config_json);
     try {
       assertMirrorNotFenced(store);
     } catch {
-      latchMirrorFenceOnError(snapStore, createCapcliError({ code: DiagCode.E_MIRROR_FENCED, remedy: "mirror fenced", culprit: "engine" }));
+      latchMirrorFenceOnError(
+        snap_store,
+        createCapcliError({ code: DiagCode.E_MIRROR_FENCED, remedy: "mirror fenced", culprit: "engine" }),
+      );
     }
   } catch (err) {
-    snapStore.close();
+    snap_store.close();
     throw err;
   }
-  return { snapStore, snapPath, liveCopy: false };
+  return { snap_store, snap_path, live_copy: false };
 }
 
 async function executeFullVerify(input: FullVerifyInput): Promise<VerifyReport> {
-  const { store, stagingDir, staged, artifacts, compileStage, provenViews, viewProofStage, inferredRights, sliceCell } = input;
+  const { store, stagingDir, staged, artifacts, compileStage, proven_views, viewProofStage, inferred_rights, slice_cell } = input;
   materializeBundleDir(stagingDir, staged);
-  const bundleDir = joinPath(stagingDir, staged.bundle_sha256);
+  const bundle_dir = joinPath(stagingDir, staged.bundle_sha256);
   const workerOpts = governanceSnapshotWorkerOpts(store);
-  const detStage = await runDeterminismStage(bundleDir, artifacts, nowMs(), workerOpts);
+  const detStage = await runDeterminismStage(bundle_dir, artifacts, nowMs(), workerOpts);
   const resStage = runResourcesStage(store, artifacts, nowMs());
-  const { snapStore, snapPath } = openVerifySnapshot(store, stagingDir, nowMs());
+  const { snap_store, snap_path } = openVerifySnapshot(store, stagingDir, nowMs());
   try {
-    const viewStage = runViewsIsolationStage(snapStore, provenViews, viewProofStage, artifacts, nowMs());
+    const viewStage = runViewsIsolationStage(snap_store, proven_views, viewProofStage, artifacts, nowMs());
     const tailStages = await runSnapshotAndTailStages(
-      { store, snapStore, stagingDir, snapPath, bundleDir, staged, artifacts, sliceCell },
+      { store, snap_store, stagingDir, snap_path, bundle_dir, staged, artifacts, slice_cell },
       nowMs(),
     );
-    return assembleVerifyReportCore(staged, [compileStage, detStage, resStage, viewStage, ...tailStages], inferredRights);
+    return assembleVerifyReportCore(staged, [compileStage, detStage, resStage, viewStage, ...tailStages], inferred_rights);
   } finally {
-    snapStore.close();
+    snap_store.close();
   }
 }
 
 function collectBundleFiles(artifacts: ExtractedBundleArtifacts): Readonly<Record<string, Uint8Array>> {
-  const cells = objectEntries(artifacts.cellModules).map(([id, entry]) => [`cells/${id}.js`, entry.workerJsBytes] as const);
+  const cells = objectEntries(artifacts.cell_modules).map(([id, entry]) => [`cells/${id}.js`, entry.worker_js_bytes] as const);
   const views = objectEntries(artifacts.views).map(([id, v]) => [`views/${id}.sql`, utf8Bytes(v.sql)] as const);
   return fromEntries([...cells, ...views]);
 }
@@ -254,24 +257,24 @@ function buildStagedBundle(
   archive: SourceArchive,
   stagingDir: string,
   artifacts: ExtractedBundleArtifacts,
-  provenViews: Readonly<Record<string, ProvenViewEntry>>,
+  proven_views: Readonly<Record<string, ProvenViewEntry>>,
 ): StagedBundleArtifact {
   return buildBundleMetadata({
     archive,
-    bundleDir: stagingDir,
-    systemManifest: artifacts.systemManifest,
-    cells: artifacts.registryCells,
-    views: provenViews,
+    bundle_dir: stagingDir,
+    system_manifest: artifacts.system_manifest,
+    cells: artifacts.registry_cells,
+    views: proven_views,
     resources: artifacts.resources,
-    externalViews: artifacts.externalViews,
-    cellJsFiles: collectBundleFiles(artifacts),
-    vaultRefs: objectValues(artifacts.resources).flatMap((r) => r.vault_refs),
+    external_views: artifacts.external_views,
+    cell_js_files: collectBundleFiles(artifacts),
+    vault_refs: objectValues(artifacts.resources).flatMap((r) => r.vault_refs),
   });
 }
 
 function writeWorktreeContractsDts(options: VerifyOptions, staged: StagedBundleArtifact, artifacts: ExtractedBundleArtifacts): void {
   if (options.worktree_dir === undefined) return;
-  const modules = artifacts.systemManifest.modules ?? [];
+  const modules = artifacts.system_manifest.modules ?? [];
   const sliceModule = options.slice !== undefined && modules.some((entry) => entry.id === options.slice) ? options.slice : undefined;
   const contracts =
     sliceModule === undefined
@@ -281,7 +284,7 @@ function writeWorktreeContractsDts(options: VerifyOptions, staged: StagedBundleA
 }
 
 export async function verifySystemArchive(store: EngineStore, archive: SourceArchive, options: VerifyOptions): Promise<VerifyReport> {
-  assertInstanceConfigNoDrift(store, deriveStateDirFromDbPathCore(store.dbPath));
+  assertInstanceConfigNoDrift(store, deriveStateDirFromDbPathCore(store.db_path));
   const stagingDir = stageArchiveToDir(archive);
   try {
     const sources = readStagedSourceTexts(stagingDir, options.slice);
@@ -290,14 +293,14 @@ export async function verifySystemArchive(store: EngineStore, archive: SourceArc
     if (!astStage.ok) {
       const emptyStaged = buildBundleMetadata({
         archive,
-        bundleDir: stagingDir,
-        systemManifest: sources.systemManifest,
+        bundle_dir: stagingDir,
+        system_manifest: sources.system_manifest,
         cells: {},
         views: {},
         resources: {},
-        externalViews: {},
-        cellJsFiles: {},
-        vaultRefs: [],
+        external_views: {},
+        cell_js_files: {},
+        vault_refs: [],
       });
       return assembleVerifyReportCore(emptyStaged, [astStage]);
     }
@@ -306,13 +309,13 @@ export async function verifySystemArchive(store: EngineStore, archive: SourceArc
         ? readStagedSourceTexts(stagingDir, options.slice, { collect_all: true })
         : sources;
     const artifacts = await loadAndBundleArtifacts(stagingDir, fullSources, options.slice, decodeResourceSpecCore);
-    const { provenViews, stage: viewProofStage } = proveWorkspaceViews(artifacts, nowMs());
-    const staged = buildStagedBundle(archive, stagingDir, artifacts, provenViews);
+    const { proven_views, stage: viewProofStage } = proveWorkspaceViews(artifacts, nowMs());
+    const staged = buildStagedBundle(archive, stagingDir, artifacts, proven_views);
     if (!viewProofStage.ok) return assembleVerifyReportCore(staged, [astStage, viewProofStage]);
     writeContractsDts(joinPath(stagingDir, ".capcli", "worktree", "contracts.d.ts"), staged.contracts_dts);
     const compiled = runCompileStage(stagingDir, sources, parsed, artifacts, staged, options, nowMs());
     const mergedCompileStage = mergedCompileStageOf(archive, staged, options, compiled, artifacts);
-    const inferred = options.infer_rights ? compiled.inferredRights : undefined;
+    const inferred = options.infer_rights ? compiled.inferred_rights : undefined;
     if (!mergedCompileStage.ok) return assembleVerifyReportCore(staged, [astStage, mergedCompileStage], inferred);
     if (options.contracts_only) {
       writeWorktreeContractsDts(options, staged, artifacts);
@@ -328,10 +331,10 @@ export async function verifySystemArchive(store: EngineStore, archive: SourceArc
       staged,
       artifacts,
       compileStage: mergedCompileStage,
-      provenViews,
+      proven_views,
       viewProofStage,
-      inferredRights: inferred,
-      sliceCell: options.slice,
+      inferred_rights: inferred,
+      slice_cell: options.slice,
     });
     const fullStages = [astStage, ...report.stages];
     const fullReport = assembleVerifyReportCore(staged, fullStages, inferred);

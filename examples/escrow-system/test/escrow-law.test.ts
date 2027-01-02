@@ -6,6 +6,8 @@ import {
   type EscrowOrderState,
   type EscrowSelfMsg,
   fraudFlaggedEffects,
+  readBuyerRisk,
+  readRiskPolicy,
 } from "../cells/escrow_order/src/logic.core.js";
 import { computePlatformSplits, isValidBuyerEmail, isValidMerchantSplits } from "../lib/escrow_math.core.js";
 
@@ -225,5 +227,23 @@ describe("merchant splits and rounding law", () => {
     }
     expect(computePlatformSplits(int(101), [{ merchant_id: "m_1", bps: int(10_000) }])[0]?.share_cents).toBe(int(95));
     expect(computePlatformSplits(int(1), [{ merchant_id: "m_1", bps: int(10_000) }])[0]?.share_cents).toBe(int(0));
+  });
+});
+
+describe("view row decoding", () => {
+  test("extra view columns are ignored and hostile field types reject", () => {
+    expect(readBuyerRisk({ account_id: "a1", blocked: 1, manual_review: 0, tier: "vip", row_epoch: 3 })).toEqual({
+      account_id: "a1",
+      blocked: true,
+      manual_review: false,
+    });
+    expect(readBuyerRisk({ account_id: "a1", blocked: "1", manual_review: 0 })).toBeUndefined();
+    expect(readBuyerRisk({ account_id: 7, blocked: 0, manual_review: 0 })).toBeUndefined();
+    expect(readRiskPolicy({ policy_key: "current", high_value_cents: 50000, freeze_captures: 1, row_epoch: 2 })).toEqual({
+      high_value_cents: 50000,
+      freeze_captures: true,
+    });
+    expect(readRiskPolicy({ high_value_cents: Number.NaN, freeze_captures: 0 })).toBeUndefined();
+    expect(readRiskPolicy(undefined)).toBeUndefined();
   });
 });

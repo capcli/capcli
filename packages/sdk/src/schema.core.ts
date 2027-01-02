@@ -9,15 +9,14 @@ import {
   type SchemaPrimitiveKind,
   assertClosedKeys,
   assertFieldPath,
+  assertJcsObject,
   contractFail,
   fromEntries,
   hasOwn,
   isArrayOf,
-  isPlainRecord,
+  isJcsObject,
   objectEntries,
-  reqEnum,
-  reqNonEmptyStr,
-  reqObjValue,
+  pickOneOf,
 } from "@capcli/protocol";
 import { assertNonEmptyCore, assertSafeEntityIdCore } from "./builder.core.js";
 import type { PrefetchBind, PrefetchScalar, SchemaCompositeArg, SchemaDsl, SchemaNodeCarrier } from "./builder.types.js";
@@ -27,13 +26,11 @@ const EMPTY_META: SchemaMeta = Object.freeze({});
 const isValidLit = (v: string | number | boolean): boolean =>
   typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v) && !Object.is(v, -0));
 export const isSchemaNode = (v: unknown): v is SchemaNode =>
-  isPlainRecord(v) && typeof v["kind"] === "string" && hasOwn(v, "meta") && isPlainRecord(v["meta"]);
+  isJcsObject(v) && typeof v["kind"] === "string" && hasOwn(v, "meta") && isJcsObject(v["meta"]);
 const isReplyArg = (arg: unknown): arg is { readonly resource: string; readonly op: string } =>
-  isPlainRecord(arg) && typeof arg["resource"] === "string" && typeof arg["op"] === "string";
+  isJcsObject(arg) && typeof arg["resource"] === "string" && typeof arg["op"] === "string";
 export const isSchemaNodeCarrier = (arg: unknown): arg is SchemaNodeCarrier =>
-  isPlainRecord(arg) && !isReplyArg(arg) && isSchemaNode(arg["node"]);
-const isShapeRecord = (arg: SchemaCompositeArg): arg is Readonly<Record<string, SchemaNodeCarrier>> =>
-  isPlainRecord(arg) && !isReplyArg(arg) && !isSchemaNodeCarrier(arg);
+  isJcsObject(arg) && !isReplyArg(arg) && isSchemaNode(arg["node"]);
 const normalizeMetaEntry = (key: unknown, value: unknown, label: string): readonly [string, string | number | boolean] => {
   if (typeof key !== "string") return contractFail(`${label} meta key must be a string`);
   assertNonEmptyCore(key, `${label} meta key`);
@@ -74,8 +71,8 @@ const COMPOSITES: Readonly<Record<string, (arg: SchemaCompositeArg) => SchemaNod
       : contractFail("invalid literal value"),
   array: (arg) => ({ kind: "array", items: requireCarrier(arg, "array").node, meta: EMPTY_META }),
   object: (arg) => {
-    if (!isShapeRecord(arg)) return contractFail("object requires schema shape record");
-    const entries = objectEntries(arg).map(([k, v]): readonly [string, SchemaNode] => {
+    if (!isJcsObject(arg) || isReplyArg(arg) || isSchemaNodeCarrier(arg)) return contractFail("object requires schema shape record");
+    const entries = objectEntries<unknown>(arg).map(([k, v]): readonly [string, SchemaNode] => {
       assertNonEmptyCore(k, "object property");
       return isSchemaNodeCarrier(v) ? [k, v.node] : contractFail(`invalid schema for property ${k}`);
     });
@@ -184,11 +181,11 @@ const DESCRIPTOR_KEYS: Readonly<Record<"payload" | "state" | "const", readonly s
 };
 
 const normalizeBinding = (label: string, key: string, value: unknown): PrefetchParamBinding => {
-  if (!isPlainRecord(value)) return contractFail(`prefetch param ${label}.${key} must be a bind.payload/bind.state/bind.const descriptor`);
-  const descriptor = reqObjValue(value, `prefetch param ${label}.${key}`);
-  const source = reqEnum(descriptor, "source", ["payload", "state", "const"] as const, {
-    fail: () => contractFail(`prefetch param ${label}.${key} must be a bind.payload/bind.state/bind.const descriptor`),
-  });
+  if (!isJcsObject(value)) return contractFail(`prefetch param ${label}.${key} must be a bind.payload/bind.state/bind.const descriptor`);
+  const descriptor = assertJcsObject(value);
+  const rawSource = descriptor["source"];
+  const source = typeof rawSource === "string" ? pickOneOf(["payload", "state", "const"] as const, rawSource) : undefined;
+  if (source === undefined) return contractFail(`prefetch param ${label}.${key} must be a bind.payload/bind.state/bind.const descriptor`);
   assertClosedKeys(descriptor, DESCRIPTOR_KEYS[source], `prefetch param ${label}.${key} descriptor`);
   if (source === "const") {
     const constant = descriptor["value"];
@@ -200,9 +197,10 @@ const normalizeBinding = (label: string, key: string, value: unknown): PrefetchP
 };
 
 const normalizePathBinding = (label: string, key: string, source: "payload" | "state", value: JcsObject): PrefetchParamBinding => {
-  const path = reqNonEmptyStr(value, "path", {
-    fail: () => contractFail(`prefetch param ${label}.${key} ${source} path must be a non-empty string`),
-  });
+  const rawPath = value["path"];
+  if (typeof rawPath !== "string" || rawPath.length === 0)
+    return contractFail(`prefetch param ${label}.${key} ${source} path must be a non-empty string`);
+  const path = rawPath;
   const fallback = value["fallback"];
   if (fallback !== undefined && !isPrefetchScalar(fallback))
     return contractFail(`prefetch param ${label}.${key} fallback must be a scalar`);
@@ -210,7 +208,7 @@ const normalizePathBinding = (label: string, key: string, source: "payload" | "s
 };
 
 export const normalizePrefetchParams = (params: unknown, label: string): Readonly<Record<string, PrefetchParamBinding>> => {
-  if (!isPlainRecord(params)) return contractFail(`prefetch params ${label} must be a record of bind descriptors`);
+  if (!isJcsObject(params)) return contractFail(`prefetch params ${label} must be a record of bind descriptors`);
   return Object.freeze(
     fromEntries(
       objectEntries(params).map(([key, value]): readonly [string, PrefetchParamBinding] => [

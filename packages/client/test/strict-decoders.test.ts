@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "@capcli/protocol";
+import { TRANSPORT_CAPABILITIES, type TransportApp, buildTransportCommands } from "@capcli/protocol";
+import type { TransportInvocationInput, TransportProgressEvent } from "@dyffr/contracts";
 import { parseArgv } from "../src/cli-parse.core.js";
-import type { TransportApp } from "../src/client.types.js";
 import { handleMcpLine } from "../src/mcp.wire.js";
 import { emitHelp } from "../src/shell.wire.js";
 
@@ -11,7 +11,7 @@ const runOf = (argv: readonly string[], opts?: { readonly allow_missing_required
   return action.invocation;
 };
 
-const app: TransportApp = {
+const app: TransportApp<TransportInvocationInput, TransportProgressEvent> = {
   name: "capcli",
   version: 1,
   capabilities: TRANSPORT_CAPABILITIES,
@@ -66,14 +66,13 @@ describe("client strict surfaces", () => {
     expect(unsupported).not.toContain('"protocolVersion":"1999-01-01"');
   });
 
-  test("shell invocation carries parsed command from one argv parse", () => {
+  test("shell invocation carries canonical transport from one argv parse", () => {
     const shell = runOf(["emit", "orders.place", "--dedup-key", "k1", "--wait"]);
-    expect(shell.command.verb).toBe("emit");
-    if (shell.command.verb === "emit") {
-      expect(shell.command.positional).toEqual(["orders.place"]);
-      expect(shell.command.options.dedup_key).toBe("k1");
-      expect(shell.command.options.wait).toBe(true);
-    }
+    expect(shell.verb).toBe("emit");
+    expect(shell.transport.command).toBe("emit");
+    expect(shell.transport.args["target"]).toBe("orders.place");
+    expect(shell.transport.args["dedup_key"]).toBe("k1");
+    expect(shell.transport.args["wait"]).toBe(true);
   });
 
   test("help budget pages output and rejects invalid budget", () => {

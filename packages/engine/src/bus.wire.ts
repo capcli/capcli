@@ -43,7 +43,6 @@ import {
 } from "./bus-peers.wire.js";
 import {
   type BusLifecycle,
-  type KernelBusHandler,
   type VaultMethodCaller,
   assertBusRightCore,
   assertServerDataDirCore,
@@ -62,9 +61,9 @@ import { assertPermitRowActiveCore, authorizeOutbox, readWebhookPermit } from ".
 import { readStoreCommitSeq } from "./store.wire.js";
 
 export interface KernelBusOptions extends BusPeersOptions {
-  readonly flushMirror?: (() => Promise<void>) | undefined;
-  readonly vaultHandler?: KernelBusHandler | undefined;
-  readonly busToken?: string | undefined;
+  readonly flush_mirror?: (() => Promise<void>) | undefined;
+  readonly vault_handler?: IpcHandlerTable<VaultMethod> | undefined;
+  readonly bus_token?: string | undefined;
   readonly mirror?: MirrorBinding | undefined;
 }
 
@@ -84,24 +83,24 @@ interface KernelBus extends BusLifecycle {
 }
 
 export async function callEmbeddedVaultHandler<M extends VaultMethod>(
-  handler: KernelBusHandler,
+  handler: IpcHandlerTable<VaultMethod>,
   method: M,
   req: IpcRequestMap[M],
   rights: readonly string[],
 ): Promise<IpcResponseMap[M]> {
   const router = createIpcServerRouter(handler, { authenticate: () => ({ rights }), server_label: "vault handler" });
-  return callIpcPeer({ request: (frame) => router.handleFrame(frame) }, method, req, { id: "vault", label: "vault handler" });
+  return callIpcPeer({ request: (frame) => router.handle_frame(frame) }, method, req, { id: "vault", label: "vault handler" });
 }
 
 export function createKernelBus(store: EngineStore, options: KernelBusOptions): KernelBus {
-  if (options.profile === "isolated" && options.vaultHandler !== undefined)
-    throw contractError("vaultHandler is embedded-only; profile isolated routes vault operations to the io peer process");
+  if (options.profile === "isolated" && options.vault_handler !== undefined)
+    throw contractError("vault_handler is embedded-only; profile isolated routes vault operations to the io peer process");
   const peers = createBusPeers(store, options);
   const { entries, tokens, now } = peers;
 
   const vaultMethod: VaultMethodCaller = async (method, req, rights) => {
-    if (options.profile !== "isolated" && options.vaultHandler !== undefined)
-      return callEmbeddedVaultHandler(options.vaultHandler, method, req, rights);
+    if (options.profile !== "isolated" && options.vault_handler !== undefined)
+      return callEmbeddedVaultHandler(options.vault_handler, method, req, rights);
     const io = [...entries.values()].find((entry) => entry.config.kind === "io");
     if (io === undefined) failCore(DiagCode.E_IO_UPSTREAM, "no io-server registered for vault operation", "engine", { retryable: true });
     return peers.peerRequest(io.config, method, req);
@@ -117,23 +116,23 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
           get lease() {
             return mirrorState.lease;
           },
-          onLease: (lease) => {
+          on_lease: (lease) => {
             mirrorState.lease = lease;
-            options.mirror?.onLease?.(lease);
+            options.mirror?.on_lease?.(lease);
           },
         };
   const engineDeps: EngineExecDeps = {
     mode: "isolated",
     mirror: busMirror ?? null,
-    vaultScan: (text) => vaultMethod("vault.scan", { text }, ["vault:*"]),
-    sqlViewQuery: null,
-    requireVaultScan: false,
+    vault_scan: (text) => vaultMethod("vault.scan", { text }, ["vault:*"]),
+    sql_view_query: null,
+    require_vault_scan: false,
   };
 
   const outboxClaim: IpcHandlerTable<IpcMethod>["outbox.claim"] = async (req) => {
     const registry = readActiveRegistry(store);
     const flushMirror =
-      options.flushMirror ??
+      options.flush_mirror ??
       (busMirror !== undefined
         ? async (): Promise<void> => {
             await shipMirrorForWrite(store, busMirror, now());
@@ -199,7 +198,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       completeOutboxRequest(store, req, {
         mirror: busMirror,
         nowMs: now(),
-        ...(options.flushMirror !== undefined ? { flushMirror: options.flushMirror } : {}),
+        ...(options.flush_mirror !== undefined ? { flushMirror: options.flush_mirror } : {}),
       }),
     "outbox.authorize": async (req, ctx) => {
       const result = authorizeOutbox(store, req.io_id, now());
@@ -220,10 +219,11 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
 
   const authenticate = (frame: IpcRequestFrame): IpcPeerIdentity => {
     if (frame.token === undefined) {
-      if (options.busToken !== undefined || tokens.size > 0) failCore(DiagCode.E_PERMISSION_DENIED, "ipc channel token required", "caller");
+      if (options.bus_token !== undefined || tokens.size > 0)
+        failCore(DiagCode.E_PERMISSION_DENIED, "ipc channel token required", "caller");
       return { rights: ["*"] };
     }
-    const busMatch = options.busToken !== undefined && timingSafeTokenEq(options.busToken, frame.token);
+    const busMatch = options.bus_token !== undefined && timingSafeTokenEq(options.bus_token, frame.token);
     let owner: string | undefined;
     for (const [token, serverId] of tokens) {
       if (timingSafeTokenEq(token, frame.token)) owner = serverId;
@@ -258,9 +258,9 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   return {
     handle,
     call,
-    handleFrame: router.handleFrame,
+    handleFrame: router.handle_frame,
     registerEmbedded: peers.registerEmbedded,
-    start: () => peers.start(router.handleFrame),
+    start: () => peers.start(router.handle_frame),
     stop: peers.stop,
     servers: () => [...entries.values()],
     kernelSocketPath: peers.kernelSocketPath,
@@ -279,34 +279,34 @@ interface SupervisorWebhookInput {
 }
 
 interface SupervisorInput {
-  readonly stateDir: string;
-  readonly workspaceDir: string;
+  readonly state_dir: string;
+  readonly workspace_dir: string;
   readonly profile: "embedded" | "isolated";
   readonly servers: readonly ServerConfig[];
-  readonly spawnDefaults: boolean;
-  readonly spawnDefaultKinds?: readonly ServerConfig["kind"][] | undefined;
+  readonly spawn_defaults: boolean;
+  readonly spawn_default_kinds?: readonly ServerConfig["kind"][] | undefined;
   readonly webhook?: SupervisorWebhookInput | undefined;
   readonly store?: EngineStore | undefined;
-  readonly vaultHandler?: KernelBusHandler | undefined;
-  readonly bundlePublicKey?: string | undefined;
-  readonly commitSeq: () => number;
-  readonly selfExe?: string | undefined;
+  readonly vault_handler?: IpcHandlerTable<VaultMethod> | undefined;
+  readonly bundle_public_key?: string | undefined;
+  readonly commit_seq: () => number;
+  readonly self_exe?: string | undefined;
 }
 
 export interface ServerSupervisor {
-  readonly stateDir: string;
+  readonly state_dir: string;
   readonly token: string;
   readonly profile: "embedded" | "isolated";
   readonly projections: () => Promise<readonly ServerProjection[]>;
-  readonly queryRoute: (req: QueryRouteRequest) => Promise<QueryRouteResult>;
-  readonly sqlViewQuery: (input: SqlViewQueryInput) => Promise<ViewEnvelope>;
+  readonly query_route: (req: QueryRouteRequest) => Promise<QueryRouteResult>;
+  readonly sql_view_query: (input: SqlViewQueryInput) => Promise<ViewEnvelope>;
   readonly repair: (req: RepairRequest) => Promise<RepairResponse>;
-  readonly vaultScan: (text: string) => Promise<VaultScanResponse>;
-  readonly vaultSecretSet: (vaultRef: VaultRef, secret: string) => Promise<VaultSecretSetResponse>;
-  readonly vaultReload: (vaultRefs: readonly VaultRef[]) => Promise<VaultReloadResponse>;
-  readonly vaultCheck: (vaultRefs: readonly VaultRef[]) => Promise<VaultCheckResponse>;
-  readonly serverConfig: (id: string) => ServerConfig | undefined;
-  readonly restartServer: (id: string) => Promise<void>;
+  readonly vault_scan: (text: string) => Promise<VaultScanResponse>;
+  readonly vault_secret_set: (vaultRef: VaultRef, secret: string) => Promise<VaultSecretSetResponse>;
+  readonly vault_reload: (vaultRefs: readonly VaultRef[]) => Promise<VaultReloadResponse>;
+  readonly vault_check: (vaultRefs: readonly VaultRef[]) => Promise<VaultCheckResponse>;
+  readonly server_config: (id: string) => ServerConfig | undefined;
+  readonly restart_server: (id: string) => Promise<void>;
   readonly stop: () => Promise<void>;
 }
 
@@ -330,7 +330,7 @@ const DEFAULT_SERVERS: readonly ServerConfig[] = [
 
 const PASSTHROUGH_ENV_KEYS: readonly string[] = ["PATH", "CAPCLI_WEBHOOK_ADDR", "CAPCLI_METRICS_TOKEN"];
 
-const passthroughEnv = (webhook: SupervisorWebhookInput | undefined, bundlePublicKey: string | undefined): Record<string, string> => {
+const passthroughEnv = (webhook: SupervisorWebhookInput | undefined, bundle_public_key: string | undefined): Record<string, string> => {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(readEnvMap())) {
     const upper = key.toUpperCase();
@@ -343,17 +343,17 @@ const passthroughEnv = (webhook: SupervisorWebhookInput | undefined, bundlePubli
   out["CAPCLI_WEBHOOK_ADDR"] = webhook?.addr ?? out["CAPCLI_WEBHOOK_ADDR"] ?? "127.0.0.1:0";
   if (webhook?.metrics_token !== undefined) out["CAPCLI_METRICS_TOKEN"] = webhook.metrics_token;
   if (webhook?.allow_plaintext_non_loopback === true) out[WEBHOOK_ALLOW_PLAINTEXT_ENV] = "1";
-  if (bundlePublicKey !== undefined) out["CAPCLI_BUNDLE_PUBKEY"] = bundlePublicKey;
+  if (bundle_public_key !== undefined) out["CAPCLI_BUNDLE_PUBKEY"] = bundle_public_key;
   return out;
 };
 
 const mergeServerConfigs = (input: SupervisorInput): readonly ServerConfig[] => {
   const configuredIds = new Set(input.servers.map((server) => server.id));
   const configuredKinds = new Set(input.servers.map((server) => server.kind));
-  const defaults = input.spawnDefaults
+  const defaults = input.spawn_defaults
     ? DEFAULT_SERVERS.filter(
         (server) =>
-          (input.spawnDefaultKinds === undefined || input.spawnDefaultKinds.includes(server.kind)) &&
+          (input.spawn_default_kinds === undefined || input.spawn_default_kinds.includes(server.kind)) &&
           !configuredIds.has(server.id) &&
           !configuredKinds.has(server.kind),
       )
@@ -377,7 +377,7 @@ function assertServerLaunchSpec(input: ServerLaunchInput, configs: readonly Serv
 const openSupervisorStore = (input: SupervisorInput): { store: EngineStore; scratchStore: EngineStore | undefined } => {
   const scratchStore =
     input.store === undefined
-      ? openEngineStore(joinPath(input.stateDir, "private", "supervisor-scratch.db"), { kind: "bootstrap" })
+      ? openEngineStore(joinPath(input.state_dir, "private", "supervisor-scratch.db"), { kind: "bootstrap" })
       : undefined;
   const store = input.store ?? scratchStore;
   if (store === undefined) throw contractError("supervisor requires an engine store");
@@ -392,32 +392,32 @@ const openSupervisorStore = (input: SupervisorInput): { store: EngineStore; scra
 
 const createSupervisorBus = (input: SupervisorInput, store: EngineStore, configs: readonly ServerConfig[], token: string) => {
   const kernelBus = createKernelBus(store, {
-    stateDir: input.stateDir,
+    state_dir: input.state_dir,
     profile: input.profile,
     servers: configs,
-    busToken: token,
-    extraEnv: passthroughEnv(input.webhook, input.bundlePublicKey),
-    ...(input.selfExe !== undefined ? { selfExe: input.selfExe } : {}),
-    defaultServerCmd: (server) => resolveServerCmd(input, server),
-    ...(input.profile === "embedded" && input.vaultHandler !== undefined ? { vaultHandler: input.vaultHandler } : {}),
+    bus_token: token,
+    extra_env: passthroughEnv(input.webhook, input.bundle_public_key),
+    ...(input.self_exe !== undefined ? { self_exe: input.self_exe } : {}),
+    default_server_cmd: (server) => resolveServerCmd(input, server),
+    ...(input.profile === "embedded" && input.vault_handler !== undefined ? { vault_handler: input.vault_handler } : {}),
   });
   for (const config of configs) {
-    if (input.profile === "embedded" && input.vaultHandler !== undefined && config.kind === "io")
-      kernelBus.registerEmbedded(config.id, input.vaultHandler);
+    if (input.profile === "embedded" && input.vault_handler !== undefined && config.kind === "io")
+      kernelBus.registerEmbedded(config.id, input.vault_handler);
   }
   return kernelBus;
 };
 
 export async function startServerSupervisor(input: SupervisorInput): Promise<ServerSupervisor> {
-  if (input.profile === "isolated" && input.vaultHandler !== undefined)
-    throw contractError("vaultHandler is embedded-only; profile isolated routes vault operations to the io peer process");
+  if (input.profile === "isolated" && input.vault_handler !== undefined)
+    throw contractError("vault_handler is embedded-only; profile isolated routes vault operations to the io peer process");
   const configs = mergeServerConfigs(input);
   const byId = assertServerLaunchSpec(input, configs);
-  ensureDir(joinPath(input.stateDir, "private"), { mode: 0o700 });
-  const token = readBusToken(input.stateDir) ?? `${newTraceId().replaceAll("-", "")}${newTraceId().replaceAll("-", "")}`;
-  writeBusToken(input.stateDir, token);
+  ensureDir(joinPath(input.state_dir, "private"), { mode: 0o700 });
+  const token = readBusToken(input.state_dir) ?? `${newTraceId().replaceAll("-", "")}${newTraceId().replaceAll("-", "")}`;
+  writeBusToken(input.state_dir, token);
   const { store, scratchStore } = openSupervisorStore(input);
-  let kernelBus: ReturnType<typeof createSupervisorBus>;
+  let kernelBus: KernelBus;
   try {
     kernelBus = createSupervisorBus(input, store, configs, token);
   } catch (err) {
@@ -433,15 +433,15 @@ export async function startServerSupervisor(input: SupervisorInput): Promise<Ser
   }
 
   const projectionOf = async (config: ServerConfig): Promise<ServerProjection> =>
-    projectServerHealthCore(config.id, await kernelBus.health(config.id), input.commitSeq());
+    projectServerHealthCore(config.id, await kernelBus.health(config.id), input.commit_seq());
 
   const vaultVia = async <M extends VaultMethod>(method: M, req: IpcRequestMap[M]): Promise<IpcResponseMap[M]> => {
-    if (input.profile !== "isolated" && input.vaultHandler !== undefined)
-      return callEmbeddedVaultHandler(input.vaultHandler, method, req, ["vault:*"]);
+    if (input.profile !== "isolated" && input.vault_handler !== undefined)
+      return callEmbeddedVaultHandler(input.vault_handler, method, req, ["vault:*"]);
     return kernelBus.call(method, req, { rights: ["*"] });
   };
 
-  const sqlViewQuery = async (query: SqlViewQueryInput): Promise<ViewEnvelope> => {
+  const sql_view_query = async (query: SqlViewQueryInput): Promise<ViewEnvelope> => {
     const server = configs.find((config) => config.kind === "sql_view");
     if (server === undefined)
       failCore(
@@ -464,14 +464,14 @@ export async function startServerSupervisor(input: SupervisorInput): Promise<Ser
   };
 
   return {
-    stateDir: input.stateDir,
+    state_dir: input.state_dir,
     token,
     profile: input.profile,
-    serverConfig: (id) => byId.get(id),
-    restartServer: (id) => kernelBus.restartServer(id),
+    server_config: (id) => byId.get(id),
+    restart_server: (id) => kernelBus.restartServer(id),
     projections: async () => Promise.all(configs.map(projectionOf)),
-    sqlViewQuery,
-    queryRoute: async (req) => {
+    sql_view_query,
+    query_route: async (req) => {
       if (!byId.has(req.provider))
         failCore(DiagCode.E_IO_UPSTREAM, `view provider ${req.provider} is not a configured server`, "engine", { retryable: true });
       return kernelBus.queryRoute(req);
@@ -481,10 +481,10 @@ export async function startServerSupervisor(input: SupervisorInput): Promise<Ser
         throw contractError(`unknown view provider ${req.provider}; data repair expects a cell ref or configured provider`);
       return kernelBus.repair(req);
     },
-    vaultScan: async (text) => vaultVia("vault.scan", { text }),
-    vaultSecretSet: async (vaultRef, secret) => vaultVia("vault.secret_set", { vault_ref: vaultRef, secret }),
-    vaultReload: async (vaultRefs) => vaultVia("vault.reload", { vault_refs: vaultRefs }),
-    vaultCheck: async (vaultRefs) => vaultVia("vault.check", { vault_refs: vaultRefs }),
+    vault_scan: async (text) => vaultVia("vault.scan", { text }),
+    vault_secret_set: async (vaultRef, secret) => vaultVia("vault.secret_set", { vault_ref: vaultRef, secret }),
+    vault_reload: async (vaultRefs) => vaultVia("vault.reload", { vault_refs: vaultRefs }),
+    vault_check: async (vaultRefs) => vaultVia("vault.check", { vault_refs: vaultRefs }),
     stop: async () => {
       try {
         await kernelBus.stop();

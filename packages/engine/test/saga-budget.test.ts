@@ -64,7 +64,7 @@ describe("budget continuation law", () => {
   test("engine fault refund returns continuation debit to root only", () => {
     const plan = planTurnFaultCore({
       signal: signalRow({ causation_id: "sig_parent" }),
-      errorCode: DiagCode.E_WORKER_CRASH,
+      error_code: DiagCode.E_WORKER_CRASH,
       culprit: "engine",
       reason: "boom",
       nowMs: 1_000,
@@ -76,7 +76,7 @@ describe("budget continuation law", () => {
     expect(plan.refundBudgetPermitIds).toEqual(["perm_root"]);
     const externalPlan = planTurnFaultCore({
       signal: signalRow({}),
-      errorCode: DiagCode.E_WORKER_CRASH,
+      error_code: DiagCode.E_WORKER_CRASH,
       culprit: "engine",
       reason: "boom",
       nowMs: 1_000,

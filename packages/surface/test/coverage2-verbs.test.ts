@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type EngineStore, type ServerSupervisor, openEngineStore } from "@capcli/engine";
-import { loadRuntimeSnapshot } from "@capcli/governance";
+import { loadRuntimeSnapshot } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
   DEFAULT_SYSTEM_BLOBS,
@@ -14,13 +14,13 @@ import {
   type SchemaNode,
   validateVerbArgs,
 } from "@capcli/protocol";
+import { resolveRequestPermit } from "../src/bus.wire.js";
 import { startDaemonLoop } from "../src/daemon-runtime.wire.js";
 import type { MirrorController } from "../src/daemon-runtime.wire.js";
 import { fixtureViewIds, resolveFixtureTarget, runReplayDlq } from "../src/emit.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "../src/permit.wire.js";
 import { runStatusVerb, statusBlockingReasons } from "../src/projection.wire.js";
-import { resolveRequestPermit } from "../src/rpc.wire.js";
 import type { RemoteControlRpc, SurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];
@@ -31,18 +31,18 @@ let store: EngineStore;
 let rootAuth: AuthenticatedPermit;
 
 const noRpc: RemoteControlRpc = {
-  invokeControlVerb: async () => {
+  invoke_control_verb: async () => {
     throw new Error("no rpc in coverage2 surface test");
   },
 };
 
 const ctxFor = (over: Partial<SurfaceContext> = {}): SurfaceContext => ({
   mode: "local",
-  workspaceDir: ws,
-  stateDir: join(ws, ".capcli"),
-  storePath: join(ws, ".capcli", "private", "capcli.db"),
-  isTty: false,
-  hostUid: process.getuid?.(),
+  workspace_dir: ws,
+  state_dir: join(ws, ".capcli"),
+  store_path: join(ws, ".capcli", "private", "capcli.db"),
+  is_tty: false,
+  host_uid: process.getuid?.(),
   ...over,
 });
 
@@ -53,7 +53,7 @@ beforeAll(async () => {
   const init = await runInitVerb(ctx, { seed: true }, [], noRpc);
   expect(init.ok).toBe(true);
   rootToken = readFileSync(join(ws, ".capcli", "private", "keys", "root.key"), "utf8").trim();
-  store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir });
+  store = openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ws, state_dir: ctx.state_dir });
   rootAuth = resolveRequestPermit(store, ctx, { permit: rootToken });
 });
 
@@ -63,18 +63,18 @@ afterAll(() => {
 });
 
 const fakeSupervisor = (over: Partial<ServerSupervisor>): ServerSupervisor => ({
-  stateDir: ctx.stateDir,
+  state_dir: ctx.state_dir,
   token: "tok",
   projections: async () => [],
-  queryRoute: async () => ({ items: [], pagination: { has_more: false, next_cursor: null }, read_epoch: 0, taint: "clean" }),
+  query_route: async () => ({ items: [], pagination: { has_more: false, next_cursor: null }, read_epoch: 0, taint: "clean" }),
   repair: async () => ({ rebuilt: true, high_water_commit_seq: 0, quarantined_count: 0 }),
-  vaultScan: async () => ({ leaked: false }),
-  vaultSecretSet: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
-  vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
-  vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
-  serverConfig: () => undefined,
+  vault_scan: async () => ({ leaked: false }),
+  vault_secret_set: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+  vault_reload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+  vault_check: async (refs) => ({ ok: true, checked_count: refs.length }),
+  server_config: () => undefined,
   profile: "embedded",
-  sqlViewQuery: async () => ({
+  sql_view_query: async () => ({
     items: [],
     pagination: { has_more: false, next_cursor: null },
     view_sha256: "0".repeat(64),
@@ -82,7 +82,7 @@ const fakeSupervisor = (over: Partial<ServerSupervisor>): ServerSupervisor => ({
     read_epoch: 0,
     taint: "clean" as const,
   }),
-  restartServer: async () => undefined,
+  restart_server: async () => undefined,
   stop: async () => undefined,
   ...over,
 });
@@ -93,7 +93,7 @@ describe("permit secret verbs", () => {
     const secretCtx = {
       ...ctx,
       supervisor: fakeSupervisor({
-        vaultReload: async (refs) => {
+        vault_reload: async (refs) => {
           seen.push(refs);
           return { reloaded_count: 1, vault_backend: "plaintext", env_sourced_refs: ["vault://api_sk"] };
         },
@@ -113,7 +113,7 @@ describe("permit secret verbs", () => {
     const secretCtx = {
       ...ctx,
       supervisor: fakeSupervisor({
-        vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "aes256gcm", env_sourced_refs: [] }),
+        vault_reload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "aes256gcm", env_sourced_refs: [] }),
       }),
     };
     const result = await runPermitSecretReloadVerb(store, rootAuth, secretCtx, "api_sk");
@@ -131,7 +131,7 @@ describe("permit secret verbs", () => {
     const remoteCtx = {
       ...ctxFor({ mode: "remote" }),
       supervisor: fakeSupervisor({
-        vaultSecretSet: async (ref, secret) => {
+        vault_secret_set: async (ref, secret) => {
           carried.push(`${ref}:${secret}`);
           return { vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" };
         },
@@ -268,17 +268,17 @@ describe("daemon loop", () => {
   test("recovery mode is inert", async () => {
     const loop = startDaemonLoop({
       activeStore: store,
-      opts: { env: "dev", workspaceDir: ws, stateDir: ctx.stateDir, webhookAddr: "127.0.0.1:0", recovery: true },
-      bundlesDir: join(ctx.stateDir, "private", "bundles"),
+      opts: { env: "dev", workspace_dir: ws, state_dir: ctx.state_dir, webhook_addr: "127.0.0.1:0", recovery: true },
+      bundlesDir: join(ctx.state_dir, "private", "bundles"),
       journalArchiveDir: null,
       initialBundleSha: null,
       initialResources: {},
       mirror: fakeMirror([]),
       withMirrorLock: async (fn) => fn(),
       reloadRuntime: () => ({
-        ...loadRuntimeSnapshot(store, ctx.stateDir),
-        activeBundleSha: null,
-        journalArchiveDir: null,
+        ...loadRuntimeSnapshot(store, ctx.state_dir),
+        active_bundle_sha: null,
+        journal_archive_dir: null,
         resources: {},
         webhooks: [],
       }),
@@ -295,16 +295,22 @@ describe("daemon loop", () => {
     let webhookReloads = 0;
     const loop = startDaemonLoop({
       activeStore: store,
-      opts: { env: "dev", workspaceDir: ws, stateDir: ctx.stateDir, webhookAddr: "127.0.0.1:0" },
-      bundlesDir: join(ctx.stateDir, "private", "bundles"),
-      journalArchiveDir: join(ctx.stateDir, "private", "journal-archive"),
+      opts: { env: "dev", workspace_dir: ws, state_dir: ctx.state_dir, webhook_addr: "127.0.0.1:0" },
+      bundlesDir: join(ctx.state_dir, "private", "bundles"),
+      journalArchiveDir: join(ctx.state_dir, "private", "journal-archive"),
       initialBundleSha: "stale-sha-that-differs",
       initialResources: {},
       mirror: fakeMirror(failures),
       withMirrorLock: async (fn) => fn(),
       reloadRuntime: () => {
         reloads += 1;
-        return { ...loadRuntimeSnapshot(store, ctx.stateDir), activeBundleSha: null, journalArchiveDir: null, resources: {}, webhooks: [] };
+        return {
+          ...loadRuntimeSnapshot(store, ctx.state_dir),
+          active_bundle_sha: null,
+          journal_archive_dir: null,
+          resources: {},
+          webhooks: [],
+        };
       },
       onReloadWebhooks: async () => {
         webhookReloads += 1;
@@ -326,8 +332,8 @@ describe("daemon loop", () => {
     let reloadAttempts = 0;
     const loop = startDaemonLoop({
       activeStore: store,
-      opts: { env: "dev", workspaceDir: ws, stateDir: ctx.stateDir, webhookAddr: "127.0.0.1:0" },
-      bundlesDir: join(ctx.stateDir, "private", "bundles"),
+      opts: { env: "dev", workspace_dir: ws, state_dir: ctx.state_dir, webhook_addr: "127.0.0.1:0" },
+      bundlesDir: join(ctx.state_dir, "private", "bundles"),
       journalArchiveDir: null,
       initialBundleSha: "stale-sha-that-differs",
       initialResources: {},

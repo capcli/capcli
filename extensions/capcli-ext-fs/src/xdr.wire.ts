@@ -2,7 +2,7 @@ import { DiagCode, decodeUtf8, utf8Bytes } from "@capcli/protocol";
 import { FsDiagError, NFS3ERR_INVAL } from "./errno.core.js";
 
 const fail = (message: string): never => {
-  throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, message, { nfsStatus: NFS3ERR_INVAL, exitCode: 1, garbageArgs: true });
+  throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, message, { nfs_status: NFS3ERR_INVAL, exit_code: 1, garbage_args: true });
 };
 
 const padLength = (length: number): number => (4 - (length % 4)) % 4;
@@ -227,14 +227,14 @@ export function encodeRecord(payload: Uint8Array, fragmentSize: number = DEFAULT
 }
 
 export class RecordReassembler {
-  private readonly maxRecordSize: number;
+  private readonly max_record_size: number;
   private buffered: Uint8Array = new Uint8Array(0);
   private fragments: Uint8Array[] = [];
   private recordLength = 0;
 
-  constructor(maxRecordSize: number = DEFAULT_MAX_RECORD) {
-    if (!Number.isInteger(maxRecordSize) || maxRecordSize < 1) fail(`max record size out of range: ${maxRecordSize}`);
-    this.maxRecordSize = maxRecordSize;
+  constructor(max_record_size: number = DEFAULT_MAX_RECORD) {
+    if (!Number.isInteger(max_record_size) || max_record_size < 1) fail(`max record size out of range: ${max_record_size}`);
+    this.max_record_size = max_record_size;
   }
 
   push(chunk: Uint8Array): Uint8Array[] {
@@ -248,11 +248,11 @@ export class RecordReassembler {
       const header = new DataView(this.buffered.buffer, this.buffered.byteOffset, 4).getUint32(0, false);
       const last = (header & 0x80000000) !== 0;
       const fragmentLength = header & 0x7fffffff;
-      if (this.recordLength + fragmentLength > this.maxRecordSize) {
+      if (this.recordLength + fragmentLength > this.max_record_size) {
         this.buffered = new Uint8Array(0);
         this.fragments = [];
         this.recordLength = 0;
-        fail(`record exceeds max size ${this.maxRecordSize}`);
+        fail(`record exceeds max size ${this.max_record_size}`);
       }
       if (this.buffered.length < 4 + fragmentLength) break;
       const fragment = this.buffered.slice(4, 4 + fragmentLength);

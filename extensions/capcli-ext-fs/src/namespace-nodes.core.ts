@@ -16,15 +16,15 @@ export interface LastError {
 export type CellFormat = "json" | "yaml";
 
 export interface FsNamespaceOptions {
-  readonly cellFormats?: Readonly<Record<string, CellFormat>> | undefined;
-  readonly startTimeMs?: number | undefined;
+  readonly cell_formats?: Readonly<Record<string, CellFormat>> | undefined;
+  readonly start_time_ms?: number | undefined;
   readonly mounts?: MountConfig | undefined;
-  readonly handleSecret?: string | undefined;
+  readonly handle_secret?: string | undefined;
 }
 
 export interface WriteBufferStore {
   bufferBytes(path: string): Uint8Array | undefined;
-  bufferNames(cellType: string): readonly string[];
+  bufferNames(cell_type: string): readonly string[];
   onBaseline(node: FsNode): void;
 }
 
@@ -34,10 +34,10 @@ export interface FsNode {
   readonly path: string;
   readonly name: string;
   readonly kind: NodeKind;
-  readonly isDir: boolean;
-  readonly cellType: string | undefined;
-  readonly partitionKey: string | undefined;
-  readonly viewId: string | undefined;
+  readonly is_dir: boolean;
+  readonly cell_type: string | undefined;
+  readonly partition_key: string | undefined;
+  readonly view_id: string | undefined;
   readonly format: CellFormat | undefined;
 }
 
@@ -48,8 +48,8 @@ export interface FsNodeStat {
   readonly nlink: number;
   readonly fileid: bigint;
   readonly fsid: bigint;
-  readonly mtimeSec: number;
-  readonly mtimeNsec: number;
+  readonly mtime_sec: number;
+  readonly mtime_nsec: number;
   readonly change: bigint;
   readonly handle: Uint8Array;
 }
@@ -67,32 +67,32 @@ export const lastErrorNode = (): FsNode => ({
   path: "/.last_error",
   name: ".last_error",
   kind: "last_error",
-  isDir: false,
-  cellType: undefined,
-  partitionKey: undefined,
-  viewId: undefined,
+  is_dir: false,
+  cell_type: undefined,
+  partition_key: undefined,
+  view_id: undefined,
   format: undefined,
 });
 
-export const viewFileNode = (path: string, name: string, viewId: string): FsNode => ({
+export const viewFileNode = (path: string, name: string, view_id: string): FsNode => ({
   path,
   name,
   kind: "view_file",
-  isDir: false,
-  cellType: undefined,
-  partitionKey: undefined,
-  viewId,
+  is_dir: false,
+  cell_type: undefined,
+  partition_key: undefined,
+  view_id,
   format: undefined,
 });
 
-export const cellFileNode = (path: string, name: string, kind: "buffer_file" | "all_jsonl" | "all_toon", cellType: string): FsNode => ({
+export const cellFileNode = (path: string, name: string, kind: "buffer_file" | "all_jsonl" | "all_toon", cell_type: string): FsNode => ({
   path,
   name,
   kind,
-  isDir: false,
-  cellType,
-  partitionKey: undefined,
-  viewId: undefined,
+  is_dir: false,
+  cell_type,
+  partition_key: undefined,
+  view_id: undefined,
   format: undefined,
 });
 

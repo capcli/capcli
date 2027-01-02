@@ -5,13 +5,13 @@ import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs, utf8Bytes } from "@capcli/protocol";
 import { matchesMetaTagsCore } from "@capcli/protocol";
 import { hmacSha256Hex, zstdCompressBytes } from "@capcli/runtime";
-import { insertSignalInTxn } from "../src/cell.wire.js";
 import { planTurnCommitCore } from "../src/dispatch.core.js";
 import type { ClaimedTurnContext, EngineStore, JournalInsert, JournalRow, SignalRow } from "../src/engine.types.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { insertJournalInTxn } from "../src/journal.wire.js";
 import { bundleChangedEntryCore, handleLogSnapshot, handleLogTail } from "../src/log.wire.js";
 import { commitTurnPlan } from "../src/outbox.wire.js";
+import { insertSignalInTxn } from "../src/signal-queue.wire.js";
 import { bumpMutationSeq, inImmediateTxn, withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
@@ -494,9 +494,9 @@ describe("fs-ext log core helpers", () => {
 
 describe("fs-ext real delete turn tombstone", () => {
   const turnCtx = (liveEpoch: number): ClaimedTurnContext => ({
-    cellType: "order",
+    cell_type: "order",
     cellMode: "partitioned",
-    partitionKey: "ord_1",
+    partition_key: "ord_1",
     cellTaint: "clean",
     lastTs: 0,
     preStateJson: null,
@@ -530,9 +530,9 @@ describe("fs-ext real delete turn tombstone", () => {
     cellSchemaVers: {},
     vaultRefs: [],
   });
-  const runTurn = (store: EngineStore, signalId: string, mode: "set" | "delete", liveEpoch: number, nowMs: number): void => {
+  const runTurn = (store: EngineStore, signal_id: string, mode: "set" | "delete", liveEpoch: number, nowMs: number): void => {
     const signal: SignalRow = {
-      id: signalId,
+      id: signal_id,
       target: mode === "set" ? "order:ord_1.create" : "order:ord_1.remove",
       partition_key: "ord_1",
       target_cell: "order",
@@ -540,11 +540,11 @@ describe("fs-ext real delete turn tombstone", () => {
       permit_id: "perm_1",
       root_id: "perm_1",
       scope_key: "tenant_a",
-      corr_id: `corr_${signalId}`,
+      corr_id: `corr_${signal_id}`,
       causation_id: null,
       cancel_key: null,
       deliver_at: nowMs,
-      idempotency_key: `idem_${signalId}`,
+      idempotency_key: `idem_${signal_id}`,
       priority: "WORK",
       schema_ver: 1,
       precondition_json: null,
@@ -556,7 +556,7 @@ describe("fs-ext real delete turn tombstone", () => {
     };
     inImmediateTxn(store, (db) => {
       insertSignalInTxn(store, db, signal);
-      db.run("UPDATE signals SET status = 'leased' WHERE id = ?", [signalId]);
+      db.run("UPDATE signals SET status = 'leased' WHERE id = ?", [signal_id]);
     });
     const plan = planTurnCommitCore({
       signal,

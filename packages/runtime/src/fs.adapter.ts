@@ -1,6 +1,7 @@
 import {
   constants,
   type BigIntStats,
+  type Stats,
   chmodSync,
   closeSync,
   copyFileSync,
@@ -72,7 +73,7 @@ function assertConfinedComponents(confined: ConfinedTarget, rawRelPath: string, 
   let probe = confined.root;
   for (let idx = 0; idx < segments.length; idx += 1) {
     probe = join(probe, segments[idx] ?? "");
-    let st: ReturnType<typeof lstatSync>;
+    let st: Stats;
     try {
       st = lstatSync(probe);
     } catch (err) {
@@ -85,7 +86,7 @@ function assertConfinedComponents(confined: ConfinedTarget, rawRelPath: string, 
   }
 }
 
-interface FileStat {
+export interface FileStat {
   readonly size: number;
   readonly mode: number;
   readonly uid: number;
@@ -210,12 +211,8 @@ export function removeTree(path: string): void {
   rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }
 
-function renameWithRetry(fromPath: string, toPath: string): void {
+export function renameWithRetry(fromPath: string, toPath: string): void {
   retryOnWindowsBusyCore(() => renameSync(fromPath, toPath), sleepSyncCore, IS_WIN32);
-}
-
-export function rename(fromPath: string, toPath: string): void {
-  renameWithRetry(fromPath, toPath);
 }
 
 export function chmodPath(path: string, mode: number): void {
@@ -523,7 +520,7 @@ export function writeConfinedFile(rootDir: string, rawRelPath: string, bytes: Ui
 }
 
 export function assertPrivateKeyFileMode(keyPath: string, label: string): void {
-  let st: ReturnType<typeof lstatSync>;
+  let st: Stats;
   try {
     st = lstatSync(keyPath);
   } catch {

@@ -7,7 +7,7 @@ import {
   contractFail,
   hasOwn,
   isArrayOf,
-  isPlainRecord,
+  isJcsObject,
   pickOneOf,
   propertyValueCore,
   validateSchemaNode,
@@ -59,7 +59,7 @@ export const checkedSchemaValue = <TValue>(schema: SchemaDef<TValue>, value: Jcs
   return isSchemaValue<TValue>(value, errs) ? value : contractFail(`${label} does not match its schema: ${errs.join("; ")}`);
 };
 const isEffect = (item: unknown): item is Effect => {
-  if (!isPlainRecord(item) || !hasOwn(item, "kind")) return false;
+  if (!isJcsObject(item) || !hasOwn(item, "kind")) return false;
   const kind = item["kind"];
   return typeof kind === "string" && pickOneOf(EFFECT_KINDS, kind) !== undefined;
 };

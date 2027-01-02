@@ -2,7 +2,8 @@ import {
   type CutoverCommitResult,
   type EngineStore,
   type MirrorBinding,
-  assertAgentIntent,
+  type SignedStagedBundle,
+  assertAgentIntentCore,
   assertEnvMatch,
   assertMirrorFreshForWrite,
   cellWorkerPath,
@@ -11,6 +12,7 @@ import {
   countAffectedCells,
   createBackupSnapshot,
   governanceSnapshotWorkerOpts,
+  loadStagedBundle,
   openEngineStore,
   pendingApplies,
   readActiveRegistry,
@@ -31,8 +33,6 @@ import {
   FROZEN_LIMITS,
   type FullCutoverCommitInput,
   type Principal,
-  type QueuedApplyRow,
-  type QueuedApplyStatus,
   type RegistryJson,
   type RiskCard,
   type RuntimeEnv,
@@ -52,14 +52,12 @@ import {
 import { createSemaphore, joinPath, nowMs, sha256Hex } from "@capcli/runtime";
 import {
   bundleArtifactsWithSig,
-  loadStagedBundle,
   materializeStagedBundle,
   promotePublicSdkContracts,
   verifyAndSignBundle,
   writeContractsDts,
 } from "./bundle.wire.js";
 import { buildSemanticRiskCardCore, classifyBundleDiffCore, computeChangedCellIdsCore } from "./diff.core.js";
-import type { SignedStagedBundle } from "./verify.types.js";
 
 type ApplyGateDecision = "auto" | "confirm";
 
@@ -92,23 +90,20 @@ export function evaluateApplyGateMatrixCore(
 }
 
 export const buildApplyDecisionCore = (input: {
-  readonly bundleSha: string;
-  readonly changeClass: ChangeClass;
+  readonly bundle_sha: string;
+  readonly change_class: ChangeClass;
   readonly outcome: ApplyResult["outcome"];
-  readonly riskCard: RiskCard;
-  readonly pendingId?: string | undefined;
-  readonly snapshotId?: string | undefined;
-}): ApplyResult => {
-  const { bundleSha, changeClass, outcome, riskCard, pendingId, snapshotId } = input;
-  return {
-    outcome,
-    bundle_sha256: bundleSha,
-    change_class: changeClass,
-    risk_card: riskCard,
-    ...optField("pending_id", pendingId),
-    ...optField("snapshot_id", snapshotId),
-  };
-};
+  readonly risk_card: RiskCard;
+  readonly pending_id?: string | undefined;
+  readonly snapshot_id?: string | undefined;
+}): ApplyResult => ({
+  outcome: input.outcome,
+  bundle_sha256: input.bundle_sha,
+  change_class: input.change_class,
+  risk_card: input.risk_card,
+  ...optField("pending_id", input.pending_id),
+  ...optField("snapshot_id", input.snapshot_id),
+});
 
 export function assertQueuedApplyQuota(pendingForRoot: number, maxPending: number): void {
   if (pendingForRoot >= maxPending) {
@@ -190,17 +185,6 @@ async function drainLeasedTurns(store: EngineStore, timeoutMs: number, startMs: 
   if (drained !== true) failCore(DiagCode.E_TXN_TIMEOUT, "leased turns active during cutover; retry cutover", "engine");
 }
 
-export const insertPendingApply = (store: EngineStore, row: QueuedApplyRow, now_ms: number): QueuedApplyRow =>
-  pendingApplies(store).insert(row, now_ms);
-export const getPendingApply = (store: EngineStore, pendingId: string): QueuedApplyRow | null => pendingApplies(store).get(pendingId);
-export const listPendingApplies = (store: EngineStore, status?: QueuedApplyStatus): readonly QueuedApplyRow[] =>
-  pendingApplies(store).list(status);
-export const countPendingAppliesForRoot = (store: EngineStore, rootId: string): number => pendingApplies(store).countForRoot(rootId);
-export const transitionPendingApply = (store: EngineStore, pendingId: string, to: QueuedApplyStatus, now_ms: number): QueuedApplyRow =>
-  pendingApplies(store).transition(pendingId, to, now_ms);
-export const refreshPendingApplyBase = (store: EngineStore, pendingId: string, base: string | null, now_ms: number): QueuedApplyRow =>
-  pendingApplies(store).refreshBase(pendingId, base, now_ms);
-
 const writePendingApply = async <T>(store: EngineStore, mirror: MirrorBinding | undefined, writeNowMs: number, fn: () => T): Promise<T> => {
   const lease = await assertMirrorFreshForWrite(store, mirror, writeNowMs);
   const result = fn();
@@ -213,50 +197,49 @@ interface StagePendingApplyInput {
   readonly bundle: SignedStagedBundle;
   readonly env: RuntimeEnv;
   readonly options: ApplyOptions;
-  readonly changeClass: ChangeClass;
-  readonly riskCard: RiskCard;
-  readonly maxPendingApplies: number;
-  readonly timeoutMs: number;
+  readonly change_class: ChangeClass;
+  readonly risk_card: RiskCard;
+  readonly max_pending_applies: number;
+  readonly timeout_ms: number;
   readonly now_ms: number;
   readonly mirror?: MirrorBinding | undefined;
 }
 
 async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyResult> {
-  const { store, bundle, env, options, changeClass, riskCard, maxPendingApplies, timeoutMs, now_ms: createdAt, mirror } = input;
-  const existing = listPendingApplies(store, "pending").find(
-    (item) => item.bundle_sha256 === bundle.bundle_sha256 && item.root_id === options.root_id && item.env === env,
-  );
+  const { store, bundle, env, options, change_class, risk_card, max_pending_applies, timeout_ms, now_ms: createdAt, mirror } = input;
+  const existing = pendingApplies(store)
+    .list("pending")
+    .find((item) => item.bundle_sha256 === bundle.bundle_sha256 && item.root_id === options.root_id && item.env === env);
   const outcome = options.stage ? "staged" : "pending_approval";
   if (existing !== undefined) {
     const refreshed =
       existing.base_bundle_sha === (options.base_bundle_sha ?? null)
         ? existing
         : await writePendingApply(store, mirror, createdAt, () =>
-            refreshPendingApplyBase(store, existing.id, options.base_bundle_sha ?? null, createdAt),
+            pendingApplies(store).refresh_base(existing.id, options.base_bundle_sha ?? null, createdAt),
           );
-    return buildApplyDecisionCore({ bundleSha: bundle.bundle_sha256, changeClass, outcome, riskCard, pendingId: refreshed.id });
+    return buildApplyDecisionCore({ bundle_sha: bundle.bundle_sha256, change_class, outcome, risk_card, pending_id: refreshed.id });
   }
-  assertQueuedApplyQuota(countPendingAppliesForRoot(store, options.root_id), maxPendingApplies);
+  assertQueuedApplyQuota(pendingApplies(store).count_for_root(options.root_id), max_pending_applies);
   const stageSnap = createBackupSnapshot(store, options.snapshot_dir, createdAt);
   const materialized = materializeStagedBundle(options.bundles_dir, bundle, env);
   if (options.stage) {
-    const snapStore = openEngineStore(stageSnap.file_path, { kind: "bootstrap" });
+    const snap_store = openEngineStore(stageSnap.file_path, { kind: "bootstrap" });
     try {
-      await collectPendingUpcasts(snapStore, materialized.bundle_dir, materialized.registry, timeoutMs);
+      await collectPendingUpcasts(snap_store, materialized.bundle_dir, materialized.registry, timeout_ms);
     } finally {
-      snapStore.close();
+      snap_store.close();
     }
   }
   const pending = await writePendingApply(store, mirror, createdAt, () =>
-    insertPendingApply(
-      store,
+    pendingApplies(store).insert(
       {
         id: `${bundle.bundle_sha256}_${options.root_id}_${env}`,
         root_id: options.root_id,
         bundle_sha256: bundle.bundle_sha256,
         base_bundle_sha: options.base_bundle_sha ?? null,
         env,
-        change_class: changeClass,
+        change_class,
         proposed_by: options.proposed_by,
         created_at: createdAt,
         status: "pending",
@@ -265,30 +248,30 @@ async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyRe
     ),
   );
   return buildApplyDecisionCore({
-    bundleSha: bundle.bundle_sha256,
-    changeClass,
+    bundle_sha: bundle.bundle_sha256,
+    change_class,
     outcome,
-    riskCard,
-    pendingId: pending.id,
-    snapshotId: stageSnap.snapshot_id,
+    risk_card,
+    pending_id: pending.id,
+    snapshot_id: stageSnap.snapshot_id,
   });
 }
 
-type VaultCheckCallback = (refs: readonly VaultRef[]) => Promise<void>;
+type VaultCheckFn = (refs: readonly VaultRef[]) => Promise<void>;
 
 export async function assertBundleVaultSecretsResolvable(
   bundle: SignedStagedBundle,
-  vaultCheck?: VaultCheckCallback | undefined,
+  vault_check?: VaultCheckFn | undefined,
   env?: RuntimeEnv | undefined,
 ): Promise<void> {
   if (bundle.vault_refs.length === 0) return;
-  if (vaultCheck === undefined)
+  if (vault_check === undefined)
     failCore(
       env === "prod" ? DiagCode.E_MISSING_SECRET : DiagCode.E_CONTRACT_VIOLATION,
-      `bundle vault_refs ${bundle.vault_refs.join(", ")} require an injected vaultCheck checker; wire vault.check through the supervisor into applyBundleCutover/resolveQueuedApply`,
+      `bundle vault_refs ${bundle.vault_refs.join(", ")} require an explicit vault_check input; wire vault.check through the supervisor into applyBundleCutover/resolveQueuedApply`,
       "engine",
     );
-  await vaultCheck(bundle.vault_refs);
+  await vault_check(bundle.vault_refs);
 }
 
 function materializeAppliedBundle(options: ApplyOptions, bundle: SignedStagedBundle, env: RuntimeEnv): SignedStagedBundle {
@@ -298,24 +281,25 @@ function materializeAppliedBundle(options: ApplyOptions, bundle: SignedStagedBun
   return materialized;
 }
 
-export interface ApplySeam {
+export interface ApplyCutoverInput {
   readonly direction?: "forward" | "rollback" | undefined;
-  readonly vaultCheck?: VaultCheckCallback | undefined;
+  readonly vault_check?: VaultCheckFn | undefined;
   readonly mirror?: MirrorBinding | undefined;
+  readonly now_ms?: number | undefined;
 }
 
-async function applyBundleCutoverAt(
+export async function applyBundleCutover(
   store: EngineStore,
   bundle: SignedStagedBundle,
   prevRegistry: RegistryJson | null,
   options: ApplyOptions,
-  limits: SystemLimits | undefined,
-  startMs: number,
-  seam: ApplySeam = {},
+  limits?: SystemLimits,
+  input: ApplyCutoverInput = {},
 ): Promise<ApplyResult> {
+  const startMs = input.now_ms ?? nowMs();
   const env = assertEnvMatch(store, options.env);
   const verifiedBundle = verifyAndSignBundle(bundle, options, env);
-  assertAgentIntent(options.principal, env, options.intent);
+  assertAgentIntentCore(options.principal, env, options.intent);
   assertBaseBundleCasCore(prevRegistry?.bundle_sha256 ?? null, options.base_bundle_sha);
   const effectiveLimits = limits ?? prevRegistry?.limits ?? verifiedBundle.registry.limits;
   const changeClass = classifyBundleDiffCore(prevRegistry, verifiedBundle.registry);
@@ -329,15 +313,15 @@ async function applyBundleCutoverAt(
       bundle: verifiedBundle,
       env,
       options,
-      changeClass,
-      riskCard,
-      maxPendingApplies: effectiveLimits.max_pending_applies,
-      timeoutMs: effectiveLimits.timeout_ms,
+      change_class: changeClass,
+      risk_card: riskCard,
+      max_pending_applies: effectiveLimits.max_pending_applies,
+      timeout_ms: effectiveLimits.timeout_ms,
       now_ms: startMs,
-      mirror: seam.mirror,
+      mirror: input.mirror,
     });
   }
-  await assertBundleVaultSecretsResolvable(verifiedBundle, seam.vaultCheck, env);
+  await assertBundleVaultSecretsResolvable(verifiedBundle, input.vault_check, env);
   let snapshotId: string | undefined;
   setCutoverLocked(store, true, startMs);
   try {
@@ -360,36 +344,25 @@ async function applyBundleCutoverAt(
       approve_pending_id: options.approve_pending_id,
       artifacts,
       now_ms: startMs,
-      direction: seam.direction,
-      mirror: seam.mirror,
+      direction: input.direction,
+      mirror: input.mirror,
     });
   } finally {
     setCutoverLocked(store, false, nowMs());
   }
   return buildApplyDecisionCore({
-    bundleSha: verifiedBundle.bundle_sha256,
-    changeClass,
+    bundle_sha: verifiedBundle.bundle_sha256,
+    change_class: changeClass,
     outcome: "applied",
-    riskCard,
-    pendingId: options.approve_pending_id,
-    snapshotId,
+    risk_card: riskCard,
+    pending_id: options.approve_pending_id,
+    snapshot_id: snapshotId,
   });
-}
-
-export async function applyBundleCutover(
-  store: EngineStore,
-  bundle: SignedStagedBundle,
-  prevRegistry: RegistryJson | null,
-  options: ApplyOptions,
-  limits?: SystemLimits,
-  seam: ApplySeam = {},
-): Promise<ApplyResult> {
-  return applyBundleCutoverAt(store, bundle, prevRegistry, options, limits, nowMs(), seam);
 }
 
 type QueuedApplyAction = "approve" | "reject";
 
-interface ResolveQueuedApplyInput extends ApplySeam {
+interface ResolveQueuedApplyInput extends ApplyCutoverInput {
   readonly store: EngineStore;
   readonly pending_id: string;
   readonly action: QueuedApplyAction;
@@ -411,27 +384,31 @@ export async function resolveQueuedApply(input: ResolveQueuedApplyInput): Promis
     snapshot_dir: snapshotDir,
     limits,
     direction,
-    vaultCheck,
+    vault_check,
     mirror,
   } = input;
   const startMs = nowMs();
   if (principal !== "human") failCore(DiagCode.E_SCOPE_DENIED, "pending apply resolution requires human principal", "caller");
-  const existing = listPendingApplies(store, "pending").find((item) => item.id === pendingId);
+  const existing = pendingApplies(store)
+    .list("pending")
+    .find((item) => item.id === pendingId);
   if (existing === undefined) failCore(DiagCode.E_CONTRACT_VIOLATION, `pending apply ${pendingId} not found`, "caller");
   const env = assertEnvMatch(store, existing.env);
   const prevRegistry = readActiveRegistry(store);
   if (action === "reject") {
-    const rejected = await writePendingApply(store, mirror, startMs, () => transitionPendingApply(store, pendingId, "rejected", startMs));
+    const rejected = await writePendingApply(store, mirror, startMs, () =>
+      pendingApplies(store).transition(pendingId, "rejected", startMs),
+    );
     return buildApplyDecisionCore({
-      bundleSha: rejected.bundle_sha256,
-      changeClass: rejected.change_class,
+      bundle_sha: rejected.bundle_sha256,
+      change_class: rejected.change_class,
       outcome: "rejected",
-      riskCard: { authority_delta: [], egress_delta: [], golden_changed: [], affected_cells: 0 },
-      pendingId: rejected.id,
+      risk_card: { authority_delta: [], egress_delta: [], golden_changed: [], affected_cells: 0 },
+      pending_id: rejected.id,
     });
   }
   const staged = loadStagedBundle(bundlesDir, existing.bundle_sha256, env);
-  return applyBundleCutoverAt(
+  return applyBundleCutover(
     store,
     staged,
     prevRegistry,
@@ -447,39 +424,38 @@ export async function resolveQueuedApply(input: ResolveQueuedApplyInput): Promis
       snapshot_dir: snapshotDir,
     },
     limits,
-    startMs,
-    { direction, vaultCheck, mirror },
+    { direction, vault_check, mirror, now_ms: startMs },
   );
 }
 
 export async function collectPendingUpcasts(
   store: EngineStore,
-  bundleDir: string,
+  bundle_dir: string,
   registry: RegistryJson,
   timeoutMs: number,
 ): Promise<{ readonly cell_upgrades: readonly CellStateUpgrade[]; readonly signal_upgrades: readonly SignalPayloadUpgrade[] }> {
   const workerOpts = governanceSnapshotWorkerOpts(store);
   const cellRows = readPendingUpcastCells(store).flatMap((row) => {
-    const targetCell = registry.cells[row.cellType];
-    if (targetCell === undefined || row.schemaVer === targetCell.schema_ver) return [];
-    if (row.schemaVer > targetCell.schema_ver) {
-      failCore(DiagCode.E_SCHEMA_DRIFT, `cell ${row.cellType} schema_ver ${row.schemaVer} > ${targetCell.schema_ver}`, "caller");
+    const targetCell = registry.cells[row.cell_type];
+    if (targetCell === undefined || row.schema_ver === targetCell.schema_ver) return [];
+    if (row.schema_ver > targetCell.schema_ver) {
+      failCore(DiagCode.E_SCHEMA_DRIFT, `cell ${row.cell_type} schema_ver ${row.schema_ver} > ${targetCell.schema_ver}`, "caller");
     }
     return [{ row, toVer: targetCell.schema_ver }];
   });
   const signalRows = readPendingUpcastSignals(store).flatMap((sig) => {
-    if (sig.payloadRef.startsWith("blob://"))
+    if (sig.payload_ref.startsWith("blob://"))
       failCore(
         DiagCode.E_SCHEMA_DRIFT,
-        `signal ${sig.signalId} payload ${sig.payloadRef} requires upcast; blob:// payloads cannot be upcast inline`,
+        `signal ${sig.signal_id} payload ${sig.payload_ref} requires upcast; blob:// payloads cannot be upcast inline`,
         "caller",
       );
     const parsed = parseSignalTarget(sig.target);
     if (parsed.kind !== "cell") return [];
     const targetCell = registry.cells[parsed.cell_id];
-    if (targetCell === undefined || sig.schemaVer === targetCell.schema_ver) return [];
-    if (sig.schemaVer > targetCell.schema_ver) {
-      failCore(DiagCode.E_SCHEMA_DRIFT, `signal ${sig.target} schema_ver ${sig.schemaVer} > ${targetCell.schema_ver}`, "caller");
+    if (targetCell === undefined || sig.schema_ver === targetCell.schema_ver) return [];
+    if (sig.schema_ver > targetCell.schema_ver) {
+      failCore(DiagCode.E_SCHEMA_DRIFT, `signal ${sig.target} schema_ver ${sig.schema_ver} > ${targetCell.schema_ver}`, "caller");
     }
     return [{ sig, cellId: parsed.cell_id, msgName: parsed.msg_name, toVer: targetCell.schema_ver }];
   });
@@ -488,16 +464,16 @@ export async function collectPendingUpcasts(
     cellRows.map(({ row, toVer }) =>
       semaphore.run(async (): Promise<CellStateUpgrade> => {
         const res = await runColdUpcastWorker(
-          cellWorkerPath(bundleDir, row.cellType),
-          { kind: "state", from_ver: row.schemaVer, to_ver: toVer, value: parseJcs(row.jsonState) },
+          cellWorkerPath(bundle_dir, row.cell_type),
+          { kind: "state", from_ver: row.schema_ver, to_ver: toVer, value: parseJcs(row.json_state) },
           timeoutMs,
           workerOpts,
         );
         return {
-          cell_type: row.cellType,
-          scope_key: row.scopeKey,
-          partition_key: row.partitionKey,
-          expected_epoch: row.stateEpoch,
+          cell_type: row.cell_type,
+          scope_key: row.scope_key,
+          partition_key: row.partition_key,
+          expected_epoch: row.state_epoch,
           to_schema_ver: toVer,
           next_json_state: canonicalizeJcs(res.value),
         };
@@ -508,12 +484,12 @@ export async function collectPendingUpcasts(
     signalRows.map(({ sig, cellId, msgName, toVer }) =>
       semaphore.run(async (): Promise<SignalPayloadUpgrade> => {
         const res = await runColdUpcastWorker(
-          cellWorkerPath(bundleDir, cellId),
-          { kind: "signal", from_ver: sig.schemaVer, to_ver: toVer, message: msgName, value: parseJcs(sig.payloadRef) },
+          cellWorkerPath(bundle_dir, cellId),
+          { kind: "signal", from_ver: sig.schema_ver, to_ver: toVer, message: msgName, value: parseJcs(sig.payload_ref) },
           timeoutMs,
           workerOpts,
         );
-        return { signal_id: sig.signalId, to_schema_ver: toVer, next_payload_ref: canonicalizeJcs(res.value) };
+        return { signal_id: sig.signal_id, to_schema_ver: toVer, next_payload_ref: canonicalizeJcs(res.value) };
       }),
     ),
   );

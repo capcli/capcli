@@ -1,7 +1,8 @@
 import { assertEntityId, hasCtrlChar } from "./constants.core.js";
-import { assertClosedKeys, reqNonEmptyStr } from "./decode.core.js";
+import { assertClosedKeys, decodeStruct } from "./decode.core.js";
 import { contractFail } from "./diagnostics.core.js";
-import { fromEntries, isArrayOf, isJcsObject, isValidJcsValueCore, objectEntries, pickOneOf } from "./primitives.core.js";
+import { isValidJcsValueCore } from "./jcs.core.js";
+import { fromEntries, isArrayOf, isJcsObject, objectEntries, pickOneOf } from "./record.core.js";
 import type { RegistryColumnType, RegistryFieldClass } from "./system.types.js";
 import type { JcsObject, JcsValue, SchemaLiteral, SchemaMeta, SchemaMetaMap, SchemaNode, SchemaPrimitiveKind } from "./wire.types.js";
 
@@ -141,10 +142,15 @@ const decodeWrapper =
 
 const decodeIoReply: KindDecoder = ({ raw, label, meta, fail }) => {
   assertClosedKeys(raw, ["kind", "resource", "op", "meta"], label);
+  const obj = decodeStruct(
+    { resource: raw["resource"], op: raw["op"] },
+    { resource: { kind: "string", non_empty: true }, op: { kind: "string", non_empty: true } },
+    { label, fail },
+  );
   return {
     kind: "io_reply",
-    resource: assertEntityId(reqNonEmptyStr(raw, "resource", { label: `${label} resource`, fail }), `${label} io_reply resource`),
-    op: assertEntityId(reqNonEmptyStr(raw, "op", { label: `${label} op`, fail }), `${label} io_reply op`),
+    resource: assertEntityId(obj.resource, `${label} io_reply resource`),
+    op: assertEntityId(obj.op, `${label} io_reply op`),
     meta,
   };
 };

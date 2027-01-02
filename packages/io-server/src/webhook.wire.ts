@@ -195,7 +195,7 @@ export async function handleWebhookIngress(args: {
   readonly secrets: readonly string[];
   readonly target_schema: SchemaNode;
   readonly require_clean: boolean;
-  readonly maxWebhookBytes?: number | undefined;
+  readonly max_webhook_bytes?: number | undefined;
 }): Promise<WebhookIngressResult> {
   const {
     host,
@@ -204,7 +204,7 @@ export async function handleWebhookIngress(args: {
     secrets,
     target_schema: targetSchema,
     require_clean: requireClean,
-    maxWebhookBytes = DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
+    max_webhook_bytes: maxWebhookBytes = DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
   } = args;
   if (resource.webhook === undefined) return { http_status: 400 };
   if (!Number.isSafeInteger(maxWebhookBytes) || maxWebhookBytes < 0) return { http_status: 413 };
@@ -249,8 +249,8 @@ export type WebhookServerOptions = MetricsAuthOptions & {
   readonly allow_plaintext_non_loopback?: boolean | undefined;
 };
 export type StartWebhookServerOptions = WebhookServerOptions & {
-  readonly maxWebhookBytes?: number | undefined;
-  readonly renderMetrics: () => string;
+  readonly max_webhook_bytes?: number | undefined;
+  readonly render_metrics: () => string;
 };
 
 const metricsAuthorized = (req: RawHttpRequest, loopbackBind: boolean, opts: WebhookServerOptions): boolean => {
@@ -298,7 +298,7 @@ export async function startWebhookHttpServer(input: {
       port,
       https: protocol === "https",
       ...(opts.tls !== undefined ? { tls: opts.tls } : {}),
-      requireBearer: false,
+      require_bearer: false,
       allow_plaintext_non_loopback: opts.allow_plaintext_non_loopback,
       https_message: "https webhook bind requires TLS cert/key options",
       plaintext_message:
@@ -334,7 +334,7 @@ export function startWebhookServer(
   opts: StartWebhookServerOptions,
 ): Promise<WebhookServerHandle> {
   const byId = new Map(entries.map((entry) => [entry.resource.id, entry]));
-  const getMaxBytes = (): number => opts.maxWebhookBytes ?? host.maxWebhookBytes() ?? DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes;
+  const getMaxBytes = (): number => opts.max_webhook_bytes ?? host.maxWebhookBytes() ?? DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes;
   return startWebhookHttpServer({
     addr,
     onWebhook: async (resourceId, input) => {
@@ -350,13 +350,13 @@ export function startWebhookServer(
           secrets,
           target_schema: found.target_schema,
           require_clean: found.require_clean,
-          maxWebhookBytes: getMaxBytes(),
+          max_webhook_bytes: getMaxBytes(),
         });
       } catch (err) {
         return { http_status: mapWebhookErrorStatus(err) };
       }
     },
-    onMetrics: opts.renderMetrics,
+    onMetrics: opts.render_metrics,
     getMaxWebhookBytes: getMaxBytes,
     opts,
   });

@@ -3,7 +3,7 @@ import { copyFileSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createE2eHarness, isRecord, makeE2eWork } from "./e2e-harness.wire.js";
 
-const h = createE2eHarness({ label: "escrow", exampleDir: import.meta.dir, workPrefix: "capcli-escrow-e2e-" });
+const h = createE2eHarness({ label: "escrow", example_dir: import.meta.dir, work_prefix: "capcli-escrow-e2e-" });
 const scriptDir = h.script_dir;
 const work = h.work;
 const seedWork = makeE2eWork("capcli-escrow-seed-");
@@ -27,14 +27,14 @@ const webhookPost = async (
   opts: {
     readonly path?: string;
     readonly secret?: string;
-    readonly offsetSec: number;
-    readonly contentType?: string;
-    readonly eventId?: string;
+    readonly offset_sec: number;
+    readonly content_type?: string;
+    readonly event_id?: string;
   },
 ): Promise<{ readonly status: number; readonly body: string }> => {
-  const ts = Math.floor(Date.now() / 1000) + opts.offsetSec;
+  const ts = Math.floor(Date.now() / 1000) + opts.offset_sec;
   const body = JSON.stringify({
-    ...(opts.eventId === undefined ? {} : { id: opts.eventId }),
+    ...(opts.event_id === undefined ? {} : { id: opts.event_id }),
     created: ts,
     data: { object: { id: "pi_sim_100", amount_received: 150_000, metadata: { scope_key: "tenant_acme", order_id: "ord_900" } } },
   });
@@ -43,7 +43,7 @@ const webhookPost = async (
     .digest("hex");
   const res = await fetch(`http://${addr}${opts.path ?? "/webhooks/stripe"}`, {
     method: "POST",
-    headers: { "content-type": opts.contentType ?? "application/json", "stripe-signature": `t=${ts},v1=${sig}` },
+    headers: { "content-type": opts.content_type ?? "application/json", "stripe-signature": `t=${ts},v1=${sig}` },
     body,
   });
   return { status: res.status, body: await res.text() };
@@ -268,39 +268,39 @@ const main = async (): Promise<void> => {
   h.state.permit = agentPermit;
 
   h.step("webhook_ingress");
-  expectWebhookStatus((await webhookPost(addr, { offsetSec: 0 })).status, 202, "valid");
-  expectWebhookStatus((await webhookPost(addr, { secret: "whsec_wrong", offsetSec: 0 })).status, 401, "wrong_secret");
-  expectWebhookStatus((await webhookPost(addr, { offsetSec: -3_600 })).status, 401, "stale_hour");
-  expectWebhookStatus((await webhookPost(addr, { path: "/webhook/stripe", offsetSec: 0 })).status, 404, "wrong_path");
-  const whFirst = await webhookPost(addr, { offsetSec: 0, contentType: "application/json", eventId: "evt_e2e_dedup" });
-  const whSecond = await webhookPost(addr, { offsetSec: 0, contentType: "application/json", eventId: "evt_e2e_dedup" });
+  expectWebhookStatus((await webhookPost(addr, { offset_sec: 0 })).status, 202, "valid");
+  expectWebhookStatus((await webhookPost(addr, { secret: "whsec_wrong", offset_sec: 0 })).status, 401, "wrong_secret");
+  expectWebhookStatus((await webhookPost(addr, { offset_sec: -3_600 })).status, 401, "stale_hour");
+  expectWebhookStatus((await webhookPost(addr, { path: "/webhook/stripe", offset_sec: 0 })).status, 404, "wrong_path");
+  const whFirst = await webhookPost(addr, { offset_sec: 0, content_type: "application/json", event_id: "evt_e2e_dedup" });
+  const whSecond = await webhookPost(addr, { offset_sec: 0, content_type: "application/json", event_id: "evt_e2e_dedup" });
   expectWebhookStatus(whFirst.status, 202, "dedup_first");
   expectWebhookStatus(whSecond.status, 202, "dedup_second");
   h.assert(h.jstr(whFirst.body, "signal_id") === h.jstr(whSecond.body, "signal_id"), "webhook dedup signal_id mismatch");
   h.assertField(whFirst.body, "deduplicated", "false");
   h.assertField(whSecond.body, "deduplicated", "true");
   expectWebhookStatus(
-    (await webhookPost(addr, { offsetSec: 0, contentType: "text/plain", eventId: "evt_e2e_ctype" })).status,
+    (await webhookPost(addr, { offset_sec: 0, content_type: "text/plain", event_id: "evt_e2e_ctype" })).status,
     415,
     "content_type",
   );
   expectWebhookStatus(
-    (await webhookPost(addr, { offsetSec: -298, contentType: "application/json", eventId: "evt_e2e_ts_past" })).status,
+    (await webhookPost(addr, { offset_sec: -298, content_type: "application/json", event_id: "evt_e2e_ts_past" })).status,
     202,
     "ts_past_inside_tolerance",
   );
   expectWebhookStatus(
-    (await webhookPost(addr, { offsetSec: 299, contentType: "application/json", eventId: "evt_e2e_ts_future" })).status,
+    (await webhookPost(addr, { offset_sec: 299, content_type: "application/json", event_id: "evt_e2e_ts_future" })).status,
     202,
     "ts_future_inside_tolerance",
   );
   expectWebhookStatus(
-    (await webhookPost(addr, { offsetSec: -301, contentType: "application/json", eventId: "evt_e2e_ts_stale" })).status,
+    (await webhookPost(addr, { offset_sec: -301, content_type: "application/json", event_id: "evt_e2e_ts_stale" })).status,
     401,
     "ts_past_outside_tolerance",
   );
   expectWebhookStatus(
-    (await webhookPost(addr, { offsetSec: 302, contentType: "application/json", eventId: "evt_e2e_ts_ahead" })).status,
+    (await webhookPost(addr, { offset_sec: 302, content_type: "application/json", event_id: "evt_e2e_ts_ahead" })).status,
     401,
     "ts_future_outside_tolerance",
   );

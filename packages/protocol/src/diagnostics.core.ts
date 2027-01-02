@@ -29,52 +29,57 @@ export class UnimplementedError extends Error {
 export const EXIT_CODES = { OK: 0, ERROR: 1, CONFLICT: 4, GATE_OR_LEAK: 5, PARKED: 6 } as const;
 Object.freeze(EXIT_CODES);
 
-export const DIAGNOSTIC_META: Readonly<Record<DiagnosticCode, readonly [DiagnosticDomain, ExitCode]>> = Object.freeze({
-  E_PERMIT_INVALID: ["policy", 1],
-  E_PERMIT_REVOKED: ["policy", 1],
-  E_BUDGET_EXHAUSTED: ["policy", 1],
-  E_SCOPE_DENIED: ["policy", 1],
-  E_PERMISSION_DENIED: ["policy", 1],
-  E_TAINT_REJECTED: ["policy", 1],
-  E_CONTRACT_VIOLATION: ["policy", 1],
-  E_THRASH_COOLDOWN: ["policy", 1],
-  E_HIDDEN_TARGET: ["policy", 4],
-  E_FIELD_MASKED: ["policy", 4],
-  E_STALE_FENCE: ["policy", 4],
-  E_VERIFY_COMPILE: ["verify", 1],
-  E_VERIFY_AST: ["verify", 1],
-  E_VERIFY_DETERMINISM: ["verify", 1],
-  E_VERIFY_VIEW: ["verify", 1],
-  E_VERIFY_SCENARIO: ["verify", 1],
-  E_VERIFY_RESOURCE: ["verify", 1],
-  E_VERIFY_SCOPE: ["verify", 1],
-  E_TXN_TIMEOUT: ["store", 1],
-  E_DISK_MARGIN: ["store", 1],
-  E_PREFETCH_OVERFLOW: ["store", 1],
-  E_QUEUE_FULL: ["store", 1],
-  E_SCHEMA_DRIFT: ["store", 1],
-  E_MIRROR_FENCED: ["store", 1],
-  E_MIRROR_IO: ["store", 1],
-  E_CURSOR_EXPIRED: ["store", 4],
-  E_IDENTITY_MISMATCH: ["store", 1],
-  E_WORKER_CRASH: ["worker", 1],
-  E_WORKER_TIMEOUT: ["worker", 5],
-  E_SANDBOX_UNAVAILABLE: ["worker", 1],
-  E_EGRESS_OVERFLOW: ["worker", 1],
-  E_SECRET_LEAK: ["worker", 5],
-  E_LEASE_RECLAIMED: ["worker", 1],
-  E_IO_UPSTREAM: ["io", 5],
-  E_IO_SSRF: ["io", 1],
-  E_IO_RATE_LIMIT: ["io", 1],
-  E_IO_AMBIGUOUS: ["io", 6],
-  E_MISSING_SECRET: ["io", 6],
-  E_BANNED_FLAG: ["surface", 1],
-  E_NEEDS_INPUT: ["surface", 6],
-  E_CAS_DRIFT: ["apply", 4],
-  E_ENV_MISMATCH: ["apply", 1],
-  E_APPROVAL_REQUIRED: ["apply", 6],
-  E_WAIT_PARKED: ["apply", 6],
-} satisfies Record<DiagnosticCode, readonly [DiagnosticDomain, ExitCode]>);
+export interface DiagnosticMeta {
+  readonly domain: DiagnosticDomain;
+  readonly exit_code: ExitCode;
+}
+
+export const DIAGNOSTIC_META: Readonly<Record<DiagnosticCode, DiagnosticMeta>> = Object.freeze({
+  E_PERMIT_INVALID: { domain: "policy", exit_code: 1 },
+  E_PERMIT_REVOKED: { domain: "policy", exit_code: 1 },
+  E_BUDGET_EXHAUSTED: { domain: "policy", exit_code: 1 },
+  E_SCOPE_DENIED: { domain: "policy", exit_code: 1 },
+  E_PERMISSION_DENIED: { domain: "policy", exit_code: 1 },
+  E_TAINT_REJECTED: { domain: "policy", exit_code: 1 },
+  E_CONTRACT_VIOLATION: { domain: "policy", exit_code: 1 },
+  E_THRASH_COOLDOWN: { domain: "policy", exit_code: 1 },
+  E_HIDDEN_TARGET: { domain: "policy", exit_code: 4 },
+  E_FIELD_MASKED: { domain: "policy", exit_code: 4 },
+  E_STALE_FENCE: { domain: "policy", exit_code: 4 },
+  E_VERIFY_COMPILE: { domain: "verify", exit_code: 1 },
+  E_VERIFY_AST: { domain: "verify", exit_code: 1 },
+  E_VERIFY_DETERMINISM: { domain: "verify", exit_code: 1 },
+  E_VERIFY_VIEW: { domain: "verify", exit_code: 1 },
+  E_VERIFY_SCENARIO: { domain: "verify", exit_code: 1 },
+  E_VERIFY_RESOURCE: { domain: "verify", exit_code: 1 },
+  E_VERIFY_SCOPE: { domain: "verify", exit_code: 1 },
+  E_TXN_TIMEOUT: { domain: "store", exit_code: 1 },
+  E_DISK_MARGIN: { domain: "store", exit_code: 1 },
+  E_PREFETCH_OVERFLOW: { domain: "store", exit_code: 1 },
+  E_QUEUE_FULL: { domain: "store", exit_code: 1 },
+  E_SCHEMA_DRIFT: { domain: "store", exit_code: 1 },
+  E_MIRROR_FENCED: { domain: "store", exit_code: 1 },
+  E_MIRROR_IO: { domain: "store", exit_code: 1 },
+  E_CURSOR_EXPIRED: { domain: "store", exit_code: 4 },
+  E_IDENTITY_MISMATCH: { domain: "store", exit_code: 1 },
+  E_WORKER_CRASH: { domain: "worker", exit_code: 1 },
+  E_WORKER_TIMEOUT: { domain: "worker", exit_code: 5 },
+  E_SANDBOX_UNAVAILABLE: { domain: "worker", exit_code: 1 },
+  E_EGRESS_OVERFLOW: { domain: "worker", exit_code: 1 },
+  E_SECRET_LEAK: { domain: "worker", exit_code: 5 },
+  E_LEASE_RECLAIMED: { domain: "worker", exit_code: 1 },
+  E_IO_UPSTREAM: { domain: "io", exit_code: 5 },
+  E_IO_SSRF: { domain: "io", exit_code: 1 },
+  E_IO_RATE_LIMIT: { domain: "io", exit_code: 1 },
+  E_IO_AMBIGUOUS: { domain: "io", exit_code: 6 },
+  E_MISSING_SECRET: { domain: "io", exit_code: 6 },
+  E_BANNED_FLAG: { domain: "surface", exit_code: 1 },
+  E_NEEDS_INPUT: { domain: "surface", exit_code: 6 },
+  E_CAS_DRIFT: { domain: "apply", exit_code: 4 },
+  E_ENV_MISMATCH: { domain: "apply", exit_code: 1 },
+  E_APPROVAL_REQUIRED: { domain: "apply", exit_code: 6 },
+  E_WAIT_PARKED: { domain: "apply", exit_code: 6 },
+} satisfies Record<DiagnosticCode, DiagnosticMeta>);
 for (const meta of Object.values(DIAGNOSTIC_META)) Object.freeze(meta);
 
 function diagnosticCodes(): readonly DiagnosticCode[];
@@ -84,18 +89,11 @@ function diagnosticCodes(): readonly string[] {
 
 export const DIAGNOSTIC_CODES: readonly DiagnosticCode[] = diagnosticCodes();
 
-function diagnosticRecord<T>(build: (code: DiagnosticCode, index: number) => T): Readonly<Record<DiagnosticCode, T>>;
-function diagnosticRecord(build: (code: DiagnosticCode, index: number) => unknown): Readonly<Record<string, unknown>> {
-  const out: Record<string, unknown> = {};
-  DIAGNOSTIC_CODES.forEach((code, index) => {
-    out[code] = build(code, index);
-  });
-  return Object.freeze(out);
-}
-
 function diagnosticIdentity(): { readonly [K in DiagnosticCode]: K };
 function diagnosticIdentity(): Readonly<Record<string, string>> {
-  return diagnosticRecord((code) => code);
+  const out: Record<string, string> = {};
+  for (const code of DIAGNOSTIC_CODES) out[code] = code;
+  return Object.freeze(out);
 }
 
 export const DiagCode: { readonly [K in DiagnosticCode]: K } = diagnosticIdentity();
@@ -122,7 +120,7 @@ const diagnosticOptionalFields = (input: DiagnosticInput): Partial<Diagnostic> =
 export function createDiagnostic(input: DiagnosticInput): Diagnostic {
   return Object.freeze({
     code: input.code,
-    domain: DIAGNOSTIC_META[input.code][0],
+    domain: DIAGNOSTIC_META[input.code].domain,
     culprit: input.culprit ?? "caller",
     remedy: input.remedy,
     ...diagnosticOptionalFields(input),
@@ -131,7 +129,7 @@ export function createDiagnostic(input: DiagnosticInput): Diagnostic {
 }
 
 export function createCapcliError(input: DiagnosticInput): CapcliDomainError {
-  const [, exit_code] = DIAGNOSTIC_META[input.code];
+  const { exit_code } = DIAGNOSTIC_META[input.code];
   return new CapcliDomainError("CapcliDomainError", exit_code, createDiagnostic(input));
 }
 

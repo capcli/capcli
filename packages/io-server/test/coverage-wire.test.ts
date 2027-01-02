@@ -359,6 +359,25 @@ describe("io tick, sim mocks, reconcile", () => {
     expect(tickSeq.processed).toBe(1);
     expect(settledSeq[0]?.result.status).toBe("done");
   });
+  test("tick settle failure is not retried into a second settle", async () => {
+    let settleCalls = 0;
+    const tick = await runIoOutboxTick({
+      host: makeHost([], {
+        settle: () => {
+          settleCalls += 1;
+          throw new Error("settle down");
+        },
+      }),
+      claim: async () => [makeRecord()],
+      resources: { probe: makeResource() },
+      endpoints: {},
+      simMode: "mock",
+      maxWorkers: 1,
+      nowMs: 1_000_000,
+    });
+    expect(tick.processed).toBe(1);
+    expect(settleCalls).toBe(1);
+  });
   test("validateResourceSimMocks and reconcile paths", async () => {
     validateResourceSimMocks(makeResource());
     validateResourceSimMocks(
@@ -451,7 +470,7 @@ describe("webhook ingress and server", () => {
           secrets: [secret],
           target_schema: idSchema,
           require_clean: false,
-          maxWebhookBytes: 4,
+          max_webhook_bytes: 4,
         })
       ).http_status,
     ).toBe(413);
@@ -512,7 +531,7 @@ describe("webhook ingress and server", () => {
       "127.0.0.1:0",
       [{ resource: webhookResource, target_schema: idSchema, require_clean: false }],
       {
-        renderMetrics: () => "capcli_up 1\n",
+        render_metrics: () => "capcli_up 1\n",
       },
     );
     try {
@@ -563,13 +582,13 @@ describe("socket transport and vault files", () => {
       token: "tok1",
     });
     expect(transport.token).toBe("tok1");
-    expect(await transport.loadCursor()).toBeNull();
-    await transport.saveCursorAtomic('{"seq":1}');
-    expect(await transport.loadCursor()).toBe('{"seq":1}');
-    expect(await transport.countQuarantine()).toBe(0);
-    await transport.appendQuarantine('{"bad":1}');
-    await transport.appendQuarantine('{"bad":2}');
-    expect(await transport.countQuarantine()).toBe(2);
+    expect(await transport.load_cursor()).toBeNull();
+    await transport.save_cursor_atomic('{"seq":1}');
+    expect(await transport.load_cursor()).toBe('{"seq":1}');
+    expect(await transport.count_quarantine()).toBe(0);
+    await transport.append_quarantine('{"bad":1}');
+    await transport.append_quarantine('{"bad":2}');
+    expect(await transport.count_quarantine()).toBe(2);
     await transport.sleep(1);
     const handle = await transport.serve(async (frame) => {
       const value: unknown = decodeIpcFrames(frame).values[0];

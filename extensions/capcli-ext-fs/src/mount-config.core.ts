@@ -24,15 +24,15 @@ export interface CellMountConfig {
 
 export type MountConfig = Readonly<Record<string, CellMountConfig>>;
 
-export const isRwMount = (mounts: MountConfig, cellType: string | undefined): boolean =>
-  cellType !== undefined && hasOwn(mounts, cellType) && mounts[cellType]?.mode === "rw";
+export const isRwMount = (mounts: MountConfig, cell_type: string | undefined): boolean =>
+  cell_type !== undefined && hasOwn(mounts, cell_type) && mounts[cell_type]?.mode === "rw";
 
 type MapperOp = "create" | "update" | "delete";
 
 const MAPPER_OPS: readonly MapperOp[] = ["create", "update", "delete"];
 
-export const cellHasSecret = (schema: BundleSchema, cellType: string): boolean => {
-  const cell = hasOwn(schema.cells, cellType) ? schema.cells[cellType] : undefined;
+export const cellHasSecret = (schema: BundleSchema, cell_type: string): boolean => {
+  const cell = hasOwn(schema.cells, cell_type) ? schema.cells[cell_type] : undefined;
   if (cell === undefined) return false;
   return Object.values(cell.field_classes).some((fieldClass) => fieldClass === "secret");
 };
@@ -43,43 +43,43 @@ function failMount(detail: string): never {
   throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, detail);
 }
 
-function validateCellShape(cellType: string, cellConfig: CellMountConfig): void {
-  if (!isSnakeName(cellType)) failMount(`mount config cell ${JSON.stringify(cellType)} must be snake_case and not a reserved name`);
+function validateCellShape(cell_type: string, cellConfig: CellMountConfig): void {
+  if (!isSnakeName(cell_type)) failMount(`mount config cell ${JSON.stringify(cell_type)} must be snake_case and not a reserved name`);
   if (cellConfig.mode !== "ro" && cellConfig.mode !== "rw")
-    failMount(`mount config for ${cellType} has unknown mode ${JSON.stringify(cellConfig.mode)}`);
+    failMount(`mount config for ${cell_type} has unknown mode ${JSON.stringify(cellConfig.mode)}`);
   if (cellConfig.format !== undefined && cellConfig.format !== "json" && cellConfig.format !== "yaml")
-    failMount(`mount config for ${cellType} has unknown format ${JSON.stringify(cellConfig.format)}`);
+    failMount(`mount config for ${cell_type} has unknown format ${JSON.stringify(cellConfig.format)}`);
 }
 
-function validateMapperMessages(cellType: string, cellConfig: CellMountConfig, cell: BundleCellSchema): void {
+function validateMapperMessages(cell_type: string, cellConfig: CellMountConfig, cell: BundleCellSchema): void {
   for (const op of MAPPER_OPS) {
     const message = mapperMessage(cellConfig[op]);
     if (message !== undefined && !isSnakeName(message))
-      failMount(`mount config ${cellType}.${op} mapper ${JSON.stringify(message)} must be snake_case and not a reserved name`);
+      failMount(`mount config ${cell_type}.${op} mapper ${JSON.stringify(message)} must be snake_case and not a reserved name`);
     if (message !== undefined && !hasOwn(cell.messages, message))
       failMount(
-        `mount config ${cellType}.${op} mapper names message ${JSON.stringify(message)} absent from bundle.schema messages: ${Object.keys(cell.messages).sort().join(", ") || "none"}`,
+        `mount config ${cell_type}.${op} mapper names message ${JSON.stringify(message)} absent from bundle.schema messages: ${Object.keys(cell.messages).sort().join(", ") || "none"}`,
       );
   }
 }
 
-function validateRwCell(cellType: string, cellConfig: CellMountConfig, schema: BundleSchema): void {
-  const cell = hasOwn(schema.cells, cellType) ? schema.cells[cellType] : undefined;
-  if (cell === undefined) failMount(`mount config names rw cell ${JSON.stringify(cellType)} absent from bundle.schema for this permit`);
-  if (cellHasSecret(schema, cellType) && cellConfig.partial !== true)
+function validateRwCell(cell_type: string, cellConfig: CellMountConfig, schema: BundleSchema): void {
+  const cell = hasOwn(schema.cells, cell_type) ? schema.cells[cell_type] : undefined;
+  if (cell === undefined) failMount(`mount config names rw cell ${JSON.stringify(cell_type)} absent from bundle.schema for this permit`);
+  if (cellHasSecret(schema, cell_type) && cellConfig.partial !== true)
     failMount(
-      `rw cell ${cellType} holds secret fields stripped from the mount projection; set partial: true with a patch update mapper, never full-state overwrite`,
+      `rw cell ${cell_type} holds secret fields stripped from the mount projection; set partial: true with a patch update mapper, never full-state overwrite`,
     );
-  validateMapperMessages(cellType, cellConfig, cell);
+  validateMapperMessages(cell_type, cellConfig, cell);
 }
 
 export function validateMountConfig(config: MountConfig, schema: BundleSchema | null): void {
-  for (const [cellType, cellConfig] of Object.entries(config)) {
-    validateCellShape(cellType, cellConfig);
+  for (const [cell_type, cellConfig] of Object.entries(config)) {
+    validateCellShape(cell_type, cellConfig);
     if (schema === null) continue;
-    if (!hasOwn(schema.cells, cellType))
-      failMount(`mount config names cell ${JSON.stringify(cellType)} absent from bundle.schema for this permit`);
-    if (cellConfig.mode === "rw") validateRwCell(cellType, cellConfig, schema);
+    if (!hasOwn(schema.cells, cell_type))
+      failMount(`mount config names cell ${JSON.stringify(cell_type)} absent from bundle.schema for this permit`);
+    if (cellConfig.mode === "rw") validateRwCell(cell_type, cellConfig, schema);
   }
 }
 

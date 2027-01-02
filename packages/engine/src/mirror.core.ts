@@ -1,5 +1,6 @@
 import {
   DiagCode,
+  type JcsValue,
   type MirrorHead,
   SHA256_HEX_RE,
   assertSafeRelativePath,
@@ -79,7 +80,7 @@ export function assertMirrorHeadBaseKeyCore(head: MirrorHead, prefix: string): v
 }
 
 export function decodeMirrorHeadExtCore(bytes: Uint8Array): MirrorHeadExtCore {
-  let parsed: ReturnType<typeof parseJcs>;
+  let parsed: JcsValue;
   try {
     parsed = parseJcs(decodeUtf8(bytes));
   } catch (err) {

@@ -1,81 +1,17 @@
-import { canonicalizeJcs, parseJcs } from "./codec.core.js";
-import { FROZEN_LIMITS, TAINT_VALUES, isVaultRef } from "./constants.core.js";
-import { assertClosedKeys, decodeStruct, optBool, optField, optInt, optStr, reqBool, reqEnum, reqInt } from "./decode.core.js";
-import { reqNonEmptyStr, reqObj, reqStr } from "./decode.core.js";
+import { TAINT_VALUES, isVaultRef } from "./constants.core.js";
+import { assertClosedKeys, decodeStruct, optField } from "./decode.core.js";
 import type { DecodeFail } from "./decode.core.js";
-import { DiagCode, contractFail } from "./diagnostics.core.js";
+import { contractFail } from "./diagnostics.core.js";
 import type { IoExecutionResult, IoOutboxQuotaRecord, IoReply } from "./engine.types.js";
-import { decodeRpcErrorPayload, findDiagnosticCode } from "./errors.core.js";
-import { concatBytes, decodeUtf8, isArrayOf, isJcsObject, pickOneOf, readU32BeCore, utf8Bytes, writeU32BeCore } from "./primitives.core.js";
-import type { ChangefeedEntry, ChangefeedRowEntry, IpcMethod, IpcOutboxLease, IpcRequestFrame, IpcRequestMap } from "./protocol.types.js";
-import type { IpcResponseFrame, IpcResponseMap, OutboxCompleteRequest, OutboxGeneration, ServerHealth } from "./protocol.types.js";
+import { findDiagnosticCode } from "./errors.core.js";
+import { canonicalizeJcs } from "./jcs.core.js";
+import type { ChangefeedEntry, ChangefeedRowEntry, IpcMethod, IpcOutboxLease, IpcRequestMap } from "./protocol.types.js";
+import type { IpcResponseMap, OutboxCompleteRequest, OutboxGeneration, ServerHealth } from "./protocol.types.js";
+import { isArrayOf, isJcsObject } from "./record.core.js";
 import { decodeSchemaMetaMapCore } from "./schema.core.js";
 import type { VaultRef } from "./system.types.js";
 import { QUERY_RESULT_SPEC, queryRouteRequestOfParamsCore } from "./view.core.js";
 import type { DiagnosticCode, JcsObject, JcsValue } from "./wire.types.js";
-
-export const IPC_METHODS: readonly IpcMethod[] = Object.freeze([
-  "log.snapshot",
-  "log.tail",
-  "outbox.claim",
-  "outbox.complete",
-  "outbox.authorize",
-  "server.register",
-  "query.route",
-  "health",
-  "repair",
-  "vault.scan",
-  "vault.secret_set",
-  "vault.reload",
-  "vault.check",
-  "webhook.admit",
-]);
-
-export const STATE_EPOCH_SEMANTICS = "post_write_live_partition_epoch" as const;
-
-const HEADER_BYTES = 4;
-
-export function encodeIpcFrame(value: JcsValue): Uint8Array {
-  const payload = utf8Bytes(canonicalizeJcs(value));
-  if (payload.byteLength > FROZEN_LIMITS.MAX_RPC_BYTES) return contractFail(`ipc frame exceeds ${FROZEN_LIMITS.MAX_RPC_BYTES} bytes`);
-  return concatBytes([writeU32BeCore(payload.byteLength), payload]);
-}
-
-export interface IpcFrameDecode {
-  readonly value: JcsValue;
-  readonly rest: Uint8Array;
-}
-
-export function decodeIpcFrame(bytes: Uint8Array): IpcFrameDecode | null {
-  if (bytes.byteLength < HEADER_BYTES) return null;
-  const length = readU32BeCore(bytes, 0);
-  if (length > FROZEN_LIMITS.MAX_RPC_BYTES) return contractFail(`ipc frame length ${length} exceeds ${FROZEN_LIMITS.MAX_RPC_BYTES}`);
-  if (bytes.byteLength < HEADER_BYTES + length) return null;
-  const payload = bytes.subarray(HEADER_BYTES, HEADER_BYTES + length);
-  let text: string;
-  try {
-    text = decodeUtf8(payload);
-  } catch {
-    return contractFail("ipc frame payload is not valid UTF-8");
-  }
-  return { value: parseJcs(text), rest: bytes.subarray(HEADER_BYTES + length) };
-}
-
-export interface IpcFramesDecode {
-  readonly values: readonly JcsValue[];
-  readonly rest: Uint8Array;
-}
-
-export function decodeIpcFrames(bytes: Uint8Array): IpcFramesDecode {
-  const values: JcsValue[] = [];
-  let rest = bytes;
-  for (;;) {
-    const decoded = decodeIpcFrame(rest);
-    if (decoded === null) return { values: Object.freeze(values), rest };
-    values.push(decoded.value);
-    rest = decoded.rest;
-  }
-}
 
 export const quotaRecordOfLeaseCore = (lease: IpcOutboxLease): IoOutboxQuotaRecord => ({
   row: {
@@ -125,40 +61,72 @@ const HEALTH_KEYS: readonly string[] = Object.freeze([
 
 export const decodeServerHealthCore = (raw: JcsObject): ServerHealth => {
   assertClosedKeys(raw, HEALTH_KEYS, "server health");
-  const id = optStr(raw, "id", { label: "server health id", non_empty: true });
-  const status = reqEnum(raw, "status", ["up", "down", "degraded", "rebuilding"] as const, { label: "server health status" });
-  const ok = reqBool(raw, "ok", { label: "server health ok" });
-  const highWater = reqInt(raw, "high_water_commit_seq", { label: "server health high_water_commit_seq", min: 0 });
+  const head = decodeStruct(
+    { id: raw["id"], status: raw["status"], ok: raw["ok"], high_water_commit_seq: raw["high_water_commit_seq"] },
+    {
+      id: { kind: "string", optional: true, non_empty: true },
+      status: { kind: "enum", values: ["up", "down", "degraded", "rebuilding"] as const },
+      ok: { kind: "boolean" },
+      high_water_commit_seq: { kind: "int", min: 0 },
+    },
+    { label: "server health" },
+  );
+  const { id, status, ok, high_water_commit_seq } = head;
   if (status === "down") {
     if (ok) return contractFail("server health status down requires ok:false");
-    const degraded = optBool(raw, "degraded", { label: "server health degraded" });
-    const rebuilding = optBool(raw, "rebuilding", { label: "server health rebuilding" });
-    if (degraded === false) return contractFail("server health status down requires degraded:true when present");
-    if (rebuilding === true) return contractFail("server health status down requires rebuilding:false when present");
+    const flags = decodeStruct(
+      { degraded: raw["degraded"], rebuilding: raw["rebuilding"] },
+      { degraded: { kind: "boolean", optional: true }, rebuilding: { kind: "boolean", optional: true } },
+      { label: "server health" },
+    );
+    if (flags.degraded === false) return contractFail("server health status down requires degraded:true when present");
+    if (flags.rebuilding === true) return contractFail("server health status down requires rebuilding:false when present");
+    const tail = decodeStruct(
+      {
+        lag_commit_seq: raw["lag_commit_seq"],
+        quarantined_count: raw["quarantined_count"],
+        last_exit_code: raw["last_exit_code"],
+        last_crash_at: raw["last_crash_at"],
+      },
+      {
+        lag_commit_seq: { kind: "int", optional: true, min: 0 },
+        quarantined_count: { kind: "int", optional: true, min: 0 },
+        last_exit_code: { kind: "int", optional: true },
+        last_crash_at: { kind: "int", optional: true, min: 0 },
+      },
+      { label: "server health" },
+    );
     return {
       ...optField("id", id),
       status,
       ok: false,
-      high_water_commit_seq: highWater,
-      ...optField("lag_commit_seq", optInt(raw, "lag_commit_seq", { label: "server health lag_commit_seq", min: 0 })),
-      ...optField("quarantined_count", optInt(raw, "quarantined_count", { label: "server health quarantined_count", min: 0 })),
-      ...(degraded === true ? { degraded: true as const } : {}),
-      ...(rebuilding === false ? { rebuilding: false as const } : {}),
-      ...optField("last_exit_code", optInt(raw, "last_exit_code", { label: "server health last_exit_code" })),
-      ...optField("last_crash_at", optInt(raw, "last_crash_at", { label: "server health last_crash_at", min: 0 })),
+      high_water_commit_seq,
+      ...optField("lag_commit_seq", tail.lag_commit_seq),
+      ...optField("quarantined_count", tail.quarantined_count),
+      ...(flags.degraded === true ? { degraded: true as const } : {}),
+      ...(flags.rebuilding === false ? { rebuilding: false as const } : {}),
+      ...optField("last_exit_code", tail.last_exit_code),
+      ...optField("last_crash_at", tail.last_crash_at),
     };
   }
   if (raw["last_exit_code"] !== undefined || raw["last_crash_at"] !== undefined)
     return contractFail("server health last_exit_code/last_crash_at are only valid on status down");
-  const live = {
-    ...optField("id", id),
-    ok,
-    high_water_commit_seq: highWater,
-    lag_commit_seq: reqInt(raw, "lag_commit_seq", { label: "server health lag_commit_seq", min: 0 }),
-    quarantined_count: reqInt(raw, "quarantined_count", { label: "server health quarantined_count", min: 0 }),
-    degraded: reqBool(raw, "degraded", { label: "server health degraded" }),
-    rebuilding: reqBool(raw, "rebuilding", { label: "server health rebuilding" }),
-  };
+  const liveFields = decodeStruct(
+    {
+      lag_commit_seq: raw["lag_commit_seq"],
+      quarantined_count: raw["quarantined_count"],
+      degraded: raw["degraded"],
+      rebuilding: raw["rebuilding"],
+    },
+    {
+      lag_commit_seq: { kind: "int", min: 0 },
+      quarantined_count: { kind: "int", min: 0 },
+      degraded: { kind: "boolean" },
+      rebuilding: { kind: "boolean" },
+    },
+    { label: "server health" },
+  );
+  const live = { ...optField("id", id), ok, high_water_commit_seq, ...liveFields };
   if (status === "up") {
     if (!live.ok || live.degraded || live.rebuilding)
       return contractFail("server health status up requires ok:true, degraded:false, rebuilding:false");
@@ -199,17 +167,27 @@ const healthOf = (value: JcsValue, label: string, fail: DecodeFail): ServerHealt
 const ioReplyOf = (value: JcsValue, label: string, fail: DecodeFail): IoReply => {
   if (!isJcsObject(value)) return fail(`${label} must be an object`);
   assertClosedKeys(value, ["ok", "data", "error_code", "http_status", "io_id"], label);
-  const httpStatus = optInt(value, "http_status", { label: `${label} http_status`, min: 100, max: 599 });
-  const ioId = optStr(value, "io_id", { label: `${label} io_id`, non_empty: true });
-  const meta = { ...optField("http_status", httpStatus), ...optField("io_id", ioId) };
-  if (value["ok"] === true) {
+  const obj = decodeStruct(
+    value,
+    {
+      http_status: { kind: "int", optional: true, min: 100, max: 599 },
+      io_id: { kind: "string", optional: true, non_empty: true },
+      ok: { kind: "boolean" },
+      data: { kind: "jcs", optional: true },
+      error_code: { kind: "jcs", optional: true },
+    },
+    { label },
+  );
+  const meta = { ...optField("http_status", obj.http_status), ...optField("io_id", obj.io_id) };
+  if (obj.ok) {
     if (!Object.hasOwn(value, "data")) return fail(`${label} ok:true requires data`);
     if (value["error_code"] !== undefined) return fail(`${label} ok:true must not carry error_code`);
     return { ok: true, data: value["data"] ?? null, ...meta };
   }
-  if (value["ok"] !== false) return fail(`${label} ok must be a boolean`);
   if (Object.hasOwn(value, "data")) return fail(`${label} ok:false must not carry data`);
-  return { ok: false, error_code: reqNonEmptyStr(value, "error_code", { label: `${label} error_code` }), ...meta };
+  if (typeof obj.error_code !== "string" || obj.error_code.length === 0)
+    return contractFail(`${label} error_code must be a non-empty string`);
+  return { ok: false, error_code: obj.error_code, ...meta };
 };
 
 const LOG_FILTER_SPEC = {
@@ -530,36 +508,4 @@ export function decodeIpcRequest<M extends IpcMethod>(method: M, params: JcsObje
 
 export function decodeIpcResponse<M extends IpcMethod>(method: M, raw: JcsValue): IpcResponseMap[M] {
   return decodeIpcWith(IPC_RESPONSE_DECODERS, method, raw, "result");
-}
-
-export function decodeIpcRequestFrame(value: unknown): IpcRequestFrame {
-  if (!isJcsObject(value)) return contractFail("ipc request frame must be an object");
-  assertClosedKeys(value, ["id", "method", "token", "params"], "ipc request frame");
-  const id = reqNonEmptyStr(value, "id", { label: "ipc request frame id" });
-  const methodRaw = reqStr(value, "method");
-  const method = pickOneOf(IPC_METHODS, methodRaw);
-  if (method === undefined) return contractFail(`unknown ipc method ${JSON.stringify(methodRaw)}`);
-  const token = optStr(value, "token");
-  const params = reqObj(value, "params");
-  decodeIpcRequest(method, params);
-  return Object.freeze({ id, method, ...(token !== undefined ? { token } : {}), params });
-}
-
-export function decodeIpcResponseFrame(value: unknown): IpcResponseFrame {
-  if (!isJcsObject(value)) return contractFail("ipc response frame must be an object");
-  assertClosedKeys(value, ["id", "ok", "result", "error"], "ipc response frame");
-  const id = reqNonEmptyStr(value, "id", { label: "ipc response frame id" });
-  const ok = reqBool(value, "ok");
-  if (ok) {
-    if (!Object.hasOwn(value, "result")) return contractFail("ipc response frame ok:true requires result");
-    if (Object.hasOwn(value, "error")) return contractFail("ipc response frame ok:true must not carry error");
-    return Object.freeze({ id, ok: true, result: value["result"] ?? null });
-  }
-  if (Object.hasOwn(value, "result")) return contractFail("ipc response frame ok:false must not carry result");
-  const error = decodeRpcErrorPayload(value["error"], {
-    label: "ipc response error",
-    code: DiagCode.E_CONTRACT_VIOLATION,
-    culprit: "caller",
-  });
-  return Object.freeze({ id, ok: false, error: Object.freeze(error) });
 }

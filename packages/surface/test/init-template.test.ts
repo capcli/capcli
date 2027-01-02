@@ -17,7 +17,7 @@ import { projectServersCore } from "../src/projection.core.js";
 import type { LocalSurfaceContext, RemoteControlRpc } from "../src/surface.types.js";
 
 const noRpc: RemoteControlRpc = {
-  invokeControlVerb: async () => {
+  invoke_control_verb: async () => {
     throw new Error("rpc unavailable in test");
   },
 };
@@ -35,10 +35,10 @@ const tempRoot = (label: string): string => {
 
 const ctxFor = (workspaceDir: string): LocalSurfaceContext => ({
   mode: "local",
-  workspaceDir,
-  stateDir: join(workspaceDir, ".capcli"),
-  storePath: join(workspaceDir, ".capcli", "private", "capcli.db"),
-  isTty: false,
+  workspace_dir: workspaceDir,
+  state_dir: join(workspaceDir, ".capcli"),
+  store_path: join(workspaceDir, ".capcli", "private", "capcli.db"),
+  is_tty: false,
 });
 
 const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");

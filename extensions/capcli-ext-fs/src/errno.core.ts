@@ -44,11 +44,11 @@ const CODE_TO_NFS: Readonly<Record<string, number>> = {
   [DiagCode.E_NEEDS_INPUT]: NFS3ERR_JUKEBOX,
 };
 
-export function nfsStatusForDiag(code: string, exitCode?: number): number {
+export function nfsStatusForDiag(code: string, exit_code?: number): number {
   const mapped = CODE_TO_NFS[code];
   if (mapped !== undefined) return mapped;
-  if (exitCode === 4) return NFS3ERR_STALE;
-  if (exitCode === 6) return NFS3ERR_JUKEBOX;
+  if (exit_code === 4) return NFS3ERR_STALE;
+  if (exit_code === 6) return NFS3ERR_JUKEBOX;
   return NFS3ERR_IO;
 }
 
@@ -60,44 +60,44 @@ export function exitCodeForDiag(code: string, fallback?: number): number {
 
 export interface FsDiagErrorOptions {
   readonly remedy?: string | undefined;
-  readonly nfsStatus?: number | undefined;
-  readonly exitCode?: number | undefined;
+  readonly nfs_status?: number | undefined;
+  readonly exit_code?: number | undefined;
   readonly expected?: string | undefined;
   readonly actual?: string | undefined;
-  readonly nextCommand?: string | undefined;
-  readonly fieldPath?: string | undefined;
+  readonly next_command?: string | undefined;
+  readonly field_path?: string | undefined;
   readonly line?: number | undefined;
   readonly reported?: boolean | undefined;
-  readonly garbageArgs?: boolean | undefined;
+  readonly garbage_args?: boolean | undefined;
 }
 
 export class FsDiagError extends Error {
   readonly code: string;
-  readonly nfsStatus: number;
-  readonly exitCode: number;
+  readonly nfs_status: number;
+  readonly exit_code: number;
   readonly remedy: string | undefined;
   readonly expected: string | undefined;
   readonly actual: string | undefined;
-  readonly nextCommand: string | undefined;
-  readonly fieldPath: string | undefined;
+  readonly next_command: string | undefined;
+  readonly field_path: string | undefined;
   readonly line: number | undefined;
   readonly reported: boolean;
-  readonly garbageArgs: boolean;
+  readonly garbage_args: boolean;
 
   constructor(code: string, message: string, options: FsDiagErrorOptions = {}) {
     super(message);
     this.name = "FsDiagError";
     this.code = code;
-    this.exitCode = exitCodeForDiag(code, options.exitCode);
-    this.nfsStatus = options.nfsStatus ?? nfsStatusForDiag(code, this.exitCode);
+    this.exit_code = exitCodeForDiag(code, options.exit_code);
+    this.nfs_status = options.nfs_status ?? nfsStatusForDiag(code, this.exit_code);
     this.remedy = options.remedy;
     this.expected = options.expected;
     this.actual = options.actual;
-    this.nextCommand = options.nextCommand;
-    this.fieldPath = options.fieldPath;
+    this.next_command = options.next_command;
+    this.field_path = options.field_path;
     this.line = options.line;
     this.reported = options.reported === true;
-    this.garbageArgs = options.garbageArgs === true;
+    this.garbage_args = options.garbage_args === true;
   }
 }
 
@@ -123,8 +123,8 @@ const STATUS_TO_CODE: Readonly<Record<number, string>> = {
   [NFS3ERR_JUKEBOX]: DiagCode.E_WAIT_PARKED,
 };
 
-export const fsStatusError = (nfsStatus: number, message: string): FsDiagError =>
-  new FsDiagError(STATUS_TO_CODE[nfsStatus] ?? DiagCode.E_IO_UPSTREAM, message, {
-    nfsStatus,
-    exitCode: nfsStatus === NFS3ERR_STALE || nfsStatus === NFS3ERR_BADHANDLE ? 4 : nfsStatus === NFS3ERR_JUKEBOX ? 6 : 1,
+export const fsStatusError = (nfs_status: number, message: string): FsDiagError =>
+  new FsDiagError(STATUS_TO_CODE[nfs_status] ?? DiagCode.E_IO_UPSTREAM, message, {
+    nfs_status,
+    exit_code: nfs_status === NFS3ERR_STALE || nfs_status === NFS3ERR_BADHANDLE ? 4 : nfs_status === NFS3ERR_JUKEBOX ? 6 : 1,
   });

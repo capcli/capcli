@@ -108,8 +108,8 @@ export function createIpcServerRouter<TMethods extends IpcMethod>(
   handlers: IpcHandlerTable<TMethods>,
   options: IpcServerRouterOptions = {},
 ): IpcServerRouter<TMethods> {
-  if (options.authenticate !== undefined && (options.token !== undefined || options.compareToken !== undefined))
-    throw contractError("ipc router authenticate and token/compareToken are mutually exclusive");
+  if (options.authenticate !== undefined && (options.token !== undefined || options.compare_token !== undefined))
+    throw contractError("ipc router authenticate and token/compare_token are mutually exclusive");
   for (const key of Object.keys(handlers)) {
     if (!IPC_METHODS.some((method) => method === key))
       throw contractError(`ipc router handler ${JSON.stringify(key)} is not an ipc method`);
@@ -143,14 +143,14 @@ export function createIpcServerRouter<TMethods extends IpcMethod>(
   const authenticate = async (request: IpcRequestFrame): Promise<IpcPeerIdentity> => {
     if (options.authenticate !== undefined) return assertPeerIdentity(await options.authenticate(request));
     if (options.token !== undefined) {
-      const compare = options.compareToken ?? ((expected: string, presented: string) => expected === presented);
+      const compare = options.compare_token ?? ((expected: string, presented: string) => expected === presented);
       if (!compare(options.token, request.token ?? ""))
         throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "ipc channel token mismatch", culprit: "caller" });
     }
     return Object.freeze({ rights: Object.freeze([]) });
   };
 
-  const handleFrame = async (frame: Uint8Array): Promise<Uint8Array> => {
+  const handle_frame = async (frame: Uint8Array): Promise<Uint8Array> => {
     let id = "unknown";
     try {
       const decoded = decodeIpcFrame(frame);
@@ -191,7 +191,7 @@ export function createIpcServerRouter<TMethods extends IpcMethod>(
     return decodeHandlerResult(method, await handlers[method](req, ctx));
   };
 
-  return Object.freeze({ methods, handleFrame, handle, call });
+  return Object.freeze({ methods, handle_frame, handle, call });
 }
 
 export interface IpcExchangeOptions {

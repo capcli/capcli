@@ -11,7 +11,7 @@ import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { insertJournalInTxn } from "../src/journal.wire.js";
 import { handleLogSnapshot, handleLogTail } from "../src/log.wire.js";
 import { waitForCondition } from "../src/log.wire.js";
-import { claimOutboxLeases, settleOutboxFromServer } from "../src/outbox.wire.js";
+import { claimOutboxLeases, settleOutbox } from "../src/outbox.wire.js";
 import { grantPermit, isKernelRightCore, matchPermitRightCore, recordDenialAndCheckThrash } from "../src/permit.wire.js";
 import { formatAmzDateCore } from "../src/s3.core.js";
 import { parseRuntimeInstanceConfigCore } from "../src/store.wire.js";
@@ -221,15 +221,15 @@ describe("log snapshot/tail changefeed", () => {
 });
 
 describe("outbox claim/settle kernel side", () => {
-  const seedOutbox = (store: EngineStore, permitId: string, now: number): void => {
+  const seedOutbox = (store: EngineStore, permit_id: string, now: number): void => {
     inImmediateTxn(store, (db) => {
       db.run(
         "INSERT INTO signals (id,target,payload_ref,permit_id,root_id,scope_key,corr_id,idempotency_key,priority,schema_ver,taint,attempts,status,partition_key,deliver_at) VALUES ('sig1','io.probe.echo','{}',?,'root','tenant','corr1','idem1','WORK',1,'clean',0,'queued','',?)",
-        [permitId, now],
+        [permit_id, now],
       );
       db.run(
         "INSERT INTO io_outbox (id,signal_id,permit_id,resource_id,op,scope_key,req_json,reply_to,idempotency_key,deliver_at,attempts,status,created_at) VALUES ('out1','sig1',?,'probe','echo','tenant','{\"id\":\"hello\"}','','idem1',?,0,'pending',?)",
-        [permitId, now, now],
+        [permit_id, now, now],
       );
     });
   };
@@ -272,13 +272,13 @@ describe("outbox claim/settle kernel side", () => {
     const store = openStore(makeDir());
     try {
       const now = 1_700_000_000_000;
-      const permitId = grant(store);
-      seedOutbox(store, permitId, now);
+      const permit_id = grant(store);
+      seedOutbox(store, permit_id, now);
       const leases = await claimOutboxLeases(store, ["probe"], 10, now);
       const generation = { attempts: leases[0]?.attempts ?? 0, leased_until: leases[0]?.leased_until ?? 0 };
-      expect(settleOutboxFromServer(store, { io_id: "nope", status: "done", ...generation }, now)).toBe(false);
+      expect(settleOutbox(store, { io_id: "nope", status: "done", ...generation }, now)).toBe(false);
       expect(
-        settleOutboxFromServer(
+        settleOutbox(
           store,
           {
             io_id: "out1",
@@ -290,12 +290,12 @@ describe("outbox claim/settle kernel side", () => {
           now + 1,
         ),
       ).toBe(false);
-      expect(
-        settleOutboxFromServer(store, { io_id: "out1", status: "failed", error_code: DiagCode.E_SECRET_LEAK, ...generation }, now + 1),
-      ).toBe(true);
+      expect(settleOutbox(store, { io_id: "out1", status: "failed", error_code: DiagCode.E_SECRET_LEAK, ...generation }, now + 1)).toBe(
+        true,
+      );
       const row = withReadonlyViewDb(store, (db) => ({
         outbox: db.get<{ status: string; error_code: string | null }>("SELECT status, error_code FROM io_outbox WHERE id = 'out1'"),
-        permit: db.get<{ revoked_at: number | null }>("SELECT revoked_at FROM permits WHERE id = ?", [permitId]),
+        permit: db.get<{ revoked_at: number | null }>("SELECT revoked_at FROM permits WHERE id = ?", [permit_id]),
       }));
       expect(row.outbox).toEqual({ status: "failed", error_code: DiagCode.E_SECRET_LEAK });
       expect(row.permit?.revoked_at).not.toBeNull();
@@ -318,7 +318,7 @@ describe("kernel bus rights, query route, containment", () => {
     const dir = makeDir();
     const store = openStore(dir);
     try {
-      const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers: [graphServer] });
+      const bus = createKernelBus(store, { state_dir: dir, profile: "embedded", servers: [graphServer] });
       const denied = await bus.handle("log.tail", { after_seq: 0, limit: 1, mode: "state" }, { rights: [] }).then(
         () => "NO_ERROR",
         (err: unknown) => (err instanceof CapcliDomainError ? err.diagnostic.code : "RAW"),
@@ -348,7 +348,7 @@ describe("kernel bus rights, query route, containment", () => {
     const store = openStore(dir);
     try {
       commitCell(store, { turn_id: "t1" }, "{}");
-      const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers: [graphServer] });
+      const bus = createKernelBus(store, { state_dir: dir, profile: "embedded", servers: [graphServer] });
       const seen: { req: QueryRouteRequest | null } = { req: null };
       bus.registerEmbedded("graph", {
         "query.route": async (req) => {
@@ -416,7 +416,7 @@ describe("kernel bus rights, query route, containment", () => {
       mkdirSync(join(dir, "private", "servers"), { recursive: true });
       const outside = makeDir();
       symlinkSync(outside, join(dir, "private", "servers", "graph"), "junction");
-      const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers: [graphServer] });
+      const bus = createKernelBus(store, { state_dir: dir, profile: "embedded", servers: [graphServer] });
       bus.registerEmbedded("graph", {});
       const started = await bus.start().then(
         () => "NO_ERROR",

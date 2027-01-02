@@ -303,13 +303,9 @@ const RESERVED_SEGMENTS: readonly string[] = Object.freeze([
   "modules",
 ]);
 
-const isSegmentCore = (value: string): boolean =>
+export const isModuleIdCore = (value: string): boolean =>
   !RESERVED_SEGMENTS.includes(value) &&
   value.split("_").every((part, index) => (index === 0 ? /^[a-z][a-z0-9]*$/.test(part) : /^[a-z0-9]+$/.test(part)));
-
-export function isModuleIdCore(value: string): boolean {
-  return isSegmentCore(value);
-}
 
 export function isModuleIdQualifiedCore(entityId: string, moduleId?: string): boolean {
   const parts = entityId.split("__");
@@ -317,7 +313,7 @@ export function isModuleIdQualifiedCore(entityId: string, moduleId?: string): bo
   const namespace = parts[0];
   const local = parts[1];
   if (namespace === undefined || local === undefined) return false;
-  if (!isSegmentCore(namespace) || !isSegmentCore(local)) return false;
+  if (!isModuleIdCore(namespace) || !isModuleIdCore(local)) return false;
   return moduleId === undefined || (isModuleIdCore(moduleId) && namespace === moduleId);
 }
 

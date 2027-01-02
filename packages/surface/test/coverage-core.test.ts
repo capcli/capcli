@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type JournalRow, openEngineStore } from "@capcli/engine";
 import { renderPrometheusMetrics } from "@capcli/engine";
-import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "@capcli/governance";
+import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "@capcli/protocol";
 import {
   type CaughtFailure,
   DEFAULT_SYSTEM_BLOBS,
@@ -23,8 +23,6 @@ import { createAsyncLock, wrapFsErr } from "@capcli/runtime";
 import { embeddedAssetsDir } from "../src/assets.wire.js";
 import { materializeWorktreeSdk, writeBundleFiles } from "../src/assets.wire.js";
 import { readSkillMdFile, syncSkillMd } from "../src/assets.wire.js";
-import { createMirrorController, createS3Deps, isFatalMirrorFailure, startDispatchInterval } from "../src/daemon-runtime.wire.js";
-import { flushMirrorOnStop, resolveWorkspaceMirror, syncMirrorOnCommit } from "../src/daemon-runtime.wire.js";
 import {
   BUNDLE_ENTRY_RE,
   readExportedBundleBytes,
@@ -32,7 +30,9 @@ import {
   readLatestBundleSha,
   validateBundleExportFilesCore,
   writeBundleExportFiles,
-} from "../src/data.wire.js";
+} from "../src/bundle-export.wire.js";
+import { createMirrorController, createS3Deps, isFatalMirrorFailure, startDispatchInterval } from "../src/daemon-runtime.wire.js";
+import { flushMirrorOnStop, resolveWorkspaceMirror, syncMirrorOnCommit } from "../src/daemon-runtime.wire.js";
 import {
   renderInstanceConfig,
   renderRootConfig,
@@ -78,7 +78,7 @@ import { openSyncCacheDb } from "../src/sync-cache.wire.js";
 import { buildSyncDbConfig } from "../src/sync.core.js";
 import { receiptOutResult } from "../src/transport.wire.js";
 
-import { readPipedStdin, scheduleAfterReply } from "../src/rpc.wire.js";
+import { readPipedStdin, scheduleAfterReply } from "../src/bus.wire.js";
 import type { SyncSession } from "../src/surface.types.js";
 import { buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "../src/sync-read.wire.js";
 import {
@@ -310,10 +310,10 @@ describe("archive + bundle dir cores", () => {
     rmSync(join(bundle, "surprise.txt"));
     writeFileSync(join(bundle, "cells", "notes.txt"), "x");
     expect(() => readExportedBundleBytes(bundle, () => true)).toThrow(/disallowed bundle entry/);
-    expect(() => readExportedBundleDir(bundle, () => true, { stateDir: dir, runtimeEnv: "dev" })).toThrow();
+    expect(() => readExportedBundleDir(bundle, () => true, { state_dir: dir, runtimeEnv: "dev" })).toThrow();
     const empty = join(dir, "empty");
     mkdirSync(empty);
-    expect(() => readExportedBundleDir(empty, () => true, { stateDir: dir, runtimeEnv: "dev" })).toThrow(/bundle missing registry\.json/);
+    expect(() => readExportedBundleDir(empty, () => true, { state_dir: dir, runtimeEnv: "dev" })).toThrow(/bundle missing registry\.json/);
   });
 });
 
@@ -393,15 +393,15 @@ describe("caps projection cores", () => {
     const caps = projectCaps({
       registry: reg,
       permit,
-      liveCells: [
-        { cellType: "order", rows: 4, statusCounts: { awaiting_approval: 2, active: 2 }, quarantined: 1, dlq: 1 },
-        { cellType: "buyer", rows: 1, statusCounts: {}, quarantined: 0, dlq: 0 },
+      live_cells: [
+        { cell_type: "order", rows: 4, status_counts: { awaiting_approval: 2, active: 2 }, quarantined: 1, dlq: 1 },
+        { cell_type: "buyer", rows: 1, status_counts: {}, quarantined: 0, dlq: 0 },
       ],
-      ambiguousByResource: { api: 2 },
-      pendingApplies: [],
+      ambiguous_by_resource: { api: 2 },
+      pending_applies: [],
       servers: [{ id: "io", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false }],
-      opts: { attentionOnly: false, slice: "order", sessionId: "sess", scopeKey: "*", limit: 2 },
-      matchRight: () => true,
+      opts: { attention_only: false, slice: "order", session_id: "sess", scope_key: "*", limit: 2 },
+      match_right: () => true,
     });
     expect(caps.session).toBe("sess");
     expect(caps.slice).toBe("order");
@@ -414,24 +414,24 @@ describe("caps projection cores", () => {
     const attention = projectCaps({
       registry: reg,
       permit,
-      liveCells: [{ cellType: "order", rows: 4, statusCounts: { awaiting_approval: 1 }, quarantined: 0, dlq: 0 }],
-      ambiguousByResource: {},
-      pendingApplies: [],
+      live_cells: [{ cell_type: "order", rows: 4, status_counts: { awaiting_approval: 1 }, quarantined: 0, dlq: 0 }],
+      ambiguous_by_resource: {},
+      pending_applies: [],
       servers: [],
-      opts: { attentionOnly: true },
-      matchRight: () => true,
+      opts: { attention_only: true },
+      match_right: () => true,
     });
     expect(attention.cells.map((c) => c.id)).toEqual(["order"]);
     expect(attention.resources).toEqual([]);
     const empty = projectCaps({
       registry: null,
       permit,
-      liveCells: [],
-      ambiguousByResource: {},
-      pendingApplies: [],
+      live_cells: [],
+      ambiguous_by_resource: {},
+      pending_applies: [],
       servers: [],
-      opts: { attentionOnly: false },
-      matchRight: () => false,
+      opts: { attention_only: false },
+      match_right: () => false,
     });
     expect(empty.cells).toEqual([]);
     expect(empty.views).toEqual([]);
@@ -570,8 +570,8 @@ describe("fence key + inspect cores", () => {
       cellId: "order",
       permitId: "perm_1",
       cov,
-      live: { cellType: "order", rows: 3, statusCounts: { awaiting_approval: 1 }, quarantined: 0, dlq: 1 },
-      observed: [{ message: "open", fromStatus: "null", toStatus: "awaiting_approval", count: 2 }],
+      live: { cell_type: "order", rows: 3, status_counts: { awaiting_approval: 1 }, quarantined: 0, dlq: 1 },
+      observed: [{ message: "open", from_status: "null", to_status: "awaiting_approval", count: 2 }],
     });
     expect(projected.handles.find((h) => h.msg === "approve")?.missing_right).toBe("approve:order.gate");
     expect(projected.handles.find((h) => h.msg === "open")?.transitions[0]?.observed).toBe(2);
@@ -631,8 +631,8 @@ describe("fence key + inspect cores", () => {
 
   test("corr / permit / resource / session / dry-run projections", () => {
     const corr = projectInspectCorr("corr_1", [journalRow()], reg, [
-      { signalId: "sig_2", target: "order:o1.open", status: "queued", attempts: 0, deliverAt: 1, leasedUntil: null },
-      { signalId: "sig_3", target: "order:o1.open", status: "done", attempts: 1, deliverAt: 1, leasedUntil: null },
+      { signal_id: "sig_2", target: "order:o1.open", status: "queued", attempts: 0, deliver_at: 1, leased_until: null },
+      { signal_id: "sig_3", target: "order:o1.open", status: "done", attempts: 1, deliver_at: 1, leased_until: null },
     ]);
     expect(corr.turns).toHaveLength(1);
     expect(corr.pending_signals).toHaveLength(1);
@@ -852,11 +852,11 @@ describe("sync scope meta + entity policy cores", () => {
   test("buildSyncScopeMeta / saveSyncState / isStaleBaseline with a fake session", () => {
     const put: unknown[] = [];
     const session: SyncSession = {
-      protocolVer: 1,
+      protocol_ver: 1,
       principal: "perm_1",
       scopeKey: "tenant_a",
       crypto: { hmac: (value: string): string => `sig:${value}` },
-      syncDb: {
+      sync_db: {
         consumeRebuildOutcome: (): null => null,
         hmacKey: async (): Promise<string> => "key",
         getBaseline: (): null => null,
@@ -896,15 +896,15 @@ describe("sync scope meta + entity policy cores", () => {
 
 describe("metrics, receipt, scaffold, help, default views", () => {
   test("attention snapshot + prometheus rendering", () => {
-    const snapshot = projectAttentionSnapshot({ quarantinedCells: 2, dlqDepth: 1, ambiguousIo: 3, statusCells: 4 });
+    const snapshot = projectAttentionSnapshot({ quarantined_cells: 2, dlq_depth: 1, ambiguous_io: 3, status_cells: 4 });
     expect(snapshot).toEqual({ quarantined: 2, dlq: 1, ambiguous_io: 3, awaiting_approval: 4 });
     const text = renderPrometheusMetrics({
-      quarantinedCells: 2,
-      dlqDepth: 1,
-      ambiguousIo: 3,
-      walBytes: 100,
-      freeDiskPct: 55,
-      secretLeaks: 0,
+      quarantined_cells: 2,
+      dlq_depth: 1,
+      ambiguous_io: 3,
+      wal_bytes: 100,
+      free_disk_pct: 55,
+      secret_leaks: 0,
     });
     expect(text).toContain("capcli_quarantined_cells 2");
     expect(text).toContain("capcli_secret_leaks 0");
@@ -1008,7 +1008,7 @@ describe("mirror controller/lock + dispatch timer", () => {
       controller.recordFailure(fenced);
       expect(controller.failure()).toBe(fenced);
       expect(controller.hasFatalFailure()).toBe(true);
-      expect(createS3Deps().nowMs()).toBeGreaterThan(0);
+      expect(createS3Deps().now_ms()).toBeGreaterThan(0);
     } finally {
       if (prevKey === undefined) Reflect.deleteProperty(process.env, "AWS_ACCESS_KEY_ID");
       else process.env["AWS_ACCESS_KEY_ID"] = prevKey;

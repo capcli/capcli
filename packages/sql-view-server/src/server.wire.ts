@@ -88,7 +88,7 @@ interface StartSqlViewServerOptions {
   readonly client?: WireClient | undefined;
   readonly serverId?: string | undefined;
   readonly minCommitWaitMs?: number | undefined;
-  readonly chan?: Pick<WireTransport, "serve" | "token" | "compareToken"> | undefined;
+  readonly chan?: Pick<WireTransport, "serve" | "token" | "compare_token"> | undefined;
 }
 
 type SqlViewMethod = "query.route" | "health" | "repair";
@@ -168,7 +168,7 @@ export async function startSqlViewServer(options: StartSqlViewServerOptions): Pr
         return view.repair();
       },
     },
-    { server_label: "sql-view-server", token: options.chan?.token, compareToken: options.chan?.compareToken },
+    { server_label: "sql-view-server", token: options.chan?.token, compare_token: options.chan?.compare_token },
   );
 
   const handleMethod = async <M extends SqlViewMethod>(method: M, params: JcsObject): Promise<IpcResponseMap[M]> => {
@@ -179,9 +179,9 @@ export async function startSqlViewServer(options: StartSqlViewServerOptions): Pr
 
   let chanHandle: WireServerHandle | null = null;
   try {
-    if (options.chan !== undefined) chanHandle = await options.chan.serve((frame) => router.handleFrame(frame));
+    if (options.chan !== undefined) chanHandle = await options.chan.serve((frame) => router.handle_frame(frame));
     if (options.client !== undefined)
-      await options.client.serverRegister({
+      await options.client.server_register({
         id: serverId,
         kind: "sql_view",
         views: Object.keys(options.defs()),

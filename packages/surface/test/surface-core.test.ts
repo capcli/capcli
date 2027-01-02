@@ -19,7 +19,7 @@ import {
   pickJsonField,
   resolveStateDir,
 } from "@capcli/protocol";
-import { checkSkillDriftCore, renderSkillMd } from "../src/assets.wire.js";
+import { SKILL_MD_CARD, checkSkillDriftCore } from "../src/assets.wire.js";
 import { isFatalMirrorFailure } from "../src/daemon-runtime.wire.js";
 import { assertGrantableRightsCore } from "../src/permit.wire.js";
 import { assertBudgetCore, assertFieldsKnownCore } from "../src/policy.core.js";
@@ -134,14 +134,14 @@ describe("sync-options transport parsing", () => {
 describe("skill.md and CLI flags stay aligned", () => {
   const knownFlags: ReadonlySet<string> = new Set([...CLI_FLAG_SPECS.map((s) => s.cli_flag), ...BANNED_FLAGS]);
   test("every --flag documented in SKILL.md exists in the protocol flag specs", () => {
-    const md = renderSkillMd();
+    const md = SKILL_MD_CARD;
     const documented = [...md.matchAll(/--[a-z][a-z0-9-]*/g)].map((m) => m[0]);
     expect(documented.length).toBeGreaterThan(10);
     const unknown = documented.filter((f) => !knownFlags.has(f));
     expect(unknown).toEqual([]);
   });
   test("skill drift detection flags a stale SKILL.md", () => {
-    const md = renderSkillMd();
+    const md = SKILL_MD_CARD;
     expect(checkSkillDriftCore(md, md)).toEqual([]);
     expect(checkSkillDriftCore("stale content", md).length).toBeGreaterThan(0);
   });

@@ -13,9 +13,9 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import {
+  bunExecutableOrThrow,
   copyFile,
   cpTree,
-  currentExecPath,
   ensureDir,
   fileUrlToPath,
   isBunfsPath,
@@ -52,7 +52,7 @@ export const resolveInstalledPkgRoot = (pkgName: string): string | null => resol
 export const resolveRepoPackagesDir = (): string => {
   const sdkRoot = resolveInstalledPkgRoot("@capcli/sdk");
   if (sdkRoot !== null) return parentDir(sdkRoot);
-  if (isBunfsPath(moduleDir())) return joinPath(parentDir(currentExecPath()), "assets", "packages");
+  if (isBunfsPath(moduleDir())) return joinPath(parentDir(bunExecutableOrThrow()), "assets", "packages");
   return joinPath(moduleDir(), "..", "..");
 };
 
@@ -86,7 +86,7 @@ export function stageSourceArchive(archive: SourceArchive, repoPackagesDir: stri
 }
 
 const stageTypescript = (stagingDir: string): void => {
-  const exeRoot = joinPath(parentDir(currentExecPath()), "assets", "packages", "typescript");
+  const exeRoot = joinPath(parentDir(bunExecutableOrThrow()), "assets", "packages", "typescript");
   const srcRoot = resolveInstalledPkgRoot("typescript") ?? (pathExists(joinPath(exeRoot, "package.json")) ? exeRoot : null);
   if (srcRoot === null || !pathExists(joinPath(srcRoot, "package.json")) || !pathExists(joinPath(srcRoot, "lib", "typescript.js")))
     failCore(DiagCode.E_IO_UPSTREAM, "cannot resolve installed typescript for staging", "engine");
@@ -117,15 +117,15 @@ interface StageAcc {
   readonly sliceModule: string | undefined;
   readonly collectAll: boolean;
   readonly index: ModuleIndexCore;
-  readonly cellSources: Record<string, StagedSourceRecord>;
-  readonly cellSupportSources: StagedCellSupportSource[];
-  readonly resourceSources: Record<string, StagedSourceRecord>;
-  readonly externalViewSources: Record<string, StagedSourceRecord>;
-  readonly scenarioSources: Record<string, StagedSourceRecord>;
+  readonly cell_sources: Record<string, StagedSourceRecord>;
+  readonly cell_support_sources: StagedCellSupportSource[];
+  readonly resource_sources: Record<string, StagedSourceRecord>;
+  readonly external_view_sources: Record<string, StagedSourceRecord>;
+  readonly scenario_sources: Record<string, StagedSourceRecord>;
   readonly views: StagedExtractedView[];
-  readonly libFileLocs: number[];
-  readonly moduleLibFileLocs: Record<string, number[]>;
-  readonly libSources: Record<string, StagedSourceRecord>;
+  readonly lib_file_locs: number[];
+  readonly module_lib_file_locs: Record<string, number[]>;
+  readonly lib_sources: Record<string, StagedSourceRecord>;
 }
 
 const stagedSource = (acc: StageAcc, rel: string, text: string, owner: string | undefined): StagedSourceRecord => ({
@@ -157,13 +157,13 @@ const recordSource = (
 
 const applyLibSource = (acc: StageAcc, rel: string, text: string, owner: string | undefined): void => {
   if (!collectsOwner(acc, owner)) return;
-  if (owner === undefined) acc.libFileLocs.push(countCodeLoc(text));
+  if (owner === undefined) acc.lib_file_locs.push(countCodeLoc(text));
   else {
-    const locs = acc.moduleLibFileLocs[owner] ?? [];
+    const locs = acc.module_lib_file_locs[owner] ?? [];
     locs.push(countCodeLoc(text));
-    acc.moduleLibFileLocs[owner] = locs;
+    acc.module_lib_file_locs[owner] = locs;
   }
-  acc.libSources[rel] = stagedSource(acc, rel, text, owner);
+  acc.lib_sources[rel] = stagedSource(acc, rel, text, owner);
 };
 
 const applyCellSource = (acc: StageAcc, rel: string, inner: string, text: string, owner: string | undefined): void => {
@@ -172,11 +172,11 @@ const applyCellSource = (acc: StageAcc, rel: string, inner: string, text: string
   if (!acc.collectAll && acc.sliceModule !== undefined && owner !== acc.sliceModule) return;
   if (!acc.collectAll && acc.sliceModule === undefined && acc.slice !== undefined && acc.slice.length > 0 && cellId !== acc.slice) return;
   if (!isEntry) {
-    acc.cellSupportSources.push({ cell_id: cellId, ...stagedSource(acc, rel, text, owner) });
+    acc.cell_support_sources.push({ cell_id: cellId, ...stagedSource(acc, rel, text, owner) });
     return;
   }
-  if (Object.hasOwn(acc.cellSources, cellId)) failCore(DiagCode.E_VERIFY_COMPILE, `duplicate entrypoint for cell ${cellId}`, "cell");
-  acc.cellSources[cellId] = stagedSource(acc, rel, text, owner);
+  if (Object.hasOwn(acc.cell_sources, cellId)) failCore(DiagCode.E_VERIFY_COMPILE, `duplicate entrypoint for cell ${cellId}`, "cell");
+  acc.cell_sources[cellId] = stagedSource(acc, rel, text, owner);
 };
 
 const applyViewSource = (acc: StageAcc, inner: string, text: string, owner: string | undefined): void => {
@@ -190,7 +190,7 @@ const applyViewSource = (acc: StageAcc, inner: string, text: string, owner: stri
 const applyScenarioSource = (acc: StageAcc, rel: string, inner: string, text: string, owner: string | undefined): void => {
   assertEntityId(inner.slice(10, -3), "scenario id");
   if (!collectsOwner(acc, owner)) return;
-  acc.scenarioSources[rel] = stagedSource(acc, rel, text, owner);
+  acc.scenario_sources[rel] = stagedSource(acc, rel, text, owner);
 };
 
 type SourceApplier = (acc: StageAcc, rel: string, inner: string, text: string, owner: string | undefined) => void;
@@ -199,14 +199,14 @@ const SOURCE_APPLIERS: Readonly<Record<string, SourceApplier>> = {
   "lib/.ts": (acc, rel, _inner, text, owner) => applyLibSource(acc, rel, text, owner),
   "cells/.ts": (acc, rel, inner, text, owner) => applyCellSource(acc, rel, inner, text, owner),
   "resources/.ts": (acc, rel, inner, text, owner) =>
-    recordSource(acc, acc.resourceSources, "resource", assertEntityId(inner.slice(10, -3), "resource id"), rel, text, owner),
+    recordSource(acc, acc.resource_sources, "resource", assertEntityId(inner.slice(10, -3), "resource id"), rel, text, owner),
   "scenarios/.ts": (acc, rel, inner, text, owner) => applyScenarioSource(acc, rel, inner, text, owner),
   "views/.sql": (acc, _rel, inner, text, owner) => applyViewSource(acc, inner, text, owner),
 };
 
 const applySource = (acc: StageAcc, rel: string, inner: string, text: string, owner: string | undefined): void => {
   if (isExternalViewSourcePath(inner)) {
-    recordSource(acc, acc.externalViewSources, "external view", externalViewSourceId(inner), rel, text, owner);
+    recordSource(acc, acc.external_view_sources, "external view", externalViewSourceId(inner), rel, text, owner);
     return;
   }
   const head = inner.split("/")[0] ?? "";
@@ -290,8 +290,8 @@ export function readStagedSourceTexts(
   opts?: { readonly collect_all?: boolean | undefined },
 ): StagedSourceTexts {
   const manifestRaw = readOptionalTextFile(joinPath(stagingDir, "system.manifest"));
-  const systemManifest = parseSystemManifest(manifestRaw);
-  const index = buildModuleIndexCore(systemManifest.modules);
+  const system_manifest = parseSystemManifest(manifestRaw);
+  const index = buildModuleIndexCore(system_manifest.modules);
   const sliceModule = slice !== undefined && index.by_id.has(slice) ? slice : undefined;
   const entries = walkArchiveEntries(stagingDir);
   validateModuleStructure(stagingDir, index, sliceModule, entries);
@@ -301,15 +301,15 @@ export function readStagedSourceTexts(
     sliceModule,
     collectAll: opts?.collect_all === true,
     index,
-    cellSources: {},
-    resourceSources: {},
-    externalViewSources: {},
-    scenarioSources: {},
+    cell_sources: {},
+    resource_sources: {},
+    external_view_sources: {},
+    scenario_sources: {},
     views: [],
-    libFileLocs: [],
-    moduleLibFileLocs: {},
-    libSources: {},
-    cellSupportSources: [],
+    lib_file_locs: [],
+    module_lib_file_locs: {},
+    lib_sources: {},
+    cell_support_sources: [],
   };
   for (const entry of entries) {
     const classified = classifyModulePathCore(entry.path);
@@ -320,23 +320,23 @@ export function readStagedSourceTexts(
     applySource(acc, entry.path, entry.path, decodeUtf8Lossy(entry.bytes), undefined);
   }
   return {
-    systemManifest,
-    libFileLocs: acc.libFileLocs,
-    moduleLibFileLocs: acc.moduleLibFileLocs,
-    libSources: acc.libSources,
-    cellSources: acc.cellSources,
-    cellSupportSources: acc.cellSupportSources,
-    resourceSources: acc.resourceSources,
-    externalViewSources: acc.externalViewSources,
-    scenarioSources: acc.scenarioSources,
+    system_manifest,
+    lib_file_locs: acc.lib_file_locs,
+    module_lib_file_locs: acc.module_lib_file_locs,
+    lib_sources: acc.lib_sources,
+    cell_sources: acc.cell_sources,
+    cell_support_sources: acc.cell_support_sources,
+    resource_sources: acc.resource_sources,
+    external_view_sources: acc.external_view_sources,
+    scenario_sources: acc.scenario_sources,
     views: acc.views,
   };
 }
 
 export function collectTypecheckSupportFiles(stagingDir: string, sources: StagedSourceTexts): Readonly<Record<string, string>> {
   const extra: Record<string, string> = {};
-  const contractsDts = readOptionalTextFile(joinPath(stagingDir, ".capcli", "worktree", "contracts.d.ts"));
-  if (contractsDts !== null) extra[".capcli/worktree/contracts.d.ts"] = contractsDts;
+  const contracts_dts = readOptionalTextFile(joinPath(stagingDir, ".capcli", "worktree", "contracts.d.ts"));
+  if (contracts_dts !== null) extra[".capcli/worktree/contracts.d.ts"] = contracts_dts;
   const pkgDir = resolveRepoPackagesDir();
   let needsSdkAmbient = false;
   for (const pkg of ["sdk", "protocol", "wire", "ext-sdk"] as const) {
@@ -352,7 +352,7 @@ export function collectTypecheckSupportFiles(stagingDir: string, sources: Staged
     extra[".capcli/worktree/sdk-ambient.d.ts"] =
       'declare const Bun: { readonly stdin: { readonly text: () => Promise<string> }; readonly stdout: object; readonly write: (dest: object, data: Uint8Array) => Promise<number>; readonly CryptoHasher: new (alg: "sha256") => { update(data: string, enc: string): { digest(fmt: "hex"): string } } };\ndeclare const process: { readonly argv: readonly string[] };\n';
   }
-  for (const sup of sources.cellSupportSources) extra[normPosix(sup.file_path.slice(stagingDir.length + 1))] = sup.source_text;
+  for (const sup of sources.cell_support_sources) extra[normPosix(sup.file_path.slice(stagingDir.length + 1))] = sup.source_text;
   return extra;
 }
 

@@ -2,12 +2,12 @@ import { describe, expect, test } from "bun:test";
 import {
   decodeRpcErrorPayload,
   decodeSchemaNodeCore,
+  decodeStruct,
   errorOfRpcPayload,
   mapTransportFailure,
   parseJsonValue,
   parsedCommandOfWireCore,
   queryRouteRequestOfParamsCore,
-  reqInt,
   resolvedViewSpecOfJcsCore,
 } from "../src/index.js";
 
@@ -21,9 +21,9 @@ describe("strict decoder residue", () => {
     expect(parseJsonValue('{"a":[1,2.5,null]}')).toEqual({ a: [1, 2.5, null] });
   });
 
-  test("reqInt rejects negative zero", () => {
-    expect(() => reqInt({ n: -0 }, "n")).toThrow("must be an integer");
-    expect(reqInt({ n: 0 }, "n")).toBe(0);
+  test("decodeStruct int rejects negative zero", () => {
+    expect(() => decodeStruct({ n: -0 }, { n: { kind: "int" } }, { label: "x" })).toThrow("must be an integer");
+    expect(decodeStruct({ n: 0 }, { n: { kind: "int" } }, { label: "x" }).n).toBe(0);
   });
 
   test("query.route is strict with closed keys and no silent def drop", () => {

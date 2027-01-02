@@ -3,9 +3,9 @@ import { executeWorkerTurnCore, executeWorkerUpcastCore } from "./cell-runtime.c
 
 export type WorkerMode = "turn" | "upcast";
 export interface WorkerIo {
-  readonly readStdin: () => Promise<string>;
-  readonly readMode: () => WorkerMode;
-  readonly writeLine: (line: string) => Promise<void>;
+  readonly read_stdin: () => Promise<string>;
+  readonly read_mode: () => WorkerMode;
+  readonly write_line: (line: string) => Promise<void>;
 }
 
 export { partitionedUpsert } from "./builder.core.js";
@@ -29,13 +29,13 @@ export async function runWorkerProcess(
   cellModule: BuiltCellModule,
   mode: WorkerMode,
   rawStdin: string,
-  io: Pick<WorkerIo, "writeLine">,
+  io: Pick<WorkerIo, "write_line">,
 ): Promise<number> {
-  await io.writeLine(runSerializedTurn(cellModule, mode, rawStdin));
+  await io.write_line(runSerializedTurn(cellModule, mode, rawStdin));
   return 0;
 }
 
 export async function runWorkerEntrypoint(cellModule: BuiltCellModule, io: WorkerIo): Promise<number> {
-  const rawStdin = await io.readStdin();
-  return runWorkerProcess(cellModule, io.readMode(), rawStdin, io);
+  const rawStdin = await io.read_stdin();
+  return runWorkerProcess(cellModule, io.read_mode(), rawStdin, io);
 }

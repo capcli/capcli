@@ -1,12 +1,4 @@
 import {
-  type EngineStore,
-  hydrateBundleArtifacts,
-  openEngineStore,
-  readActiveBundle,
-  readActiveRegistry,
-  readInstanceConfig,
-} from "@capcli/engine";
-import {
   DEFAULT_SYSTEM_LIMITS,
   DiagCode,
   type InstanceConfig,
@@ -19,11 +11,15 @@ import {
   type VaultRef,
   type ViewSpec,
   type WebhookEntry,
+  buildViewDefinition,
   canonicalizeJcs,
   cmpLex,
   decodeUtf8,
   failCore,
+  getDefaultViewEntryCore,
+  getDefaultViewsSqlCore,
   isArrayOf,
+  isDefaultViewIdCore,
   isJcsObject,
   objectEntries,
   objectValues,
@@ -32,24 +28,25 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import { joinPath } from "@capcli/runtime";
-import { buildViewDefinition } from "@capcli/sql-view-server";
+import { loadStagedBundle } from "./bundle-staged.wire.js";
 import { resolveBundleTrust, verifyBundleFiles } from "./bundle-trust.wire.js";
-import { loadStagedBundle } from "./bundle.wire.js";
-import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core.js";
+import type { EngineStore } from "./engine.types.js";
+import { hydrateBundleArtifacts, openEngineStore, readActiveBundle, readActiveRegistry } from "./instance.wire.js";
+import { readInstanceConfig } from "./store.wire.js";
 
 export interface RuntimeSnapshot extends Pick<InstanceConfig, "endpoints" | "env"> {
-  readonly activeBundleSha: string | null;
-  readonly journalArchiveDir: string | null;
+  readonly active_bundle_sha: string | null;
+  readonly journal_archive_dir: string | null;
   readonly instance: InstanceConfig;
-  readonly simMode: SimMode;
+  readonly sim_mode: SimMode;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
-  readonly maxWorkers: number;
+  readonly max_workers: number;
   readonly limits: SystemLimits;
-  readonly vaultBackend: VaultBackend;
-  readonly vaultRefs: readonly VaultRef[];
+  readonly vault_backend: VaultBackend;
+  readonly vault_refs: readonly VaultRef[];
   readonly webhooks: readonly WebhookEntry[];
-  readonly viewDefs: Readonly<Record<string, ResolvedViewSpec>>;
-  readonly dbPath: string;
+  readonly view_defs: Readonly<Record<string, ResolvedViewSpec>>;
+  readonly db_path: string;
 }
 
 const RESERVED_BUNDLE_FILES: readonly string[] = ["registry.json", "contracts.d.ts", "vault_refs.json", "bundle.sig.json"];
@@ -102,7 +99,7 @@ export function hydrateBundleDir(store: EngineStore, bundleSha: string, destDir:
           "contracts.d.ts": contractsBytes,
           "vault_refs.json": vaultRefsBytes,
         },
-        sigText: sigBytes === undefined ? null : decodeUtf8(sigBytes),
+        sig_text: sigBytes === undefined ? null : decodeUtf8(sigBytes),
       },
       resolveBundleTrust(stateDir, "hydrate", storedEnv),
     );
@@ -152,34 +149,35 @@ export function loadRuntimeSnapshot(
   opts?: { readonly hydrate?: boolean | undefined },
 ): RuntimeSnapshot {
   const instance = readInstanceConfig(store);
-  const journalArchiveDir = instance.journal_archive_mode === "archive" ? `${stateDir}/private/archive` : null;
+  const journal_archive_dir = instance.journal_archive_mode === "archive" ? `${stateDir}/private/archive` : null;
   const { meta, bundle } = readActiveBundle(store);
-  const activeBundleSha = meta.active_bundle_sha !== null && bundle !== null ? meta.active_bundle_sha : null;
-  if (activeBundleSha !== null && opts?.hydrate !== false)
-    hydrateBundleDir(store, activeBundleSha, `${stateDir}/public/bundles/${activeBundleSha}`);
-  const registry = activeBundleSha !== null ? readActiveRegistry(store) : null;
-  const staged = activeBundleSha === null ? null : loadStagedBundle(joinPath(stateDir, "public", "bundles"), activeBundleSha, instance.env);
+  const active_bundle_sha = meta.active_bundle_sha !== null && bundle !== null ? meta.active_bundle_sha : null;
+  if (active_bundle_sha !== null && opts?.hydrate !== false)
+    hydrateBundleDir(store, active_bundle_sha, `${stateDir}/public/bundles/${active_bundle_sha}`);
+  const registry = active_bundle_sha !== null ? readActiveRegistry(store) : null;
+  const staged =
+    active_bundle_sha === null ? null : loadStagedBundle(joinPath(stateDir, "public", "bundles"), active_bundle_sha, instance.env);
   const resources = registry?.resources ?? {};
   return {
-    activeBundleSha: registry === null ? null : activeBundleSha,
-    journalArchiveDir,
+    active_bundle_sha: registry === null ? null : active_bundle_sha,
+    journal_archive_dir,
     instance,
     endpoints: instance.endpoints,
-    simMode: instance.sim.mode,
+    sim_mode: instance.sim.mode,
     env: instance.env,
     resources,
-    maxWorkers: instance.max_workers,
+    max_workers: instance.max_workers,
     limits: registry?.limits ?? DEFAULT_SYSTEM_LIMITS,
-    vaultBackend: instance.vault.backend,
-    vaultRefs: objectValues(resources).flatMap((res) => res.vault_refs ?? []),
+    vault_backend: instance.vault.backend,
+    vault_refs: objectValues(resources).flatMap((res) => res.vault_refs ?? []),
     webhooks: webhookEntriesOf(registry),
-    viewDefs: viewDefsOf(registry?.views ?? {}, staged?.cell_js_files ?? {}),
-    dbPath: store.dbPath,
+    view_defs: viewDefsOf(registry?.views ?? {}, staged?.cell_js_files ?? {}),
+    db_path: store.db_path,
   };
 }
 
 export function loadRuntimeSnapshotFromStateDir(stateDir: string): RuntimeSnapshot {
-  const store = openEngineStore(joinPath(stateDir, "private", "capcli.db"), { kind: "readonly", stateDir });
+  const store = openEngineStore(joinPath(stateDir, "private", "capcli.db"), { kind: "readonly", state_dir: stateDir });
   try {
     return loadRuntimeSnapshot(store, stateDir, { hydrate: false });
   } finally {

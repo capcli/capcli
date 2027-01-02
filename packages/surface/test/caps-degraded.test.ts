@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type EngineStore, type ServerSupervisor, initRuntimeMeta, openEngineStore } from "@capcli/engine";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
+import { createSurfaceBusClient } from "../src/bus.wire.js";
 import { runPermitSecretReloadVerb } from "../src/permit.wire.js";
 import { readServerProjections } from "../src/projection.wire.js";
-import { createSurfaceBusClient } from "../src/rpc.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];
@@ -27,12 +27,12 @@ const CONFIG = JSON.stringify({
   servers: [],
 });
 
-const openState = (): { readonly stateDir: string; readonly store: EngineStore } => {
+const openState = (): { readonly state_dir: string; readonly store: EngineStore } => {
   const stateDir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-caps-degraded-"));
   roots.push(stateDir);
   const store = openEngineStore(join(stateDir, "private", "capcli.db"), { kind: "bootstrap" });
   initRuntimeMeta(store, "inst_caps_degraded", CONFIG);
-  return { stateDir, store };
+  return { state_dir: stateDir, store };
 };
 
 const expectDegraded = (servers: Awaited<ReturnType<typeof readServerProjections>>, errorPart: string): void => {
@@ -61,7 +61,7 @@ describe("caps server projections degrade instead of throwing", () => {
   });
 
   test("dead bus socket file with a token present returns degraded entries", async () => {
-    const { stateDir, store } = openState();
+    const { state_dir: stateDir, store } = openState();
     try {
       writeFileSync(join(stateDir, "private", "bus.token"), "dead-bus-token\n");
       writeFileSync(join(stateDir, "private", "bus.sock"), "not a socket");
@@ -78,7 +78,7 @@ describe("caps server projections degrade instead of throwing", () => {
   });
 
   test("malformed bus token returns degraded entries and the bus client throws typed, never raw", async () => {
-    const { stateDir, store } = openState();
+    const { state_dir: stateDir, store } = openState();
     try {
       writeFileSync(join(stateDir, "private", "bus.token"), new Uint8Array([0xff, 0xfe, 0xfd]));
       expectDegraded(await readServerProjections(store), "E_");
@@ -96,7 +96,7 @@ describe("caps server projections degrade instead of throwing", () => {
   });
 
   test("bus token path that is a directory returns degraded entries carrying the contract error", async () => {
-    const { stateDir, store } = openState();
+    const { state_dir: stateDir, store } = openState();
     try {
       mkdirSync(join(stateDir, "private", "bus.token"));
       const servers = await readServerProjections(store);
@@ -119,22 +119,22 @@ describe("caps server projections degrade instead of throwing", () => {
   });
 
   test("supervisor projections failure returns degraded entries instead of escaping caps", async () => {
-    const { stateDir, store } = openState();
+    const { state_dir: stateDir, store } = openState();
     const supervisor: ServerSupervisor = {
-      stateDir,
+      state_dir: stateDir,
       token: "tok",
       projections: async () => {
         throw new Error("bus health exploded");
       },
-      queryRoute: async () => ({ items: [], pagination: { has_more: false, next_cursor: null }, read_epoch: 0, taint: "clean" }),
+      query_route: async () => ({ items: [], pagination: { has_more: false, next_cursor: null }, read_epoch: 0, taint: "clean" }),
       repair: async () => ({ rebuilt: true, high_water_commit_seq: 0, quarantined_count: 0 }),
-      vaultScan: async () => ({ leaked: false }),
-      vaultSecretSet: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
-      vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
-      vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
-      serverConfig: () => undefined,
+      vault_scan: async () => ({ leaked: false }),
+      vault_secret_set: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+      vault_reload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+      vault_check: async (refs) => ({ ok: true, checked_count: refs.length }),
+      server_config: () => undefined,
       profile: "embedded",
-      sqlViewQuery: async () => ({
+      sql_view_query: async () => ({
         items: [],
         pagination: { has_more: false, next_cursor: null },
         view_sha256: "0".repeat(64),
@@ -142,7 +142,7 @@ describe("caps server projections degrade instead of throwing", () => {
         read_epoch: 0,
         taint: "clean" as const,
       }),
-      restartServer: async () => undefined,
+      restart_server: async () => undefined,
       stop: async () => undefined,
     };
     try {
@@ -155,15 +155,15 @@ describe("caps server projections degrade instead of throwing", () => {
   });
 
   test("permit secret reload with a malformed bus token fails typed naming the daemon, never raw", async () => {
-    const { stateDir, store } = openState();
+    const { state_dir: stateDir, store } = openState();
     try {
       writeFileSync(join(stateDir, "private", "bus.token"), new Uint8Array([0xff, 0xfe, 0xfd]));
       const ctx: SurfaceContext = {
         mode: "local",
-        workspaceDir: stateDir,
-        stateDir,
-        storePath: join(stateDir, "private", "capcli.db"),
-        isTty: false,
+        workspace_dir: stateDir,
+        state_dir: stateDir,
+        store_path: join(stateDir, "private", "capcli.db"),
+        is_tty: false,
       };
       const auth = {
         id: "perm_root",

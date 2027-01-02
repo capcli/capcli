@@ -16,21 +16,21 @@ export const deriveWebhookDedupKey = (resourceId: string, rawBody: string): stri
   deriveWebhookDedupKeyCore(resourceId, {}, rawBody, sha256Hex);
 
 type IoVaultContext = {
-  readonly stateDir: string;
+  readonly state_dir: string;
   readonly backend: () => VaultBackend;
   readonly cache: VaultCache;
   readonly vaultRefs: () => readonly VaultRef[];
 };
 
 export function createIoVaultContext(input: {
-  readonly stateDir: string;
+  readonly state_dir: string;
   readonly backend: VaultBackend | (() => VaultBackend);
   readonly vaultRefs?: (() => readonly VaultRef[]) | undefined;
   readonly cache?: VaultCache | undefined;
 }): IoVaultContext {
   const backendInput = input.backend;
   return {
-    stateDir: input.stateDir,
+    state_dir: input.state_dir,
     backend: typeof backendInput === "function" ? backendInput : () => backendInput,
     cache: input.cache ?? createVaultCacheCore(),
     vaultRefs: input.vaultRefs ?? (() => []),
@@ -38,7 +38,7 @@ export function createIoVaultContext(input: {
 }
 
 export function vaultScanText(ctx: IoVaultContext, text: string): VaultScanResponse {
-  const bundles = resolveAllVaultLeakForms(ctx.stateDir, ctx.vaultRefs(), { backend: ctx.backend() }, ctx.cache);
+  const bundles = resolveAllVaultLeakForms(ctx.state_dir, ctx.vaultRefs(), { backend: ctx.backend() }, ctx.cache);
   const match = findVaultLeak(text, bundles, { shortSecrets: "contextual" });
   if (match === null) return { leaked: false };
   return { leaked: true, redacted: redactVaultFormsCore(text, bundles).text, confidence: match.confidence, kind: match.kind };
@@ -57,29 +57,29 @@ const vaultHandlers = (ctx: IoVaultContext): IpcHandlerTable<VaultMethod> => ({
   }),
   "vault.scan": (req) => vaultScanText(ctx, req.text),
   "vault.secret_set": (req) => {
-    writeVaultSecret(ctx.stateDir, req.vault_ref, req.secret, { backend: ctx.backend() }, ctx.cache);
+    writeVaultSecret(ctx.state_dir, req.vault_ref, req.secret, { backend: ctx.backend() }, ctx.cache);
     return {
       vault_ref: req.vault_ref,
       set: true,
-      vault_backend: assertVaultBackendReady(ctx.stateDir, ctx.backend()),
+      vault_backend: assertVaultBackendReady(ctx.state_dir, ctx.backend()),
       source: "vault_file",
     };
   },
   "vault.reload": (req) => {
-    const reloaded = reloadVaultCache(req.vault_refs, ctx.stateDir, { backend: ctx.backend() }, ctx.cache);
+    const reloaded = reloadVaultCache(req.vault_refs, ctx.state_dir, { backend: ctx.backend() }, ctx.cache);
     return { reloaded_count: reloaded.reloadedCount, vault_backend: reloaded.backend, env_sourced_refs: reloaded.envSourcedRefs };
   },
   "vault.check": (req) => {
-    resolveVaultSecrets(req.vault_refs, ctx.stateDir, { backend: ctx.backend() }, ctx.cache);
+    resolveVaultSecrets(req.vault_refs, ctx.state_dir, { backend: ctx.backend() }, ctx.cache);
     return { ok: true, checked_count: req.vault_refs.length };
   },
 });
 
-const vaultRouter = (ctx: IoVaultContext, chan?: Pick<WireTransport, "token" | "compareToken">) =>
+const vaultRouter = (ctx: IoVaultContext, chan?: Pick<WireTransport, "token" | "compare_token">) =>
   createIpcServerRouter<VaultMethod>(vaultHandlers(ctx), {
     server_label: "io-server",
     token: chan?.token,
-    compareToken: chan?.compareToken,
+    compare_token: chan?.compare_token,
   });
 
 export async function handleVaultMethod<M extends VaultMethod>(
@@ -109,7 +109,7 @@ type StartIoServerOptions = {
         readonly options: StartWebhookServerOptions;
       }
     | undefined;
-  readonly chan?: Pick<WireTransport, "serve" | "token" | "compareToken"> | undefined;
+  readonly chan?: Pick<WireTransport, "serve" | "token" | "compare_token"> | undefined;
   readonly pollMs?: number | undefined;
   readonly nowMsOf?: (() => number) | undefined;
 };
@@ -124,19 +124,19 @@ const buildIoHost = (options: StartIoServerOptions, vault: IoVaultContext): IoHo
   const client = options.client;
   const authorizeOutbox =
     options.host?.authorizeOutbox ??
-    (client === undefined ? undefined : async (outboxId: string) => client.outboxAuthorize({ io_id: outboxId }));
+    (client === undefined ? undefined : async (outboxId: string) => client.outbox_authorize({ io_id: outboxId }));
   return {
     settle:
       options.host?.settle ??
       (async (outboxId, result, _nowMs, generation) => {
         if (client === undefined) throw ioUpstreamRetryableError("io-server settle requires a kernel client or embedded host");
-        await client.outboxComplete(outboxCompleteRequestCore(outboxId, result, generation));
+        await client.outbox_complete(outboxCompleteRequestCore(outboxId, result, generation));
       }),
     ...(authorizeOutbox !== undefined ? { authorizeOutbox } : {}),
     ...(options.host?.revokePermit !== undefined ? { revokePermit: options.host.revokePermit } : {}),
     ...(options.host?.flushAtMostOnce !== undefined ? { flushAtMostOnce: options.host.flushAtMostOnce } : {}),
     vaultSecrets:
-      options.host?.vaultSecrets ?? ((refs) => resolveVaultSecrets(refs, vault.stateDir, { backend: vault.backend() }, vault.cache)),
+      options.host?.vaultSecrets ?? ((refs) => resolveVaultSecrets(refs, vault.state_dir, { backend: vault.backend() }, vault.cache)),
     leakFormsCache: options.host?.leakFormsCache ?? vault.cache.leakForms,
     limits: options.host?.limits ?? options.limitsOf ?? (() => DEFAULT_SYSTEM_LIMITS),
     env: options.host?.env ?? options.envOf ?? (() => "sim"),
@@ -150,7 +150,7 @@ const buildIoClaim = (options: StartIoServerOptions): ((limit: number, nowMs: nu
     if (client === undefined) throw ioUpstreamRetryableError("io-server claim requires a kernel client or embedded claim callback");
     const resourceIds = Object.keys(options.resourcesOf());
     if (resourceIds.length === 0) return [];
-    const { leases } = await client.outboxClaim({ resource_ids: resourceIds, limit });
+    const { leases } = await client.outbox_claim({ resource_ids: resourceIds, limit });
     return leases.map(quotaRecordOfLeaseCore);
   };
 };
@@ -180,7 +180,7 @@ export async function startIoServer(options: StartIoServerOptions): Promise<IoSe
       options.webhook.entries(),
       options.webhook.options,
     );
-  const chanHandle = options.chan === undefined ? null : await options.chan.serve(router.handleFrame);
+  const chanHandle = options.chan === undefined ? null : await options.chan.serve(router.handle_frame);
   const pollMs = options.pollMs ?? 250;
   const pollLoop = async (): Promise<void> => {
     while (!stopped) {
@@ -215,7 +215,7 @@ export function createIsolatedWebhookHost(input: {
   return {
     resolveWebhookPermit: async (resourceId) => resourceId,
     admit: async (admission, nowMs) =>
-      input.client.webhookAdmit({
+      input.client.webhook_admit({
         resource_id: admission.permit_id,
         target: admission.target,
         payload: admission.payload,

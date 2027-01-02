@@ -4,12 +4,12 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type EngineStore, openEngineStore, readActiveRegistry, readRuntimeMeta, syncInstanceConfigFromFile } from "@capcli/engine";
-import { loadRuntimeSnapshot } from "@capcli/governance";
+import { loadRuntimeSnapshot } from "@capcli/engine";
 import type { RegistryJson } from "@capcli/protocol";
+import { createSurfaceBusClient, engineOptionsFor } from "../src/bus.wire.js";
 import { runUpDaemon } from "../src/daemon.wire.js";
 import { dispatchVerb } from "../src/dispatch.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
-import { createSurfaceBusClient, engineOptionsFor } from "../src/rpc.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
 
 type Profile = "embedded" | "isolated";
@@ -51,7 +51,7 @@ afterAll(() => {
 });
 
 const noRpc = {
-  invokeControlVerb: async (): Promise<never> => {
+  invoke_control_verb: async (): Promise<never> => {
     throw new Error("no rpc");
   },
 };
@@ -123,25 +123,25 @@ const initWorkspace = async (profile: Profile): Promise<Workspace> => {
   roots.push(ws);
   const ctx: SurfaceContext = {
     mode: "local",
-    workspaceDir: ws,
-    stateDir: join(ws, ".capcli"),
-    storePath: join(ws, ".capcli", "private", "capcli.db"),
-    isTty: false,
-    hostUid: process.getuid?.(),
-    selfExe,
+    workspace_dir: ws,
+    state_dir: join(ws, ".capcli"),
+    store_path: join(ws, ".capcli", "private", "capcli.db"),
+    is_tty: false,
+    host_uid: process.getuid?.(),
+    self_exe: selfExe,
   };
   await runInitVerb(ctx, { env: "sim", seed: true }, [], noRpc);
   writeFileSync(join(ws, "cells", "order.ts"), orderCell("Orders v1"));
   writeFileSync(join(ws, "views", "orders.sql"), ORDERS_VIEW);
   mkdirSync(join(ws, "resources"), { recursive: true });
   writeFileSync(join(ws, "resources", "api.ts"), API_RESOURCE);
-  const instancePath = join(ctx.stateDir, "private", "instance.json");
+  const instancePath = join(ctx.state_dir, "private", "instance.json");
   const parsed: unknown = JSON.parse(readFileSync(instancePath, "utf8"));
   if (typeof parsed !== "object" || parsed === null) throw new Error("instance config must be an object");
   writeFileSync(instancePath, `${JSON.stringify({ ...parsed, profile, servers: [] }, null, 2)}\n`);
-  const syncStore = openEngineStore(ctx.storePath, { kind: "bootstrap", mustExist: true });
+  const syncStore = openEngineStore(ctx.store_path, { kind: "bootstrap", must_exist: true });
   try {
-    syncInstanceConfigFromFile(syncStore, ctx.stateDir);
+    syncInstanceConfigFromFile(syncStore, ctx.state_dir);
   } finally {
     syncStore.close();
   }
@@ -168,19 +168,19 @@ const applyBundle = async (space: Workspace, store: EngineStore): Promise<{ read
 const runParity = async (profile: Profile): Promise<ParityOutcome> => {
   const space = await initWorkspace(profile);
   if (profile === "isolated" && process.platform === "win32") {
-    const store = openEngineStore(space.ctx.storePath, {
+    const store = openEngineStore(space.ctx.store_path, {
       kind: "existing",
-      workspaceDir: space.ws,
-      stateDir: space.ctx.stateDir,
-      requestedEnv: "sim",
+      workspace_dir: space.ws,
+      state_dir: space.ctx.state_dir,
+      requested_env: "sim",
     });
     const port = await freePort();
     const attempt = await runUpDaemon(store, {
       env: "sim",
-      workspaceDir: space.ws,
-      stateDir: space.ctx.stateDir,
-      webhookAddr: `127.0.0.1:${port}`,
-      selfExe,
+      workspace_dir: space.ws,
+      state_dir: space.ctx.state_dir,
+      webhook_addr: `127.0.0.1:${port}`,
+      self_exe: selfExe,
     }).then(
       async (handle) => {
         await handle.stop();
@@ -192,25 +192,25 @@ const runParity = async (profile: Profile): Promise<ParityOutcome> => {
     expect(attempt).toBe("E_SANDBOX_UNAVAILABLE");
     throw new Error("isolated profile unavailable on Windows: E_SANDBOX_UNAVAILABLE");
   }
-  const store = openEngineStore(space.ctx.storePath, {
+  const store = openEngineStore(space.ctx.store_path, {
     kind: "existing",
-    workspaceDir: space.ws,
-    stateDir: space.ctx.stateDir,
-    requestedEnv: "sim",
+    workspace_dir: space.ws,
+    state_dir: space.ctx.state_dir,
+    requested_env: "sim",
   });
   const port = await freePort();
   const handle = await runUpDaemon(store, {
     env: "sim",
-    workspaceDir: space.ws,
-    stateDir: space.ctx.stateDir,
-    webhookAddr: `127.0.0.1:${port}`,
-    selfExe,
+    workspace_dir: space.ws,
+    state_dir: space.ctx.state_dir,
+    webhook_addr: `127.0.0.1:${port}`,
+    self_exe: selfExe,
   });
   try {
-    const bus = createSurfaceBusClient(space.ctx.stateDir);
+    const bus = createSurfaceBusClient(space.ctx.state_dir);
     const secret = "parity-secret-value-0123456789";
-    await bus.vaultSecretSet({ vault_ref: "vault://api_sk", secret });
-    await bus.vaultSecretSet({ vault_ref: "vault://api_whsec", secret: "parity-webhook-secret-0123456789" });
+    await bus.vault_secret_set({ vault_ref: "vault://api_sk", secret });
+    await bus.vault_secret_set({ vault_ref: "vault://api_whsec", secret: "parity-webhook-secret-0123456789" });
     const v1 = await applyBundle(space, store);
     writeFileSync(join(space.ws, "cells", "order.ts"), orderCell("Orders v2"));
     const v2 = await applyBundle(space, store);
@@ -226,12 +226,12 @@ const runParity = async (profile: Profile): Promise<ParityOutcome> => {
       store,
     );
     expect(grant.ok).toBe(true);
-    const leak = await bus.vaultScan({ text: `leak ${secret} here` });
+    const leak = await bus.vault_scan({ text: `leak ${secret} here` });
     expect(leak.leaked).toBe(true);
     expect(leak.redacted ?? "").not.toContain(secret);
-    const clean = await bus.vaultScan({ text: "nothing sensitive here" });
+    const clean = await bus.vault_scan({ text: "nothing sensitive here" });
     expect(clean.leaked).toBe(false);
-    const emitCtx: SurfaceContext = { ...space.ctx, endpoint: handle.rpcEndpoint };
+    const emitCtx: SurfaceContext = { ...space.ctx, endpoint: handle.rpc_endpoint };
     const emitOrder = async (id: string, amount: number, wait: boolean): Promise<Record<string, unknown>> => {
       const emit = await dispatchVerb(
         emitCtx,
@@ -249,7 +249,7 @@ const runParity = async (profile: Profile): Promise<ParityOutcome> => {
     const emitData = await emitOrder("o1", 5, true);
     expect(emitData["wait_status"]).toBe("settled");
     expect(typeof emitData["commit_seq"]).toBe("number");
-    const admitted = await bus.webhookAdmit({
+    const admitted = await bus.webhook_admit({
       resource_id: "api",
       target: "order:o2.hook",
       payload: { id: "o2", amount: 7 },
@@ -258,10 +258,10 @@ const runParity = async (profile: Profile): Promise<ParityOutcome> => {
       now_ms: Date.now(),
     });
     expect(admitted.deduplicated).toBe(false);
-    const ordersDef = must(loadRuntimeSnapshot(store, space.ctx.stateDir).viewDefs["orders"], "orders view def");
+    const ordersDef = must(loadRuntimeSnapshot(store, space.ctx.state_dir).view_defs["orders"], "orders view def");
     const queryRows = async (): Promise<readonly string[]> => {
       const envelope = await must(
-        engineOptionsFor(store, space.ctx.stateDir).sqlViewQuery,
+        engineOptionsFor(store, space.ctx.state_dir).sql_view_query,
         "sqlViewQuery",
       )({ def: ordersDef, scope_key: "*", params: {} }).catch((err: unknown) => {
         if (codeOf(err) === "E_IO_UPSTREAM") return null;
@@ -283,13 +283,13 @@ const runParity = async (profile: Profile): Promise<ParityOutcome> => {
     for (let attempt = 0; attempt < 6 && !authorized; attempt += 1) {
       await emitOrder(`o${attempt + 3}`, attempt, false);
       for (let poll = 0; poll < 200; poll += 1) {
-        const claimed = await bus.outboxClaim({ resource_ids: ["api"], limit: 1 });
+        const claimed = await bus.outbox_claim({ resource_ids: ["api"], limit: 1 });
         const lease = claimed.leases[0];
         if (lease !== undefined) {
-          const decision = await bus.outboxAuthorize({ io_id: lease.io_id });
+          const decision = await bus.outbox_authorize({ io_id: lease.io_id });
           expect(decision.authorized).toBe(true);
           authorized = decision.authorized;
-          await bus.outboxComplete({
+          await bus.outbox_complete({
             io_id: lease.io_id,
             attempts: lease.attempts,
             leased_until: lease.leased_until,
@@ -302,7 +302,7 @@ const runParity = async (profile: Profile): Promise<ParityOutcome> => {
       }
     }
     expect(authorized).toBe(true);
-    const unknown = await bus.outboxAuthorize({ io_id: "parity-missing-io" });
+    const unknown = await bus.outbox_authorize({ io_id: "parity-missing-io" });
     expect(unknown.authorized).toBe(false);
     expect(unknown.error_code).toBe("E_CONTRACT_VIOLATION");
     writeFileSync(join(space.ws, "cells", "order.ts"), orderCell("Orders v1"));

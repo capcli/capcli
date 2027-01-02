@@ -2,7 +2,9 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EmbeddedServerHandler, KernelBusHandler } from "../src/bus.core.js";
+import type { ServerHealth, VaultMethod } from "@capcli/protocol";
+import type { IpcHandlerTable } from "@capcli/wire";
+import type { EmbeddedServerHandler } from "../src/bus.core.js";
 import { envForServerKind, spawnPolicyForServerKind } from "../src/bus.core.js";
 import { createKernelBus } from "../src/bus.wire.js";
 import { startServerSupervisor } from "../src/bus.wire.js";
@@ -42,9 +44,9 @@ const upHealth = {
   quarantined_count: 0,
   degraded: false,
   rebuilding: false,
-} satisfies Awaited<ReturnType<KernelBusHandler["health"]>>;
+} satisfies ServerHealth;
 
-const vaultHandlerFixture: KernelBusHandler = {
+const vaultHandlerFixture: IpcHandlerTable<VaultMethod> = {
   health: async () => upHealth,
   "vault.scan": async () => ({ leaked: false }),
   "vault.secret_set": async () => ({
@@ -68,33 +70,33 @@ const codeOf = (err: unknown): string | undefined => {
 };
 
 describe("isolated supervisor fail-closed", () => {
-  test("startServerSupervisor rejects vaultHandler under isolated", async () => {
+  test("startServerSupervisor rejects vault_handler under isolated", async () => {
     const { dir, store } = openStore();
     const err = await startServerSupervisor({
-      stateDir: dir,
-      workspaceDir: dir,
+      state_dir: dir,
+      workspace_dir: dir,
       profile: "isolated",
       servers: [],
-      spawnDefaults: true,
+      spawn_defaults: true,
       store,
-      commitSeq: () => 0,
-      vaultHandler: vaultHandlerFixture,
+      commit_seq: () => 0,
+      vault_handler: vaultHandlerFixture,
     }).catch((e: unknown) => e);
     expect(codeOf(err)).toBe("E_CONTRACT_VIOLATION");
     store.close();
   });
 
-  test("createKernelBus rejects vaultHandler and registerEmbedded under isolated", () => {
+  test("createKernelBus rejects vault_handler and registerEmbedded under isolated", () => {
     const { dir, store } = openStore();
     expect(() =>
       createKernelBus(store, {
-        stateDir: dir,
+        state_dir: dir,
         profile: "isolated",
         servers: [],
-        vaultHandler: vaultHandlerFixture,
+        vault_handler: vaultHandlerFixture,
       }),
-    ).toThrow("vaultHandler is embedded-only");
-    const bus = createKernelBus(store, { stateDir: dir, profile: "isolated", servers: [] });
+    ).toThrow("vault_handler is embedded-only");
+    const bus = createKernelBus(store, { state_dir: dir, profile: "isolated", servers: [] });
     expect(() => bus.registerEmbedded("io", embeddedHandlerFixture)).toThrow("registerEmbedded(io) is embedded-only");
     store.close();
   });

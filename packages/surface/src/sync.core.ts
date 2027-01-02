@@ -1,4 +1,3 @@
-import { buildViewSpecCore, getDefaultViewEntryCore, isDefaultViewIdCore } from "@capcli/governance";
 import {
   CapcliDomainError,
   type CaughtFailure,
@@ -17,18 +16,19 @@ import {
   type ViewSpec,
   assertClosedKeys,
   assertJcsObject,
+  buildViewSpecCore,
   classifyErrorInstance,
   classifySchemaField,
   contractError,
   createCapcliError,
+  decodeStruct,
+  getDefaultViewEntryCore,
   isArrayOf,
+  isDefaultViewIdCore,
   isJcsObject,
-  isPlainRecord,
   objectEntries,
   objectValues,
-  optStr,
   parseJsonValue,
-  reqStr,
   schemaColumnType,
   validatedSyncValueCore,
 } from "@capcli/protocol";
@@ -150,23 +150,23 @@ export function externalViewEntryCore(spec: ExternalViewSpec): ViewSpec {
   });
 }
 
-export function buildSyncDbConfig(stateDir: string): SurfaceSyncDbConfig {
+export function buildSyncDbConfig(state_dir: string): SurfaceSyncDbConfig {
   return {
-    dbPath: `${stateDir}/private/surface_sync.db`,
-    hmacKeyPath: `${stateDir}/private/keys/sync_hmac.key`,
-    protocolVer: FROZEN_LIMITS.PROTOCOL_VERSION,
-    maxBaselinesPerScope: FROZEN_LIMITS.MAX_SYNC_BASELINES,
+    db_path: `${state_dir}/private/surface_sync.db`,
+    hmac_key_path: `${state_dir}/private/keys/sync_hmac.key`,
+    protocol_ver: FROZEN_LIMITS.PROTOCOL_VERSION,
+    max_baselines_per_scope: FROZEN_LIMITS.MAX_SYNC_BASELINES,
   };
 }
 
 export function enforceHeadlessBudget(
   budget: number | undefined,
-  isTty: boolean,
+  is_tty: boolean,
   hasOut: boolean,
   maxDefault: number = TOKEN_CAGE.L3_LEAF_TOKENS,
 ): number | undefined {
   if (budget !== undefined) assertBudgetCore(budget);
-  if (isTty || hasOut) return budget;
+  if (is_tty || hasOut) return budget;
   return budget === undefined ? maxDefault : Math.min(budget, maxDefault);
 }
 
@@ -181,8 +181,10 @@ function toStringRecord(value: JcsValue | undefined): Readonly<Record<string, st
   assertClosedKeys(rec, objectValues(TRANSPORT_HEADERS), "header");
   const out: Record<string, string> = {};
   for (const k of Object.keys(rec)) {
-    if (rec[k] === null) throw contractError(`header ${k} must not be null; omit it instead`);
-    out[k] = reqStr(rec, k, { label: `header ${k}` });
+    const value = rec[k];
+    if (value === null) throw contractError(`header ${k} must not be null; omit it instead`);
+    if (typeof value !== "string") throw contractError(`header ${k} must be a string`);
+    out[k] = value;
   }
   return out;
 }
@@ -197,24 +199,41 @@ function decodeSyncInput(syncObj: JcsObject): TransportInvocationInput["sync"] {
   return sync;
 }
 
+const optionalNonNullObjectField = <T>(
+  name: string,
+  decode: (obj: JcsObject) => T,
+): { readonly kind: "custom"; readonly optional: true; readonly decode: (raw: JcsValue) => T } => ({
+  kind: "custom",
+  optional: true,
+  decode: (raw) => {
+    if (raw === null) throw contractError(`${name} must not be null; omit it instead`);
+    return decode(assertJcsObject(raw));
+  },
+});
+
 export function decodeTransportInput(value: JcsValue | undefined): TransportInvocationInput {
-  const obj = assertJcsObject(value ?? null);
-  assertClosedKeys(obj, ["command", "args", "headers", "trace_id", "auth_header", "sync"], "transport input");
-  const command = optStr(obj, "command", { label: "command", null_message: "command must not be null; omit it instead" });
-  if (command === undefined || command.length === 0) throw contractError("command must be a non-empty string");
-  if (obj["args"] === null) throw contractError("args must not be null; omit it instead");
-  if (obj["sync"] === null) throw contractError("sync must not be null; omit it instead");
+  const decoded = decodeStruct(
+    value ?? null,
+    {
+      command: { kind: "string", optional: true, nullable: true, label: "command" },
+      args: optionalNonNullObjectField("args", (obj) => obj),
+      headers: { kind: "custom", optional: true, decode: (raw) => toStringRecord(raw) },
+      trace_id: { kind: "string", optional: true, nullable: true, label: "trace_id" },
+      auth_header: { kind: "string", optional: true, nullable: true, label: "auth_header" },
+      sync: optionalNonNullObjectField("sync", decodeSyncInput),
+    },
+    { label: "transport input" },
+  );
+  if (decoded.command === null) throw contractError("command must not be null; omit it instead");
+  if (decoded.command === undefined || decoded.command.length === 0) throw contractError("command must be a non-empty string");
+  if (decoded.trace_id === null) throw contractError("trace_id must not be null; omit it instead");
   return {
-    command,
-    args: obj["args"] === undefined ? {} : assertJcsObject(obj["args"]),
-    headers: toStringRecord(obj["headers"]),
-    traceId: optStr(obj, "trace_id", { label: "trace_id", null_message: "trace_id must not be null; omit it instead" }) ?? "",
-    authHeader: optStr(obj, "auth_header", {
-      label: "auth_header",
-      nullable: true,
-      null_message: "auth_header must not be null; omit it instead",
-    }),
-    sync: decodeSyncInput(obj["sync"] === undefined ? {} : assertJcsObject(obj["sync"])),
+    command: decoded.command,
+    args: decoded.args ?? {},
+    headers: decoded.headers ?? {},
+    traceId: decoded.trace_id ?? "",
+    authHeader: decoded.auth_header ?? undefined,
+    sync: decoded.sync ?? {},
   };
 }
 
@@ -268,11 +287,11 @@ function dyffrErrorShapeOf(error: unknown): DyffrErrorShape | null {
   if (error instanceof DyffrDomainError) {
     return { code: error.code, retryable: error.retryable, details: error.details };
   }
-  if (!isPlainRecord(error)) return null;
+  if (!isJcsObject(error)) return null;
   const code = error["code"];
   const retryable = error["retryable"];
   const details = error["details"];
-  if (typeof code !== "string" || typeof retryable !== "boolean" || !isPlainRecord(details)) return null;
+  if (typeof code !== "string" || typeof retryable !== "boolean" || !isJcsObject(details)) return null;
   return { code, retryable, details: dyffrDetailsOf(details) };
 }
 
@@ -316,7 +335,7 @@ function parseKnownFieldsCore(raw: JsonValue | undefined): Readonly<Record<strin
 }
 export function parseScopeMetadataCore(raw: string | null): ScopeMetadata | null {
   if (raw === null) return null;
-  let parsed: ReturnType<typeof parseJsonValue>;
+  let parsed: JcsValue;
   try {
     parsed = parseJsonValue(raw);
   } catch {

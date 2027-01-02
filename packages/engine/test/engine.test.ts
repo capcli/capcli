@@ -5,16 +5,18 @@ import { join } from "node:path";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs, deriveTurnUuid } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/runtime";
 import { writeAtomicBytes as writeFileAtomicAdapter } from "@capcli/runtime";
-import { claimNextSignals, insertDeniedJournal, reclaimExpiredLeases } from "../src/admit.wire.js";
+import { insertDeniedJournal } from "../src/admit.wire.js";
+import { claimNextSignals, reclaimExpiredLeases } from "../src/claim.wire.js";
 
-import { insertSignalInTxn } from "../src/cell.wire.js";
-import { createBackupSnapshot } from "../src/cutover.wire.js";
+import { createBackupSnapshot } from "../src/backup.wire.js";
 import { planTurnCommitCore, planTurnFaultCore } from "../src/dispatch.core.js";
 import type { EngineStore, JournalInsert, SignalRow } from "../src/engine.types.js";
 import { buildClaimedTurnContextCore, buildTurnInputCore } from "../src/exec.core.js";
 import { openEngineStore } from "../src/instance.wire.js";
-import { readCellCountByType, readCellCounts, readJournalByCorrScoped } from "../src/journal.wire.js";
+import { readJournalByCorrScoped } from "../src/journal.wire.js";
+import { aggregateCellCounts, readCellCountByType } from "../src/metrics.wire.js";
 import { commitTurnFaultPlan, readIoOutboxItem } from "../src/outbox.wire.js";
+import { insertSignalInTxn } from "../src/signal-queue.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
 import { inImmediateTxn, withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
 
@@ -156,7 +158,7 @@ describe("topic fan-out dispatch", () => {
     );
     expect(ctx.requireClean).toBe(true);
     expect(ctx.cellMode).toBe("singleton");
-    expect(ctx.partitionKey).toBe("_singleton");
+    expect(ctx.partition_key).toBe("_singleton");
     expect(ctx.inputSchema).toEqual({ kind: "primitive", primitive: "string", meta: {} });
     expect(ctx.topicSubscribers["topic.order.created"]).toEqual(["subscriber"]);
     expect(ctx.cellSchemaVers["subscriber"]).toBe(3);
@@ -174,7 +176,7 @@ describe("topic fan-out dispatch", () => {
       durationMs: 1,
       hmac: hmacSha256Hex,
     });
-    expect(plan.cellWrite?.cellType).toBe("subscriber");
+    expect(plan.cellWrite?.cell_type).toBe("subscriber");
     const sendPlan = planTurnCommitCore({
       signal: syntheticSignal({ id: "sig_parent" }),
       ctx,
@@ -216,7 +218,7 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
     });
     expect(claimNextSignals(store, 2_000, 10, 1_500).map((s) => s.id)).toEqual(["s_q2"]);
     expect(readCellCountByType(store, "order", "s1").dlq).toBe(2);
-    expect(readCellCounts(store, "s1").find((c) => c.cellType === "order")?.dlq).toBe(2);
+    expect(aggregateCellCounts(store, "s1").find((c) => c.cell_type === "order")?.dlq).toBe(2);
     store.close();
   });
   test("reclaimExpiredLeases marks at_most_once outbox rows ambiguous", () => {
@@ -267,7 +269,7 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
     const store = makeStore("refund");
     const plan = planTurnFaultCore({
       signal: syntheticSignal({ id: "sf", status: "leased" }),
-      errorCode: DiagCode.E_TXN_TIMEOUT,
+      error_code: DiagCode.E_TXN_TIMEOUT,
       culprit: "engine",
       reason: "boom",
       nowMs: 1_000,

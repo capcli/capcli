@@ -18,16 +18,16 @@ type CtxOver = Partial<Omit<LocalSurfaceContext, "mode">> & { mode?: "local" | "
 const ctxFor = (ws: string, over: CtxOver = {}): SurfaceContext => {
   const base: LocalSurfaceContext = {
     mode: "local",
-    workspaceDir: ws,
-    stateDir: join(ws, ".capcli"),
-    storePath: join(ws, ".capcli", "private", "capcli.db"),
-    isTty: false,
-    hostUid: process.getuid?.(),
+    workspace_dir: ws,
+    state_dir: join(ws, ".capcli"),
+    store_path: join(ws, ".capcli", "private", "capcli.db"),
+    is_tty: false,
+    host_uid: process.getuid?.(),
   };
   return over.mode === "remote" ? { ...base, ...over, mode: "remote" } : { ...base, ...over, mode: "local" };
 };
 const noRpc = {
-  invokeControlVerb: async (): Promise<never> => {
+  invoke_control_verb: async (): Promise<never> => {
     throw new Error("no rpc");
   },
 };
@@ -131,8 +131,8 @@ beforeAll(async () => {
       ctx,
       { permit: rootToken },
       "json",
-      { webhookAddr: "127.0.0.1:0" },
-      { render: (result) => JSON.stringify(result.data), writeLine: (text) => lines.push(text) },
+      { webhook_addr: "127.0.0.1:0" },
+      { render: (result) => JSON.stringify(result.data), write_line: (text) => lines.push(text) },
     ),
   );
   await waitFor("daemon ready", () => lines.length > 0);
@@ -145,10 +145,10 @@ afterAll(async () => {
   try {
     if (rpcSocket.length > 0 && upPromises.length > 0) {
       await dispatchVerb(
-        ctxFor(ws, { endpoint: rpcSocket, permitToken: rootToken }),
+        ctxFor(ws, { endpoint: rpcSocket, permit_token: rootToken }),
         { verb: "down", positional: [], options: {} },
         {
-          invokeControlVerb: async (endpoint, verb, payload, token) => {
+          invoke_control_verb: async (endpoint, verb, payload, token) => {
             const line = await rpcLine(endpoint, JSON.stringify({ kind: "control", verb, payload, permit_token: token }));
             return JSON.parse(line);
           },

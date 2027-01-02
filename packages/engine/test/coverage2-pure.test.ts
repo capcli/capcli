@@ -101,14 +101,14 @@ describe("approval gate candidates", () => {
     const approve = facts[0];
     expect(approve?.target).toBe("order:ord1.approve");
     expect(approve?.payload).toEqual({ gate_id: "gate9", decision: "approve", order_id: "ord1", note: "looks fine" });
-    expect(approve?.expectedEpoch).toBe(7);
-    expect(approve?.scopeKey).toBe("tenant_a");
-    expect(approve?.requireRight).toBe("emit:order.approve");
-    expect(approve?.messageName).toBe("approve");
+    expect(approve?.expected_epoch).toBe(7);
+    expect(approve?.scope_key).toBe("tenant_a");
+    expect(approve?.require_right).toBe("emit:order.approve");
+    expect(approve?.message_name).toBe("approve");
     expect(approve?.transitions).toEqual([["pending", "done"]]);
-    expect(approve?.stateStatus).toBe("awaiting_approval");
+    expect(approve?.state_status).toBe("awaiting_approval");
     const plain = facts[1];
-    expect(plain?.requireRight).toBe("emit:order.plain");
+    expect(plain?.require_right).toBe("emit:order.plain");
     expect(plain?.transitions).toEqual([]);
     expect(plain?.payload).toEqual({ gate_id: "gate9", decision: "approve", order_id: "ord1", note: "looks fine" });
   });
@@ -118,7 +118,7 @@ describe("approval gate candidates", () => {
     const byState = cellRow({ json_state: JSON.stringify({ gate_id: "g2" }) });
     const facts = findApprovalGateCandidatesCore([byState], "g2", reg);
     expect(facts.length).toBe(2);
-    expect(facts[0]?.stateStatus).toBeNull();
+    expect(facts[0]?.state_status).toBeNull();
     expect(facts[0]?.payload).toEqual({ gate_id: "g2", decision: "approve", order_id: "ord1" });
   });
   test("non-matching, deleted, inactive, non-object state, unknown type skipped", () => {

@@ -3,9 +3,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ResolvedViewSpec, type ViewSpec, parseJcs, resolvedViewSpecOfJcsCore } from "@capcli/protocol";
+import { type ResolvedViewSpec, type ViewSpec, buildViewDefinition, parseJcs, resolvedViewSpecOfJcsCore } from "@capcli/protocol";
 import { startSqlViewServer } from "../src/server.wire.js";
-import { buildViewDefinition } from "../src/view.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {

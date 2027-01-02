@@ -1,15 +1,12 @@
 import {
   DiagCode,
-  assertClosedKeys,
   canonicalizeJcs,
   decodeChangefeedEntry,
   decodeIpcResponse,
+  decodeStruct,
   hasOwn,
   isArrayOf,
   isJcsObject,
-  reqInt,
-  reqObjArr,
-  reqObjValue,
 } from "@capcli/protocol";
 import type { BundleCellSchema, BundleSchema, ChangefeedEntry, ChangefeedRowEntry, JcsObject, JcsValue, Taint } from "@capcli/protocol";
 import { everyMs } from "@capcli/runtime";
@@ -17,18 +14,18 @@ import type { TimerHandle } from "@capcli/runtime";
 import { collectSnapshotPages } from "@capcli/wire";
 import { FsDiagError } from "./errno.core.js";
 import { decodeBundleSchema, projectDoc, projectViewRow } from "./schema.core.js";
-import { asFsDiagError, cursorExpiredDiag, decodeOpts, failDiag, reqIntRange } from "./transport.core.js";
+import { asFsDiagError, cursorExpiredDiag, failDiag, reqIntRange } from "./transport.core.js";
 import type { RpcInvoker } from "./transport.core.js";
 
 export interface IndexRow {
-  readonly cellType: string;
-  readonly partitionKey: string;
-  readonly scopeKey: string;
+  readonly cell_type: string;
+  readonly partition_key: string;
+  readonly scope_key: string;
   readonly doc: JcsValue | null;
-  readonly stateEpoch: number;
+  readonly state_epoch: number;
   readonly taint: Taint;
-  readonly deletedAt: number | null;
-  readonly commitSeq: number;
+  readonly deleted_at: number | null;
+  readonly commit_seq: number;
   readonly evicted: boolean;
   readonly orphan: boolean;
 }
@@ -40,10 +37,10 @@ export interface FsTimer {
 
 export interface FsStateIndexOptions {
   readonly scope_key: string;
-  readonly pageLimit?: number | undefined;
-  readonly tailLimit?: number | undefined;
-  readonly pollIntervalMs?: number | undefined;
-  readonly maxRows?: number | undefined;
+  readonly page_limit?: number | undefined;
+  readonly tail_limit?: number | undefined;
+  readonly poll_interval_ms?: number | undefined;
+  readonly max_rows?: number | undefined;
   readonly timer?: FsTimer | undefined;
 }
 
@@ -55,14 +52,14 @@ export interface SyncResult {
 }
 
 interface ViewCacheEntry {
-  readonly bundleSha256: string | null;
+  readonly bundle_sha256: string | null;
   readonly stamp: number;
   readonly rows: readonly JcsObject[];
 }
 
 interface SyncOutcome {
   readonly applied: number;
-  readonly needsRebuild: boolean;
+  readonly needs_rebuild: boolean;
   readonly state: IndexState;
 }
 
@@ -74,29 +71,33 @@ export const DEFAULT_MAX_INDEX_ROWS = 100000;
 interface IndexState {
   readonly schema: BundleSchema;
   readonly rows: Map<string, IndexRow>;
-  readonly cellCursor: Map<string, number>;
+  readonly cell_cursor: Map<string, number>;
   readonly cursor: number;
-  readonly viewCache: Map<string, ViewCacheEntry>;
+  readonly view_cache: Map<string, ViewCacheEntry>;
 }
 
-const rowKey = (cellType: string, scopeKey: string, partitionKey: string): string => `${cellType}\0${scopeKey}\0${partitionKey}`;
+const rowKey = (cell_type: string, scope_key: string, partition_key: string): string => `${cell_type}\0${scope_key}\0${partition_key}`;
 
 const reqLimit = (value: number, name: string): number => reqIntRange(value, name, 1, 200);
 
 interface TailBatch {
   readonly entries: readonly ChangefeedEntry[];
-  readonly highWater: number;
+  readonly high_water_commit_seq: number;
 }
 
 function decodeTailBatch(value: unknown): TailBatch {
-  const record = reqObjValue(value, "log.tail response", { fail: failDiag });
-  assertClosedKeys(record, ["entries", "high_water_commit_seq"], "log.tail response", { fail: failDiag });
-  return {
-    entries: reqObjArr(record, "entries", decodeOpts("log.tail entries")).map((entry, index) =>
-      decodeChangefeedEntry(entry, `log.tail entries[${index}]`, failDiag),
-    ),
-    highWater: reqInt(record, "high_water_commit_seq", { ...decodeOpts("log.tail.high_water_commit_seq"), min: 0 }),
-  };
+  return decodeStruct(
+    value,
+    {
+      entries: {
+        kind: "array",
+        label: "log.tail entries",
+        items: { kind: "custom", decode: (entry, label) => decodeChangefeedEntry(entry, label, failDiag) },
+      },
+      high_water_commit_seq: { kind: "int", min: 0, label: "log.tail.high_water_commit_seq" },
+    },
+    { label: "log.tail response", fail: failDiag },
+  );
 }
 
 const isOrphan = (entry: ChangefeedRowEntry): boolean => entry.post_state === null && entry.deleted_at === null && entry.taint === "clean";
@@ -105,8 +106,8 @@ const isEviction = (entry: ChangefeedRowEntry): boolean =>
   entry.post_state === null && entry.deleted_at === null && entry.taint === "untrusted";
 
 const isStale = (existing: IndexRow, entry: ChangefeedRowEntry): boolean =>
-  entry.state_epoch < existing.stateEpoch ||
-  (entry.state_epoch === existing.stateEpoch && !(isEviction(entry) && !existing.evicted && existing.deletedAt === null));
+  entry.state_epoch < existing.state_epoch ||
+  (entry.state_epoch === existing.state_epoch && !(isEviction(entry) && !existing.evicted && existing.deleted_at === null));
 
 interface RowProjection {
   readonly doc: JcsValue | null;
@@ -129,14 +130,14 @@ function decideRow(schema: BundleSchema, existing: IndexRow | undefined, entry: 
   if (existing !== undefined && isStale(existing, entry)) return null;
   const projection = rowProjection(cell, entry, orphan);
   return {
-    cellType: entry.cell_type,
-    partitionKey: entry.partition_key,
-    scopeKey: entry.scope_key,
+    cell_type: entry.cell_type,
+    partition_key: entry.partition_key,
+    scope_key: entry.scope_key,
     doc: projection.doc,
-    stateEpoch: entry.state_epoch,
+    state_epoch: entry.state_epoch,
     taint: entry.taint,
-    deletedAt: entry.deleted_at,
-    commitSeq: entry.commit_seq,
+    deleted_at: entry.deleted_at,
+    commit_seq: entry.commit_seq,
     evicted: projection.evicted,
     orphan: projection.orphan,
   };
@@ -154,11 +155,11 @@ const defaultTimer: FsTimer = {
 
 export class FsStateIndex {
   private readonly invoker: RpcInvoker;
-  private readonly scopeKey: string;
-  private readonly pageLimit: number;
-  private readonly tailLimit: number;
-  private readonly pollIntervalMs: number;
-  private readonly maxRows: number;
+  private readonly scope_key: string;
+  private readonly page_limit: number;
+  private readonly tail_limit: number;
+  private readonly poll_interval_ms: number;
+  private readonly max_rows: number;
   private readonly timer: FsTimer;
   private state: IndexState | null = null;
   private generationValue = 1;
@@ -171,15 +172,15 @@ export class FsStateIndex {
     this.invoker = invoker;
     if (typeof options.scope_key !== "string" || options.scope_key.length === 0)
       failDiag("scope_key is required: the mount serves exactly one scope");
-    this.scopeKey = options.scope_key;
-    this.pageLimit = reqLimit(options.pageLimit ?? 200, "pageLimit");
-    this.tailLimit = reqLimit(options.tailLimit ?? 200, "tailLimit");
-    this.pollIntervalMs = reqIntRange(options.pollIntervalMs ?? 1000, "pollIntervalMs", 10, 86400000);
-    this.maxRows = reqIntRange(options.maxRows ?? DEFAULT_MAX_INDEX_ROWS, "maxRows", 1, 1000000);
+    this.scope_key = options.scope_key;
+    this.page_limit = reqLimit(options.page_limit ?? 200, "page_limit");
+    this.tail_limit = reqLimit(options.tail_limit ?? 200, "tail_limit");
+    this.poll_interval_ms = reqIntRange(options.poll_interval_ms ?? 1000, "poll_interval_ms", 10, 86400000);
+    this.max_rows = reqIntRange(options.max_rows ?? DEFAULT_MAX_INDEX_ROWS, "max_rows", 1, 1000000);
     this.timer = options.timer ?? defaultTimer;
   }
 
-  get lastError(): FsDiagError | null {
+  get last_error(): FsDiagError | null {
     return this.lastErrorValue;
   }
 
@@ -191,7 +192,7 @@ export class FsStateIndex {
     return this.state?.cursor ?? 0;
   }
 
-  get bundleSha256(): string | null {
+  get bundle_sha256(): string | null {
     return this.state?.schema.bundle_sha256 ?? null;
   }
 
@@ -199,16 +200,16 @@ export class FsStateIndex {
     return this.generationValue;
   }
 
-  get rowCount(): number {
+  get row_count(): number {
     return this.state?.rows.size ?? 0;
   }
 
-  viewStamp(viewId: string): number {
+  viewStamp(view_id: string): number {
     const state = this.state;
     if (state === null) return 0;
-    const view = hasOwn(state.schema.views, viewId) ? state.schema.views[viewId] : undefined;
+    const view = hasOwn(state.schema.views, view_id) ? state.schema.views[view_id] : undefined;
     if (view?.key_cell === undefined) return state.cursor;
-    return state.cellCursor.get(view.key_cell) ?? 0;
+    return state.cell_cursor.get(view.key_cell) ?? 0;
   }
 
   private async invoke(verb: "bundle.schema" | "log.snapshot" | "log.tail" | "query", payload: JcsObject): Promise<unknown> {
@@ -223,7 +224,7 @@ export class FsStateIndex {
     return {
       mode: "state",
       max_taint: "clean",
-      scope_key: this.scopeKey,
+      scope_key: this.scope_key,
       ...extra,
     };
   }
@@ -231,32 +232,32 @@ export class FsStateIndex {
   private applyEntry(
     schema: BundleSchema,
     rows: Map<string, IndexRow>,
-    cellCursor: Map<string, number>,
+    cell_cursor: Map<string, number>,
     entry: ChangefeedRowEntry,
   ): boolean {
-    if (entry.scope_key !== this.scopeKey) return false;
+    if (entry.scope_key !== this.scope_key) return false;
     const key = rowKey(entry.cell_type, entry.scope_key, entry.partition_key);
     const row = decideRow(schema, rows.get(key), entry);
     if (row === null) return false;
-    if (!rows.has(key) && rows.size >= this.maxRows)
+    if (!rows.has(key) && rows.size >= this.max_rows)
       throw new FsDiagError(
         DiagCode.E_CURSOR_EXPIRED,
-        `state index row ceiling ${this.maxRows} reached at ${entry.cell_type}/${entry.partition_key}; narrow the mount scope or raise maxRows`,
+        `state index row ceiling ${this.max_rows} reached at ${entry.cell_type}/${entry.partition_key}; narrow the mount scope or raise max_rows`,
       );
     rows.set(key, row);
-    cellCursor.set(entry.cell_type, Math.max(cellCursor.get(entry.cell_type) ?? 0, entry.commit_seq));
+    cell_cursor.set(entry.cell_type, Math.max(cell_cursor.get(entry.cell_type) ?? 0, entry.commit_seq));
     return true;
   }
 
   private async buildState(): Promise<IndexState> {
     const schema = decodeBundleSchema(await this.invoke("bundle.schema", {}));
     const rows = new Map<string, IndexRow>();
-    const cellCursor = new Map<string, number>();
+    const cell_cursor = new Map<string, number>();
     const snapshot = await collectSnapshotPages(
       async (req) => {
         const raw = await this.invoke(
           "log.snapshot",
-          this.logPayload({ limit: req.limit ?? this.pageLimit, ...(req.after_key !== undefined ? { after_key: req.after_key } : {}) }),
+          this.logPayload({ limit: req.limit ?? this.page_limit, ...(req.after_key !== undefined ? { after_key: req.after_key } : {}) }),
         );
         if (!isJcsObject(raw)) return failDiag("log.snapshot response must be an object");
         try {
@@ -265,18 +266,18 @@ export class FsStateIndex {
           throw asFsDiagError(error);
         }
       },
-      { mode: "state", max_taint: "clean", scope_keys: [this.scopeKey] },
+      { mode: "state", max_taint: "clean", scope_keys: [this.scope_key] },
       {
-        page_limit: this.pageLimit,
+        page_limit: this.page_limit,
         max_pages: MAX_SNAPSHOT_PAGES,
-        max_entries: this.maxRows,
+        max_entries: this.max_rows,
         expected_bundle_sha: schema.bundle_sha256,
         on_page: (page) => {
-          for (const entry of page.entries) this.applyEntry(schema, rows, cellCursor, entry);
+          for (const entry of page.entries) this.applyEntry(schema, rows, cell_cursor, entry);
         },
       },
     );
-    return { schema, rows, cellCursor, cursor: snapshot.snapshot_commit_seq, viewCache: new Map() };
+    return { schema, rows, cell_cursor, cursor: snapshot.snapshot_commit_seq, view_cache: new Map() };
   }
 
   private swapState(fresh: IndexState): void {
@@ -287,27 +288,27 @@ export class FsStateIndex {
   private async syncState(state: IndexState): Promise<SyncOutcome> {
     let batch: TailBatch;
     try {
-      batch = decodeTailBatch(await this.invoke("log.tail", this.logPayload({ limit: this.tailLimit, after_seq: state.cursor })));
+      batch = decodeTailBatch(await this.invoke("log.tail", this.logPayload({ limit: this.tail_limit, after_seq: state.cursor })));
     } catch (error) {
       cursorExpiredDiag(error);
-      return { applied: 0, needsRebuild: true, state };
+      return { applied: 0, needs_rebuild: true, state };
     }
-    if (batch.highWater < state.cursor)
-      failDiag(`state index log.tail high_water_commit_seq ${batch.highWater} regressed below cursor ${state.cursor}`);
-    if (batch.entries.some((entry) => entry.kind === "bundle_changed")) return { applied: 0, needsRebuild: true, state };
+    if (batch.high_water_commit_seq < state.cursor)
+      failDiag(`state index log.tail high_water_commit_seq ${batch.high_water_commit_seq} regressed below cursor ${state.cursor}`);
+    if (batch.entries.some((entry) => entry.kind === "bundle_changed")) return { applied: 0, needs_rebuild: true, state };
     const rows = new Map(state.rows);
-    const cellCursor = new Map(state.cellCursor);
+    const cell_cursor = new Map(state.cell_cursor);
     let applied = 0;
     for (const entry of batch.entries) {
       if (entry.kind !== "row") continue;
-      if (this.applyEntry(state.schema, rows, cellCursor, entry)) applied += 1;
+      if (this.applyEntry(state.schema, rows, cell_cursor, entry)) applied += 1;
     }
-    const cursor = Math.max(state.cursor, batch.highWater);
-    if (applied === 0 && cursor === state.cursor) return { applied, needsRebuild: false, state };
+    const cursor = Math.max(state.cursor, batch.high_water_commit_seq);
+    if (applied === 0 && cursor === state.cursor) return { applied, needs_rebuild: false, state };
     return {
       applied,
-      needsRebuild: false,
-      state: { ...state, rows: applied > 0 ? rows : state.rows, cellCursor: applied > 0 ? cellCursor : state.cellCursor, cursor },
+      needs_rebuild: false,
+      state: { ...state, rows: applied > 0 ? rows : state.rows, cell_cursor: applied > 0 ? cell_cursor : state.cell_cursor, cursor },
     };
   }
 
@@ -322,7 +323,7 @@ export class FsStateIndex {
         throw diag;
       }
       const outcome = await this.syncState(fresh);
-      if (outcome.needsRebuild) continue;
+      if (outcome.needs_rebuild) continue;
       this.swapState(outcome.state);
       this.lastErrorValue = null;
       return { applied: outcome.applied, rebuilt: true, cursor: outcome.state.cursor, generation: this.generationValue };
@@ -357,7 +358,7 @@ export class FsStateIndex {
   private async syncOnceFlight(): Promise<SyncResult> {
     if (this.state === null) return this.bootstrap();
     const outcome = await this.syncState(this.state);
-    if (outcome.needsRebuild) return this.rebuild();
+    if (outcome.needs_rebuild) return this.rebuild();
     this.state = outcome.state;
     this.lastErrorValue = null;
     return { applied: outcome.applied, rebuilt: false, cursor: outcome.state.cursor, generation: this.generationValue };
@@ -375,7 +376,7 @@ export class FsStateIndex {
         .finally(() => {
           this.syncing = false;
         });
-    }, this.pollIntervalMs);
+    }, this.poll_interval_ms);
   }
 
   stop(): void {
@@ -384,44 +385,44 @@ export class FsStateIndex {
     this.pollHandle = undefined;
   }
 
-  get(cellType: string, partitionKey: string): IndexRow | undefined {
+  get(cell_type: string, partition_key: string): IndexRow | undefined {
     if (this.state === null) return undefined;
-    return this.state.rows.get(rowKey(cellType, this.scopeKey, partitionKey));
+    return this.state.rows.get(rowKey(cell_type, this.scope_key, partition_key));
   }
 
-  list(cellType?: string): readonly IndexRow[] {
+  list(cell_type?: string): readonly IndexRow[] {
     if (this.state === null) return [];
     const rows = [...this.state.rows.values()];
-    const visible = rows.filter((row) => row.doc !== null && row.deletedAt === null && !row.orphan && row.taint === "clean");
-    return cellType === undefined ? visible : visible.filter((row) => row.cellType === cellType);
+    const visible = rows.filter((row) => row.doc !== null && row.deleted_at === null && !row.orphan && row.taint === "clean");
+    return cell_type === undefined ? visible : visible.filter((row) => row.cell_type === cell_type);
   }
 
-  expectedEpochFor(cellType: string, partitionKey: string): number {
-    return this.get(cellType, partitionKey)?.stateEpoch ?? 0;
+  expectedEpochFor(cell_type: string, partition_key: string): number {
+    return this.get(cell_type, partition_key)?.state_epoch ?? 0;
   }
 
-  async queryView(viewId: string, params: JcsObject = {}): Promise<readonly JcsObject[]> {
+  async queryView(view_id: string, params: JcsObject = {}): Promise<readonly JcsObject[]> {
     if (this.state === null) await this.bootstrap();
     const state = this.state;
     if (state === null) return failDiag("state index is not bootstrapped");
-    const view = hasOwn(state.schema.views, viewId) ? state.schema.views[viewId] : undefined;
-    if (view === undefined) return failDiag(`state index view ${JSON.stringify(viewId)} is not in bundle.schema for this permit`);
-    const cacheKey = `${viewId}\0${canonicalizeJcs(params)}`;
-    const stamp = this.viewStamp(viewId);
-    const cached = state.viewCache.get(cacheKey);
-    if (cached !== undefined && cached.bundleSha256 === state.schema.bundle_sha256 && cached.stamp === stamp) return cached.rows;
-    const raw = await this.invoke("query", { view: viewId, params });
-    if (this.state !== state) return this.queryView(viewId, params);
+    const view = hasOwn(state.schema.views, view_id) ? state.schema.views[view_id] : undefined;
+    if (view === undefined) return failDiag(`state index view ${JSON.stringify(view_id)} is not in bundle.schema for this permit`);
+    const cacheKey = `${view_id}\0${canonicalizeJcs(params)}`;
+    const stamp = this.viewStamp(view_id);
+    const cached = state.view_cache.get(cacheKey);
+    if (cached !== undefined && cached.bundle_sha256 === state.schema.bundle_sha256 && cached.stamp === stamp) return cached.rows;
+    const raw = await this.invoke("query", { view: view_id, params });
+    if (this.state !== state) return this.queryView(view_id, params);
     if (!isArrayOf<unknown>(raw)) return failDiag("state index query response must carry an items array");
     const rows = raw.map((row, index) => {
       if (!isJcsObject(row)) return failDiag(`state index query rows[${index}] must be an object`);
       return projectViewRow(view.columns, row);
     });
-    if (!state.viewCache.has(cacheKey) && state.viewCache.size >= MAX_VIEW_CACHE_ENTRIES) {
-      const oldest = state.viewCache.keys().next().value;
-      if (oldest !== undefined) state.viewCache.delete(oldest);
+    if (!state.view_cache.has(cacheKey) && state.view_cache.size >= MAX_VIEW_CACHE_ENTRIES) {
+      const oldest = state.view_cache.keys().next().value;
+      if (oldest !== undefined) state.view_cache.delete(oldest);
     }
-    state.viewCache.set(cacheKey, { bundleSha256: state.schema.bundle_sha256, stamp, rows });
+    state.view_cache.set(cacheKey, { bundle_sha256: state.schema.bundle_sha256, stamp, rows });
     return rows;
   }
 }

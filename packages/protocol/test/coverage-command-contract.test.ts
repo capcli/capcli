@@ -18,14 +18,14 @@ import {
   validateWireArgsCore,
   validatedSyncValueCore,
 } from "../src/index.js";
-import type { CliFlagSpec, JcsObject } from "../src/index.js";
+import type { CapcliVerb, CliFlagSpec, JcsObject } from "../src/index.js";
 
-const t = (verb: Parameters<typeof validateTransportArgs>[0], args: JcsObject, extra?: { sync?: unknown; headers?: JcsObject }) =>
+const t = (verb: CapcliVerb, args: JcsObject, extra?: { sync?: unknown; headers?: JcsObject }) =>
   validateTransportArgs(verb, {
     args,
     ...(extra?.sync !== undefined ? { sync: extra.sync } : {}),
     ...(extra?.headers ? { headers: extra.headers } : {}),
-  });
+  }).sync;
 
 describe("flag value validation", () => {
   const numSpec = (extra: Partial<CliFlagSpec> = {}): CliFlagSpec => ({
@@ -114,6 +114,10 @@ describe("transport headers", () => {
       "conflicting --scope-key",
     );
     expect(t("emit", { target: "cell1.msg" }, { headers: { "x-capcli-scope": "tenant9" } })).toEqual({});
+    expect(validateTransportArgs("emit", { args: { target: "cell1.msg" }, headers: { "x-capcli-scope": "tenant9" } }).args).toEqual({
+      scope_key: "tenant9",
+      target: "cell1.msg",
+    });
   });
 });
 

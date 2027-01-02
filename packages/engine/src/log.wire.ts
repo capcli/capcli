@@ -37,17 +37,17 @@ export const BUNDLE_CHANGED_TARGET = "bundle.changed";
 
 export const isBundleChangedRowCore = (row: JournalRow): boolean => row.target === BUNDLE_CHANGED_TARGET && row.cell_type === "";
 
-const isCursorExpiredCore = (afterSeq: number, minRetainedSeq: number | null, highWaterSeq: number): boolean => {
-  if (afterSeq <= 0) return false;
-  if (afterSeq > highWaterSeq) return true;
-  return minRetainedSeq !== null && afterSeq < minRetainedSeq - 1;
+const isCursorExpiredCore = (after_seq: number, minRetainedSeq: number | null, highWaterSeq: number): boolean => {
+  if (after_seq <= 0) return false;
+  if (after_seq > highWaterSeq) return true;
+  return minRetainedSeq !== null && after_seq < minRetainedSeq - 1;
 };
 
-export const assertCursorLiveCore = (afterSeq: number, minRetainedSeq: number | null, highWaterSeq: number): void => {
-  if (isCursorExpiredCore(afterSeq, minRetainedSeq, highWaterSeq))
+export const assertCursorLiveCore = (after_seq: number, minRetainedSeq: number | null, highWaterSeq: number): void => {
+  if (isCursorExpiredCore(after_seq, minRetainedSeq, highWaterSeq))
     failCore(
       DiagCode.E_CURSOR_EXPIRED,
-      `log cursor after_seq=${afterSeq} expired (retained from ${minRetainedSeq ?? "none"}, high_water=${highWaterSeq}); re-bootstrap via log.snapshot`,
+      `log cursor after_seq=${after_seq} expired (retained from ${minRetainedSeq ?? "none"}, high_water=${highWaterSeq}); re-bootstrap via log.snapshot`,
       "caller",
     );
 };
@@ -141,18 +141,18 @@ const isNonNegativeInt = (value: JcsValue | undefined): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0;
 
 const cursorKeyOf = (
-  cellType: JcsValue | undefined,
-  scopeKey: JcsValue | undefined,
-  partitionKey: JcsValue | undefined,
+  cell_type: JcsValue | undefined,
+  scope_key: JcsValue | undefined,
+  partition_key: JcsValue | undefined,
   commitSeq: JcsValue | undefined,
   seq: JcsValue | undefined,
 ): SnapshotCursorKey | null =>
-  typeof cellType === "string" &&
-  typeof scopeKey === "string" &&
-  typeof partitionKey === "string" &&
+  typeof cell_type === "string" &&
+  typeof scope_key === "string" &&
+  typeof partition_key === "string" &&
   isNonNegativeInt(commitSeq) &&
   isNonNegativeInt(seq)
-    ? [cellType, scopeKey, partitionKey, commitSeq, seq]
+    ? [cell_type, scope_key, partition_key, commitSeq, seq]
     : null;
 
 const parseSnapshotCursorCore = (afterKey: string): SnapshotCursorKey => {
@@ -231,12 +231,12 @@ const entryAfterCheapFilters = (
 
 const snapshotPostState = (
   deletedAt: number | null,
-  jsonState: string,
+  json_state: string,
   stateSchema: SchemaNode | null | undefined,
   noRegistry: boolean,
 ): JcsValue | null => {
   if (deletedAt !== null) return null;
-  const raw = parseJcs(jsonState);
+  const raw = parseJcs(json_state);
   if (stateSchema != null) return redactSecrets(raw, stateSchema);
   return noRegistry ? raw : null;
 };
@@ -244,8 +244,8 @@ const snapshotPostState = (
 const stateSnapshotEntries = (store: EngineStore, req: LogSnapshotRequest, snapshotCommitSeq: number): ChangefeedRowEntry[] => {
   const registry = readActiveRegistry(store);
   const cells = readSnapshotCells(store, {
-    ...(req.cell_types !== undefined ? { cellTypes: req.cell_types } : {}),
-    ...(req.scope_keys !== undefined ? { scopeKeys: req.scope_keys } : {}),
+    ...(req.cell_types !== undefined ? { cell_types: req.cell_types } : {}),
+    ...(req.scope_keys !== undefined ? { scope_keys: req.scope_keys } : {}),
   });
   const entries: ChangefeedRowEntry[] = [];
   for (const cell of cells) {
@@ -261,13 +261,13 @@ const stateSnapshotEntries = (store: EngineStore, req: LogSnapshotRequest, snaps
 
 const journalTailFilterOf = (
   req: Pick<LogTailRequest, "cell_types" | "scope_keys" | "outcomes">,
-  afterSeq: number,
+  after_seq: number,
   limit: number,
 ): JournalTailFilter => ({
-  afterSeq,
+  after_seq,
   limit,
-  ...(req.cell_types !== undefined ? { cellTypes: req.cell_types } : {}),
-  ...(req.scope_keys !== undefined ? { scopeKeys: req.scope_keys } : {}),
+  ...(req.cell_types !== undefined ? { cell_types: req.cell_types } : {}),
+  ...(req.scope_keys !== undefined ? { scope_keys: req.scope_keys } : {}),
   ...(req.outcomes !== undefined ? { outcomes: req.outcomes } : {}),
 });
 
@@ -317,18 +317,18 @@ const scanTailBatch = (
   req: LogTailRequest,
   entries: ChangefeedEntry[],
   limit: number,
-): { readonly lastScannedSeq: number | null; readonly afterSeq: number } => {
+): { readonly lastScannedSeq: number | null; readonly after_seq: number } => {
   let lastScannedSeq: number | null = null;
-  let afterSeq = req.after_seq;
+  let after_seq = req.after_seq;
   for (const row of rows) {
     lastScannedSeq = row.commit_seq;
-    afterSeq = row.commit_seq ?? afterSeq;
+    after_seq = row.commit_seq ?? after_seq;
     const entry = entryAfterCheapFilters(store, row, req.meta_tags, req.max_taint);
     if (entry === null) continue;
     entries.push(evictUntrustedEntryCore(entry, req.max_taint));
     if (entries.length >= limit) break;
   }
-  return { lastScannedSeq, afterSeq };
+  return { lastScannedSeq, after_seq };
 };
 
 export function handleLogTail(store: EngineStore, req: LogTailRequest): LogTailResponse {
@@ -349,12 +349,12 @@ function handleLogTailInTxn(store: EngineStore, req: LogTailRequest): LogTailRes
   assertCursorLiveCore(req.after_seq, readMinRetainedCommitSeq(store), kernelCommitSeq);
   const limit = req.limit;
   const entries: ChangefeedEntry[] = [];
-  let afterSeq = req.after_seq;
+  let after_seq = req.after_seq;
   let lastScannedSeq: number | null = null;
   let exhausted = false;
   while (entries.length < limit) {
     const batchLimit = req.meta_tags === undefined ? limit - entries.length : Math.max(limit, 100);
-    const filter = journalTailFilterOf(req, afterSeq, batchLimit);
+    const filter = journalTailFilterOf(req, after_seq, batchLimit);
     const rows = readJournalTailRows(store, filter).filter((row) => (row.commit_seq ?? 0) <= kernelCommitSeq);
     if (rows.length === 0) {
       exhausted = true;
@@ -362,7 +362,7 @@ function handleLogTailInTxn(store: EngineStore, req: LogTailRequest): LogTailRes
     }
     const scanned = scanTailBatch(store, rows, req, entries, limit);
     lastScannedSeq = scanned.lastScannedSeq;
-    afterSeq = scanned.afterSeq;
+    after_seq = scanned.after_seq;
     if (rows.length < batchLimit) {
       exhausted = entries.length < limit;
       break;
@@ -407,24 +407,24 @@ interface CorrSnapshot {
   readonly ioStatuses: readonly string[];
 }
 
-const readCorrSnapshot = (store: EngineStore, corrId: string, scopeKey: string): CorrSnapshot =>
+const readCorrSnapshot = (store: EngineStore, corr_id: string, scope_key: string): CorrSnapshot =>
   withStoreDb(store, "ro", (db) => ({
     rows: db.all<WaitSignalRow>(
       "SELECT s.id, s.target, s.status, s.attempts, s.deliver_at, s.leased_until, j.error_code, j.effects_json, j.logs_json FROM signals s LEFT JOIN journal j ON s.status IN ('dlq', 'expired', 'cancelled_revoked') AND j.seq = (SELECT MAX(j2.seq) FROM journal j2 WHERE j2.signal_id = s.id) WHERE s.corr_id = ? AND (? = '*' OR s.scope_key = ?)",
-      [corrId, scopeKey, scopeKey],
+      [corr_id, scope_key, scope_key],
     ),
     ioStatuses: db
       .all<{ status: string }>(
         "SELECT status FROM io_outbox WHERE signal_id IN (SELECT id FROM signals WHERE corr_id = ? AND (? = '*' OR scope_key = ?))",
-        [corrId, scopeKey, scopeKey],
+        [corr_id, scope_key, scope_key],
       )
       .map((r) => r.status),
   }));
 
 export async function waitCorrSettled(
   store: EngineStore,
-  corrId: string,
-  scopeKey: string,
+  corr_id: string,
+  scope_key: string,
   timeoutMs: number,
   clockFn: ClockFn = nowMs,
 ): Promise<WaitOutcome> {
@@ -434,7 +434,7 @@ export async function waitCorrSettled(
     store,
     () => {
       try {
-        holder.snapshot = readCorrSnapshot(store, corrId, scopeKey);
+        holder.snapshot = readCorrSnapshot(store, corr_id, scope_key);
       } catch (err) {
         if (!isTxnTimeoutError(err)) throw err;
         return null;

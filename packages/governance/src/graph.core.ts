@@ -19,6 +19,7 @@ import {
   objectFields,
   objectValues,
   rankApprovalGateMessage,
+  resolveModuleFieldsCore,
   schemaAtPath,
   unwrapSchema,
   validateSchemaNode,
@@ -203,11 +204,11 @@ export const checkPrefetchParamsCore = (registry: RegistryJson): readonly Diagno
   ]);
 
 export const checkExternalViewProvidersCore = (
-  externalViews: Readonly<Record<string, ExternalViewSpec>>,
+  external_views: Readonly<Record<string, ExternalViewSpec>>,
   viewProviders: readonly string[] | undefined,
   cellIds: readonly string[],
 ): readonly Diagnostic[] => [
-  ...objectEntries(externalViews).flatMap(([, spec]) =>
+  ...objectEntries(external_views).flatMap(([, spec]) =>
     viewProviders?.includes(spec.provider) === true
       ? []
       : [
@@ -318,9 +319,9 @@ const rightCovered = (declared: readonly string[], right: string): boolean =>
 
 export const checkRightsVsSendsCore = (
   registry: RegistryJson,
-  inferredRights: Readonly<Record<string, readonly string[]>>,
+  inferred_rights: Readonly<Record<string, readonly string[]>>,
 ): readonly Diagnostic[] =>
-  objectEntries(inferredRights).flatMap(([cid, inferred]) => {
+  objectEntries(inferred_rights).flatMap(([cid, inferred]) => {
     const cell = registry.cells[cid];
     if (cell === undefined) return [];
     const declared = cell.required_rights;
@@ -439,11 +440,11 @@ export const checkSafeRetireCore = (
   if (prevRegistry === null) return [];
   const blockersOf = (id: string): number =>
     (liveCellsByCell[id] ?? 0) + (liveMetrics.queued_signals_by_cell[id] ?? 0) + (liveMetrics.pending_io_by_cell[id] ?? 0);
-  const prevModules = [
-    ...new Set(Object.values(prevRegistry.cells).flatMap((cell) => (cell.module === undefined ? [] : [cell.module]))),
-  ].sort();
+  const prevModules = [...new Set((prevRegistry.modules ?? []).map((entry) => entry.id))].sort();
   const moduleDiags = prevModules.flatMap((moduleId) => {
-    const prevCells = Object.entries(prevRegistry.cells).filter(([, cell]) => cell.module === moduleId);
+    const prevCells = Object.entries(prevRegistry.cells).filter(
+      ([id]) => resolveModuleFieldsCore(prevRegistry, "cells", id).module === moduleId,
+    );
     const dropped = prevCells.every(([id]) => nextRegistry.cells[id] === undefined);
     if (!dropped) return [];
     const blocked = prevCells.filter(([id]) => blockersOf(id) > 0).map(([id]) => id);
@@ -488,14 +489,14 @@ export const checkSafeRetireCore = (
 
 export const checkRegistryGraphDiagsCore = (
   staged: StagedBundleArtifact,
-  sliceCell?: string,
-  inferredRights: Readonly<Record<string, readonly string[]>> = {},
+  slice_cell?: string,
+  inferred_rights: Readonly<Record<string, readonly string[]>> = {},
 ): readonly Diagnostic[] => [
-  ...checkRefReachabilityCore(staged.registry, sliceCell !== undefined),
+  ...checkRefReachabilityCore(staged.registry, slice_cell !== undefined),
   ...detectNearDuplicateCellsCore(staged.registry),
   ...checkInternalSendersCore(staged.registry),
   ...checkPrefetchParamsCore(staged.registry),
-  ...checkRightsVsSendsCore(staged.registry, inferredRights),
+  ...checkRightsVsSendsCore(staged.registry, inferred_rights),
   ...checkFixturesCore(staged.registry),
   ...checkPartitionAndIndexesCore(staged.registry),
 ];

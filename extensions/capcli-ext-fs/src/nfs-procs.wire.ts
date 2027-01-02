@@ -31,13 +31,13 @@ const writeTime = (writer: XdrWriter, sec: number, nsec: number): void => {
 };
 
 const writeStatTimes = (writer: XdrWriter, stat: FsNodeStat, count: number): void => {
-  for (let index = 0; index < count; index += 1) writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
+  for (let index = 0; index < count; index += 1) writeTime(writer, stat.mtime_sec, stat.mtime_nsec);
 };
 
 export const procUnavail = (call: RpcCall): Uint8Array => new RpcReply(call.xid).accepted(ACCEPT_PROC_UNAVAIL).build();
 
 const grantedAccess = (node: FsNode, rw: boolean): number => {
-  if (node.isDir) return ACCESS_READ | ACCESS_LOOKUP | (rw ? ACCESS_MODIFY | ACCESS_EXTEND | ACCESS_DELETE : 0);
+  if (node.is_dir) return ACCESS_READ | ACCESS_LOOKUP | (rw ? ACCESS_MODIFY | ACCESS_EXTEND | ACCESS_DELETE : 0);
   if (rw && (node.kind === "row_file" || node.kind === "buffer_file")) return ACCESS_READ | ACCESS_MODIFY | ACCESS_EXTEND | ACCESS_DELETE;
   return ACCESS_READ;
 };
@@ -45,20 +45,20 @@ const grantedAccess = (node: FsNode, rw: boolean): number => {
 export class FsNfsProcs {
   constructor(
     readonly namespace: FsNamespace,
-    readonly writePlane: FsWritePlane | null,
-    readonly mountPath: string,
-    protected readonly ownerUid: number,
-    protected readonly ownerGid: number,
-    protected readonly maxBufferBytes: number,
+    readonly write_plane: FsWritePlane | null,
+    readonly mount_path: string,
+    protected readonly owner_uid: number,
+    protected readonly owner_gid: number,
+    protected readonly max_buffer_bytes: number,
   ) {}
 
   protected writeFattr(writer: XdrWriter, stat: FsNodeStat): void {
     writer
-      .uint32(stat.node.isDir ? 2 : 1)
+      .uint32(stat.node.is_dir ? 2 : 1)
       .uint32(stat.mode)
       .uint32(stat.nlink)
-      .uint32(this.ownerUid)
-      .uint32(this.ownerGid)
+      .uint32(this.owner_uid)
+      .uint32(this.owner_gid)
       .uint64(BigInt(stat.size))
       .uint64(BigInt(stat.size))
       .uint32(0)
@@ -95,7 +95,7 @@ export class FsNfsProcs {
   }
 
   protected statusOf(error: unknown): number {
-    if (error instanceof FsDiagError) return error.nfsStatus;
+    if (error instanceof FsDiagError) return error.nfs_status;
     return NFS3ERR_IO;
   }
 
@@ -163,9 +163,9 @@ export class FsNfsProcs {
     return writer.build();
   }
 
-  protected failWrite(node: FsNode, nfsStatus: number, code: string, remedy: string): never {
+  protected failWrite(node: FsNode, nfs_status: number, code: string, remedy: string): never {
     this.namespace.setLastError({ code, exit_code: 1, path: node.path, remedy, next_command: `cat ${node.path}` });
-    throw new FsDiagError(code, remedy, { nfsStatus, exitCode: 1, remedy, nextCommand: `cat ${node.path}`, reported: true });
+    throw new FsDiagError(code, remedy, { nfs_status, exit_code: 1, remedy, next_command: `cat ${node.path}`, reported: true });
   }
 
   protected async procGetattr(call: RpcCall, writer: XdrWriter): Promise<Uint8Array> {
@@ -175,7 +175,7 @@ export class FsNfsProcs {
       writer.uint32(NFS3_OK);
       this.writeFattr(writer, stat);
     } catch (error) {
-      if (error instanceof FsDiagError && error.garbageArgs) throw error;
+      if (error instanceof FsDiagError && error.garbage_args) throw error;
       writer.uint32(this.statusOf(error));
     }
     return writer.build();
@@ -210,7 +210,7 @@ export class FsNfsProcs {
     const handle = call.args.opaqueVariable(64);
     const requested = call.args.uint32();
     return this.nodeStatReply(writer, handle, (node) => {
-      const granted = grantedAccess(node, this.writePlane?.isRw(node.cellType) ?? false);
+      const granted = grantedAccess(node, this.write_plane?.isRw(node.cell_type) ?? false);
       writer.uint32(requested & granted & ~ACCESS_EXECUTE);
     });
   }
@@ -235,7 +235,7 @@ export class FsNfsProcs {
     const node = this.resolveOrReply(writer, handle);
     if (node instanceof Uint8Array) return node;
     const stat = await this.statOrNull(node);
-    if (node.isDir) {
+    if (node.is_dir) {
       return this.statusReply(writer, NFS3ERR_ISDIR, stat);
     }
     try {
@@ -304,7 +304,7 @@ export class FsNfsProcs {
     const dir = this.resolveOrReply(writer, handle);
     if (dir instanceof Uint8Array) return dir;
     const dirStat = await this.statOrNull(dir);
-    if (!dir.isDir) {
+    if (!dir.is_dir) {
       return this.statusReply(writer, NFS3ERR_NOTDIR, dirStat);
     }
     const parent = dir.kind === "root" ? dir : this.namespace.rootNode();
@@ -339,7 +339,7 @@ export class FsNfsProcs {
 
   protected procFsinfo(call: RpcCall, writer: XdrWriter): Promise<Uint8Array> {
     return this.procHandleStat(call, writer, (out) => {
-      const wt = this.writePlane !== null ? RTMAX : 0;
+      const wt = this.write_plane !== null ? RTMAX : 0;
       out
         .uint32(RTMAX)
         .uint32(RTMAX)
@@ -415,12 +415,12 @@ export class FsNfsProcs {
         DiagCode.E_CONTRACT_VIOLATION,
         `write stable_how ${stableHow} for ${node.path} is invalid; stable_how must be 0 (UNSTABLE), 1 (DATA_SYNC), or 2 (FILE_SYNC)`,
       );
-    if (offset > BigInt(this.maxBufferBytes))
+    if (offset > BigInt(this.max_buffer_bytes))
       this.failWrite(
         node,
         NFS3ERR_FBIG,
         "E_TOO_LARGE",
-        `write offset ${offset} for ${node.path} exceeds the ${this.maxBufferBytes} byte buffer cap`,
+        `write offset ${offset} for ${node.path} exceeds the ${this.max_buffer_bytes} byte buffer cap`,
       );
     const result = await plane.write(node, Number(offset), data, stableHow);
     await this.writeOkWcc(writer, node);
@@ -493,7 +493,7 @@ export class FsNfsProcs {
 
   protected async handleMutating(call: RpcCall, reply: RpcReply): Promise<Uint8Array> {
     const writer = reply.accepted(ACCEPT_SUCCESS);
-    const plane = this.writePlane;
+    const plane = this.write_plane;
     if (plane === null) return this.handleMutatingRofs(call, writer);
     try {
       switch (call.proc) {
@@ -513,7 +513,7 @@ export class FsNfsProcs {
           return await this.handleMutatingRofs(call, writer, true);
       }
     } catch (error) {
-      if (error instanceof FsDiagError && error.garbageArgs) throw error;
+      if (error instanceof FsDiagError && error.garbage_args) throw error;
       return this.mutatingError(call, writer, error);
     }
   }

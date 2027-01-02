@@ -4,7 +4,7 @@ import { CapcliDomainError, DiagCode } from "@capcli/protocol";
 import { fetchWithHardenedRedirects } from "../src/io.wire.js";
 
 const roots: string[] = [];
-const servers: ReturnType<typeof Bun.serve>[] = [];
+const servers: Bun.Server<undefined>[] = [];
 afterAll(async () => {
   for (const server of servers) await server.stop(true);
   for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -30,8 +30,8 @@ describe("egress redirects", () => {
         headers: { "content-type": "text/plain" },
         body: "secret-body",
         https_only: false,
-        maxBytes: 4096,
-        timeoutMs: 5_000,
+        max_bytes: 4096,
+        timeout_ms: 5_000,
       },
       { allow_loopback: true },
     );
@@ -48,7 +48,7 @@ describe("egress redirects", () => {
     let code = "NO_ERROR";
     try {
       await fetchWithHardenedRedirects(
-        { url: `http://127.0.0.1:${server.port}/loop`, method: "GET", headers: {}, https_only: false, maxBytes: 4096, timeoutMs: 5_000 },
+        { url: `http://127.0.0.1:${server.port}/loop`, method: "GET", headers: {}, https_only: false, max_bytes: 4096, timeout_ms: 5_000 },
         { allow_loopback: true },
       );
     } catch (err) {

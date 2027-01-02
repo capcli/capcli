@@ -1,5 +1,5 @@
 export { classifyIoResponse, classifyMockOutboxSettlement, resolveOutboxEndpointCore } from "./io.core.js";
-export { executeIoOutboxItem, executeIoOutboxRecord, fetchWithHardenedRedirects } from "./io.wire.js";
+export { executeIoOutboxItem, fetchWithHardenedRedirects } from "./io.wire.js";
 export { reconcileAmbiguousIo, runIoOutboxTick, validateResourceSimMocks } from "./io.wire.js";
 export { handleWebhookIngress, startWebhookServer } from "./webhook.wire.js";
 export { deriveWebhookDedupKeyCore, extractWebhookFields, formatWebhookTarget } from "./webhook.wire.js";

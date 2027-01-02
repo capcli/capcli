@@ -405,7 +405,7 @@ describe("tls material", () => {
     expect(() => loadTlsMaterial(emptyPath, { label: "cert", rejectEmpty: true })).toThrow("unreadable");
     const materialized = materializeTlsOptions(
       { cert: certPath, key: keyPath, ca: certPath },
-      { labels: { cert: "cert", key: "key", ca: "ca" }, noFollow: true, requestCertWhenCa: true },
+      { labels: { cert: "cert", key: "key", ca: "ca" }, noFollow: true, request_cert_when_ca: true },
     );
     expect(materialized.cert).toContain("CERTIFICATE");
     expect(materialized.request_cert).toBe(true);

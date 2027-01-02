@@ -23,6 +23,10 @@ export interface WindowsLockLib {
   readonly closeHandle: (handle: bigint) => number;
 }
 
+interface PosixFfiLib {
+  readonly symbols: { readonly flock: (fd: number, operation: number) => number } & Readonly<Record<string, unknown>>;
+}
+
 interface ExclusiveFileLockOptions {
   readonly platform?: string | undefined;
   readonly arch?: string | undefined;
@@ -88,7 +92,7 @@ function loadPosixLockLib(lockPath: string, platform: string): PosixLockLib {
       remedy: `exclusive file lock unavailable on ${platform} (unsupported platform ${platform}); refusing to run unlocked against ${lockPath}`,
       culprit: "engine",
     });
-  let lib: ReturnType<typeof dlopen<{ flock: { args: [typeof FFIType.i32, typeof FFIType.i32]; returns: typeof FFIType.i32 } }>>;
+  let lib: PosixFfiLib;
   try {
     lib = dlopen(spec.lib, {
       flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },

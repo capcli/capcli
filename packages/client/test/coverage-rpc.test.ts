@@ -3,9 +3,8 @@ import { existsSync, fstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { type Server, type Socket, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "@capcli/protocol";
-import type { TransportInvocationInput } from "@dyffr/contracts";
-import type { TransportApp } from "../src/client.types.js";
+import { TRANSPORT_CAPABILITIES, type TransportApp, buildTransportCommands } from "@capcli/protocol";
+import type { TransportInvocationInput, TransportProgressEvent } from "@dyffr/contracts";
 import { serveMcpHttp } from "../src/mcp.wire.js";
 import { serveMcpStdio } from "../src/mcp.wire.js";
 import { buildTransportRpcLine } from "../src/rpc-args.wire.js";
@@ -78,7 +77,7 @@ const input = (over: Partial<TransportInvocationInput> = {}): TransportInvocatio
   traceId: "t1",
   ...over,
 });
-const fakeApp = (): TransportApp => ({
+const fakeApp = (): TransportApp<TransportInvocationInput, TransportProgressEvent> => ({
   name: "capcli",
   version: 1,
   capabilities: TRANSPORT_CAPABILITIES,

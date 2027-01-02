@@ -90,10 +90,7 @@ describe("named pipe channel", () => {
 
   test("pipe listen/connect round-trip, honest peerUid", async () => {
     const name = `test-${process.pid}`;
-    let resolveData: (text: string) => void = () => undefined;
-    const seen = new Promise<string>((resolvePromise) => {
-      resolveData = resolvePromise;
-    });
+    const { promise: seen, resolve: resolveData } = Promise.withResolvers<string>();
     const listener = listenSocket({
       pipe: name,
       socket: {

@@ -77,7 +77,7 @@ describe("worker IO injection and HMAC turn uuid", () => {
     const built = buildUpcastCell();
     const lines: string[] = [];
     const code = await runWorkerEntrypoint(built, {
-      readStdin: async () =>
+      read_stdin: async () =>
         JSON.stringify({
           state: null,
           message: "ping",
@@ -85,8 +85,8 @@ describe("worker IO injection and HMAC turn uuid", () => {
           prefetched_views: {},
           ctx: { ts: 1, scope_key: "k", taint: "clean", corr_id: "c", epoch: 1, partition_key: "", permit_id: "p", signal_id: "s" },
         }),
-      readMode: () => "turn",
-      writeLine: async (line) => void lines.push(line),
+      read_mode: () => "turn",
+      write_line: async (line) => void lines.push(line),
     });
     expect(code).toBe(0);
     expect(lines).toEqual(['{"effects":[],"logs":[]}']);

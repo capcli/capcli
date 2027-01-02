@@ -112,16 +112,16 @@ export function buildCellIndexDdlCore(
 export const ENGINE_SCHEMA_VERSION = 4;
 
 export function schemaBootKindCore(state: SchemaStateCore): "fresh" | "current" {
-  const { userVersion, tableCount } = state;
-  if (!Number.isInteger(userVersion) || userVersion < 0 || tableCount < 0)
-    failCore(DiagCode.E_SCHEMA_DRIFT, `invalid schema state v${userVersion} tables=${tableCount}`, "engine");
-  if (tableCount === 0 && userVersion === 0) return "fresh";
-  if (userVersion === 0) failCore(DiagCode.E_SCHEMA_DRIFT, "foreign database: user_version 0 with existing tables", "engine");
-  if (tableCount === 0) failCore(DiagCode.E_SCHEMA_DRIFT, `schema v${userVersion} with no tables`, "engine");
-  if (userVersion !== ENGINE_SCHEMA_VERSION)
+  const { user_version, table_count } = state;
+  if (!Number.isInteger(user_version) || user_version < 0 || table_count < 0)
+    failCore(DiagCode.E_SCHEMA_DRIFT, `invalid schema state v${user_version} tables=${table_count}`, "engine");
+  if (table_count === 0 && user_version === 0) return "fresh";
+  if (user_version === 0) failCore(DiagCode.E_SCHEMA_DRIFT, "foreign database: user_version 0 with existing tables", "engine");
+  if (table_count === 0) failCore(DiagCode.E_SCHEMA_DRIFT, `schema v${user_version} with no tables`, "engine");
+  if (user_version !== ENGINE_SCHEMA_VERSION)
     failCore(
       DiagCode.E_SCHEMA_DRIFT,
-      `schema v${userVersion} unsupported; supported schema is v${ENGINE_SCHEMA_VERSION}; restore a v${ENGINE_SCHEMA_VERSION} database or reinitialize`,
+      `schema v${user_version} unsupported; supported schema is v${ENGINE_SCHEMA_VERSION}; restore a v${ENGINE_SCHEMA_VERSION} database or reinitialize`,
       "engine",
     );
   return "current";
@@ -136,32 +136,32 @@ const normalizeSchemaSqlCore = (sql: string): string =>
     .replace(/;$/, "")
     .toLowerCase();
 
-const schemaFingerprintCore = (schemaSql: readonly string[], sha256: HashFn): string =>
-  sha256([...schemaSql].map(normalizeSchemaSqlCore).sort().join("\n"));
+const schemaFingerprintCore = (schema_sql: readonly string[], sha256: HashFn): string =>
+  sha256([...schema_sql].map(normalizeSchemaSqlCore).sort().join("\n"));
 
 const expectedSchemaFingerprintCore = (sha256: HashFn): string =>
   schemaFingerprintCore([...CORE_SCHEMA_DDL, ...buildJournalIndexDdlCore()], sha256);
 
-export function assertSchemaFingerprintCore(schemaSql: readonly string[], sha256: HashFn): void {
-  const actual = schemaFingerprintCore(schemaSql, sha256);
+export function assertSchemaFingerprintCore(schema_sql: readonly string[], sha256: HashFn): void {
+  const actual = schemaFingerprintCore(schema_sql, sha256);
   const expected = expectedSchemaFingerprintCore(sha256);
   if (actual !== expected) failCore(DiagCode.E_SCHEMA_DRIFT, `schema fingerprint ${actual} != expected ${expected}`, "engine");
 }
 
-export function assertBootPragmaCore(journalMode: string, synchronous: number, userVersion: number, expectedVersion: number): void {
-  if (journalMode.toLowerCase() !== "wal") failCore(DiagCode.E_SCHEMA_DRIFT, `expected WAL, got ${journalMode}`, "engine");
+export function assertBootPragmaCore(journal_mode: string, synchronous: number, user_version: number, expectedVersion: number): void {
+  if (journal_mode.toLowerCase() !== "wal") failCore(DiagCode.E_SCHEMA_DRIFT, `expected WAL, got ${journal_mode}`, "engine");
   if (synchronous < 2) failCore(DiagCode.E_SCHEMA_DRIFT, `expected synchronous>=FULL, got ${synchronous}`, "engine");
-  if (userVersion !== expectedVersion) {
-    failCore(DiagCode.E_SCHEMA_DRIFT, `schema user_version ${userVersion} != ${expectedVersion}`, "engine", {
-      measured: userVersion,
+  if (user_version !== expectedVersion) {
+    failCore(DiagCode.E_SCHEMA_DRIFT, `schema user_version ${user_version} != ${expectedVersion}`, "engine", {
+      measured: user_version,
       ceiling: expectedVersion,
     });
   }
 }
 
-export function assertEnvMatchCore(actualEnv: RuntimeEnv, requestedEnv?: RuntimeEnv): RuntimeEnv {
-  if (requestedEnv !== undefined && requestedEnv !== actualEnv) {
-    failCore(DiagCode.E_ENV_MISMATCH, `requested env ${requestedEnv} mismatches pinned instance env ${actualEnv}`, "caller");
+export function assertEnvMatchCore(actualEnv: RuntimeEnv, requested_env?: RuntimeEnv): RuntimeEnv {
+  if (requested_env !== undefined && requested_env !== actualEnv) {
+    failCore(DiagCode.E_ENV_MISMATCH, `requested env ${requested_env} mismatches pinned instance env ${actualEnv}`, "caller");
   }
   return actualEnv;
 }
@@ -363,8 +363,8 @@ interface SqlClauseSet {
   readonly params: readonly SqlScalar[];
 }
 
-export const withScopeClauseCore = (clauses: readonly string[], params: readonly SqlScalar[], scopeKey: string): SqlClauseSet =>
-  scopeKey === "*" ? { clauses, params } : { clauses: [...clauses, "scope_key = ?"], params: [...params, scopeKey] };
+export const withScopeClauseCore = (clauses: readonly string[], params: readonly SqlScalar[], scope_key: string): SqlClauseSet =>
+  scope_key === "*" ? { clauses, params } : { clauses: [...clauses, "scope_key = ?"], params: [...params, scope_key] };
 
 export const whereSqlOf = (clauses: readonly string[]): string => (clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "");
 

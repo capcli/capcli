@@ -27,11 +27,11 @@ const tempWs = (): string => {
 };
 const ctxFor = (ws: string, over: Partial<LocalSurfaceContext> = {}): LocalSurfaceContext => ({
   mode: "local",
-  workspaceDir: ws,
-  stateDir: join(ws, ".capcli"),
-  storePath: join(ws, ".capcli", "private", "capcli.db"),
-  isTty: false,
-  hostUid: process.getuid?.(),
+  workspace_dir: ws,
+  state_dir: join(ws, ".capcli"),
+  store_path: join(ws, ".capcli", "private", "capcli.db"),
+  is_tty: false,
+  host_uid: process.getuid?.(),
   ...over,
 });
 type WriteFn = typeof process.stdout.write;
@@ -126,7 +126,7 @@ describe("channel embedded lifecycle", () => {
   });
 
   test.serial("tty root-key permit, state-dir override, mirror validation", async () => {
-    const tty = await cli(["status", "--caps", "--format", "json"], { isTty: true });
+    const tty = await cli(["status", "--caps", "--format", "json"], { is_tty: true });
     expect(tty.code, `${tty.stdout}\n${tty.stderr}`).toBe(0);
     const override = await cli(["status", "--caps", "--permit", rootToken, "--state-dir", ".capcli", "--format", "json"]);
     expect(override.code, `${override.stdout}\n${override.stderr}`).toBe(0);
@@ -155,6 +155,49 @@ describe("channel embedded lifecycle", () => {
         );
         expect(emitWait.code, `${emitWait.stdout}\n${emitWait.stderr}`).toBe(0);
         const down = await runCliMain(["down", "--permit", rootToken], ctxFor(ws));
+        expect(down).toBe(0);
+        expect(await up).toBe(0);
+        stopped = true;
+      } finally {
+        if (!stopped) {
+          await capture(() => runCliMain(["down", "--permit", rootToken], ctxFor(ws))).catch(() => undefined);
+          await Promise.race([up.catch(() => undefined), Bun.sleep(10_000)]);
+        }
+        process.stdout.write = origOut;
+      }
+    },
+    60_000,
+  );
+
+  test.serial(
+    "up --rpc-addr value survives channel reconstruction; status/down reach it via --rpc-addr",
+    async () => {
+      const out: string[] = [];
+      const origOut = process.stdout.write.bind(process.stdout);
+      process.stdout.write = captureWrite(out);
+      const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data: () => undefined } });
+      const rpcPort = probe.port;
+      probe.stop(true);
+      const up = runCliMain(
+        ["up", "--permit", rootToken, "--webhook-addr", "127.0.0.1:0", "--rpc-addr", `127.0.0.1:${rpcPort}`, "--format", "json"],
+        ctxFor(ws),
+      );
+      let stopped = false;
+      let rpcAddr = "";
+      try {
+        const deadline = Date.now() + 20_000;
+        while (rpcAddr.length === 0) {
+          const match = /127\.0\.0\.1:(\d+)/.exec(out.join(""));
+          if (match !== null && match[1] !== "0") rpcAddr = `127.0.0.1:${match[1]}`;
+          else if (Date.now() > deadline) throw new Error(`daemon rpc ready timeout: ${out.join("")}`);
+          else await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        const status = await capture(() =>
+          runCliMain(["status", "--caps", "--permit", rootToken, "--rpc-addr", rpcAddr, "--format", "json"], ctxFor(ws)),
+        );
+        expect(status.code, `${status.stdout}\n${status.stderr}`).toBe(0);
+        expect(status.stdout).toContain("starter");
+        const down = await runCliMain(["down", "--permit", rootToken, "--rpc-addr", rpcAddr], ctxFor(ws));
         expect(down).toBe(0);
         expect(await up).toBe(0);
         stopped = true;
@@ -222,8 +265,8 @@ describe("svc dispatch + argv + bin imports", () => {
     const prev = process.env["CAPCLI_SERVER_ID"];
     process.env["CAPCLI_SERVER_ID"] = "graph";
     try {
-      expect(readSvcEnv(join(ws, ".capcli")).serverId).toBe("graph");
-      expect(readSvcEnv(join(ws, ".capcli")).stateDir).toBe(join(ws, ".capcli"));
+      expect(readSvcEnv(join(ws, ".capcli")).server_id).toBe("graph");
+      expect(readSvcEnv(join(ws, ".capcli")).state_dir).toBe(join(ws, ".capcli"));
     } finally {
       if (prev === undefined) Reflect.deleteProperty(process.env, "CAPCLI_SERVER_ID");
       else process.env["CAPCLI_SERVER_ID"] = prev;

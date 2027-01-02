@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SURFACE_ASSETS_MANIFEST_SHA256 } from "../src/assets.wire.js";
-import { assertSurfaceAssetsIntegrity } from "../src/assets.wire.js";
+import { surfaceAssetsRootDir } from "../src/assets.wire.js";
 import { materializeEmbeddedSdk } from "../src/assets.wire.js";
 
 const tmpRoots: string[] = [];
@@ -20,7 +20,7 @@ const requireBuiltAssets = (): string => {
 describe("surface asset integrity", () => {
   test("bundled assets verify against manifest and embedded anchor", () => {
     const manifestPath = requireBuiltAssets();
-    assertSurfaceAssetsIntegrity();
+    surfaceAssetsRootDir();
     const manifestBytes = readFileSync(manifestPath);
     const manifestSha = new Bun.CryptoHasher("sha256").update(manifestBytes).digest("hex");
     expect(manifestSha).toBe(SURFACE_ASSETS_MANIFEST_SHA256);

@@ -1,7 +1,7 @@
 import { SHA256_HEX_RE, suggestionSuffix } from "./constants.core.js";
 import { DiagCode, contractFail, createCapcliError, errorMessageOfCore } from "./diagnostics.core.js";
 import type { IoReply } from "./engine.types.js";
-import { fromEntries, isArrayOf, isJcsObject, mapRecordValuesCore, objectEntries, pickOneOf } from "./primitives.core.js";
+import { fromEntries, isArrayOf, isJcsObject, mapRecordValuesCore, objectEntries, pickOneOf } from "./record.core.js";
 import type { Culprit, DiagnosticCode, JcsObject, JcsValue, PreconditionDecodeOpts, SignalPrecondition } from "./wire.types.js";
 import type { ViewFenceSpec, ViewFenceWindow } from "./wire.types.js";
 
@@ -14,13 +14,11 @@ export interface DecodeOpts {
   readonly fail?: DecodeFail | undefined;
 }
 
-export interface OptStrOpts extends DecodeOpts {
+interface OptStrOpts extends DecodeOpts {
   readonly non_empty?: boolean | undefined;
-  readonly nullable?: boolean | undefined;
-  readonly null_message?: string | undefined;
 }
 
-export interface IntDecodeOpts extends DecodeOpts {
+interface IntDecodeOpts extends DecodeOpts {
   readonly min?: number | undefined;
   readonly max?: number | undefined;
 }
@@ -55,39 +53,38 @@ const reqTyped = <T extends JcsValue>(
   return value;
 };
 
-export function reqStr(rec: JcsObject, key: string, opts: DecodeOpts = {}): string {
+function reqStr(rec: JcsObject, key: string, opts: DecodeOpts = {}): string {
   return reqTyped(rec, key, opts, "string", (value): value is string => typeof value === "string");
 }
 
-export function optStr(rec: JcsObject, key: string, opts: OptStrOpts = {}): string | undefined {
+function optStr(rec: JcsObject, key: string, opts: OptStrOpts = {}): string | undefined {
   const value = rec[key];
-  if (value === undefined || (opts.nullable === true && value === null)) return undefined;
-  if (value === null && opts.null_message !== undefined) return failWith(opts, opts.null_message);
+  if (value === undefined) return undefined;
   const label = labelOf(key, opts);
   if (typeof value !== "string" || (opts.non_empty === true && value.length === 0))
     return failWith(opts, `${label} must be a ${opts.non_empty === true ? "non-empty " : ""}string`);
   return value;
 }
 
-export function reqNonEmptyStr(rec: JcsObject, key: string, opts: DecodeOpts = {}): string {
+function reqNonEmptyStr(rec: JcsObject, key: string, opts: DecodeOpts = {}): string {
   const value = rec[key];
   if (typeof value !== "string" || value.length === 0) return failWith(opts, `${labelOf(key, opts)} must be a non-empty string`);
   return value;
 }
 
-export function reqNum(rec: JcsObject, key: string, opts: DecodeOpts = {}): number {
+function reqNum(rec: JcsObject, key: string, opts: DecodeOpts = {}): number {
   const value = rec[key];
   if (typeof value !== "number" || !Number.isFinite(value) || Object.is(value, -0))
     return failWith(opts, `${labelOf(key, opts)} must be a finite number`);
   return value;
 }
 
-export function optNum(rec: JcsObject, key: string, opts: DecodeOpts = {}): number | undefined {
+function optNum(rec: JcsObject, key: string, opts: DecodeOpts = {}): number | undefined {
   if (rec[key] === undefined) return undefined;
   return reqNum(rec, key, opts);
 }
 
-export function reqInt(rec: JcsObject, key: string, opts: IntDecodeOpts = {}): number {
+function reqInt(rec: JcsObject, key: string, opts: IntDecodeOpts = {}): number {
   const label = labelOf(key, opts);
   const value = rec[key];
   if (typeof value !== "number" || !Number.isSafeInteger(value) || Object.is(value, -0))
@@ -97,49 +94,18 @@ export function reqInt(rec: JcsObject, key: string, opts: IntDecodeOpts = {}): n
   return value;
 }
 
-export function optInt(rec: JcsObject, key: string, opts: IntDecodeOpts = {}): number | undefined {
+function optInt(rec: JcsObject, key: string, opts: IntDecodeOpts = {}): number | undefined {
   if (rec[key] === undefined) return undefined;
   return reqInt(rec, key, opts);
 }
 
-export function reqNonNegInt(rec: JcsObject, key: string, opts: DecodeOpts = {}): number {
-  const value = reqNum(rec, key, opts);
-  if (!Number.isSafeInteger(value) || value < 0) return failWith(opts, `${labelOf(key, opts)} must be a non-negative integer`);
-  return value;
-}
-
-export function reqBool(rec: JcsObject, key: string, opts: DecodeOpts = {}): boolean {
+function reqBool(rec: JcsObject, key: string, opts: DecodeOpts = {}): boolean {
   return reqTyped(rec, key, opts, "boolean", (value): value is boolean => typeof value === "boolean");
 }
 
-export function optBool(rec: JcsObject, key: string, opts: DecodeOpts = {}): boolean | undefined {
+function optBool(rec: JcsObject, key: string, opts: DecodeOpts = {}): boolean | undefined {
   if (rec[key] === undefined) return undefined;
   return reqBool(rec, key, opts);
-}
-
-export function reqStrArr(rec: JcsObject, key: string, opts: DecodeOpts = {}): readonly string[] {
-  const value = rec[key];
-  if (!isArrayOf(value) || !value.every((item): item is string => typeof item === "string"))
-    return failWith(opts, `${labelOf(key, opts)} must be a string array`);
-  return value;
-}
-
-export function optStrArr(rec: JcsObject, key: string, opts: DecodeOpts = {}): readonly string[] | undefined {
-  if (rec[key] === undefined) return undefined;
-  return reqStrArr(rec, key, opts);
-}
-
-export function reqObjArr(rec: JcsObject, key: string, opts: DecodeOpts = {}): readonly JcsObject[] {
-  const value = rec[key];
-  if (!isArrayOf(value) || !value.every(isJcsObject)) return failWith(opts, `${labelOf(key, opts)} must be object[]`);
-  return value;
-}
-
-export function reqRecordOf(rec: JcsObject, key: string, opts: DecodeOpts = {}): readonly (readonly [string, JcsObject])[] {
-  return objectEntries(reqObj(rec, key, opts)).map(([entryKey, value]) => {
-    if (!isJcsObject(value)) return failWith(opts, `${labelOf(key, opts)}.${entryKey} must be a plain object`);
-    return [entryKey, value] as const;
-  });
 }
 
 const enumHitOrFail = <T extends string>(value: string, key: string, values: readonly T[], opts: DecodeOpts): T => {
@@ -148,34 +114,24 @@ const enumHitOrFail = <T extends string>(value: string, key: string, values: rea
   return hit;
 };
 
-export function reqEnum<T extends string>(rec: JcsObject, key: string, values: readonly T[], opts: DecodeOpts = {}): T {
+function reqEnum<T extends string>(rec: JcsObject, key: string, values: readonly T[], opts: DecodeOpts = {}): T {
   return enumHitOrFail(reqStr(rec, key, opts), key, values, opts);
 }
 
-export function optEnum<T extends string>(rec: JcsObject, key: string, values: readonly T[], opts: DecodeOpts = {}): T | undefined {
+function optEnum<T extends string>(rec: JcsObject, key: string, values: readonly T[], opts: DecodeOpts = {}): T | undefined {
   const value = optStr(rec, key, opts);
   return value === undefined ? undefined : enumHitOrFail(value, key, values, opts);
 }
 
-export function reqObj(rec: JcsObject, key: string, opts: DecodeOpts = {}): JcsObject {
+function reqObj(rec: JcsObject, key: string, opts: DecodeOpts = {}): JcsObject {
   const value = rec[key];
   if (!isJcsObject(value)) return failWith(opts, `${labelOf(key, opts)} must be a plain object`);
   return value;
 }
 
-export function optObj(rec: JcsObject, key: string, opts: DecodeOpts = {}): JcsObject | undefined {
+function optObj(rec: JcsObject, key: string, opts: DecodeOpts = {}): JcsObject | undefined {
   if (rec[key] === undefined) return undefined;
   return reqObj(rec, key, opts);
-}
-
-export function reqObjValue(raw: unknown, label: string, opts: DecodeOpts = {}): JcsObject {
-  if (!isJcsObject(raw)) return failWith(opts, `${label} must be an object`);
-  return raw;
-}
-
-export function optObjValue(raw: unknown, label: string, opts: DecodeOpts = {}): JcsObject | undefined {
-  if (raw === undefined) return undefined;
-  return reqObjValue(raw, label, opts);
 }
 
 export function assertClosedKeys(obj: JcsObject, allowed: readonly string[], label: string, opts: DecodeOpts = {}): void {
@@ -191,7 +147,7 @@ export function assertJcsObject(value: unknown, opts: DecodeOpts = {}): JcsObjec
   return value;
 }
 
-const parseJsonTyped: (raw: string) => JcsValue = JSON.parse;
+export const parseJsonTrustedValue: (raw: string) => JcsValue = JSON.parse;
 
 const assertFiniteJsonNumbers = (value: JcsValue): void => {
   if (typeof value === "number") {
@@ -205,19 +161,16 @@ const assertFiniteJsonNumbers = (value: JcsValue): void => {
   if (isJcsObject(value)) for (const item of Object.values(value)) assertFiniteJsonNumbers(item);
 };
 
-export function parseJsonTrustedValue(raw: string): JcsValue {
-  return parseJsonTyped(raw);
-}
-
 export function parseJsonValue(raw: string): JcsValue {
   assertNoDuplicateJsonKeys(raw);
-  const value = parseJsonTyped(raw);
+  const value = parseJsonTrustedValue(raw);
   assertFiniteJsonNumbers(value);
   return value;
 }
 
 export function assertJsonText(raw: string): void {
-  parseJsonValue(raw);
+  assertNoDuplicateJsonKeys(raw);
+  assertFiniteJsonNumbers(parseJsonTrustedValue(raw));
 }
 
 const MAX_JSON_DEPTH = 64;
@@ -241,7 +194,7 @@ export function assertNoDuplicateJsonKeys(raw: string): void {
       }
       const top = stack[stack.length - 1];
       if (top !== undefined && top !== null && expectKey) {
-        const key: JcsValue = parseJsonTyped(raw.slice(pos, end + 1));
+        const key: JcsValue = parseJsonTrustedValue(raw.slice(pos, end + 1));
         if (typeof key !== "string") failWith({}, "expected JSON string");
         else {
           if (top.has(key)) failWith({}, `duplicate JSON key $.${[...path, key].join(".")}`);
@@ -273,6 +226,7 @@ interface StructFieldBase {
   readonly optional?: boolean | undefined;
   readonly nullable?: boolean | undefined;
   readonly label?: string | undefined;
+  readonly required_message?: string | undefined;
 }
 
 export type StructFieldSpec =
@@ -397,7 +351,8 @@ function decodeStructValue(rec: JcsObject, key: string, field: StructFieldSpec, 
   const raw = rec[key];
   if (raw === null && field.nullable === true) return null;
   if (SCALAR_KINDS.includes(field.kind)) return decodeScalarValue(field, ctx);
-  if (raw === undefined) return field.optional === true ? undefined : failWith(ctx.field_opts, `${label} is required`);
+  if (raw === undefined)
+    return field.optional === true ? undefined : failWith(ctx.field_opts, field.required_message ?? `${label} is required`);
   return decodeCompositeValue(field, raw, ctx);
 }
 
@@ -422,6 +377,50 @@ export function decodeStruct(raw: unknown, spec: StructSpec, failOrOpts?: Decode
     if (value !== undefined) out[key] = value;
   }
   return Object.freeze(out);
+}
+
+export const NON_EMPTY_STRING_SPEC = { kind: "string", non_empty: true } as const;
+export const OPTIONAL_STRING_SPEC = { kind: "string", optional: true } as const;
+export const OPTIONAL_JCS_SPEC = { kind: "jcs", optional: true } as const;
+
+export function sha256FieldSpecCore<TOptional extends boolean>(
+  message: string,
+  optional: TOptional,
+): {
+  readonly kind: "custom";
+  readonly optional: TOptional;
+  readonly required_message: string;
+  readonly decode: (value: JcsValue, label: string, fail: DecodeFail) => string;
+} {
+  return {
+    kind: "custom",
+    optional,
+    required_message: message,
+    decode: (value, _label, fail) => (typeof value === "string" && SHA256_HEX_RE.test(value) ? value : fail(message)),
+  };
+}
+
+export function stringRecordFieldSpecCore(
+  message: string,
+  mapEntry: (key: string, value: JcsValue, fail: DecodeFail) => readonly [string, string],
+  duplicateMessage?: (key: string) => string,
+): {
+  readonly kind: "custom";
+  readonly decode: (value: JcsValue, label: string, fail: DecodeFail) => Readonly<Record<string, string>>;
+} {
+  return {
+    kind: "custom",
+    decode: (value, _label, fail) => {
+      if (!isJcsObject(value)) return fail(message);
+      const out: Record<string, string> = {};
+      for (const [key, entry] of objectEntries(value)) {
+        const [clean, mapped] = mapEntry(key, entry, fail);
+        if (duplicateMessage !== undefined && Object.hasOwn(out, clean)) return fail(duplicateMessage(clean));
+        out[clean] = mapped;
+      }
+      return Object.freeze(out);
+    },
+  };
 }
 
 export function optionalRecordSpecCore<T>(mapValue: (key: string, value: JcsValue) => T): {
@@ -449,9 +448,9 @@ export function decodeViewFenceWindow(raw: JcsValue, label = "window", opts?: Pr
       decodeStruct(
         raw,
         {
-          key_cell: { kind: "string", optional: true },
-          after_key: { kind: "string", optional: true },
-          cut_key: { kind: "string", optional: true },
+          key_cell: OPTIONAL_STRING_SPEC,
+          after_key: OPTIONAL_STRING_SPEC,
+          cut_key: OPTIONAL_STRING_SPEC,
           fields: { kind: "array", optional: true, items: { kind: "string" } },
         },
         { label },

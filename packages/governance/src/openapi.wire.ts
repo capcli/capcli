@@ -308,8 +308,8 @@ async function fetchOpenApiText(sourceUrl: string): Promise<string> {
     method: "GET",
     headers: { accept: "application/json" },
     https_only: true,
-    maxBytes: MAX_OPENAPI_BYTES,
-    timeoutMs: FETCH_TIMEOUT_MS,
+    max_bytes: MAX_OPENAPI_BYTES,
+    timeout_ms: FETCH_TIMEOUT_MS,
   });
   if (res.status < 200 || res.status >= 300)
     failCore(DiagCode.E_IO_UPSTREAM, `OpenAPI fetch ${sourceUrl} returned HTTP ${res.status}`, "engine");

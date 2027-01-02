@@ -174,7 +174,7 @@ export type ViewDefInput<THandle, TParams, TRow> = ViewDefBase<THandle, TParams,
     | { readonly key?: never; readonly cursor_of: (row: TRow) => string }
   );
 
-type ContractViewBase<THandle> = {
+export type FromContractOptions<THandle> = {
   readonly doc?: string | undefined;
   readonly taint_policy?: TaintPolicy | undefined;
   readonly query: (arg: QueryArg<THandle, JcsObject>) => ViewQueryOutput<JcsObject> | Promise<ViewQueryOutput<JcsObject>>;
@@ -183,9 +183,7 @@ type ContractViewBase<THandle> = {
   | { readonly key?: never; readonly cursor_of: (row: JcsObject) => string }
 );
 
-export type ContractViewDef<THandle> = ContractViewBase<THandle> & { readonly contract: ExternalViewSpec };
-
-export type FromContractOptions<THandle> = ContractViewBase<THandle>;
+export type ContractViewDef<THandle> = FromContractOptions<THandle> & { readonly contract: ExternalViewSpec };
 
 export type ViewDefSlot<THandle, TDef> = TDef extends ContractViewDef<THandle>
   ? ContractViewDef<THandle>
@@ -260,44 +258,29 @@ export interface ViewsFn<THandle, TNext> {
   ): TNext;
 }
 
-export interface ViewDocStep<TId extends string> {
-  readonly doc: (text: string) => ViewModeStep<TId>;
-}
-export interface ViewModeStep<TId extends string> {
-  readonly mode: (mode: LogMode) => ViewSourceStep<TId>;
-}
-export interface ViewSourceStep<TId extends string> {
-  readonly source: (input: ViewSourceInput) => ViewLimitsStep<TId>;
-}
-export interface ViewLimitsStep<TId extends string> {
-  readonly limits: <TLimits extends ViewLimitsInput>(limits: TLimits) => ViewLifecycleStep<TId, HasCheckpoint<TLimits>>;
-  readonly lifecycle: <THandle>(input: ViewLifecycleInput<THandle, TId, false>) => ViewViewsStep<TId, THandle>;
-}
-export interface ViewLifecycleStep<TId extends string, TCheckpoint extends boolean> {
-  readonly lifecycle: <THandle>(input: ViewLifecycleInput<THandle, TId, TCheckpoint>) => ViewViewsStep<TId, THandle>;
-}
-export interface ViewViewsStep<TId extends string, THandle> {
-  readonly views: ViewsFn<THandle, ViewBuildStep<TId, THandle>>;
-}
-export interface ViewBuildStep<TId extends string, THandle> {
-  readonly build: () => ViewExtensionSpec<TId, THandle>;
-}
-export interface SinkDocStep<TId extends string> {
-  readonly doc: (text: string) => SinkSourceStep<TId>;
-}
-export interface SinkSourceStep<TId extends string> {
-  readonly source: (input: SinkSourceInput) => SinkLimitsStep<TId>;
-}
-export interface SinkLimitsStep<TId extends string> {
-  readonly limits: <TLimits extends SinkLimitsInput>(limits: TLimits) => SinkLifecycleStep<TId, HasCheckpoint<TLimits>>;
-  readonly lifecycle: <THandle>(input: SinkLifecycleInput<THandle, TId, false>) => SinkBuildStep<TId, THandle>;
-}
-export interface SinkLifecycleStep<TId extends string, TCheckpoint extends boolean> {
-  readonly lifecycle: <THandle>(input: SinkLifecycleInput<THandle, TId, TCheckpoint>) => SinkBuildStep<TId, THandle>;
-}
-export interface SinkBuildStep<TId extends string, THandle> {
-  readonly build: () => SinkExtensionSpec<TId, THandle>;
-}
+export type ExtDocStep<TKind extends ExtKind, TId extends string> = {
+  readonly doc: (text: string) => TKind extends "view" ? ExtModeStep<TId> : ExtSourceStep<TKind, TId>;
+};
+export type ExtModeStep<TId extends string> = { readonly mode: (mode: LogMode) => ExtSourceStep<"view", TId> };
+export type ExtSourceStep<TKind extends ExtKind, TId extends string> = {
+  readonly source: (input: TKind extends "view" ? ViewSourceInput : SinkSourceInput) => ExtLimitsStep<TKind, TId>;
+};
+type ExtLifecycleFn<TKind extends ExtKind, TId extends string, TCheckpoint extends boolean> = <THandle>(
+  input: LifecycleInput<TKind, THandle, TId, TCheckpoint>,
+) => TKind extends "view" ? ExtViewsStep<TId, THandle> : ExtBuildStep<TKind, TId, THandle>;
+export type ExtLimitsStep<TKind extends ExtKind, TId extends string> = {
+  readonly limits: <TLimits extends TKind extends "view" ? ViewLimitsInput : SinkLimitsInput>(
+    limits: TLimits,
+  ) => ExtLifecycleStep<TKind, TId, HasCheckpoint<TLimits>>;
+  readonly lifecycle: ExtLifecycleFn<TKind, TId, false>;
+};
+export type ExtLifecycleStep<TKind extends ExtKind, TId extends string, TCheckpoint extends boolean> = {
+  readonly lifecycle: ExtLifecycleFn<TKind, TId, TCheckpoint>;
+};
+export type ExtViewsStep<TId extends string, THandle> = { readonly views: ViewsFn<THandle, ExtBuildStep<"view", TId, THandle>> };
+export type ExtBuildStep<TKind extends ExtKind, TId extends string, THandle> = {
+  readonly build: () => TKind extends "view" ? ViewExtensionSpec<TId, THandle> : SinkExtensionSpec<TId, THandle>;
+};
 
 export interface QueryState {
   readonly rebuilding: boolean;
@@ -327,29 +310,29 @@ export interface ExtensionRunner {
   readonly query: (req: QueryRouteRequest) => Promise<QueryRouteResult>;
   readonly repair: (opts?: { readonly drop_poison?: boolean | undefined }) => Promise<RepairResponse>;
   readonly step: () => Promise<StepResult>;
-  readonly catchUp: () => Promise<StepResult>;
+  readonly catch_up: () => Promise<StepResult>;
   readonly stop: () => Promise<void>;
 }
 
 export interface RunnerState {
   handle: unknown;
   cursor: CursorState;
-  knownHighWater: number;
+  known_high_water: number;
   rebuilding: boolean;
   degraded: boolean;
   ok: boolean;
   halted: boolean;
   stopped: boolean;
-  quarantinedCount: number;
-  opsSinceCheckpoint: number;
-  lastCheckpointAtMs: number;
-  pollsSinceHeartbeat: number;
-  lastSchemaHash: string | null;
-  seenClean: Set<string>;
+  quarantined_count: number;
+  ops_since_checkpoint: number;
+  last_checkpoint_at_ms: number;
+  polls_since_heartbeat: number;
+  last_schema_hash: string | null;
+  seen_clean: Set<string>;
   waiters: Set<() => void>;
-  pendingRebuildReason: RebuildReason;
-  pendingBundleSchemaHash: string | undefined;
-  rebuildCompletePending: boolean;
-  sinkLatestExpired: boolean;
-  expirySnapshotEntries: number;
+  pending_rebuild_reason: RebuildReason;
+  pending_bundle_schema_hash: string | undefined;
+  rebuild_complete_pending: boolean;
+  sink_latest_expired: boolean;
+  expiry_snapshot_entries: number;
 }

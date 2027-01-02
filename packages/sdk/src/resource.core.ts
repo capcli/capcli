@@ -26,7 +26,6 @@ import {
   isJcsObject,
   objectEntries,
   pickOneOf,
-  reqObjValue,
   unwrapSchema,
   validateResourceSpec,
   validateSchemaNode,
@@ -90,8 +89,8 @@ const normalizeLock = (input: unknown): OpenApiLockSpec => {
 };
 
 const normalizeOps = (input: unknown): Readonly<Record<string, ResourceOpSpec>> => {
-  const ops = reqObjValue(input, "operations");
-  const entries = objectEntries(ops);
+  if (!isJcsObject(input)) return contractFail("operations must be an object");
+  const entries = objectEntries(input);
   if (entries.length === 0) return contractFail("resource requires at least one operation");
   return Object.freeze(
     fromEntries(

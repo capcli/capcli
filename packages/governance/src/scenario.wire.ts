@@ -47,6 +47,7 @@ import {
   type StagedBundleArtifact,
   type Taint,
   assertViewRowLimitCore,
+  buildViewDefinition,
   canonicalizeJcs,
   createDiagnostic,
   errorMessageOfCore,
@@ -61,11 +62,11 @@ import {
   validateSchemaNode,
 } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
-import { buildViewDefinition, executeViewQuery } from "@capcli/sql-view-server";
+import { executeViewQuery } from "@capcli/sql-view-server";
 import { commitStagedBundleCutover } from "./apply.wire.js";
 import { runScenarioBundle } from "./bundler.wire.js";
 import { buildModuleIndexCore, isPrivateModuleEntityCore } from "./modules.core.js";
-import { proveViewEntryCore } from "./sql-proof.core.js";
+import { proveViewEntryWithRefsCore } from "./sql-proof.core.js";
 import type { ExtractedBundleArtifacts, ScenarioHarnessArtifacts } from "./verify.types.js";
 
 const ioKey = (resourceId: string, op: string): string => `${resourceId}.${op}`;
@@ -153,7 +154,7 @@ const settleMockRow = (
     nowMs: clock,
     retryAfterHeader: mockRetryAfter(queued),
     attempts: row.attempts,
-    maxAttempts: artifacts.systemManifest.limits.max_attempts,
+    maxAttempts: artifacts.system_manifest.limits.max_attempts,
     body: queued?.body ?? defBody,
     outboxId: row.id,
   });
@@ -181,13 +182,13 @@ function processScenarioOutbox(
 
 export async function buildScenarioStorePath(
   stagingDir: string,
-  snapStore: EngineStore,
+  snap_store: EngineStore,
   staged: StagedBundleArtifact,
   nowMs: number,
 ): Promise<string> {
   const scenarioPath = `${stagingDir}/scenario.db`;
-  if (readInstanceConfig(snapStore).vault.backend === "aes256gcm") ensureVaultKeyFile(stagingDir);
-  const meta = readRuntimeMeta(snapStore);
+  if (readInstanceConfig(snap_store).vault.backend === "aes256gcm") ensureVaultKeyFile(stagingDir);
+  const meta = readRuntimeMeta(snap_store);
   const scenarioStore = openEngineStore(scenarioPath, { kind: "bootstrap" });
   try {
     initRuntimeMeta(scenarioStore, meta.instance_id, meta.instance_config_json);
@@ -206,30 +207,30 @@ export async function buildScenarioStorePath(
 }
 
 function buildScenarioHarnessArtifacts(artifacts: ExtractedBundleArtifacts): ScenarioHarnessArtifacts {
-  const cellManifests = fromEntries(objectEntries(artifacts.cellModules).map(([id, e]) => [id, e.module.manifest]));
+  const cell_manifests = fromEntries(objectEntries(artifacts.cell_modules).map(([id, e]) => [id, e.module.manifest]));
   return {
-    systemManifest: artifacts.systemManifest,
-    registryCells: artifacts.registryCells,
+    system_manifest: artifacts.system_manifest,
+    registry_cells: artifacts.registry_cells,
     views: artifacts.views,
     resources: artifacts.resources,
-    externalViews: artifacts.externalViews,
-    resourceOwners: fromEntries(objectEntries(artifacts.resourceOwners).map(([id, owner]) => [id, owner ?? null])),
-    cellManifests,
+    external_views: artifacts.external_views,
+    resource_owners: fromEntries(objectEntries(artifacts.resource_owners).map(([id, owner]) => [id, owner ?? null])),
+    cell_manifests,
   };
 }
 
 export async function runBundleScenarios(
   stagingDir: string,
-  bundleDir: string,
-  snapPath: string,
+  bundle_dir: string,
+  snap_path: string,
   artifacts: ExtractedBundleArtifacts,
   startMs: number,
 ): Promise<readonly Diagnostic[]> {
   const outcomes = await runScenarioBundle({
     stagingDir,
-    bundleDir,
-    snapPath,
-    scenarioFiles: artifacts.scenarioFiles,
+    bundle_dir,
+    snap_path,
+    scenario_files: artifacts.scenario_files,
     harnessArtifacts: buildScenarioHarnessArtifacts(artifacts),
     startMs,
   });
@@ -281,13 +282,13 @@ const parseScenarioQueryOpts = (
 
 export function createScenarioHarness(
   store: EngineStore,
-  bundleDir: string,
+  bundle_dir: string,
   artifacts: ScenarioHarnessArtifacts,
   scopeKey: string,
   startMs: number,
   scenarioModule?: string,
 ): ScenarioHarness {
-  const moduleIndex = buildModuleIndexCore(artifacts.systemManifest.modules);
+  const moduleIndex = buildModuleIndexCore(artifacts.system_manifest.modules);
   if (scenarioModule !== undefined && !moduleIndex.by_id.has(scenarioModule))
     failCore(DiagCode.E_CONTRACT_VIOLATION, `scenario module ${scenarioModule} is not declared in system.manifest modules[]`, "caller");
   const assertScenarioAccess = (kind: "cells" | "views" | "external_views" | "resources", key: string): void => {
@@ -321,11 +322,11 @@ export function createScenarioHarness(
   const pendingDenials: { readonly signalIds: readonly string[]; readonly expectedCode: DiagnosticCode }[] = [];
   const viewCache = new Map<string, ResolvedViewSpec>();
   const stateSchemas: Readonly<Record<string, SchemaNode>> = fromEntries(
-    objectEntries(artifacts.cellManifests).flatMap(([id, m]) => (m.state_schema !== null ? [[id, m.state_schema] as const] : [])),
+    objectEntries(artifacts.cell_manifests).flatMap(([id, m]) => (m.state_schema !== null ? [[id, m.state_schema] as const] : [])),
   );
 
   const vault = createIoVaultContext({
-    stateDir: deriveStateDirFromDbPathCore(store.dbPath),
+    state_dir: deriveStateDirFromDbPathCore(store.db_path),
     backend: readInstanceConfig(store).vault.backend,
     vaultRefs: () => Object.values(artifacts.resources).flatMap((resource) => resource.vault_refs ?? []),
   });
@@ -333,22 +334,22 @@ export function createScenarioHarness(
   const dispatchDeps: EngineExecDeps = {
     mode: "governance_snapshot",
     mirror: null,
-    vaultScan: async (text: string) => vaultScanText(vault, text),
-    sqlViewQuery,
-    requireVaultScan: false,
+    vault_scan: async (text: string) => vaultScanText(vault, text),
+    sql_view_query: sqlViewQuery,
+    require_vault_scan: false,
   };
   const admitDeps: EngineExecDeps = {
     mode: "governance_snapshot",
     mirror: null,
-    vaultScan: null,
-    sqlViewQuery,
-    requireVaultScan: false,
+    vault_scan: null,
+    sql_view_query: sqlViewQuery,
+    require_vault_scan: false,
   };
 
   const emitTarget = async (target: string, payload: JcsValue, taint: Taint, activeScope: string, dedupKey?: string): Promise<void> => {
     const parsed = parseSignalTarget(target);
     const opSpec = parsed.kind === "io" ? artifacts.resources[parsed.resource_id]?.operations[parsed.op] : undefined;
-    const msgSpec = parsed.kind === "cell" ? artifacts.registryCells[parsed.cell_id]?.messages[parsed.msg_name] : undefined;
+    const msgSpec = parsed.kind === "cell" ? artifacts.registry_cells[parsed.cell_id]?.messages[parsed.msg_name] : undefined;
     let schema: SchemaNode;
     let require_clean: boolean;
     if (opSpec !== undefined) {
@@ -397,7 +398,7 @@ export function createScenarioHarness(
   const processOutbox = (hold: ReadonlySet<string>): number => processScenarioOutbox(store, hold, artifacts, mocks, clock);
 
   const queryExternalView = (viewId: string, params: JcsObject): ScenarioQueryResult | null => {
-    const spec = artifacts.externalViews[viewId];
+    const spec = artifacts.external_views[viewId];
     if (spec === undefined) return null;
     assertScenarioAccess("external_views", viewId);
     const parsed = parseScenarioQueryOpts(params, viewId, false);
@@ -429,7 +430,7 @@ export function createScenarioHarness(
     if (def === undefined) {
       const view = artifacts.views[viewId];
       if (view === undefined) failCore(DiagCode.E_VERIFY_SCENARIO, `unknown scenario view ${viewId}`, "cell");
-      def = buildViewDefinition(viewId, view.sql, proveViewEntryCore(viewId, view.sql, stateSchemas));
+      def = buildViewDefinition(viewId, view.sql, proveViewEntryWithRefsCore(viewId, view.sql, stateSchemas).entry);
       viewCache.set(viewId, def);
     }
     const parsed = parseScenarioQueryOpts(params, viewId, def.priority_col !== undefined);
@@ -473,7 +474,7 @@ export function createScenarioHarness(
       for (const [r, o] of opts?.hold_io ?? []) assertIoOp(r, o);
       const hold = new Set((opts?.hold_io ?? []).map(([r, o]) => ioKey(r, o)));
       for (let cycle = 0; cycle < MAX_DRAIN_CYCLES; cycle += 1) {
-        const batch = await runDispatchTick(store, bundleDir, clock, artifacts.systemManifest.limits, dispatchDeps);
+        const batch = await runDispatchTick(store, bundle_dir, clock, artifacts.system_manifest.limits, dispatchDeps);
         const ioCount = processOutbox(hold);
         if (batch.claimed === 0 && ioCount === 0) {
           verifyPendingDenials();
@@ -540,7 +541,7 @@ export function createScenarioHarness(
     },
     assertCell: (cellId, partitionKey, pred) => {
       assertScenarioAccess("cells", cellId);
-      if (artifacts.registryCells[cellId] === undefined) failCore(DiagCode.E_VERIFY_SCENARIO, `unknown scenario cell ${cellId}`, "cell");
+      if (artifacts.registry_cells[cellId] === undefined) failCore(DiagCode.E_VERIFY_SCENARIO, `unknown scenario cell ${cellId}`, "cell");
       const state = readCellJsonState(store, cellId, scopeKey, partitionKey);
       if (!pred(state))
         failCore(DiagCode.E_VERIFY_SCENARIO, `assertCell failed for ${cellId}:${partitionKey}: state=${canonicalizeJcs(state)}`, "cell");

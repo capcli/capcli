@@ -1,15 +1,5 @@
-import type {
-  CapcliVerb,
-  JcsObject,
-  JcsValue,
-  OutputFormat,
-  ParsedCommand,
-  TransportApp as ProtocolTransportApp,
-  TlsConfig,
-} from "@capcli/protocol";
-import type { TransportInvocationInput, TransportProgressEvent } from "@dyffr/contracts";
-
-export type TransportApp = ProtocolTransportApp<TransportInvocationInput, TransportProgressEvent>;
+import type { CapcliVerb, JcsObject, JcsValue, OutputFormat, TlsConfig } from "@capcli/protocol";
+import type { TransportInvocationInput } from "@dyffr/contracts";
 
 export type BlobPutResult = { readonly data: JcsObject; readonly state_modified: boolean; readonly next_command: string };
 
@@ -52,13 +42,9 @@ export type RpcInvokeOptions = { readonly timeout_ms?: number | undefined; reado
 
 export interface ClientInvocation {
   readonly verb: CapcliVerb;
-  readonly positional: readonly string[];
-  readonly wire_args: Readonly<Record<string, JcsValue>>;
-  readonly format?: OutputFormat | undefined;
+  readonly transport: TransportInvocationInput;
+  readonly cli_args: Readonly<Record<string, JcsValue>>;
   readonly permit_token?: string | undefined;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly command: ParsedCommand;
-  readonly transport?: TransportInvocationInput | undefined;
 }
 
 export type ArgvAction =

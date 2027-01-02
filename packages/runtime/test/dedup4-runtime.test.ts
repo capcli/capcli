@@ -6,14 +6,14 @@ import { pathToFileURL } from "node:url";
 import { utf8Bytes } from "@capcli/protocol";
 import {
   acquireExclusiveFileLock,
+  bunExecutableOrThrow,
   collectCappedBytes,
-  currentExecPath,
   formatJsonHttpResponse,
   formatTypedHttpError,
   loadTlsMaterial,
   probeUnixSocket,
   readFileBytes,
-  rename,
+  renameWithRetry,
   resolveAnchoredAssetsDir,
   sha256Bytes,
   sleepMs,
@@ -88,7 +88,7 @@ describe("acquireExclusiveFileLock", () => {
         "setInterval(() => undefined, 1000);",
       ].join("\n"),
     );
-    const child = spawnProcess({ cmd: [currentExecPath(), scriptPath, lockPath, readyPath] });
+    const child = spawnProcess({ cmd: [bunExecutableOrThrow(), scriptPath, lockPath, readyPath] });
     try {
       const deadline = Date.now() + 10_000;
       while (!existsSync(readyPath)) {
@@ -239,15 +239,15 @@ describe("resolveAnchoredAssetsDir", () => {
     const pkgDir = join(root, "pkg");
     const assetsDir = join(pkgDir, "assets");
     const sha = makeAssets(assetsDir);
-    const moduleUrl = pathToFileURL(join(pkgDir, "dist", "index.js")).href;
+    const module_url = pathToFileURL(join(pkgDir, "dist", "index.js")).href;
     const found = resolveAnchoredAssetsDir({
-      moduleUrl,
-      packageAssetsRelPath: "../assets",
-      exeAssetsRelPath: "assets/pkg",
-      expectedManifestSha256: sha,
+      module_url,
+      package_assets_rel_path: "../assets",
+      exe_assets_rel_path: "assets/pkg",
+      expected_manifest_sha256: sha,
       expected_version: "1.0.0",
       label: "pkg",
-      execPath: join(root, "no-exe", "capcli"),
+      exec_path: join(root, "no-exe", "capcli"),
     });
     expect(found).toBe(assetsDir);
   });
@@ -257,12 +257,12 @@ describe("resolveAnchoredAssetsDir", () => {
     const assetsDir = join(exeDir, "assets", "surface");
     const sha = makeAssets(assetsDir);
     const found = resolveAnchoredAssetsDir({
-      moduleUrl: "file:///$bunfs/root/index.js",
-      packageAssetsRelPath: "../assets",
-      exeAssetsRelPath: "assets/surface",
-      expectedManifestSha256: sha,
+      module_url: "file:///$bunfs/root/index.js",
+      package_assets_rel_path: "../assets",
+      exe_assets_rel_path: "assets/surface",
+      expected_manifest_sha256: sha,
       label: "surface",
-      execPath: join(exeDir, "capcli"),
+      exec_path: join(exeDir, "capcli"),
     });
     expect(found).toBe(assetsDir);
   });
@@ -270,12 +270,12 @@ describe("resolveAnchoredAssetsDir", () => {
   test("missing assets and manifest drift fail typed", () => {
     const missing = thrown(() =>
       resolveAnchoredAssetsDir({
-        moduleUrl: pathToFileURL(join(root, "nowhere", "dist", "index.js")).href,
-        packageAssetsRelPath: "../assets",
-        exeAssetsRelPath: "assets/pkg",
-        expectedManifestSha256: "0".repeat(64),
+        module_url: pathToFileURL(join(root, "nowhere", "dist", "index.js")).href,
+        package_assets_rel_path: "../assets",
+        exe_assets_rel_path: "assets/pkg",
+        expected_manifest_sha256: "0".repeat(64),
         label: "pkg",
-        execPath: join(root, "no-exe", "capcli"),
+        exec_path: join(root, "no-exe", "capcli"),
       }),
     );
     expect(codeOf(missing)).toBe("E_IO_UPSTREAM");
@@ -285,18 +285,18 @@ describe("resolveAnchoredAssetsDir", () => {
     makeAssets(join(pkgDir, "assets"));
     const drift = thrown(() =>
       resolveAnchoredAssetsDir({
-        moduleUrl: pathToFileURL(join(pkgDir, "dist", "index.js")).href,
-        packageAssetsRelPath: "../assets",
-        exeAssetsRelPath: "assets/pkg",
-        expectedManifestSha256: "0".repeat(64),
+        module_url: pathToFileURL(join(pkgDir, "dist", "index.js")).href,
+        package_assets_rel_path: "../assets",
+        exe_assets_rel_path: "assets/pkg",
+        expected_manifest_sha256: "0".repeat(64),
         label: "pkg",
-        execPath: join(root, "no-exe", "capcli"),
+        exec_path: join(root, "no-exe", "capcli"),
       }),
     );
     expect(codeOf(drift)).toBe("E_SCHEMA_DRIFT");
   });
 
-  test("requiredFiles skips incomplete package candidate", () => {
+  test("required_files skips incomplete package candidate", () => {
     const pkgDir = join(root, "pkg-incomplete");
     const sha = makeAssets(join(pkgDir, "assets"));
     const exeDir = join(root, "exe-incomplete");
@@ -311,13 +311,13 @@ describe("resolveAnchoredAssetsDir", () => {
     const exeSha = sha256Bytes(utf8Bytes(manifestText));
     expect(sha).not.toBe(exeSha);
     const found = resolveAnchoredAssetsDir({
-      moduleUrl: pathToFileURL(join(pkgDir, "dist", "index.js")).href,
-      packageAssetsRelPath: "../assets",
-      exeAssetsRelPath: "assets/ts-lib",
-      expectedManifestSha256: exeSha,
+      module_url: pathToFileURL(join(pkgDir, "dist", "index.js")).href,
+      package_assets_rel_path: "../assets",
+      exe_assets_rel_path: "assets/ts-lib",
+      expected_manifest_sha256: exeSha,
       label: "ts-lib",
-      requiredFiles: ["lib.d.ts"],
-      execPath: join(exeDir, "capcli"),
+      required_files: ["lib.d.ts"],
+      exec_path: join(exeDir, "capcli"),
     });
     expect(found).toBe(exeAssets);
   });
@@ -345,11 +345,11 @@ describe("sleepSyncCore", () => {
 });
 
 describe("composed runtime surface", () => {
-  test("rename, writeAtomicBytes, writeTextFile, probeUnixSocket missing", async () => {
+  test("renameWithRetry, writeAtomicBytes, writeTextFile, probeUnixSocket missing", async () => {
     const src = join(root, "compose-src.txt");
     const dst = join(root, "compose-dst.txt");
     writeTextFile(src, "hello");
-    rename(src, dst);
+    renameWithRetry(src, dst);
     expect(readFileSync(dst, "utf8")).toBe("hello");
     writeAtomicBytes(dst, utf8Bytes("world"), { mode: 0o600 });
     expect(readFileSync(dst, "utf8")).toBe("world");

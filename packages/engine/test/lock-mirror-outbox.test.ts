@@ -5,16 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs } from "@capcli/protocol";
 
-import { cancelSignal, putBlob, repairQuarantinedCell } from "../src/cell.wire.js";
-import { restoreSnapshotFile } from "../src/cutover.wire.js";
+import { restoreSnapshotFile } from "../src/backup.wire.js";
+import { putBlob } from "../src/blob.wire.js";
+import { repairQuarantinedCell } from "../src/cell.wire.js";
 import type { MirrorBinding } from "../src/engine.types.js";
 import { acquireLiveDbPathLock, isLiveDbPath } from "../src/instance.wire.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { handleLogTail } from "../src/log.wire.js";
 import { encodeMirrorHeadCore } from "../src/mirror.core.js";
 import { verifyMirrorHeadFreshness } from "../src/mirror.wire.js";
-import { settleOutboxFromServer } from "../src/outbox.wire.js";
+import { settleOutbox } from "../src/outbox.wire.js";
 import { authorizeOutbox, grantPermit } from "../src/permit.wire.js";
+import { cancelSignal } from "../src/signal-queue.wire.js";
 import { cachedRegistry } from "../src/store.wire.js";
 import { inImmediateTxn, markMirrorFenced, mirrorFenced, withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
 
@@ -196,7 +198,7 @@ describe("persisted mirror fence", () => {
         lease: { head, etag: "etag1" },
         s3: {
           credentials: { access_key_id: "ak", secret_access_key: "sk", region: "us-east-1" },
-          nowMs: () => 2_000,
+          now_ms: () => 2_000,
           transport: async () => {
             calls += 1;
             if (calls === 1) return { status: 200, headers: { etag: "etag1" }, body: encodeMirrorHeadCore(head) };
@@ -270,15 +272,15 @@ describe("outbox authorize and settle", () => {
     const store = openLive(dir);
     try {
       seedOutbox(store);
-      expect(settleOutboxFromServer(store, { io_id: "io1", status: "done", attempts: 1, leased_until: 50000 }, 1_000)).toBe(false);
-      expect(settleOutboxFromServer(store, { io_id: "io1", status: "done", attempts: 2, leased_until: 40000 }, 1_000)).toBe(false);
-      expect(settleOutboxFromServer(store, { io_id: "io1", status: "done", attempts: 1, leased_until: 50000 }, 60000)).toBe(false);
+      expect(settleOutbox(store, { io_id: "io1", status: "done", attempts: 1, leased_until: 50000 }, 1_000)).toBe(false);
+      expect(settleOutbox(store, { io_id: "io1", status: "done", attempts: 2, leased_until: 40000 }, 1_000)).toBe(false);
+      expect(settleOutbox(store, { io_id: "io1", status: "done", attempts: 1, leased_until: 50000 }, 60000)).toBe(false);
       const seqBefore = writeSeq(store);
-      expect(settleOutboxFromServer(store, { io_id: "io1", status: "done", attempts: 2, leased_until: 50000 }, 60000)).toBe(true);
+      expect(settleOutbox(store, { io_id: "io1", status: "done", attempts: 2, leased_until: 50000 }, 60000)).toBe(true);
       expect(writeSeq(store)).toBeGreaterThan(seqBefore);
       const seqAfter = writeSeq(store);
-      expect(settleOutboxFromServer(store, { io_id: "io1", status: "failed", attempts: 2, leased_until: 50000 }, 61000)).toBe(false);
-      expect(settleOutboxFromServer(store, { io_id: "io1", status: "done", attempts: 2, leased_until: 50000 }, 61000)).toBe(false);
+      expect(settleOutbox(store, { io_id: "io1", status: "failed", attempts: 2, leased_until: 50000 }, 61000)).toBe(false);
+      expect(settleOutbox(store, { io_id: "io1", status: "done", attempts: 2, leased_until: 50000 }, 61000)).toBe(false);
       expect(writeSeq(store)).toBe(seqAfter);
       const row = withReadonlyViewDb(store, (db) => db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'io1'"));
       expect(row?.status).toBe("done");

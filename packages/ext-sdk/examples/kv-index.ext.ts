@@ -1,4 +1,6 @@
-import { type ViewExtensionSpec, isJcsObject, s, viewExtension } from "@capcli/ext-sdk";
+import { type ViewExtensionSpec, viewExtension } from "@capcli/ext-sdk";
+import { isJcsObject } from "@capcli/protocol";
+import { s } from "@capcli/sdk";
 
 interface KvRow {
   readonly id: string;

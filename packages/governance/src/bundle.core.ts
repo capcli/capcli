@@ -23,18 +23,12 @@ import {
   fromEntries,
   objectEntries,
   objectValues,
+  resolveModuleFieldsCore,
   sortRecord,
   sortRecordEntries,
   utf8Bytes,
 } from "@capcli/protocol";
-import {
-  buildModuleIndexCore,
-  entityVisibleCore,
-  isPrivateModuleEntityCore,
-  qualifiedModuleOfCore,
-  stampOfCore,
-  stampOfRegistryCore,
-} from "./modules.core.js";
+import { buildModuleIndexCore, entityVisibleCore, isPrivateModuleEntityCore, qualifiedModuleOfCore } from "./modules.core.js";
 import { proveViewEntryWithRefsCore } from "./sql-proof.core.js";
 
 const NON_RUNTIME_FILE_RE = /(?:^|\/)SKILL\.md$/;
@@ -50,13 +44,13 @@ export const runtimeArchiveEntries = (archive: SourceArchive): readonly SourceAr
   archive.entries.filter((e) => isRuntimeArchiveEntry(e.path));
 export interface BundleSeedInput extends Pick<RegistryJson, "cells" | "views" | "resources"> {
   readonly archive: SourceArchive;
-  readonly systemManifest: SystemManifest;
-  readonly externalViews: NonNullable<RegistryJson["external_views"]>;
-  readonly sha256Bytes: (bytes: Uint8Array) => string;
+  readonly system_manifest: SystemManifest;
+  readonly external_views: NonNullable<RegistryJson["external_views"]>;
+  readonly sha256_bytes: (bytes: Uint8Array) => string;
 }
 
-type RegistrySeedFields = Pick<BundleSeedInput, "cells" | "views" | "resources" | "externalViews"> & {
-  readonly systemManifest: SystemManifest;
+type RegistrySeedFields = Pick<BundleSeedInput, "cells" | "views" | "resources" | "external_views"> & {
+  readonly system_manifest: SystemManifest;
 };
 
 const sortedModuleEntriesCore = (modules: readonly ModuleManifestEntry[]): readonly ModuleManifestEntry[] =>
@@ -75,26 +69,26 @@ const sortedModuleEntriesCore = (modules: readonly ModuleManifestEntry[]): reado
     }));
 
 const registrySeedFields = (input: RegistrySeedFields) => ({
-  limits: input.systemManifest.limits,
-  blobs: input.systemManifest.blobs,
+  limits: input.system_manifest.limits,
+  blobs: input.system_manifest.blobs,
   cells: sortRecord(input.cells),
   views: registryViewsCore(input.views),
   resources: sortRecord(input.resources),
-  ...(Object.keys(input.externalViews).length > 0 ? { external_views: sortRecord(input.externalViews) } : {}),
-  ...(input.systemManifest.modules !== undefined && input.systemManifest.modules.length > 0
-    ? { modules: sortedModuleEntriesCore(input.systemManifest.modules) }
+  ...(Object.keys(input.external_views).length > 0 ? { external_views: sortRecord(input.external_views) } : {}),
+  ...(input.system_manifest.modules !== undefined && input.system_manifest.modules.length > 0
+    ? { modules: sortedModuleEntriesCore(input.system_manifest.modules) }
     : {}),
 });
 
 export const buildManifestSeedJsonCore = (input: BundleSeedInput): string => {
-  const { archive, systemManifest, cells, views, resources, externalViews, sha256Bytes } = input;
+  const { archive, system_manifest, cells, views, resources, external_views, sha256_bytes } = input;
   return canonicalizeJcs({
     entries: runtimeArchiveEntries(archive)
-      .map((e) => ({ path: assertSafeRelativePath(e.path), sha256: sha256Bytes(e.bytes) }))
+      .map((e) => ({ path: assertSafeRelativePath(e.path), sha256: sha256_bytes(e.bytes) }))
       .sort((a, b) => cmpLex(a.path, b.path)),
-    ...registrySeedFields({ systemManifest, cells, views, resources, externalViews }),
-    ...(systemManifest.view_providers !== undefined && systemManifest.view_providers.length > 0
-      ? { view_providers: [...systemManifest.view_providers].sort(cmpLex) }
+    ...registrySeedFields({ system_manifest, cells, views, resources, external_views }),
+    ...(system_manifest.view_providers !== undefined && system_manifest.view_providers.length > 0
+      ? { view_providers: [...system_manifest.view_providers].sort(cmpLex) }
       : {}),
   });
 };
@@ -115,34 +109,21 @@ export const collectVaultRefsCore = (resources: Readonly<Record<string, Resource
   [...new Set(objectValues(resources).flatMap((r) => r.vault_refs))].sort(cmpLex);
 export const emitRegistryJsonCore = (
   bundleSha: string,
-  systemManifest: SystemManifest,
+  system_manifest: SystemManifest,
   cells: Readonly<Record<string, RegistryCellEntry>>,
   views: Readonly<Record<string, ViewSpec>>,
   resources: Readonly<Record<string, ResourceSpec>>,
-  externalViews: Readonly<Record<string, ExternalViewSpec>>,
+  external_views: Readonly<Record<string, ExternalViewSpec>>,
 ): RegistryJson => ({
   bundle_sha256: bundleSha,
-  ...registrySeedFields({ systemManifest, cells, views, resources, externalViews }),
+  ...registrySeedFields({ system_manifest, cells, views, resources, external_views }),
 });
 
-export const assembleStagedBundleCore = (input: {
-  readonly bundleSha: string;
-  readonly bundleDir: string;
-  readonly registry: RegistryJson;
-  readonly contractsDts: string;
-  readonly cellJsFiles: Readonly<Record<string, Uint8Array>>;
-  readonly vaultRefs: readonly VaultRef[];
-}): StagedBundleArtifact => {
-  const { bundleSha, bundleDir, registry, contractsDts, cellJsFiles, vaultRefs } = input;
-  return {
-    bundle_sha256: bundleSha,
-    bundle_dir: bundleDir,
-    registry,
-    contracts_dts: contractsDts,
-    cell_js_files: sortRecord(cellJsFiles),
-    vault_refs: [...new Set(vaultRefs)].sort(cmpLex),
-  };
-};
+export const assembleStagedBundleCore = (input: StagedBundleArtifact): StagedBundleArtifact => ({
+  ...input,
+  cell_js_files: sortRecord(input.cell_js_files),
+  vault_refs: [...new Set(input.vault_refs)].sort(cmpLex),
+});
 
 export function assertBundleViewsCanonicalCore(bundle: StagedBundleArtifact): void {
   const stateSchemas = fromEntries(
@@ -153,13 +134,9 @@ export function assertBundleViewsCanonicalCore(bundle: StagedBundleArtifact): vo
     const sqlBytes = bundle.cell_js_files[`views/${viewId}.sql`];
     if (sqlBytes === undefined) failCore(DiagCode.E_VERIFY_VIEW, `view ${viewId} sql missing from bundle`, "cell");
     const { entry: proven, cell_type_refs } = proveViewEntryWithRefsCore(viewId, decodeUtf8(sqlBytes), stateSchemas, entry);
-    const owner = stampOfRegistryCore(bundle.registry, "views", viewId)?.module;
+    const owner = resolveModuleFieldsCore(bundle.registry, "views", viewId).module;
     for (const ref of cell_type_refs) {
-      const target = bundle.registry.cells[ref];
-      if (
-        (target !== undefined && target.visibility === "private" && target.module !== owner) ||
-        isPrivateModuleEntityCore(index, "cells", ref, owner)
-      )
+      if (bundle.registry.cells[ref] !== undefined && isPrivateModuleEntityCore(index, "cells", ref, owner))
         failCore(DiagCode.E_VERIFY_SCOPE, `view ${viewId} references private module cell_type ${ref}`, "cell");
     }
     if (owner !== undefined && !proven.canonical_sql.includes(":scope_key"))
@@ -253,12 +230,7 @@ export function emitContractsDtsCore(
   modules?: readonly ModuleManifestEntry[] | undefined,
 ): string {
   const index = buildModuleIndexCore(modules ?? registry.modules);
-  const cellVisible = (cid: string, cell: RegistryJson["cells"][string]): boolean => {
-    if (stampOfCore(index, "cells", cid) !== undefined) return entityVisibleCore(index, audience, "cells", cid);
-    if (cell.module === undefined) return true;
-    return (audience.kind === "module" && audience.module_id === cell.module) || cell.visibility === "public";
-  };
-  const sortedCells = sortRecordEntries(registry.cells).filter(([cid, cell]) => cellVisible(cid, cell));
+  const sortedCells = sortRecordEntries(registry.cells).filter(([cid]) => entityVisibleCore(index, audience, "cells", cid));
   const cellLines = sortedCells.flatMap(([cid, cell]) =>
     sortRecordEntries(cell.messages).map(
       ([msg, spec]) => `    readonly ${JSON.stringify(`${cid}.${msg}`)}: ${schemaTs(spec.schema, registry)};`,
@@ -276,7 +248,7 @@ export function emitContractsDtsCore(
     const head = topic.startsWith("topic.") ? (topic.slice(6).split(".")[0] ?? "") : "";
     const owner = qualifiedModuleOfCore(head);
     if (owner === undefined) return true;
-    const knownModule = index.by_id.has(owner) || Object.values(registry.cells).some((cell) => cell.module === owner);
+    const knownModule = index.by_id.has(owner);
     if (!knownModule) return true;
     return audience.kind === "module" && audience.module_id === owner;
   };

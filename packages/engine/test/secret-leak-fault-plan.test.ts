@@ -31,7 +31,7 @@ describe("secret leak fault plan confidence law", () => {
     };
     const lowPlan = planTurnFaultCore({
       signal,
-      errorCode: DiagCode.E_SECRET_LEAK,
+      error_code: DiagCode.E_SECRET_LEAK,
       culprit: "cell",
       reason: "vault secret detected in payload (confidence=low kind=raw)",
       nowMs: 2_000,
@@ -44,7 +44,7 @@ describe("secret leak fault plan confidence law", () => {
     expect(lowPlan.pauseEngineDispatch).toBe(false);
     const highPlan = planTurnFaultCore({
       signal,
-      errorCode: DiagCode.E_SECRET_LEAK,
+      error_code: DiagCode.E_SECRET_LEAK,
       culprit: "cell",
       reason: "vault secret detected in payload (confidence=high kind=hex)",
       nowMs: 2_000,

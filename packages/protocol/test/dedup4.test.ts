@@ -8,21 +8,17 @@ import {
   daysFromCivilCore,
   decodeExternalViewSpecCore,
   decodeIpcRequest,
+  decodeStruct,
   estimateTokenCountCore,
   floorDivCore,
   frozen,
   hasRequestedOutFileCore,
   ignoreEnoentCore,
   ioUpstreamError,
+  isJcsObject,
   isLeapYearCore,
-  isPlainRecord,
   mapValueWithSchemaCore,
   matchesMetaTagsCore,
-  optBool,
-  optInt,
-  optObj,
-  optStr,
-  optStrArr,
   parseDurationMsCore,
   parseHttpDateMsCore,
   parseJcsObjectCore,
@@ -30,13 +26,6 @@ import {
   parseServerEnvSpec,
   propertyValueCore,
   registeredViewKeyCore,
-  reqBool,
-  reqEnum,
-  reqInt,
-  reqObj,
-  reqObjArr,
-  reqRecordOf,
-  reqStr,
   resolvePartition,
   resolvedViewSpecOfJcsCore,
   secretPathsCore,
@@ -46,49 +35,65 @@ import {
 import type { ParsedCommand, PatchPhase, ResolvedViewSpec, SchemaNode, ViewSpec } from "../src/index.js";
 
 describe("unified decoders", () => {
-  test("strict types, labels, fail override, nullable", () => {
-    expect(reqStr({ a: "x" }, "a")).toBe("x");
-    expect(() => reqStr({ a: 1 }, "a", { label: "thing.a" })).toThrow("thing.a must be a string");
-    expect(optStr({}, "a")).toBeUndefined();
-    expect(optStr({ a: null }, "a", { nullable: true })).toBeUndefined();
-    expect(() => optStr({ a: null }, "a", { null_message: "a must not be null" })).toThrow("a must not be null");
-    expect(() => optStr({ a: "" }, "a", { non_empty: true })).toThrow("non-empty string");
-    expect(reqBool({ b: true }, "b")).toBe(true);
-    expect(optBool({}, "b")).toBeUndefined();
-    expect(() => optBool({ b: "yes" }, "b")).toThrow("must be a boolean");
-    expect(reqInt({ n: -3 }, "n")).toBe(-3);
-    expect(optInt({}, "n", { min: 0 })).toBeUndefined();
-    expect(() => optInt({ n: -1 }, "n", { min: 0 })).toThrow("integer >= 0");
-    expect(() => reqInt({ n: "3" }, "n")).toThrow("must be an integer");
-    expect(reqEnum({ m: "b" }, "m", ["a", "b"] as const)).toBe("b");
-    expect(() => reqEnum({ m: "z" }, "m", ["a", "b"] as const, { label: "mode" })).toThrow("mode must be one of: a, b");
-    expect(reqObj({ o: { x: 1 } }, "o")).toEqual({ x: 1 });
-    expect(optObj({}, "o")).toBeUndefined();
-    expect(() => reqObj({ o: [] }, "o")).toThrow("plain object");
-    expect(optStrArr({ a: ["x"] }, "a")).toEqual(["x"]);
-    expect(() => optStrArr({ a: ["x", 1] }, "a")).toThrow("string array");
-    expect(reqObjArr({ a: [{ x: 1 }] }, "a")).toEqual([{ x: 1 }]);
-    expect(() => reqObjArr({ a: [1] }, "a")).toThrow("object[]");
-    expect(reqRecordOf({ a: { k: { x: 1 } } }, "a")).toEqual([["k", { x: 1 }]]);
-    expect(() => reqRecordOf({ a: { k: 1 } }, "a")).toThrow("a.k must be a plain object");
+  test("decodeStruct strict types, labels, fail override, nullable", () => {
+    expect(decodeStruct({ a: "x" }, { a: { kind: "string" } }, { label: "thing" }).a).toBe("x");
+    expect(() => decodeStruct({ a: 1 }, { a: { kind: "string", label: "thing.a" } }, { label: "thing" })).toThrow(
+      "thing.a must be a string",
+    );
+    expect(decodeStruct({}, { a: { kind: "string", optional: true } }, { label: "thing" }).a).toBeUndefined();
+    expect(decodeStruct({ a: null }, { a: { kind: "string", optional: true, nullable: true } }, { label: "thing" }).a).toBeNull();
+    expect(() => decodeStruct({ a: "" }, { a: { kind: "string", optional: true, non_empty: true } }, { label: "thing" })).toThrow(
+      "non-empty string",
+    );
+    expect(decodeStruct({ b: true }, { b: { kind: "boolean" } }, { label: "thing" }).b).toBe(true);
+    expect(decodeStruct({}, { b: { kind: "boolean", optional: true } }, { label: "thing" }).b).toBeUndefined();
+    expect(() => decodeStruct({ b: "yes" }, { b: { kind: "boolean" } }, { label: "thing" })).toThrow("must be a boolean");
+    expect(decodeStruct({ n: -3 }, { n: { kind: "int" } }, { label: "thing" }).n).toBe(-3);
+    expect(decodeStruct({}, { n: { kind: "int", optional: true, min: 0 } }, { label: "thing" }).n).toBeUndefined();
+    expect(() => decodeStruct({ n: -1 }, { n: { kind: "int", optional: true, min: 0 } }, { label: "thing" })).toThrow("integer >= 0");
+    expect(() => decodeStruct({ n: "3" }, { n: { kind: "int" } }, { label: "thing" })).toThrow("must be an integer");
+    expect(decodeStruct({ m: "b" }, { m: { kind: "enum", values: ["a", "b"] as const } }, { label: "thing" }).m).toBe("b");
+    expect(() => decodeStruct({ m: "z" }, { m: { kind: "enum", values: ["a", "b"] as const, label: "mode" } }, { label: "thing" })).toThrow(
+      "mode must be one of: a, b",
+    );
+    expect(decodeStruct({ o: { x: 1 } }, { o: { kind: "object" } }, { label: "thing" }).o).toEqual({ x: 1 });
+    expect(decodeStruct({}, { o: { kind: "object", optional: true } }, { label: "thing" }).o).toBeUndefined();
+    expect(() => decodeStruct({ o: [] }, { o: { kind: "object" } }, { label: "thing" })).toThrow("plain object");
+    const strArr = { a: { kind: "array", optional: true, items: { kind: "string" } } } as const;
+    expect(decodeStruct({ a: ["x"] }, strArr, { label: "thing" }).a).toEqual(["x"]);
+    expect(() => decodeStruct({ a: ["x", 1] }, strArr, { label: "thing" })).toThrow("must be a string");
+    const objArr = { a: { kind: "array", items: { kind: "object" } } } as const;
+    expect(decodeStruct({ a: [{ x: 1 }] }, objArr, { label: "thing" }).a).toEqual([{ x: 1 }]);
+    expect(() => decodeStruct({ a: [1] }, objArr, { label: "thing" })).toThrow("must be a plain object");
+    const record = { a: { kind: "record", values: { kind: "object" } } } as const;
+    expect(decodeStruct({ a: { k: { x: 1 } } }, record, { label: "thing" }).a).toEqual({ k: { x: 1 } });
+    expect(() => decodeStruct({ a: { k: 1 } }, record, { label: "thing" })).toThrow("must be a plain object");
     expect(() =>
-      reqStr({ a: 1 }, "a", {
-        fail: (message) => {
-          throw new Error(`custom:${message}`);
+      decodeStruct(
+        { a: 1 },
+        { a: { kind: "string", label: "a" } },
+        {
+          label: "thing",
+          fail: (message) => {
+            throw new Error(`custom:${message}`);
+          },
         },
-      }),
+      ),
     ).toThrow("custom:a must be a string");
+    expect(() => decodeStruct({ a: 1, bogus: 2 }, { a: { kind: "int" } }, { label: "thing" })).toThrow("unknown thing key");
+    expect(() => decodeStruct(null, { a: { kind: "int" } }, { label: "thing" })).toThrow("thing must be a plain object");
+    expect(() => decodeStruct({}, { a: { kind: "int" } }, { label: "thing" })).toThrow("thing a must be an integer");
   });
 });
 
 describe("canonical helpers", () => {
-  test("frozen, isPlainRecord, PatchPhase shape", () => {
+  test("frozen, isJcsObject, PatchPhase shape", () => {
     const frozenObj = frozen({ a: 1 });
     expect(Object.isFrozen(frozenObj)).toBe(true);
-    expect(isPlainRecord({})).toBe(true);
-    expect(isPlainRecord(Object.create(null))).toBe(true);
-    expect(isPlainRecord([])).toBe(false);
-    expect(isPlainRecord(new Date(0))).toBe(false);
+    expect(isJcsObject({})).toBe(true);
+    expect(isJcsObject(Object.create(null))).toBe(true);
+    expect(isJcsObject([])).toBe(false);
+    expect(isJcsObject(new Date(0))).toBe(false);
     type Phase = PatchPhase<{ readonly hasDoc: boolean; readonly hasRow: boolean }, { readonly hasDoc: true }>;
     const phase: Phase = { hasDoc: true, hasRow: false };
     expect(phase).toEqual({ hasDoc: true, hasRow: false });

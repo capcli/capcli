@@ -100,27 +100,27 @@ describe("startSqlViewServer query route", () => {
       throw new Error("unused wire client method");
     };
     const client: WireClient = {
-      logSnapshot: unused,
-      logTail: unused,
-      outboxClaim: unused,
-      outboxComplete: unused,
-      outboxAuthorize: unused,
-      serverRegister: async (req) => {
+      log_snapshot: unused,
+      log_tail: unused,
+      outbox_claim: unused,
+      outbox_complete: unused,
+      outbox_authorize: unused,
+      server_register: async (req) => {
         registered.push(req);
         return { registered: true, commit_seq: 7 };
       },
-      queryRoute: unused,
+      query_route: unused,
       health: unused,
       repair: unused,
-      vaultScan: unused,
-      vaultSecretSet: unused,
-      vaultReload: unused,
-      vaultCheck: unused,
-      webhookAdmit: unused,
-      loadCursor: async () => null,
-      saveCursorAtomic: async () => undefined,
-      appendQuarantine: async () => undefined,
-      countQuarantine: async () => 0,
+      vault_scan: unused,
+      vault_secret_set: unused,
+      vault_reload: unused,
+      vault_check: unused,
+      webhook_admit: unused,
+      load_cursor: async () => null,
+      save_cursor_atomic: async () => undefined,
+      append_quarantine: async () => undefined,
+      count_quarantine: async () => 0,
       sleep: async () => undefined,
     };
     const server = await startSqlViewServer({
@@ -290,26 +290,26 @@ describe("sql-view-server read txn lifecycle", () => {
       throw new Error("unused wire client method");
     };
     const failingClient: WireClient = {
-      logSnapshot: unused,
-      logTail: unused,
-      outboxClaim: unused,
-      outboxComplete: unused,
-      outboxAuthorize: unused,
-      serverRegister: async () => {
+      log_snapshot: unused,
+      log_tail: unused,
+      outbox_claim: unused,
+      outbox_complete: unused,
+      outbox_authorize: unused,
+      server_register: async () => {
         throw new Error("kernel refused registration");
       },
-      queryRoute: unused,
+      query_route: unused,
       health: unused,
       repair: unused,
-      vaultScan: unused,
-      vaultSecretSet: unused,
-      vaultReload: unused,
-      vaultCheck: unused,
-      webhookAdmit: unused,
-      loadCursor: async () => null,
-      saveCursorAtomic: async () => undefined,
-      appendQuarantine: async () => undefined,
-      countQuarantine: async () => 0,
+      vault_scan: unused,
+      vault_secret_set: unused,
+      vault_reload: unused,
+      vault_check: unused,
+      webhook_admit: unused,
+      load_cursor: async () => null,
+      save_cursor_atomic: async () => undefined,
+      append_quarantine: async () => undefined,
+      count_quarantine: async () => 0,
       sleep: async () => undefined,
     };
     await expect(

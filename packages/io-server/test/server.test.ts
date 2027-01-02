@@ -37,7 +37,7 @@ describe("vault scan/secret_set/reload handlers", () => {
     const dir = makeDir();
     const secret = "dummy-secret-value-1234567890";
     writeVaultSecret(dir, "vault://probe/key", secret, { backend: "plaintext" }, createVaultCacheCore());
-    const ctx = createIoVaultContext({ stateDir: dir, backend: "plaintext", vaultRefs: () => ["vault://probe/key"] });
+    const ctx = createIoVaultContext({ state_dir: dir, backend: "plaintext", vaultRefs: () => ["vault://probe/key"] });
     expect(vaultScanText(ctx, "hello world")).toEqual({ leaked: false });
     const leaked = vaultScanText(ctx, `echo ${secret} done`);
     expect(leaked.leaked).toBe(true);
@@ -101,7 +101,7 @@ describe("startIoServer embedded tick", () => {
     const settled: { id: string; status: string }[] = [];
     let claimed = false;
     const server = await startIoServer({
-      vault: createIoVaultContext({ stateDir: dir, backend: "plaintext", vaultRefs: () => ["vault://probe/key"] }),
+      vault: createIoVaultContext({ state_dir: dir, backend: "plaintext", vaultRefs: () => ["vault://probe/key"] }),
       resourcesOf: () => ({ probe: resource }),
       endpointsOf: () => ({}),
       simModeOf: () => "mock",
@@ -214,7 +214,7 @@ describe("startIoServer chan socket", () => {
     writeVaultSecret(dir, "vault://probe/key", secret, { backend: "plaintext" }, createVaultCacheCore());
     const chanPath = join(dir, "chan.sock");
     const server = await startIoServer({
-      vault: createIoVaultContext({ stateDir: dir, backend: "plaintext", vaultRefs: () => ["vault://probe/key"] }),
+      vault: createIoVaultContext({ state_dir: dir, backend: "plaintext", vaultRefs: () => ["vault://probe/key"] }),
       resourcesOf: () => ({}),
       endpointsOf: () => ({}),
       simModeOf: () => "mock",
@@ -227,7 +227,7 @@ describe("startIoServer chan socket", () => {
         token: "chan-token-1",
       }),
     });
-    const rpc = (frame: ReturnType<typeof encodeIpcFrame>): Promise<unknown> =>
+    const rpc = (frame: Uint8Array): Promise<unknown> =>
       new Promise((resolvePromise, rejectPromise) => {
         const socket = createConnection(chanPath);
         let buffer: Uint8Array = new Uint8Array(0);

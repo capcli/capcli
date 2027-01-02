@@ -1,6 +1,6 @@
+import { utf8Bytes } from "./bytes.core.js";
 import { hasCtrlChar } from "./constants.core.js";
 import { DiagCode, contractError, createCapcliError } from "./diagnostics.core.js";
-import { utf8Bytes } from "./primitives.core.js";
 import type { RawHttpResponse } from "./protocol.types.js";
 import type { UrlLike } from "./system.types.js";
 
@@ -75,10 +75,14 @@ const parseBindPort = (url: UrlLike, rawAddr: string, allow_zero_port: boolean):
   }
 };
 
-export function parseBindAddr(
-  rawAddr: string,
-  opts?: { readonly allow_zero_port?: boolean; readonly allow_https?: boolean },
-): { readonly hostname: string; readonly port: number; readonly path: string; readonly protocol: "http" | "https" } {
+export interface BindAddr {
+  readonly hostname: string;
+  readonly port: number;
+  readonly path: string;
+  readonly protocol: "http" | "https";
+}
+
+export function parseBindAddr(rawAddr: string, opts?: { readonly allow_zero_port?: boolean; readonly allow_https?: boolean }): BindAddr {
   if (rawAddr.length === 0 || /[\s\0\r\n]/.test(rawAddr))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `invalid bind address ${JSON.stringify(rawAddr)}`, culprit: "caller" });
   const url = parseBindUrl(rawAddr);
@@ -181,7 +185,7 @@ const isHostPortAddr = (raw: string): boolean =>
   /^\[[^\]]+\]:\d+(\/[^\s?#]*)?$/.test(raw);
 
 function normalizeHttpRpcAddr(raw: string, allow_https: boolean): string {
-  let parsed: ReturnType<typeof parseBindAddr>;
+  let parsed: BindAddr;
   try {
     parsed = parseBindAddr(raw, { allow_https });
   } catch {

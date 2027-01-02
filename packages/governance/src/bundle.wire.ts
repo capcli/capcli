@@ -1,4 +1,15 @@
-import { BUNDLE_SIG_FILENAME, parseStagedRegistryJson } from "@capcli/engine";
+import {
+  BUNDLE_SIG_FILENAME,
+  type SignedStagedBundle,
+  assertUnsignedBundleAllowedFromEnv,
+  loadStagedBundle,
+  readBundleSigText,
+  resolveBundleTrust,
+  signStagedBundle,
+  stateDirFromBundlesDir,
+  verifyBundleFiles,
+  verifyStagedBundleSignature,
+} from "@capcli/engine";
 import {
   type ApplyOptions,
   CapcliDomainError,
@@ -13,13 +24,11 @@ import {
   cmpLex,
   failCore,
   fromEntries,
-  isArrayOf,
   normPosix,
   normalizeArchiveEntries,
   objectEntries,
   objectValues,
   optField,
-  parseJcs,
   utf8Bytes,
 } from "@capcli/protocol";
 import {
@@ -32,14 +41,13 @@ import {
   readOptionalTextFile,
   relativizePath,
   removeTree,
-  rename,
+  renameWithRetry,
   sha256Bytes,
   sha256Hex,
   walkArchiveEntries,
   writeAtomicBytes,
   writeStderrJsonLog,
 } from "@capcli/runtime";
-import { assertUnsignedBundleAllowedFromEnv, resolveBundleTrust, signBundleFiles, verifyBundleFiles } from "./bundle-trust.wire.js";
 import {
   type BundleSeedInput,
   assembleStagedBundleCore,
@@ -52,7 +60,6 @@ import { emitContractsDtsCore } from "./bundle.core.js";
 import {
   type LoadedCellDescriptor,
   type LoadedExternalViewsCore,
-  type LoadedResourcesCore,
   type ResourceSpecDecoder,
   buildCellModulesCore,
   bundleCellWorkers,
@@ -63,17 +70,15 @@ import {
   parseLoadedResourcesCore,
 } from "./bundler.wire.js";
 import {
-  type EntityStampCore,
   type ModuleIndexCore,
   assertNoDiagsCore,
   buildModuleIndexCore,
   checkEntityPrefixCore,
   checkModuleExportsResolveCore,
-  deriveStampCore,
   diagCore,
 } from "./modules.core.js";
 import { resolveRepoPackagesDir, stageSourceArchive } from "./staging.wire.js";
-import type { ExtractedBundleArtifacts, SignedStagedBundle, StagedSourceTexts } from "./verify.types.js";
+import type { ExtractedBundleArtifacts, StagedSourceTexts } from "./verify.types.js";
 
 const PUBLIC_FILE_MODE = 0o644;
 
@@ -122,11 +127,11 @@ export function materializeBundleDir(bundlesDir: string, staged: StagedBundleArt
     }
     if (pathExists(finalDir)) {
       const staleDir = joinPath(bundlesDir, `.${staged.bundle_sha256}.stale-${newTraceId()}`);
-      rename(finalDir, staleDir);
+      renameWithRetry(finalDir, staleDir);
       try {
-        rename(tmpDir, finalDir);
+        renameWithRetry(tmpDir, finalDir);
       } catch (err) {
-        rename(staleDir, finalDir);
+        renameWithRetry(staleDir, finalDir);
         throw err;
       }
       try {
@@ -135,7 +140,7 @@ export function materializeBundleDir(bundlesDir: string, staged: StagedBundleArt
         writeStderrJsonLog("bundle_stale_cleanup_failed", { dir: staleDir, error: String(cleanupErr) });
       }
     } else {
-      rename(tmpDir, finalDir);
+      renameWithRetry(tmpDir, finalDir);
     }
   } catch (err) {
     try {
@@ -147,166 +152,46 @@ export function materializeBundleDir(bundlesDir: string, staged: StagedBundleArt
   }
 }
 
-interface StagedBundleDirBytes {
-  readonly dir: string;
-  readonly registryText: string;
-  readonly contractsDts: string;
-  readonly vaultRefsText: string | null;
-  readonly sigText: string | null;
-  readonly cellJsFiles: Readonly<Record<string, Uint8Array>>;
-}
+export const writeContractsDts = (destFile: string, contracts_dts: string): void =>
+  writeAtomicBytes(destFile, utf8Bytes(contracts_dts), { mode: 0o600 });
 
-export function readStagedBundleDir(bundlesDir: string, bundleSha: string): StagedBundleDirBytes {
-  assertSha256Hex(bundleSha, "caller");
-  const dir = joinPath(bundlesDir, bundleSha);
-  if (!pathExists(dir)) {
-    failCore(DiagCode.E_NEEDS_INPUT, `staged bundle ${bundleSha} missing: ${dir} does not exist; run capcli verify first`, "caller");
-  }
-  const registryText = readOptionalTextFile(joinPath(dir, "registry.json"));
-  if (registryText === null) {
-    failCore(DiagCode.E_NEEDS_INPUT, `staged bundle ${bundleSha} missing registry.json in ${dir}; re-run capcli verify`, "caller");
-  }
-  const contractsDts = readOptionalTextFile(joinPath(dir, "contracts.d.ts"));
-  if (contractsDts === null) {
-    failCore(DiagCode.E_NEEDS_INPUT, `staged bundle ${bundleSha} missing contracts.d.ts in ${dir}; re-run capcli verify`, "caller");
-  }
-  const cellJsFiles: Record<string, Uint8Array> = {};
-  for (const entry of walkArchiveEntries(dir)) {
-    if (
-      (entry.path.startsWith("cells/") && entry.path.endsWith(".js")) ||
-      (entry.path.startsWith("views/") && entry.path.endsWith(".sql"))
-    ) {
-      cellJsFiles[entry.path] = entry.bytes;
-    } else if (!["registry.json", "contracts.d.ts", "vault_refs.json", BUNDLE_SIG_FILENAME].includes(entry.path)) {
-      failCore(
-        DiagCode.E_CONTRACT_VIOLATION,
-        `staged bundle ${bundleSha} carries unexpected file ${entry.path}; refusing unverified bundle bytes`,
-        "caller",
-      );
-    }
-  }
-  return {
-    dir,
-    registryText,
-    contractsDts,
-    vaultRefsText: readOptionalTextFile(joinPath(dir, "vault_refs.json")),
-    sigText: readOptionalTextFile(joinPath(dir, BUNDLE_SIG_FILENAME)),
-    cellJsFiles,
-  };
-}
+export const promotePublicSdkContracts = (bundlesDir: string, contracts_dts: string): void =>
+  writeContractsDts(joinPath(parentDir(bundlesDir), "sdk", "contracts.d.ts"), contracts_dts);
 
-export const writeContractsDts = (destFile: string, contractsDts: string): void =>
-  writeAtomicBytes(destFile, utf8Bytes(contractsDts), { mode: 0o600 });
-
-export const promotePublicSdkContracts = (bundlesDir: string, contractsDts: string): void =>
-  writeContractsDts(joinPath(parentDir(bundlesDir), "sdk", "contracts.d.ts"), contractsDts);
-
-export function readBundleDirFiles(bundleDir: string): Readonly<Record<string, Uint8Array>> {
+export function readBundleDirFiles(bundle_dir: string): Readonly<Record<string, Uint8Array>> {
   const out: Record<string, Uint8Array> = {};
-  for (const entry of walkArchiveEntries(bundleDir)) out[entry.path] = entry.bytes;
+  for (const entry of walkArchiveEntries(bundle_dir)) out[entry.path] = entry.bytes;
   return out;
 }
 
-export const stateDirFromBundlesDir = (bundlesDir: string): string => parentDir(parentDir(bundlesDir));
-
-function writeBundleSig(bundleDir: string, sigJson: string): void {
-  writeAtomicBytes(joinPath(bundleDir, BUNDLE_SIG_FILENAME), utf8Bytes(sigJson), { mode: PUBLIC_FILE_MODE });
+function writeBundleSig(bundle_dir: string, sigJson: string): void {
+  writeAtomicBytes(joinPath(bundle_dir, BUNDLE_SIG_FILENAME), utf8Bytes(sigJson), { mode: PUBLIC_FILE_MODE });
 }
-
-export const readBundleSigText = (bundleDir: string): string | null => readOptionalTextFile(joinPath(bundleDir, BUNDLE_SIG_FILENAME));
 
 export function stageArchiveToDir(archive: SourceArchive): string {
   return stageSourceArchive(normalizeArchiveEntries(archive.entries), resolveRepoPackagesDir());
-}
-
-const stagedBundleFiles = (staged: SignedStagedBundle): Readonly<Record<string, Uint8Array>> => ({
-  ...staged.cell_js_files,
-  "registry.json": utf8Bytes(canonicalizeJcs(staged.registry)),
-  "contracts.d.ts": utf8Bytes(staged.contracts_dts),
-  "vault_refs.json": utf8Bytes(canonicalizeJcs(staged.vault_refs)),
-});
-
-export function signStagedBundle(stateDir: string, staged: SignedStagedBundle, runtimeEnv: RuntimeEnv): string {
-  return signBundleFiles(
-    { bundle_sha256: staged.bundle_sha256, files: stagedBundleFiles(staged) },
-    resolveBundleTrust(stateDir, "apply", runtimeEnv),
-  );
-}
-
-export function verifyStagedBundleSignature(
-  staged: SignedStagedBundle,
-  stateDir: string | null,
-  runtimeEnv: RuntimeEnv,
-): { readonly unsigned: boolean; readonly sigText: string | null } {
-  const sigText = staged.bundle_sig_json ?? readBundleSigText(staged.bundle_dir);
-  const result = verifyBundleFiles(
-    { bundle_sha256: staged.bundle_sha256, files: stagedBundleFiles(staged), sigText },
-    resolveBundleTrust(stateDir, "apply", runtimeEnv),
-  );
-  return { unsigned: result.unsigned, sigText };
 }
 
 export function verifyHydratedBundleDir(
   bundlesDir: string,
   bundleSha: string,
   registryText: string,
-  contractsDts: string,
-  vaultRefs: readonly VaultRef[],
+  contracts_dts: string,
+  vault_refs: readonly VaultRef[],
   runtimeEnv: RuntimeEnv,
 ): void {
   const dir = joinPath(bundlesDir, bundleSha);
   const files = {
     ...readBundleDirFiles(dir),
     "registry.json": utf8Bytes(registryText),
-    "contracts.d.ts": utf8Bytes(contractsDts),
-    "vault_refs.json": utf8Bytes(canonicalizeJcs(vaultRefs)),
+    "contracts.d.ts": utf8Bytes(contracts_dts),
+    "vault_refs.json": utf8Bytes(canonicalizeJcs(vault_refs)),
   };
   const stateDir = stateDirFromBundlesDir(bundlesDir);
   verifyBundleFiles(
-    { bundle_sha256: bundleSha, files, sigText: readBundleSigText(dir) },
+    { bundle_sha256: bundleSha, files, sig_text: readBundleSigText(dir) },
     resolveBundleTrust(stateDir, "hydrate", runtimeEnv),
   );
-}
-
-const parseVaultRefsText = (text: string, bundleSha: string): readonly VaultRef[] => {
-  let parsed: unknown;
-  try {
-    parsed = parseJcs(text);
-  } catch {
-    parsed = null;
-  }
-  if (!isArrayOf(parsed) || !parsed.every((ref): ref is VaultRef => typeof ref === "string" && ref.startsWith("vault://")))
-    failCore(
-      DiagCode.E_SCHEMA_DRIFT,
-      `staged bundle ${bundleSha} vault_refs.json is not a vault ref list; refusing tampered bundle bytes`,
-      "caller",
-    );
-  return [...new Set(parsed)].sort(cmpLex);
-};
-
-export function loadStagedBundle(bundlesDir: string, bundleSha: string, runtimeEnv: RuntimeEnv): SignedStagedBundle {
-  const bytes = readStagedBundleDir(bundlesDir, bundleSha);
-  const registry = parseStagedRegistryJson(bytes.registryText, bundleSha);
-  const registryVaultRefs = collectVaultRefsCore(registry.resources);
-  const vaultRefs = bytes.vaultRefsText === null ? registryVaultRefs : parseVaultRefsText(bytes.vaultRefsText, bundleSha);
-  if (registryVaultRefs.some((ref) => !vaultRefs.includes(ref))) {
-    failCore(
-      DiagCode.E_SCHEMA_DRIFT,
-      `staged bundle ${bundleSha} vault_refs.json omits registry vault refs; refusing tampered bundle bytes`,
-      "caller",
-    );
-  }
-  const staged: SignedStagedBundle = {
-    bundle_sha256: registry.bundle_sha256,
-    bundle_dir: bytes.dir,
-    registry,
-    contracts_dts: bytes.contractsDts,
-    cell_js_files: bytes.cellJsFiles,
-    vault_refs: vaultRefs,
-    bundle_sig_json: bytes.sigText,
-  };
-  const { unsigned } = verifyStagedBundleSignature(staged, stateDirFromBundlesDir(bundlesDir), runtimeEnv);
-  return { ...staged, bundle_unsigned: unsigned };
 }
 
 export function materializeStagedBundle(bundlesDir: string, staged: SignedStagedBundle, runtimeEnv: RuntimeEnv): SignedStagedBundle {
@@ -314,16 +199,16 @@ export function materializeStagedBundle(bundlesDir: string, staged: SignedStaged
     assertUnsignedBundleAllowedFromEnv(runtimeEnv, "apply");
   materializeBundleDir(bundlesDir, staged);
   const stateDir = stateDirFromBundlesDir(bundlesDir);
-  const bundleDir = joinPath(bundlesDir, staged.bundle_sha256);
+  const bundle_dir = joinPath(bundlesDir, staged.bundle_sha256);
   let signed: SignedStagedBundle;
   if (typeof staged.bundle_sig_json === "string") {
     verifyStagedBundleSignature(staged, stateDir, runtimeEnv);
-    writeBundleSig(bundleDir, staged.bundle_sig_json);
-    signed = { ...staged, bundle_dir: bundleDir, bundle_unsigned: false };
+    writeBundleSig(bundle_dir, staged.bundle_sig_json);
+    signed = { ...staged, bundle_dir: bundle_dir, bundle_unsigned: false };
   } else {
     const sigText = signStagedBundle(stateDir, staged, runtimeEnv);
-    writeBundleSig(bundleDir, sigText);
-    signed = { ...staged, bundle_dir: bundleDir, bundle_sig_json: sigText, bundle_unsigned: false };
+    writeBundleSig(bundle_dir, sigText);
+    signed = { ...staged, bundle_dir: bundle_dir, bundle_sig_json: sigText, bundle_unsigned: false };
   }
   loadStagedBundle(bundlesDir, staged.bundle_sha256, runtimeEnv);
   return signed;
@@ -333,50 +218,56 @@ type LoadedCells = Readonly<Record<string, LoadedCellDescriptor>>;
 
 type OwnersByPath = ReadonlyMap<string, string | undefined>;
 
-function stampLoadedCells(
-  index: ModuleIndexCore,
-  loadedCells: LoadedCells,
-  ownersByPath: OwnersByPath,
-  cellFileIdByPath: ReadonlyMap<string, string>,
-  displayPath: (filePath: string) => string,
-): ReadonlyMap<string, EntityStampCore | undefined> {
-  const stampsByCellId = new Map<string, EntityStampCore | undefined>();
-  for (const [cellId, descriptor] of objectEntries(loadedCells)) {
-    const owner = ownersByPath.get(descriptor.file_path);
-    assertNoDiagsCore(checkEntityPrefixCore(index, "cell", cellId, owner));
-    const stamp = deriveStampCore(index, "cells", cellId, owner);
-    const metaModule = descriptor.manifest.meta?.["module"];
-    if (owner !== undefined && metaModule !== undefined && metaModule !== owner)
-      failCore(
-        DiagCode.E_VERIFY_COMPILE,
-        `cell ${cellId} meta.module ${JSON.stringify(metaModule)} contradicts owning module ${owner}`,
-        "cell",
-      );
-    if (owner === undefined && typeof metaModule === "string" && index.by_id.has(metaModule))
-      failCore(DiagCode.E_VERIFY_COMPILE, `root cell ${cellId} meta.module ${JSON.stringify(metaModule)} claims module ownership`, "cell");
-    if (owner !== undefined && cellFileIdByPath.get(descriptor.file_path) !== cellId)
-      failCore(DiagCode.E_VERIFY_COMPILE, `module cell file ${displayPath(descriptor.file_path)} must be named for cell ${cellId}`, "cell");
-    stampsByCellId.set(cellId, stamp);
-  }
-  return stampsByCellId;
+interface LoadedEntityFact {
+  readonly id: string;
+  readonly owner: string | undefined;
+  readonly path: string | undefined;
+  readonly assertMeta?: (() => void) | undefined;
 }
 
-function assertLoadedResourcesCore(
+function assertLoadedEntitiesCore(
   index: ModuleIndexCore,
-  loadedResources: LoadedResourcesCore,
-  resourceFileIdByPath: ReadonlyMap<string, string>,
+  kind: "cell" | "resource",
+  entities: readonly LoadedEntityFact[],
+  sourceRecords: Readonly<Record<string, { readonly file_path: string }>>,
   displayPath: (filePath: string) => string,
 ): void {
-  for (const [resourceId, owner] of objectEntries(loadedResources.owners)) {
-    assertNoDiagsCore(checkEntityPrefixCore(index, "resource", resourceId, owner));
-    const path = loadedResources.paths[resourceId];
-    if (owner !== undefined && path !== undefined && resourceFileIdByPath.get(path) !== resourceId)
-      failCore(DiagCode.E_VERIFY_COMPILE, `module resource file ${displayPath(path)} must be named for resource ${resourceId}`, "cell");
+  const fileIdByPath = new Map(objectEntries(sourceRecords).map(([id, record]) => [record.file_path, id]));
+  for (const entity of entities) {
+    assertNoDiagsCore(checkEntityPrefixCore(index, kind, entity.id, entity.owner));
+    entity.assertMeta?.();
+    if (entity.owner !== undefined && entity.path !== undefined && fileIdByPath.get(entity.path) !== entity.id)
+      failCore(DiagCode.E_VERIFY_COMPILE, `module ${kind} file ${displayPath(entity.path)} must be named for ${kind} ${entity.id}`, "cell");
   }
 }
 
+const loadedCellFacts = (index: ModuleIndexCore, loadedCells: LoadedCells, ownersByPath: OwnersByPath): readonly LoadedEntityFact[] =>
+  objectEntries(loadedCells).map(([cellId, descriptor]) => {
+    const owner = ownersByPath.get(descriptor.file_path);
+    const metaModule = descriptor.manifest.meta?.["module"];
+    return {
+      id: cellId,
+      owner,
+      path: descriptor.file_path,
+      assertMeta: () => {
+        if (owner !== undefined && metaModule !== undefined && metaModule !== owner)
+          failCore(
+            DiagCode.E_VERIFY_COMPILE,
+            `cell ${cellId} meta.module ${JSON.stringify(metaModule)} contradicts owning module ${owner}`,
+            "cell",
+          );
+        if (owner === undefined && typeof metaModule === "string" && index.by_id.has(metaModule))
+          failCore(
+            DiagCode.E_VERIFY_COMPILE,
+            `root cell ${cellId} meta.module ${JSON.stringify(metaModule)} claims module ownership`,
+            "cell",
+          );
+      },
+    };
+  });
+
 function assertLoadedExternalViews(index: ModuleIndexCore, loadedExternal: LoadedExternalViewsCore): void {
-  for (const [key, spec] of objectEntries(loadedExternal.externalViews)) {
+  for (const [key, spec] of objectEntries(loadedExternal.external_views)) {
     assertNoDiagsCore(checkEntityPrefixCore(index, "external view provider", spec.provider, loadedExternal.owners[key]));
   }
 }
@@ -406,32 +297,36 @@ function sliceBundleCellIds(
 export async function loadAndBundleArtifacts(
   stagingDir: string,
   sources: StagedSourceTexts,
-  sliceCell: string | undefined,
+  slice_cell: string | undefined,
   decodeResource: ResourceSpecDecoder,
 ): Promise<ExtractedBundleArtifacts> {
-  const cellFilePaths = objectValues(sources.cellSources).map((s) => s.file_path);
-  const resourceFilePaths = objectValues(sources.resourceSources).map((s) => s.file_path);
-  const externalViewFilePaths = objectValues(sources.externalViewSources).map((s) => s.file_path);
+  const cellFilePaths = objectValues(sources.cell_sources).map((s) => s.file_path);
+  const resourceFilePaths = objectValues(sources.resource_sources).map((s) => s.file_path);
+  const externalViewFilePaths = objectValues(sources.external_view_sources).map((s) => s.file_path);
   const loaded = await loadStagedExports(stagingDir, cellFilePaths, resourceFilePaths, externalViewFilePaths);
   const firstError = objectEntries(loaded.errors).sort(([a], [b]) => cmpLex(a, b))[0];
   if (firstError !== undefined) failCore(DiagCode.E_VERIFY_COMPILE, `${firstError[0]}: ${firstError[1]}`, "cell");
   const displayPath = (filePath: string): string => normPosix(relativizePath(stagingDir, filePath));
-  const index = buildModuleIndexCore(sources.systemManifest.modules);
+  const index = buildModuleIndexCore(sources.system_manifest.modules);
   const ownersByPath = new Map<string, string | undefined>([
-    ...objectValues(sources.cellSources).map((s) => [s.file_path, s.module_id] as const),
-    ...objectValues(sources.resourceSources).map((s) => [s.file_path, s.module_id] as const),
-    ...objectValues(sources.externalViewSources).map((s) => [s.file_path, s.module_id] as const),
+    ...objectValues(sources.cell_sources).map((s) => [s.file_path, s.module_id] as const),
+    ...objectValues(sources.resource_sources).map((s) => [s.file_path, s.module_id] as const),
+    ...objectValues(sources.external_view_sources).map((s) => [s.file_path, s.module_id] as const),
   ]);
-  const loadedCells = parseLoadedCellsCore(loaded.rawCells, displayPath);
-  const cellFileIdByPath = new Map(objectEntries(sources.cellSources).map(([id, s]) => [s.file_path, id]));
-  const stampsByCellId = stampLoadedCells(index, loadedCells, ownersByPath, cellFileIdByPath, displayPath);
-  const loadedResources = parseLoadedResourcesCore(loaded.rawResources, displayPath, decodeResource, ownersByPath);
-  const resourceFileIdByPath = new Map(objectEntries(sources.resourceSources).map(([id, s]) => [s.file_path, id]));
-  assertLoadedResourcesCore(index, loadedResources, resourceFileIdByPath, displayPath);
-  const loadedExternal = parseLoadedExternalViewsCore(loaded.rawExternalViews, displayPath, ownersByPath);
+  const loadedCells = parseLoadedCellsCore(loaded.raw_cells, displayPath);
+  assertLoadedEntitiesCore(index, "cell", loadedCellFacts(index, loadedCells, ownersByPath), sources.cell_sources, displayPath);
+  const loadedResources = parseLoadedResourcesCore(loaded.raw_resources, displayPath, decodeResource, ownersByPath);
+  assertLoadedEntitiesCore(
+    index,
+    "resource",
+    objectEntries(loadedResources.owners).map(([id, owner]) => ({ id, owner, path: loadedResources.paths[id] })),
+    sources.resource_sources,
+    displayPath,
+  );
+  const loadedExternal = parseLoadedExternalViewsCore(loaded.raw_external_views, displayPath, ownersByPath);
   assertLoadedExternalViews(index, loadedExternal);
-  const externalViews = loadedExternal.externalViews;
-  const slice = sliceCell !== undefined && sliceCell.length > 0 ? sliceCell : undefined;
+  const external_views = loadedExternal.external_views;
+  const slice = slice_cell !== undefined && slice_cell.length > 0 ? slice_cell : undefined;
   const sliceModule = slice !== undefined && index.by_id.has(slice) ? slice : undefined;
   assertNoDiagsCore(
     checkModuleExportsResolveCore(
@@ -439,7 +334,7 @@ export async function loadAndBundleArtifacts(
       {
         cells: new Set(Object.keys(loadedCells)),
         views: new Set(sources.views.map((view) => view.id)),
-        external_views: new Set(Object.keys(externalViews)),
+        external_views: new Set(Object.keys(external_views)),
         resources: new Set(Object.keys(loadedResources.resources)),
       },
       sliceModule,
@@ -447,46 +342,48 @@ export async function loadAndBundleArtifacts(
   );
   const bundleCellIds = sliceBundleCellIds(loadedCells, ownersByPath, slice, sliceModule);
   const bundled = bundleCellWorkers(stagingDir, entryPathsForCore(loadedCells, bundleCellIds));
-  const sourceTextByPath = new Map<string, string>(objectValues(sources.cellSources).map((s) => [s.file_path, s.source_text]));
-  const { cellModules, registryCells } = buildCellModulesCore(loadedCells, bundleCellIds, sourceTextByPath, bundled, stampsByCellId);
+  const sourceTextByPath = new Map<string, string>(objectValues(sources.cell_sources).map((s) => [s.file_path, s.source_text]));
+  const { cell_modules, registry_cells } = buildCellModulesCore(loadedCells, bundleCellIds, sourceTextByPath, bundled);
   return {
-    systemManifest: sources.systemManifest,
-    libFileLocs: sources.libFileLocs,
-    cellModules,
-    registryCells,
+    system_manifest: sources.system_manifest,
+    lib_file_locs: sources.lib_file_locs,
+    cell_modules,
+    registry_cells,
     views: fromEntries(sources.views.map((v) => [v.id, v])),
     resources: loadedResources.resources,
-    externalViews,
-    resourceOwners: loadedResources.owners,
-    scenarioFiles: objectValues(sources.scenarioSources).map((s) => ({
+    external_views,
+    resource_owners: loadedResources.owners,
+    scenario_files: objectValues(sources.scenario_sources).map((s) => ({
       file_path: s.file_path,
       ...optField("module_id", s.module_id),
     })),
   };
 }
 
-type BundleMetadataInput = Omit<BundleSeedInput, "sha256Bytes"> & {
-  readonly bundleDir: string;
-  readonly cellJsFiles: Readonly<Record<string, Uint8Array>>;
-  readonly vaultRefs: readonly VaultRef[];
+type BundleMetadataInput = Omit<BundleSeedInput, "sha256_bytes"> & {
+  readonly bundle_dir: string;
+  readonly cell_js_files: Readonly<Record<string, Uint8Array>>;
+  readonly vault_refs: readonly VaultRef[];
 };
 
 export function buildBundleMetadata(input: BundleMetadataInput): SignedStagedBundle {
-  const { archive, bundleDir, systemManifest, cells, views, resources, externalViews, cellJsFiles, vaultRefs } = input;
-  const bundleSha = sha256Hex(buildManifestSeedJsonCore({ archive, systemManifest, cells, views, resources, externalViews, sha256Bytes }));
-  const registry = emitRegistryJsonCore(bundleSha, systemManifest, cells, views, resources, externalViews);
-  const canonicalFiles: Record<string, Uint8Array> = { ...cellJsFiles };
+  const { archive, bundle_dir, system_manifest, cells, views, resources, external_views, cell_js_files, vault_refs } = input;
+  const bundleSha = sha256Hex(
+    buildManifestSeedJsonCore({ archive, system_manifest, cells, views, resources, external_views, sha256_bytes: sha256Bytes }),
+  );
+  const registry = emitRegistryJsonCore(bundleSha, system_manifest, cells, views, resources, external_views);
+  const canonicalFiles: Record<string, Uint8Array> = { ...cell_js_files };
   for (const [viewId, entry] of objectEntries(views)) {
     if ("canonical_sql" in entry && typeof entry.canonical_sql === "string")
       canonicalFiles[`views/${viewId}.sql`] = utf8Bytes(entry.canonical_sql);
   }
   return assembleStagedBundleCore({
-    bundleSha,
-    bundleDir,
+    bundle_sha256: bundleSha,
+    bundle_dir,
     registry,
-    contractsDts: emitContractsDtsCore(registry, { kind: "public" }, systemManifest.modules),
-    cellJsFiles: canonicalFiles,
-    vaultRefs: [...new Set([...vaultRefs, ...collectVaultRefsCore(resources)])].sort(cmpLex),
+    contracts_dts: emitContractsDtsCore(registry, { kind: "public" }, system_manifest.modules),
+    cell_js_files: canonicalFiles,
+    vault_refs: [...new Set([...vault_refs, ...collectVaultRefsCore(resources)])].sort(cmpLex),
   });
 }
 

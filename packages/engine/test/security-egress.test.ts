@@ -3,7 +3,7 @@ import { CapcliDomainError, DiagCode, isBlockedIp } from "@capcli/protocol";
 import type { S3Deps } from "../src/engine.types.js";
 import { readS3CredentialsFromEnv, s3GetObject, s3PutObject } from "../src/mirror.wire.js";
 
-const s3Deps = (): S3Deps => ({ credentials: readS3CredentialsFromEnv(), nowMs: () => 1_700_000_000_000 });
+const s3Deps = (): S3Deps => ({ credentials: readS3CredentialsFromEnv(), now_ms: () => 1_700_000_000_000 });
 
 const servers: ReturnType<typeof Bun.serve>[] = [];
 
@@ -13,7 +13,7 @@ const serve = (handler: (req: Request) => Response | Promise<Response>): string 
   return `http://127.0.0.1:${server.port}`;
 };
 
-const errorCode = async <T>(promise: Promise<T>): Promise<string> => {
+const error_code = async <T>(promise: Promise<T>): Promise<string> => {
   try {
     await promise;
     return "NO_ERROR";
@@ -92,7 +92,7 @@ describe("s3 pinned transport", () => {
   test("s3 redirect responses and public http endpoints are refused", async () => {
     const base = serve(() => new Response(null, { status: 302, headers: { location: "http://169.254.169.254/" } }));
     await withEnv({ AWS_ACCESS_KEY_ID: "test-access", AWS_SECRET_ACCESS_KEY: "test-secret" }, async () => {
-      expect(await errorCode(s3GetObject(`${base}/bucket/key.bin`, {}, s3Deps()))).toBe(DiagCode.E_IO_SSRF);
+      expect(await error_code(s3GetObject(`${base}/bucket/key.bin`, {}, s3Deps()))).toBe(DiagCode.E_IO_SSRF);
     });
     await withEnv(
       {
@@ -102,8 +102,8 @@ describe("s3 pinned transport", () => {
         AWS_ENDPOINT_URL_S3: undefined,
       },
       async () => {
-        expect(await errorCode(s3GetObject("s3://bucket/key.bin", {}, s3Deps()))).toBe(DiagCode.E_IO_SSRF);
-        expect(await errorCode(s3GetObject("http://storage.example.com/bucket/key.bin", {}, s3Deps()))).toBe(DiagCode.E_IO_SSRF);
+        expect(await error_code(s3GetObject("s3://bucket/key.bin", {}, s3Deps()))).toBe(DiagCode.E_IO_SSRF);
+        expect(await error_code(s3GetObject("http://storage.example.com/bucket/key.bin", {}, s3Deps()))).toBe(DiagCode.E_IO_SSRF);
       },
     );
   });

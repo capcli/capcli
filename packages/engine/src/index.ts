@@ -1,6 +1,7 @@
 export { assertPrivateModuleTargetCore, moduleTopicOfCore, privateModuleDenialCore } from "./admit.core.js";
 export type { PrivateModuleTargetAuthInput } from "./admit.core.js";
-export { admitSignal, reclaimExpiredLeases } from "./admit.wire.js";
+export { admitSignal } from "./admit.wire.js";
+export { reclaimExpiredLeases } from "./claim.wire.js";
 export {
   BUNDLE_SIG_FILENAME,
   assertBundleManifestMatchesCore,
@@ -11,6 +12,28 @@ export {
   unpackBundleZst,
 } from "./bundle.wire.js";
 export type { BundleFilesInput, BundleManifestFile, BundleManifestV2, BundleSigFile } from "./bundle.wire.js";
+export {
+  loadStagedBundle,
+  readBundleSigText,
+  readStagedBundleDir,
+  signStagedBundle,
+  stateDirFromBundlesDir,
+  verifyStagedBundleSignature,
+} from "./bundle-staged.wire.js";
+export type { SignedStagedBundle, StagedBundleDirBytes } from "./bundle-staged.wire.js";
+export {
+  assertUnsignedBundleAllowed,
+  assertUnsignedBundleAllowedFromEnv,
+  localBundleSigningKeyPath,
+  readBundleTrustEnv,
+  resolveBundlePublicKeyPin,
+  resolveBundleTrust,
+  signBundleFiles,
+  verifyBundleFiles,
+} from "./bundle-trust.wire.js";
+export type { TrustBundleFilesInput } from "./bundle-trust.wire.js";
+export { hydrateBundleDir, loadRuntimeSnapshot, loadRuntimeSnapshotFromStateDir } from "./runtime-snapshot.wire.js";
+export type { RuntimeSnapshot } from "./runtime-snapshot.wire.js";
 export { readBusToken, resolveServerCmd, writeBusToken } from "./bus-peers.wire.js";
 export type { ServerLaunchInput } from "./bus-peers.wire.js";
 export {
@@ -30,37 +53,44 @@ export {
   restartBackoffMsCore,
   rightsForServerKindCore,
 } from "./bus.core.js";
-export type { EmbeddedServerHandler, KernelBusHandler, VaultMethodCaller } from "./bus.core.js";
+export type { EmbeddedServerHandler, VaultMethodCaller } from "./bus.core.js";
 export { callEmbeddedVaultHandler, createKernelBus, startServerSupervisor } from "./bus.wire.js";
 export type { KernelBusOptions, ServerSupervisor } from "./bus.wire.js";
 export {
   attachBlobRefRow,
-  cancelSignal,
-  countAffectedCells,
-  countLiveCellsByType,
   detachBlobRefsRow,
   getBlob,
   putBlob,
-  readActiveCells,
-  readCellJsonState,
+} from "./blob.wire.js";
+export {
+  cancelSignal,
   readLeasedTurnCount,
   readSignalsByCorrScoped,
-  readSnapshotCells,
   reclaimDeadEpochLeases,
-  repairQuarantinedCell,
   replayDlqSignal,
+} from "./signal-queue.wire.js";
+export {
+  countAffectedCells,
+  countLiveCellsByType,
+  readActiveCells,
+  readCellJsonState,
+  readSnapshotCells,
+  repairQuarantinedCell,
 } from "./cell.wire.js";
 export {
   commitCutoverAtomic,
   expireStaleSignals,
-  pendingApplies,
   readPendingUpcastCells,
   readPendingUpcastSignals,
+} from "./cutover.wire.js";
+export { pendingApplies } from "./pending-apply.wire.js";
+export {
   createBackupSnapshot,
   restoreFromSnapshot,
   restoreSnapshotFile,
-} from "./cutover.wire.js";
-export type { CutoverCommitResult, PendingApplyRepo } from "./cutover.wire.js";
+} from "./backup.wire.js";
+export type { CutoverCommitResult } from "./cutover.wire.js";
+export type { PendingApplyRepo } from "./pending-apply.wire.js";
 export { planTurnCommitCore, requireRegistryMessageSpecCore, requireResolvedSqlCore } from "./dispatch.core.js";
 export type {
   AdmissionContext,
@@ -68,14 +98,11 @@ export type {
   AdmittedSignalInput,
   ApprovalGateCandidateFact,
   BootPragmaSnapshot,
-  CellCountRecord,
   CellRow,
   ClaimedPrefetchRequest,
   ClaimedTurnContext,
-  CorrSignalRecord,
   DedupSignalInput,
   EngineExecDeps,
-  EngineMetricsSnapshot,
   EngineScopedCounts,
   EngineStore,
   FaultInfo,
@@ -130,25 +157,29 @@ export {
 export type { HydratedBundleVerifier } from "./instance.wire.js";
 export {
   deleteArchivedJournalRows,
+  readColdJournalRows,
+  runLifecycleSweep,
+} from "./journal-sweep.wire.js";
+export {
   readAmbiguousIoCountsByResource,
   readCellCountByType,
-  readCellCounts,
-  readColdJournalRows,
-  readCommittedCellJournalRows,
-  readCommittedTransitionCounts,
+  aggregateCellCounts,
   readEngineDbCounts,
   readEngineMetricsSnapshot,
   readEngineScopedCounts,
+  readSafeRetireMetrics,
+  renderPrometheusMetrics,
+  renderReadonlySvcMetrics,
+} from "./metrics.wire.js";
+export {
+  readCommittedCellJournalRows,
+  readCommittedTransitionCounts,
   readJournalByCorrScoped,
   readJournalTailRows,
   readJournalTurnById,
   readLastJournalRow,
   readMinRetainedCommitSeq,
-  readSafeRetireMetrics,
-  renderPrometheusMetrics,
-  renderReadonlySvcMetrics,
   readSessionJournalRows,
-  runLifecycleSweep,
 } from "./journal.wire.js";
 export type { JournalTailFilter } from "./journal.wire.js";
 export {
@@ -188,12 +219,12 @@ export {
   markIoOutboxResult,
   readIoOutboxItem,
   reconcileAmbiguousIoRow,
-  settleOutboxFromServer,
+  settleOutbox,
   settleScenarioOutboxItem,
 } from "./outbox.wire.js";
 export type { OutboxSettleFact } from "./outbox.wire.js";
 export {
-  assertAgentIntent,
+  assertAgentIntentCore,
   assertPermitRowActiveCore,
   authenticatePermit,
   findApprovalGateCandidates,
@@ -216,12 +247,10 @@ export type { ThrashCheckResult } from "./permit.wire.js";
 export {
   decodeRegistryView,
   decodeResourceSpecCore,
-  moduleFieldsOfCore,
   redactSecrets,
   secretLeakConfidenceOfReasonCore,
   synthesizePii,
 } from "./registry.core.js";
-export type { ModuleEntityKind } from "./registry.core.js";
 export { formatAmzDateCore } from "./s3.core.js";
 export {
   ENGINE_SCHEMA_VERSION,

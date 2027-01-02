@@ -12,6 +12,7 @@ import {
   type ResolvedViewSpec,
   type SchemaNode,
   canonicalizeJcs,
+  resolveModuleFieldsCore,
 } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/runtime";
 import {
@@ -21,8 +22,9 @@ import {
   privateModuleDenialCore,
   validateAdmissionChecks,
 } from "../src/admit.core.js";
-import { admitSignal, readTurnRows } from "../src/admit.wire.js";
-import { insertSignalInTxn, repairQuarantinedCell } from "../src/cell.wire.js";
+import { admitSignal } from "../src/admit.wire.js";
+import { repairQuarantinedCell } from "../src/cell.wire.js";
+import { readTurnRows } from "../src/claim.wire.js";
 import { planTurnCommitCore } from "../src/dispatch.core.js";
 import type { ClaimedTurnContext, EngineExecDeps, EngineStore, PermitRow, SignalRow, TurnRows } from "../src/engine.types.js";
 import { evaluateDryRunWouldDenyCore } from "../src/exec.core.js";
@@ -36,6 +38,7 @@ import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { handleLogSnapshot } from "../src/log.wire.js";
 import { grantPermit, revokePermitRow } from "../src/permit.wire.js";
 import { parseRegistryJsonCore } from "../src/registry.core.js";
+import { insertSignalInTxn } from "../src/signal-queue.wire.js";
 import { inImmediateTxn, withReadonlyViewDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
@@ -64,11 +67,15 @@ const CONFIG = JSON.stringify({
   profile: "embedded",
   servers: [],
 });
-const DEPS: EngineExecDeps = { mode: "governance_snapshot", mirror: null, vaultScan: null, sqlViewQuery: null, requireVaultScan: false };
+const DEPS: EngineExecDeps = {
+  mode: "governance_snapshot",
+  mirror: null,
+  vault_scan: null,
+  sql_view_query: null,
+  require_vault_scan: false,
+};
 
 interface CellOpts {
-  readonly module?: string;
-  readonly visibility?: string;
   readonly meta?: JcsObject;
   readonly required_rights?: readonly string[];
   readonly prefetch?: JcsObject;
@@ -77,8 +84,6 @@ interface CellOpts {
 
 const cellEntry = (opts: CellOpts): JcsObject => ({
   doc: "cell",
-  ...(opts.module !== undefined ? { module: opts.module } : {}),
-  ...(opts.visibility !== undefined ? { visibility: opts.visibility } : {}),
   ...(opts.meta !== undefined ? { meta: opts.meta } : {}),
   schema_ver: 1,
   concurrency: { mode: "singleton" },
@@ -123,30 +128,24 @@ const registryObject = (): JcsObject => ({
       subscribes: ["topic.root_events"],
     }),
     kb__public: cellEntry({
-      module: "kb",
-      visibility: "public",
       meta: { module: "kb" },
       required_rights: ["emit:kb__secret.go", "emit:topic.kb__events", "emit:wf__secret.go", "io:probe.echo"],
       prefetch: { summary: { view_id: "kb__summary" } },
       subscribes: ["topic.kb__events"],
     }),
     kb__secret: cellEntry({
-      module: "kb",
-      visibility: "private",
       meta: { module: "wf" },
       required_rights: ["emit:kb__secret.go"],
       prefetch: { summary: { view_id: "kb__summary" } },
       subscribes: ["topic.kb__events"],
     }),
     wf__public: cellEntry({
-      module: "wf",
-      visibility: "public",
       meta: { module: "wf" },
       required_rights: ["emit:kb__secret.go", "emit:kb__public.go", "emit:topic.kb__events", "io:probe.echo"],
       prefetch: { open: { view_id: "kb__open" } },
       subscribes: ["topic.wf__events"],
     }),
-    wf__secret: cellEntry({ module: "wf", visibility: "private", subscribes: ["topic.wf__events"] }),
+    wf__secret: cellEntry({ subscribes: ["topic.wf__events"] }),
   },
   views: {
     kb__summary: viewEntry(),
@@ -300,9 +299,9 @@ const grant = (store: EngineStore, rights: readonly string[]): string =>
 let admitSeq = 0;
 const admitCode = async (
   store: EngineStore,
-  permitId: string,
+  permit_id: string,
   target: string,
-  opts?: { readonly scopeKey?: string; readonly callerModule?: string; readonly viewFence?: string },
+  opts?: { readonly scope_key?: string; readonly callerModule?: string; readonly viewFence?: string },
 ): Promise<string> => {
   admitSeq += 1;
   const seq = admitSeq;
@@ -313,11 +312,11 @@ const admitCode = async (
         target,
         payload: {},
         schema: objSchema,
-        permit_id: permitId,
+        permit_id: permit_id,
         signal_id: `sig_admit_${seq}`,
         corr_id: `corr_admit_${seq}`,
         taint: "clean",
-        scope_key: opts?.scopeKey ?? "tenant",
+        scope_key: opts?.scope_key ?? "tenant",
         ...(opts?.viewFence !== undefined
           ? { precondition: { view_fence: { view_id: opts.viewFence, params: {}, expected_result_sha256: "b".repeat(64) } } }
           : {}),
@@ -333,15 +332,15 @@ const admitCode = async (
 };
 
 describe("registry module/visibility decode", () => {
-  test("cell stamps preserved; views/external_views carry no stamps; modules[] is SSOT", () => {
+  test("cells/views/external_views carry no stamps; modules[].exports is SSOT", () => {
     const reg = registry();
-    expect(reg.cells["kb__secret"]?.module).toBe("kb");
-    expect(reg.cells["kb__secret"]?.visibility).toBe("private");
-    expect(reg.cells["kb__public"]?.visibility).toBe("public");
-    expect(reg.cells["root_cell"]?.module).toBeUndefined();
-    expect(reg.cells["root_cell"]?.visibility).toBeUndefined();
+    expect(reg.cells["kb__secret"]).not.toHaveProperty("module");
+    expect(reg.cells["kb__secret"]).not.toHaveProperty("visibility");
     expect(reg.views["kb__summary"]).not.toHaveProperty("module");
     expect(reg.external_views?.["kb__graph.impact"]).not.toHaveProperty("module");
+    expect(resolveModuleFieldsCore(reg, "cells", "kb__secret")).toEqual({ module: "kb", visibility: "private" });
+    expect(resolveModuleFieldsCore(reg, "cells", "kb__public")).toEqual({ module: "kb", visibility: "public" });
+    expect(resolveModuleFieldsCore(reg, "cells", "root_cell")).toEqual({});
     expect(reg.modules?.map((m) => m.id)).toEqual(["kb", "wf"]);
   });
 
@@ -375,7 +374,7 @@ describe("registry module/visibility decode", () => {
     expect(registry().modules?.map((m) => m.id)).toEqual(["kb", "wf"]);
   });
 
-  test("crafted registry modules fail closed: dup, bad sha, private source, visibility key, stamp mismatch", () => {
+  test("crafted registry modules fail closed: dup, bad sha, private source, visibility key, undeclared owner, ghost export", () => {
     const kb = {
       id: "kb",
       source: "modules/kb",
@@ -402,8 +401,7 @@ describe("registry module/visibility decode", () => {
       withModules([{ ...kb, exports: { ...kb.exports, topics: [] } }, wf]),
       withModules([kb]),
       withModules([]),
-      withModules([{ ...kb, exports: { ...kb.exports, cells: [] } }, wf]),
-      withModules([{ ...kb, exports: { ...kb.exports, cells: ["kb__public", "kb__secret"] } }, wf]),
+      withModules([{ ...kb, exports: { ...kb.exports, cells: ["kb__ghost"] } }, wf]),
       withModules("kb"),
       withModules(null),
     ];
@@ -411,7 +409,7 @@ describe("registry module/visibility decode", () => {
     expect(codeOf(() => parseRegistryJsonCore(withModules([kb, wf])))).toBe("NO_ERROR");
   });
 
-  test("closed, paired, enum, prefix validation rejects spoofed stamps", () => {
+  test("closed schema rejects module/visibility stamp keys", () => {
     const mutate = (fn: (reg: Record<string, unknown>) => void): string => {
       const reg: Record<string, unknown> = JSON.parse(JSON.stringify(registryObject()));
       fn(reg);
@@ -428,18 +426,6 @@ describe("registry module/visibility decode", () => {
         withCells((cells) => {
           const cell = cells["kb__secret"];
           if (cell !== undefined) cell["visibility"] = "isolated";
-        }),
-      ),
-      mutate(
-        withCells((cells) => {
-          const cell = cells["kb__secret"];
-          if (cell !== undefined) Reflect.deleteProperty(cell, "visibility");
-        }),
-      ),
-      mutate(
-        withCells((cells) => {
-          const cell = cells["kb__secret"];
-          if (cell !== undefined) Reflect.deleteProperty(cell, "module");
         }),
       ),
       mutate(
@@ -524,8 +510,8 @@ describe("admission private gate before rights and wildcards", () => {
     const store = openSeededStore();
     try {
       for (const rights of [["*"], ["emit:*"], ["emit:kb__secret.go"], ["emit:kb__*"], ["emit:kb__secret.*"]]) {
-        const permitId = grant(store, rights);
-        expect(await admitCode(store, permitId, "kb__secret.go")).toBe(`${DiagCode.E_CONTRACT_VIOLATION}:1`);
+        const permit_id = grant(store, rights);
+        expect(await admitCode(store, permit_id, "kb__secret.go")).toBe(`${DiagCode.E_CONTRACT_VIOLATION}:1`);
       }
       const queued = withReadonlyViewDb(store, (db) => [
         ...db.all<{ target: string }>("SELECT target FROM signals WHERE status = 'queued'"),
@@ -562,7 +548,7 @@ describe("admission private gate before rights and wildcards", () => {
     const store = openSeededStore();
     try {
       const root = grant(store, ["*"]);
-      expect(await admitCode(store, root, "kb__secret.go", { scopeKey: "other_tenant" })).toBe(`${DiagCode.E_CONTRACT_VIOLATION}:1`);
+      expect(await admitCode(store, root, "kb__secret.go", { scope_key: "other_tenant" })).toBe(`${DiagCode.E_CONTRACT_VIOLATION}:1`);
       const revoked = grant(store, ["*"]);
       expect(revokePermitRow(store, revoked, NOW)).toBe(true);
       expect(await admitCode(store, revoked, "kb__secret.go")).toBe(`${DiagCode.E_CONTRACT_VIOLATION}:1`);
@@ -824,7 +810,7 @@ describe("pre-turn gate and dry-run parity", () => {
       rootBudget: 5,
       continuation: false,
       permitScopeKey: "tenant",
-      scopeKey: "tenant",
+      scope_key: "tenant",
       requiredRight: "emit:kb__secret.go",
       permitRights: ["*"],
       taint: "clean",
@@ -934,14 +920,14 @@ describe("steward repair and passive meta_tags", () => {
     }
   });
 
-  test("meta_tags module filter is passive: private rows included on tag match, stamp ignored", () => {
+  test("meta_tags module filter is passive: private rows included on tag match", () => {
     const store = openSeededStore();
     try {
       inImmediateTxn(store, (db) => {
-        for (const cellType of ["kb__public", "kb__secret", "wf__public", "root_cell"]) {
+        for (const cell_type of ["kb__public", "kb__secret", "wf__public", "root_cell"]) {
           db.run(
             "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, deleted_at, last_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [cellType, "tenant", "_singleton", 1, 1, "clean", "{}", "active", null, NOW],
+            [cell_type, "tenant", "_singleton", 1, 1, "clean", "{}", "active", null, NOW],
           );
         }
       });

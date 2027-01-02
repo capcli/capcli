@@ -25,8 +25,8 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import {
+  bunExecutableOrThrow,
   chmodPath,
-  currentExecPath,
   currentPlatform,
   joinPath,
   makeTempDir,
@@ -42,7 +42,6 @@ import {
   writeAtomicBytes,
   writeStderrJsonLog,
 } from "@capcli/runtime";
-import type { EntityStampCore } from "./modules.core.js";
 import type {
   CellModuleDescriptor,
   ScenarioHarnessArtifacts,
@@ -62,7 +61,7 @@ const pick = (ns) => {
   return undefined;
 };
 const pickResource = (ns) => (Object.hasOwn(ns, "default") ? ns.default : Object.values(ns).find((v) => typeof v === "object" && v !== null));
-const out = { cells: [], resources: [], externalViews: [], errors: {} };
+const out = { cells: [], resources: [], external_views: [], errors: {} };
 for (const p of request.cells) {
   try {
     const mod = pick(await import(p));
@@ -80,11 +79,11 @@ for (const p of request.resources) {
     out.errors[p] = e instanceof Error ? e.message : String(e);
   }
 }
-for (const p of request.externalViews) {
+for (const p of request.external_views) {
   try {
     const mod = pickResource(await import(p));
     if (mod === undefined || typeof mod !== "object" || mod === null) throw new Error("invalid external view descriptor");
-    out.externalViews.push({ spec: mod, file_path: p });
+    out.external_views.push({ spec: mod, file_path: p });
   } catch (e) {
     out.errors[p] = e instanceof Error ? e.message : String(e);
   }
@@ -96,7 +95,7 @@ const SCENARIO_BOOTSTRAP = `import { openEngineStore } from "@capcli/engine";
 import { createScenarioHarness } from "@capcli/governance";
 import { canonicalizeJcs, parseJcs } from "@capcli/protocol";
 const request = parseJcs(await Bun.file(new URL("./scenarios.request.json", import.meta.url)).text());
-const store = openEngineStore(request.snapPath, { kind: "bootstrap" });
+const store = openEngineStore(request.snap_path, { kind: "bootstrap" });
 const out = [];
 for (const s of request.scenarios) {
   try {
@@ -104,7 +103,7 @@ for (const s of request.scenarios) {
     const spec = Object.hasOwn(mod, "default")
       ? mod.default
       : Object.values(mod).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "run") && Object.hasOwn(v, "scope_key"));
-    const harness = createScenarioHarness(store, request.bundleDir, request.artifacts, spec.scope_key, request.startMs, s.module_id ?? undefined);
+    const harness = createScenarioHarness(store, request.bundle_dir, request.artifacts, spec.scope_key, request.start_ms, s.module_id ?? undefined);
     await spec.run(harness);
     await harness.drain();
     out.push({ id: s.id, ok: true, code: "", message: "" });
@@ -120,9 +119,9 @@ await Bun.write(Bun.stdout, canonicalizeJcs({ outcomes: out }));
 `;
 
 interface StagedLoadResult {
-  readonly rawCells: readonly JcsValue[];
-  readonly rawResources: readonly JcsValue[];
-  readonly rawExternalViews: readonly JcsValue[];
+  readonly raw_cells: readonly JcsValue[];
+  readonly raw_resources: readonly JcsValue[];
+  readonly raw_external_views: readonly JcsValue[];
   readonly errors: Readonly<Record<string, string>>;
 }
 
@@ -135,12 +134,12 @@ export function parseLoadResult(text: string): StagedLoadResult {
     {
       cells: { kind: "array", items: { kind: "jcs" }, label: "descriptor loader cells" },
       resources: { kind: "array", items: { kind: "jcs" }, label: "descriptor loader resources" },
-      externalViews: { kind: "array", items: { kind: "jcs" }, label: "descriptor loader externalViews" },
+      external_views: { kind: "array", items: { kind: "jcs" }, label: "descriptor loader external_views" },
       errors: { kind: "object", optional: true },
     },
     { label: "descriptor loader output", code: DiagCode.E_VERIFY_COMPILE, culprit: "cell" },
   );
-  return { rawCells: doc.cells, rawResources: doc.resources, rawExternalViews: doc.externalViews, errors: parseRawErrors(doc.errors) };
+  return { raw_cells: doc.cells, raw_resources: doc.resources, raw_external_views: doc.external_views, errors: parseRawErrors(doc.errors) };
 }
 
 export function parseScenarioOutcomes(text: string): readonly ScenarioRunOutcome[] | null {
@@ -171,7 +170,7 @@ const collectSchemaRefs = (node: SchemaNode | null, path = "$"): readonly Regist
   return self;
 };
 
-export function toRegistryCell(mod: CellModuleDescriptor, stamp?: EntityStampCore): RegistryCellEntry {
+export function toRegistryCell(mod: CellModuleDescriptor): RegistryCellEntry {
   const m = mod.manifest;
   const refs = [
     ...collectSchemaRefs(m.state_schema),
@@ -180,13 +179,11 @@ export function toRegistryCell(mod: CellModuleDescriptor, stamp?: EntityStampCor
   const transitions = fromEntries(
     objectEntries(m.messages).flatMap(([msg, spec]) => (spec.transitions !== undefined ? [[msg, spec.transitions]] : [])),
   );
-  const meta = stamp === undefined ? m.meta : { ...(m.meta ?? {}), module: stamp.module };
   return {
     doc: m.doc,
-    ...(stamp !== undefined ? { module: stamp.module, visibility: stamp.visibility } : {}),
     ...optField("summary", m.summary),
     ...optField("supersedes", m.supersedes),
-    ...(meta !== undefined ? { meta } : {}),
+    ...(m.meta !== undefined ? { meta: m.meta } : {}),
     schema_ver: m.schema_ver,
     concurrency: m.concurrency,
     ...(m.retired ? { retired: true } : {}),
@@ -245,11 +242,11 @@ const decodeLoadedCellDescriptor = (raw: JcsValue): LoadedCellDescriptor | null 
 type DisplayPath = (filePath: string) => string;
 
 export const parseLoadedCellsCore = (
-  rawCells: readonly JcsValue[],
+  raw_cells: readonly JcsValue[],
   displayPath: DisplayPath,
 ): Readonly<Record<string, LoadedCellDescriptor>> => {
   const cells: Record<string, LoadedCellDescriptor> = {};
-  for (const raw of rawCells) {
+  for (const raw of raw_cells) {
     const descriptor = decodeLoadedCellDescriptor(raw);
     if (descriptor === null) failCore(DiagCode.E_VERIFY_COMPILE, "invalid staged cell descriptor", "cell");
     const id = descriptor.manifest.id;
@@ -287,16 +284,16 @@ interface LoadedOwnedCore {
   readonly paths: Readonly<Record<string, string>>;
 }
 
-export interface LoadedResourcesCore extends LoadedOwnedCore {
+interface LoadedResourcesCore extends LoadedOwnedCore {
   readonly resources: Readonly<Record<string, ResourceSpec>>;
 }
 
 export interface LoadedExternalViewsCore extends LoadedOwnedCore {
-  readonly externalViews: Readonly<Record<string, ExternalViewSpec>>;
+  readonly external_views: Readonly<Record<string, ExternalViewSpec>>;
 }
 
 export const parseLoadedResourcesCore = (
-  rawResources: readonly JcsValue[],
+  raw_resources: readonly JcsValue[],
   displayPath: DisplayPath,
   decodeResource: ResourceSpecDecoder,
   ownersByPath: ReadonlyMap<string, string | undefined> = new Map(),
@@ -304,7 +301,7 @@ export const parseLoadedResourcesCore = (
   const resources: Record<string, ResourceSpec> = {};
   const owners: Record<string, string | undefined> = {};
   const pathById: Record<string, string> = {};
-  for (const raw of rawResources) {
+  for (const raw of raw_resources) {
     const descriptor = decodeLoadedResource(raw, decodeResource);
     if (descriptor === null)
       failCore(
@@ -341,33 +338,32 @@ export const buildCellModulesCore = (
   bundleCellIds: ReadonlySet<string> | undefined,
   sourceTextByPath: ReadonlyMap<string, string>,
   bundled: Readonly<Record<string, Uint8Array>>,
-  stampsByCellId: ReadonlyMap<string, EntityStampCore | undefined> = new Map(),
-): { readonly cellModules: Record<string, StagedCellModuleEntry>; readonly registryCells: Record<string, RegistryCellEntry> } => {
-  const cellModules: Record<string, StagedCellModuleEntry> = {};
-  const registryCells: Record<string, RegistryCellEntry> = {};
+): { readonly cell_modules: Record<string, StagedCellModuleEntry>; readonly registry_cells: Record<string, RegistryCellEntry> } => {
+  const cell_modules: Record<string, StagedCellModuleEntry> = {};
+  const registry_cells: Record<string, RegistryCellEntry> = {};
   for (const [id, descriptor] of objectEntries(loadedCells)) {
     const module = { manifest: descriptor.manifest, fixtures: descriptor.fixtures };
-    registryCells[id] = toRegistryCell(module, stampsByCellId.get(id));
+    registry_cells[id] = toRegistryCell(module);
     if (bundleCellIds !== undefined && !bundleCellIds.has(id)) continue;
-    cellModules[id] = {
+    cell_modules[id] = {
       file_path: descriptor.file_path,
       source_text: sourceTextByPath.get(descriptor.file_path) ?? "",
-      workerJsBytes: bundled[id] ?? new Uint8Array(),
+      worker_js_bytes: bundled[id] ?? new Uint8Array(),
       module,
     };
   }
-  return { cellModules, registryCells };
+  return { cell_modules, registry_cells };
 };
 
 export const parseLoadedExternalViewsCore = (
-  rawExternalViews: readonly JcsValue[],
+  raw_external_views: readonly JcsValue[],
   displayPath: DisplayPath,
   ownersByPath: ReadonlyMap<string, string | undefined> = new Map(),
 ): LoadedExternalViewsCore => {
-  const externalViews: Record<string, ExternalViewSpec> = {};
+  const external_views: Record<string, ExternalViewSpec> = {};
   const owners: Record<string, string | undefined> = {};
   const pathByKey: Record<string, string> = {};
-  for (const raw of rawExternalViews) {
+  for (const raw of raw_external_views) {
     let decoded: { readonly file_path: string; readonly spec: JcsValue };
     try {
       decoded = decodeStruct(raw, { file_path: { kind: "string" }, spec: { kind: "jcs" } }, { label: "staged external view descriptor" });
@@ -390,10 +386,10 @@ export const parseLoadedExternalViewsCore = (
         "cell",
       );
     pathByKey[key] = filePath;
-    externalViews[key] = spec;
+    external_views[key] = spec;
     owners[key] = ownersByPath.get(filePath);
   }
-  return { externalViews, owners, paths: pathByKey };
+  return { external_views, owners, paths: pathByKey };
 };
 
 const CELL_BOOTSTRAP_PATH = ".capcli/load-bootstrap.ts";
@@ -443,7 +439,7 @@ async function spawnIsolatedLoader(
   chmodPath(cwd, 0o700);
   try {
     const proc = spawnProcess({
-      cmd: [currentExecPath(), "--smol", "--no-install", "run", bootstrapFile],
+      cmd: [bunExecutableOrThrow(), "--smol", "--no-install", "run", bootstrapFile],
       cwd,
       env: scrubbedEnv(cwd),
       timeoutMs,
@@ -477,7 +473,7 @@ export async function loadStagedExports(
   writeBootstrapFile(
     stagingDir,
     CELL_REQUEST_PATH,
-    JSON.stringify({ cells: cellFilePaths, resources: resourceFilePaths, externalViews: externalViewFilePaths }),
+    JSON.stringify({ cells: cellFilePaths, resources: resourceFilePaths, external_views: externalViewFilePaths }),
   );
   const outcome = await spawnIsolatedLoader(stagingDir, CELL_BOOTSTRAP_PATH, LOAD_TIMEOUT_MS, true);
   if (outcome.code !== 0)
@@ -499,24 +495,24 @@ export async function loadStagedExports(
 
 export async function runScenarioBundle(input: {
   readonly stagingDir: string;
-  readonly bundleDir: string;
-  readonly snapPath: string;
-  readonly scenarioFiles: readonly StagedScenarioFile[];
+  readonly bundle_dir: string;
+  readonly snap_path: string;
+  readonly scenario_files: readonly StagedScenarioFile[];
   readonly harnessArtifacts: ScenarioHarnessArtifacts;
   readonly startMs: number;
 }): Promise<readonly ScenarioRunOutcome[]> {
-  const { stagingDir, bundleDir, snapPath, scenarioFiles, harnessArtifacts, startMs } = input;
-  if (scenarioFiles.length === 0) return [];
+  const { stagingDir, bundle_dir, snap_path, scenario_files, harnessArtifacts, startMs } = input;
+  if (scenario_files.length === 0) return [];
   writeBootstrapFile(stagingDir, SCENARIO_BOOTSTRAP_PATH, SCENARIO_BOOTSTRAP);
   writeBootstrapFile(
     stagingDir,
     SCENARIO_REQUEST_PATH,
     JSON.stringify({
-      bundleDir,
-      snapPath,
-      startMs,
+      bundle_dir,
+      snap_path,
+      start_ms: startMs,
       artifacts: harnessArtifacts,
-      scenarios: scenarioFiles.map((entry) => ({
+      scenarios: scenario_files.map((entry) => ({
         id: entry.file_path,
         file_path: entry.file_path,
         module_id: entry.module_id ?? null,
@@ -551,13 +547,23 @@ export function bundleCellWorkers(stagingDir: string, entryPaths: Readonly<Recor
     writeAtomicBytes(
       wrapper,
       utf8Bytes(
-        `import { runWorkerEntrypoint } from "@capcli/sdk";\nimport * as ns from ${JSON.stringify(relativePosix(parentDir(entryPath), entryPath))};\nconst mod = Object.hasOwn(ns, "default") ? ns.default : Object.values(ns).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "manifest") && Object.hasOwn(v, "handle") && Object.hasOwn(v, "fixtures")) ?? (Object.hasOwn(ns, "manifest") && Object.hasOwn(ns, "handle") && Object.hasOwn(ns, "fixtures") ? { manifest: ns.manifest, handle: ns.handle, fixtures: ns.fixtures, upcastState: ns.upcastState, upcastSignal: ns.upcastSignal } : undefined);\nvoid runWorkerEntrypoint(mod, { readStdin: async () => { let text = ""; process.stdin.setEncoding("utf8"); for await (const chunk of process.stdin) text += chunk; return text; }, readMode: () => (process.env["CAPCLI_WORKER_MODE"] === "upcast" ? "upcast" : "turn"), writeLine: async (line) => { await new Promise((resolve, reject) => { process.stdout.write(line + "\\n", (err) => (err ? reject(err) : resolve())); }); } });\n`,
+        `import { runWorkerEntrypoint } from "@capcli/sdk";\nimport * as ns from ${JSON.stringify(relativePosix(parentDir(entryPath), entryPath))};\nconst mod = Object.hasOwn(ns, "default") ? ns.default : Object.values(ns).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "manifest") && Object.hasOwn(v, "handle") && Object.hasOwn(v, "fixtures")) ?? (Object.hasOwn(ns, "manifest") && Object.hasOwn(ns, "handle") && Object.hasOwn(ns, "fixtures") ? { manifest: ns.manifest, handle: ns.handle, fixtures: ns.fixtures, upcastState: ns.upcastState, upcastSignal: ns.upcastSignal } : undefined);\nvoid runWorkerEntrypoint(mod, { read_stdin: async () => { let text = ""; process.stdin.setEncoding("utf8"); for await (const chunk of process.stdin) text += chunk; return text; }, read_mode: () => (process.env["CAPCLI_WORKER_MODE"] === "upcast" ? "upcast" : "turn"), write_line: async (line) => { await new Promise((resolve, reject) => { process.stdout.write(line + "\\n", (err) => (err ? reject(err) : resolve())); }); } });\n`,
       ),
       { mode: 0o600 },
     );
     try {
       const res = spawnSyncProcess(
-        [currentExecPath(), "--smol", "--no-install", "build", "--target=bun", "--conditions=worker", "--minify", "--format=esm", wrapper],
+        [
+          bunExecutableOrThrow(),
+          "--smol",
+          "--no-install",
+          "build",
+          "--target=bun",
+          "--conditions=worker",
+          "--minify",
+          "--format=esm",
+          wrapper,
+        ],
         { cwd: stagingDir, env: scrubbedEnv(stagingDir) },
       );
       if (res.exitCode !== 0)

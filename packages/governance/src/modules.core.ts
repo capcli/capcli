@@ -4,7 +4,7 @@ import {
   type Diagnostic,
   type DiagnosticCode,
   type DiagnosticOptions,
-  type EntityVisibility,
+  type ModuleEntityKind,
   type ModuleManifestEntry,
   type RegistryJson,
   type SchemaNode,
@@ -22,8 +22,6 @@ export const diagCore = (code: DiagnosticCode, remedy: string, extra?: Diagnosti
 
 export const toStageDiagnosticCore = (err: Error | string, fallbackCode: DiagnosticCode): Diagnostic =>
   err instanceof CapcliDomainError ? err.diagnostic : diagCore(fallbackCode, String(err));
-
-type ModuleExportKind = "cells" | "views" | "external_views" | "resources";
 
 interface ModulePathClass {
   readonly module_id: string;
@@ -57,12 +55,12 @@ export function moduleOwnerOfPathCore(relPath: string): string | undefined {
 export interface ModuleIndexCore {
   readonly ids: readonly string[];
   readonly by_id: ReadonlyMap<string, ModuleManifestEntry>;
-  readonly exports: Readonly<Record<ModuleExportKind, ReadonlySet<string>>>;
+  readonly exports: Readonly<Record<ModuleEntityKind, ReadonlySet<string>>>;
 }
 
 export function buildModuleIndexCore(modules: readonly ModuleManifestEntry[] | undefined): ModuleIndexCore {
   const list = modules ?? [];
-  const collect = (kind: ModuleExportKind): ReadonlySet<string> => new Set(list.flatMap((entry) => [...entry.exports[kind]]));
+  const collect = (kind: ModuleEntityKind): ReadonlySet<string> => new Set(list.flatMap((entry) => [...entry.exports[kind]]));
   return {
     ids: list.map((entry) => entry.id),
     by_id: new Map(list.map((entry) => [entry.id, entry])),
@@ -78,19 +76,9 @@ export function buildModuleIndexCore(modules: readonly ModuleManifestEntry[] | u
 export const qualifiedModuleOfCore = (entityId: string): string | undefined =>
   isModuleIdQualifiedCore(entityId) ? entityId.slice(0, entityId.indexOf("__")) : undefined;
 
-export function visibilityOfCore(
-  index: ModuleIndexCore,
-  kind: ModuleExportKind,
-  entityKey: string,
-  ownerModule: string | undefined,
-): EntityVisibility | undefined {
-  if (ownerModule === undefined) return undefined;
-  return index.exports[kind].has(entityKey) ? "public" : "private";
-}
-
 export function isPrivateModuleEntityCore(
   index: ModuleIndexCore,
-  kind: ModuleExportKind,
+  kind: ModuleEntityKind,
   entityKey: string,
   callerModule: string | undefined,
 ): boolean {
@@ -201,7 +189,7 @@ const checkRightCore = (index: ModuleIndexCore, cellId: string, callerModule: st
   }
   if (right.startsWith("view:")) {
     const target = right.slice(5);
-    const kind: ModuleExportKind = target.includes(".") ? "external_views" : "views";
+    const kind: ModuleEntityKind = target.includes(".") ? "external_views" : "views";
     return isPrivateModuleEntityCore(index, kind, target, callerModule)
       ? [scopeDiagCore(`${label} references private module view ${target}`)]
       : [];
@@ -265,7 +253,7 @@ export function assertNoDiagsCore(diags: readonly Diagnostic[]): void {
 const checkCellScopeCore = (index: ModuleIndexCore, registry: RegistryJson, cellId: string): readonly Diagnostic[] => {
   const cell = cellOf(registry, cellId);
   if (cell === undefined) return [];
-  const caller = cell.module;
+  const caller = ownerModuleOfCore(index, "cells", cellId);
   return [
     ...cell.required_rights.flatMap((right) => checkRightCore(index, cellId, caller, right)),
     ...objectEntries(cell.messages).flatMap(([msg, spec]) => checkMessageScopeCore(index, cellId, caller, msg, spec)),
@@ -344,7 +332,7 @@ const checkResourceScopeCore = (
 export function checkModuleScopeCore(
   index: ModuleIndexCore,
   registry: RegistryJson,
-  resourceOwners: Readonly<Record<string, string | undefined>>,
+  resource_owners: Readonly<Record<string, string | undefined>>,
 ): readonly Diagnostic[] {
   if (index.ids.length === 0) return [];
   return [
@@ -353,7 +341,7 @@ export function checkModuleScopeCore(
       .flatMap((cellId) => checkCellScopeCore(index, registry, cellId)),
     ...Object.keys(registry.resources)
       .sort(cmpLex)
-      .flatMap((resourceId) => checkResourceScopeCore(index, registry, resourceId, resourceOwners[resourceId])),
+      .flatMap((resourceId) => checkResourceScopeCore(index, registry, resourceId, resource_owners[resourceId])),
     ...objectEntries(registry.views).flatMap(([viewId, view]) =>
       view.key_cell !== undefined && isPrivateModuleEntityCore(index, "cells", view.key_cell, ownerModuleOfCore(index, "views", viewId))
         ? [scopeDiagCore(`view ${viewId} key_cell references private module cell ${view.key_cell}`)]
@@ -376,7 +364,7 @@ export function checkModuleExportsResolveCore(
   return entries.flatMap((moduleId) => {
     const entry = index.by_id.get(moduleId);
     if (entry === undefined) return [];
-    const kinds: readonly ModuleExportKind[] = ["cells", "views", "external_views", "resources"];
+    const kinds: readonly ModuleEntityKind[] = ["cells", "views", "external_views", "resources"];
     return kinds.flatMap((kind) =>
       entry.exports[kind]
         .filter((key) => !present[kind].has(key))
@@ -385,49 +373,20 @@ export function checkModuleExportsResolveCore(
   });
 }
 
-export interface EntityStampCore {
-  readonly module: string;
-  readonly visibility: EntityVisibility;
-}
-
-export function deriveStampCore(
-  index: ModuleIndexCore,
-  kind: ModuleExportKind,
-  entityKey: string,
-  ownerModule: string | undefined,
-): EntityStampCore | undefined {
-  const visibility = visibilityOfCore(index, kind, entityKey, ownerModule);
-  if (ownerModule === undefined || visibility === undefined) return undefined;
-  return { module: ownerModule, visibility };
-}
-
-function ownerModuleOfCore(index: ModuleIndexCore, kind: ModuleExportKind, entityKey: string): string | undefined {
+function ownerModuleOfCore(index: ModuleIndexCore, kind: ModuleEntityKind, entityKey: string): string | undefined {
   const head = kind === "external_views" ? (entityKey.split(".")[0] ?? "") : entityKey;
   const namespace = qualifiedModuleOfCore(head);
   return namespace !== undefined && index.by_id.has(namespace) ? namespace : undefined;
 }
 
-export function stampOfCore(index: ModuleIndexCore, kind: ModuleExportKind, entityKey: string): EntityStampCore | undefined {
-  return deriveStampCore(index, kind, entityKey, ownerModuleOfCore(index, kind, entityKey));
-}
-
-export function stampOfRegistryCore(registry: RegistryJson | null, kind: ModuleExportKind, entityKey: string): EntityStampCore | undefined {
-  if (registry === null) return undefined;
-  const index = buildModuleIndexCore(registry.modules);
-  const derived = stampOfCore(index, kind, entityKey);
-  if (derived !== undefined) return derived;
-  const cell = kind === "cells" ? registry.cells[entityKey] : undefined;
-  return cell?.module === undefined ? undefined : { module: cell.module, visibility: cell.visibility ?? "private" };
-}
-
 export function entityVisibleCore(
   index: ModuleIndexCore,
   audience: { readonly kind: "public" } | { readonly kind: "module"; readonly module_id: string },
-  kind: ModuleExportKind,
+  kind: ModuleEntityKind,
   entityKey: string,
 ): boolean {
-  const stamp = stampOfCore(index, kind, entityKey);
-  if (stamp === undefined) return true;
-  if (audience.kind === "module" && audience.module_id === stamp.module) return true;
-  return stamp.visibility === "public";
+  const owner = ownerModuleOfCore(index, kind, entityKey);
+  if (owner === undefined) return true;
+  if (audience.kind === "module" && audience.module_id === owner) return true;
+  return index.exports[kind].has(entityKey);
 }

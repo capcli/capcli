@@ -1,4 +1,5 @@
 import {
+  type DecodedTransportResult,
   DiagCode,
   type JcsValue,
   type SourceArchive,
@@ -34,7 +35,7 @@ import {
   writeConfinedFile,
 } from "@capcli/runtime";
 import type { TransportInvocationInput } from "@dyffr/contracts";
-import { invocationWithWireArg, resolveSessionId } from "./cli-parse.core.js";
+import { invocationWithTransportArg, resolveSessionId } from "./cli-parse.core.js";
 import type { BlobPutResult, ClientInvocation } from "./client.types.js";
 import { formatControlResult } from "./format.core.js";
 import { isDryRunInput, uploadBlob } from "./rpc.wire.js";
@@ -47,8 +48,6 @@ export function readStdinText(): string | null {
 
 export const writeClientFile = (workspace_dir: string, rel_path: string, bytes: Uint8Array): void =>
   writeConfinedFile(workspace_dir, rel_path, bytes, { mode: 0o644, dirMode: 0o755 });
-
-export { filterArchiveEntries };
 
 export function collectVerifyArchive(workspace_dir: string, slice?: string): SourceArchive {
   const entries = collectArchiveEntries(workspace_dir, { hardlinkOwner: (path) => archivePathModule(path) ?? "" });
@@ -113,15 +112,19 @@ async function resolvePayloadArg(raw_arg: string, workspace_dir: string, upload?
 
 export async function resolveInlineJsonArg(invocation: ClientInvocation, workspace_dir: string): Promise<ClientInvocation> {
   let current = invocation;
-  const is_secret_set = current.positional[0] === "secret-set" || (current.positional[0] === "secret" && current.positional[1] === "set");
-  if (current.verb === "permit" && is_secret_set && current.wire_args["secret_value"] === undefined && !stdinIsTty()) {
+  if (
+    current.verb === "permit" &&
+    current.transport.args["sub"] === "secret-set" &&
+    current.transport.args["secret_value"] === undefined &&
+    !stdinIsTty()
+  ) {
     const secret = readFdText(0).trimEnd();
-    if (secret.length > 0) current = invocationWithWireArg(current, "secret_value", secret);
+    if (secret.length > 0) current = invocationWithTransportArg(current, "secret_value", secret);
   }
   if (current.verb === "permit") return current;
   const key = INLINE_JSON_KEYS[current.verb];
   if (key === undefined) return current;
-  const raw = current.wire_args[key];
+  const raw = current.transport.args[key];
   if (typeof raw === "string" && (raw.startsWith("{") || raw.startsWith("["))) {
     try {
       parseJcs(raw);
@@ -141,7 +144,7 @@ export async function resolveInlineJsonArg(invocation: ClientInvocation, workspa
       remedy: `pipe JSON via stdin for ${current.verb} ${key} -`,
       culprit: "caller",
     });
-  return invocationWithWireArg(current, key, resolved);
+  return invocationWithTransportArg(current, key, resolved);
 }
 
 export async function buildTransportRpcLine(
@@ -218,7 +221,7 @@ export async function deliverRemoteResult(
   read_only: boolean,
   on_ok: (res: TransportInvocationResult, client_files: Readonly<Record<string, string>>) => Promise<void>,
 ): Promise<TransportInvocationResult> {
-  let decoded: ReturnType<typeof decodeTransportResult>;
+  let decoded: DecodedTransportResult;
   try {
     decoded = decodeTransportResult(raw);
   } catch (decode_err) {

@@ -25,6 +25,7 @@ import {
   concatBytes,
   createCapcliError,
   createDiagnostic,
+  decodeStruct,
   extractPartitionKeyFromPayload,
   findCliFlagSpec,
   getDiagnosticExitCode,
@@ -37,7 +38,6 @@ import {
   parseSystemManifest,
   parseTargetPrefix,
   pickOneOf,
-  reqStr,
   resolveCommandSpec,
   stripBearerPrefix,
 } from "../src/index.js";
@@ -230,7 +230,9 @@ describe("protocol command specs and coercion", () => {
   test("CAPCLI_VERSION matches the cli package version", () => {
     const pkg = parseJcs(readFileSync(new URL("../../cli/package.json", import.meta.url), "utf8"));
     if (!isJcsObject(pkg)) throw new Error("cli package.json must be an object");
-    expect<string>(CAPCLI_VERSION).toBe(reqStr(pkg, "version"));
+    expect<string>(CAPCLI_VERSION).toBe(
+      decodeStruct({ version: pkg["version"] }, { version: { kind: "string" } }, { label: "pkg" }).version,
+    );
     expect(CAPCLI_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
   });
 });

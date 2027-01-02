@@ -130,9 +130,9 @@ describe("collectSecretLeafStrings and scrubSecretLeafStrings", () => {
 });
 
 const turnCtx = (schema: SchemaNode): ClaimedTurnContext => ({
-  cellType: "order",
+  cell_type: "order",
   cellMode: "singleton",
-  partitionKey: "_singleton",
+  partition_key: "_singleton",
   cellTaint: "clean",
   lastTs: 0,
   preStateJson: null,
@@ -228,14 +228,14 @@ describe("ctx.log secret redaction before journal persistence", () => {
       const deps: EngineExecDeps = {
         mode: "embedded",
         mirror: null,
-        vaultScan: async (text) =>
+        vault_scan: async (text) =>
           text.includes("vault-token-999")
             ? { leaked: true, confidence: "high", kind: "raw", redacted: text.replaceAll("vault-token-999", "[REDACTED]") }
             : { leaked: false },
-        sqlViewQuery: async () => {
+        sql_view_query: async () => {
           throw new Error("no sql view in finalize fixture");
         },
-        requireVaultScan: false,
+        require_vault_scan: false,
       };
       const result = await finalizeTurnExecution({
         store,
@@ -371,11 +371,11 @@ process.stdout.write(JSON.stringify({
       const deps: EngineExecDeps = {
         mode: "embedded",
         mirror: null,
-        vaultScan: async () => ({ leaked: false }),
-        sqlViewQuery: async () => {
+        vault_scan: async () => ({ leaked: false }),
+        sql_view_query: async () => {
           throw new Error("no sql view in dispatch fixture");
         },
-        requireVaultScan: false,
+        require_vault_scan: false,
       };
       insertSignal("sig_a", "TAX-LIVE-444");
       expect((await runDispatchTick(store, bundleDir, 2_000, undefined, deps)).committed).toBe(1);

@@ -1,6 +1,5 @@
-import type { Effect, Int, JcsObject } from "@capcli/protocol";
-import { reqNum, reqStr } from "@capcli/protocol";
-import type { CellMessages, CellStates, CellTurnCtx } from "@capcli/sdk";
+import type { CellContext, Effect, Int, JcsObject, Taint } from "@capcli/protocol";
+import type { CellMessages, CellStates, ContractIoMap, ContractSendMap } from "@capcli/sdk";
 import { int } from "@capcli/sdk";
 import { computePlatformSplits } from "../../../lib/escrow_math.core.js";
 
@@ -22,8 +21,11 @@ export interface RiskPolicyRow {
   readonly freeze_captures: boolean;
 }
 
-const readRow = <T>(row: JcsObject | undefined, fn: (row: JcsObject) => T): T | undefined => {
-  if (!row) return undefined;
+const numValue = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0) ? value : undefined;
+
+const readRow = <T>(row: JcsObject | undefined, fn: (row: JcsObject) => T | undefined): T | undefined => {
+  if (row === undefined) return undefined;
   try {
     return fn(row);
   } catch {
@@ -32,14 +34,21 @@ const readRow = <T>(row: JcsObject | undefined, fn: (row: JcsObject) => T): T | 
 };
 
 export const readBuyerRisk = (row: JcsObject | undefined): BuyerRiskRow | undefined =>
-  readRow(row, (r) => ({
-    account_id: reqStr(r, "account_id"),
-    blocked: reqNum(r, "blocked") === 1,
-    manual_review: reqNum(r, "manual_review") === 1,
-  }));
+  readRow(row, (row) => {
+    const account_id = row["account_id"];
+    const blocked = numValue(row["blocked"]);
+    const manual_review = numValue(row["manual_review"]);
+    if (typeof account_id !== "string" || blocked === undefined || manual_review === undefined) return undefined;
+    return { account_id, blocked: blocked === 1, manual_review: manual_review === 1 };
+  });
 
 export const readRiskPolicy = (row: JcsObject | undefined): RiskPolicyRow | undefined =>
-  readRow(row, (r) => ({ high_value_cents: reqNum(r, "high_value_cents"), freeze_captures: reqNum(r, "freeze_captures") === 1 }));
+  readRow(row, (row) => {
+    const high_value_cents = numValue(row["high_value_cents"]);
+    const freeze_captures = numValue(row["freeze_captures"]);
+    if (high_value_cents === undefined || freeze_captures === undefined) return undefined;
+    return { high_value_cents, freeze_captures: freeze_captures === 1 };
+  });
 
 export const approvalReason = (
   policy: RiskPolicyRow | undefined,
@@ -92,7 +101,15 @@ export const buildInitialEscrowState = (p: CheckoutPayload, corr_id: string): Es
     1,
   );
 
-export type EscrowOrderCtx = CellTurnCtx<"escrow_order", "partitioned", EscrowOrderState, EscrowSelfMsg>;
+export type EscrowOrderCtx = CellContext<
+  "partitioned",
+  EscrowOrderState,
+  EscrowSelfMsg,
+  Taint,
+  ContractSendMap,
+  ContractIoMap,
+  "escrow_order"
+>;
 
 export const failWith = (ctx: EscrowOrderCtx, reason: string): readonly Effect[] => [ctx.fail(reason)];
 

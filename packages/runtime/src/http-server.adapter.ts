@@ -7,6 +7,7 @@ import {
   type RawHttpResponse,
   type RawHttpServerHandle,
   type RawHttpServerOptions,
+  type UrlLike,
   createCapcliError,
   parseUrl,
 } from "@capcli/protocol";
@@ -94,7 +95,7 @@ export function startHttpServer(
     const headers = headersRecord(req.headers);
     const body = await readBody(req, headers);
     if (body instanceof Response) return body;
-    let url: ReturnType<typeof parseUrl>;
+    let url: UrlLike;
     try {
       url = parseUrl(req.url, "http://127.0.0.1");
     } catch {

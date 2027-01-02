@@ -57,13 +57,13 @@ const stripe: ResourceSpec = {
 };
 
 const artifacts: ScenarioHarnessArtifacts = {
-  systemManifest: parseSystemManifest(null),
-  registryCells: { escrow_order: cellEntry },
+  system_manifest: parseSystemManifest(null),
+  registry_cells: { escrow_order: cellEntry },
   views: {},
   resources: { stripe },
-  externalViews: {},
-  resourceOwners: {},
-  cellManifests: {},
+  external_views: {},
+  resource_owners: {},
+  cell_manifests: {},
 };
 
 const instanceConfigJson = JSON.stringify({

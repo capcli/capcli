@@ -5,7 +5,7 @@ import type { WaitOutcome } from "./system.types.js";
 import type { CaughtFailure, Diagnostic, DiagnosticCode, ExitCode, RpcErrorPayload, SnapshotFrame, SyncFrameShape } from "./wire.types.js";
 import type { TransportInvocationResult, TransportOutcome } from "./wire.types.js";
 
-export const getDiagnosticExitCode = (code: DiagnosticCode): ExitCode => DIAGNOSTIC_META[code][1];
+export const getDiagnosticExitCode = (code: DiagnosticCode): ExitCode => DIAGNOSTIC_META[code].exit_code;
 
 export const findDiagnosticCode = (raw: string): DiagnosticCode | undefined => DIAGNOSTIC_CODES.find((code) => code === raw);
 
@@ -122,10 +122,10 @@ export const formatErrLineCore = (
   code: string,
   remedy: string,
   span?: { readonly file: string; readonly line: number; readonly col: number },
-  nextCmd?: string,
+  next_command?: string,
 ): string => {
   const path = span !== undefined ? ` path="${span.file}:${span.line}:${span.col}"` : "";
-  const fullRemedy = nextCmd !== undefined && nextCmd.length > 0 ? `${remedy} (${nextCmd})` : remedy;
+  const fullRemedy = next_command !== undefined && next_command.length > 0 ? `${remedy} (${next_command})` : remedy;
   return `! err=${code}${path} remedy=${JSON.stringify(fullRemedy)}`;
 };
 
@@ -180,9 +180,9 @@ function mapCapcliFailure(
   failure: Extract<CaughtFailure, { readonly kind: "capcli" }>,
   trace_id: string,
 ): TransportInvocationResult<SnapshotFrame> {
-  const nextCmd = failure.diagnostic.next_command;
-  const isInspectNext = nextCmd !== undefined && (nextCmd.startsWith("capcli inspect ") || nextCmd.startsWith("inspect "));
-  const hint = isInspectNext ? `${failure.diagnostic.remedy} (${nextCmd} for full trace)` : failure.diagnostic.remedy;
+  const next_command = failure.diagnostic.next_command;
+  const isInspectNext = next_command !== undefined && (next_command.startsWith("capcli inspect ") || next_command.startsWith("inspect "));
+  const hint = isInspectNext ? `${failure.diagnostic.remedy} (${next_command} for full trace)` : failure.diagnostic.remedy;
   const details: Pick<RpcErrorPayload, "retry_after_ms" | "expected" | "actual" | "op_id"> = {
     ...(failure.diagnostic.retry_after_ms !== undefined ? { retry_after_ms: failure.diagnostic.retry_after_ms } : {}),
     ...expectedDetail(failure.diagnostic),

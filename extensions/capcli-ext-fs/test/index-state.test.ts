@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isPlainRecord } from "@capcli/protocol";
+import { isJcsObject } from "@capcli/protocol";
 import type { BundleCellSchema, JcsObject, SchemaNode } from "@capcli/protocol";
 import { FsDiagError } from "../src/errno.core.js";
 import { FsStateIndex } from "../src/index-state.wire.js";
@@ -135,11 +135,11 @@ const snapshotPage = (
   seq: number,
   hasMore = false,
   nextCursor: string | null = null,
-  bundleSha = "a".repeat(64),
+  bundle_sha = "a".repeat(64),
 ): unknown => ({
   entries,
   snapshot_commit_seq: seq,
-  bundle_sha: bundleSha,
+  bundle_sha: bundle_sha,
   has_more: hasMore,
   next_cursor: nextCursor,
 });
@@ -292,9 +292,9 @@ describe("bundle.schema decode and projection", () => {
     expect(() => decodeBundleSchema({ bundle_sha256: null, cells: {}, views: {}, resources: {} })).toThrow(FsDiagError);
     expect(() => decodeBundleSchema({ bundle_sha256: null, cells: { x: { schema_ver: 1 } }, views: {} })).toThrow(/decode failed/);
     const bad = bundleSchema();
-    const cells = isPlainRecord(bad) ? bad["cells"] : undefined;
-    const buyer = isPlainRecord(cells) ? cells["buyer"] : undefined;
-    if (isPlainRecord(buyer)) Object.assign(buyer, { field_classes: { id: "bogus" } });
+    const cells = isJcsObject(bad) ? bad["cells"] : undefined;
+    const buyer = isJcsObject(cells) ? cells["buyer"] : undefined;
+    if (isJcsObject(buyer)) Object.assign(buyer, { field_classes: { id: "bogus" } });
     expect(() => decodeBundleSchema(bad)).toThrow(/field_classes\.id must be one of: key, identity, semantic, volatile, secret, noise/);
   });
 
@@ -365,7 +365,7 @@ describe("state index bootstrap and tail", () => {
     await index.bootstrap();
     const tombstone = index.get("buyer", "acct_1");
     expect(tombstone?.doc).toBeNull();
-    expect(tombstone?.deletedAt).toBe(5000);
+    expect(tombstone?.deleted_at).toBe(5000);
     expect(index.expectedEpochFor("buyer", "acct_1")).toBe(2);
     expect(index.expectedEpochFor("buyer", "never_existed")).toBe(0);
     expect(index.list("buyer")).toHaveLength(0);
@@ -390,7 +390,7 @@ describe("state index bootstrap and tail", () => {
     expect(index.expectedEpochFor("buyer", "acct_1")).toBe(2);
     await index.syncOnce();
     expect(index.get("buyer", "acct_1")?.doc).toBeNull();
-    expect(index.get("buyer", "acct_1")?.deletedAt).toBe(5000);
+    expect(index.get("buyer", "acct_1")?.deleted_at).toBe(5000);
     expect(index.expectedEpochFor("buyer", "acct_1")).toBe(3);
     await index.syncOnce();
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Reborn" });
@@ -405,7 +405,7 @@ describe("state index bootstrap and tail", () => {
     await index.bootstrap();
     const orphan = index.get("buyer", "acct_1");
     expect(orphan?.doc).toBeNull();
-    expect(orphan?.deletedAt).toBeNull();
+    expect(orphan?.deleted_at).toBeNull();
     expect(orphan?.orphan).toBe(true);
     expect(orphan?.evicted).toBe(false);
     expect(index.expectedEpochFor("buyer", "acct_1")).toBe(2);
@@ -426,7 +426,7 @@ describe("state index bootstrap and tail", () => {
     const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     expect(index.get("buyer", "orphan_1")?.orphan).toBe(true);
-    expect(index.get("buyer", "orphan_1")?.deletedAt).toBeNull();
+    expect(index.get("buyer", "orphan_1")?.deleted_at).toBeNull();
     expect(index.expectedEpochFor("buyer", "orphan_1")).toBe(4);
     expect(index.list("buyer")).toHaveLength(1);
   });
@@ -529,7 +529,7 @@ describe("rebuild and views", () => {
     const syncing = index.syncOnce();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Old" });
-    expect(index.bundleSha256).toBe("a".repeat(64));
+    expect(index.bundle_sha256).toBe("a".repeat(64));
     expect(index.generation).toBe(1);
     releaseSnapshot?.();
     const result = await syncing;
@@ -537,7 +537,7 @@ describe("rebuild and views", () => {
     expect(result.generation).toBe(2);
     expect(index.generation).toBe(2);
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "New" });
-    expect(index.bundleSha256).toBe("b".repeat(64));
+    expect(index.bundle_sha256).toBe("b".repeat(64));
   });
 
   test("failed rebuild keeps the old index serving, generation unchanged", async () => {
@@ -577,7 +577,7 @@ describe("rebuild and views", () => {
     expect(index.get("buyer", "acct_1")?.doc).toMatchObject({ name: "Ada" });
     expect(index.cursor).toBe(10);
     expect(index.generation).toBe(1);
-    expect(index.bundleSha256).toBe("a".repeat(64));
+    expect(index.bundle_sha256).toBe("a".repeat(64));
   });
 
   test("rebuild whose fresh initial sync fails keeps old index serving", async () => {
@@ -618,7 +618,7 @@ describe("rebuild and views", () => {
     await index.bootstrap();
     await expect(index.syncOnce()).rejects.toMatchObject({ code: "E_IO_UPSTREAM" });
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Old" });
-    expect(index.bundleSha256).toBe("a".repeat(64));
+    expect(index.bundle_sha256).toBe("a".repeat(64));
     expect(index.generation).toBe(1);
     expect(index.cursor).toBe(10);
   });
@@ -747,7 +747,7 @@ describe("rebuild and views", () => {
     expect(fake.callsFor("query")[0]).toEqual({ view: "buyer_queue", params: { min_rank: 1 } });
     armed = true;
     await index.syncOnce();
-    expect(index.bundleSha256).toBe("b".repeat(64));
+    expect(index.bundle_sha256).toBe("b".repeat(64));
     await index.queryView("buyer_queue", { min_rank: 1 });
     expect(queryCalls).toBe(2);
     await expect(index.queryView("missing_view")).rejects.toMatchObject({ code: "E_CONTRACT_VIOLATION" });
@@ -776,7 +776,7 @@ describe("rebuild and views", () => {
     tailArmed = true;
     const synced = await index.syncOnce();
     expect(synced.applied).toBe(1);
-    expect(index.bundleSha256).toBe("a".repeat(64));
+    expect(index.bundle_sha256).toBe("a".repeat(64));
     expect(await index.queryView("buyer_queue")).toEqual([{ id: "acct_1", name: "Grace" }]);
     expect(queryCalls).toBe(2);
   });
@@ -820,7 +820,7 @@ describe("rebuild and views", () => {
         cleared = true;
       },
     };
-    const index = new FsStateIndex(fake, { scope_key: "tenant_a", timer, pollIntervalMs: 250 });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a", timer, poll_interval_ms: 250 });
     await index.bootstrap();
     const tailBefore = fake.callsFor("log.tail").length;
     index.start();
@@ -877,7 +877,7 @@ describe("scope, race, and pagination guards", () => {
       .on("log.tail", () => tailBatch([], 10));
     const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
-    expect(index.bundleSha256).toBe("b".repeat(64));
+    expect(index.bundle_sha256).toBe("b".repeat(64));
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Settled" });
     expect(snapshotCalls).toBe(2);
   });
@@ -920,22 +920,22 @@ describe("scope, race, and pagination guards", () => {
       .on("bundle.schema", () => bundleSchema())
       .on("log.snapshot", () => snapshotPage([row({ partition_key: "acct_1" }), row({ partition_key: "acct_2" })], 10))
       .on("log.tail", () => tailBatch([], 10));
-    const index = new FsStateIndex(fake, { scope_key: "tenant_a", maxRows: 1 });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a", max_rows: 1 });
     await expect(index.bootstrap()).rejects.toMatchObject({ code: "E_CURSOR_EXPIRED" });
-    expect(index.rowCount).toBe(0);
-    expect(() => new FsStateIndex(fake, { scope_key: "tenant_a", maxRows: 0 })).toThrow(/maxRows/);
+    expect(index.row_count).toBe(0);
+    expect(() => new FsStateIndex(fake, { scope_key: "tenant_a", max_rows: 0 })).toThrow(/max_rows/);
   });
 
-  test("scope_key is required and pollIntervalMs zero rejects", () => {
+  test("scope_key is required and poll_interval_ms zero rejects", () => {
     const fake = baseFake();
     expect(() => new FsStateIndex(fake, { scope_key: "" })).toThrow(/scope_key is required/);
-    expect(() => new FsStateIndex(fake, { scope_key: "tenant_a", pollIntervalMs: 0 })).toThrow(/pollIntervalMs/);
+    expect(() => new FsStateIndex(fake, { scope_key: "tenant_a", poll_interval_ms: 0 })).toThrow(/poll_interval_ms/);
   });
 
   test("schema names reject proto, reserved, and duplicate columns", () => {
     const withCell = (name: string): unknown => {
       const schema = bundleSchema();
-      if (!isPlainRecord(schema) || !isPlainRecord(schema["cells"])) throw new Error("fixture shape");
+      if (!isJcsObject(schema) || !isJcsObject(schema["cells"])) throw new Error("fixture shape");
       const buyer = schema["cells"]["buyer"];
       Object.assign(schema, { cells: { [name]: buyer } });
       return schema;
@@ -944,8 +944,7 @@ describe("scope, race, and pagination guards", () => {
     expect(() => decodeBundleSchema(withCell("con"))).toThrow(/snake_case/);
     expect(() => decodeBundleSchema(withCell("Buyer"))).toThrow(/snake_case/);
     const dup = bundleSchema();
-    if (!isPlainRecord(dup) || !isPlainRecord(dup["views"]) || !isPlainRecord(dup["views"]["buyer_queue"]))
-      throw new Error("fixture shape");
+    if (!isJcsObject(dup) || !isJcsObject(dup["views"]) || !isJcsObject(dup["views"]["buyer_queue"])) throw new Error("fixture shape");
     Object.assign(dup["views"]["buyer_queue"], {
       columns: [
         { name: "id", type: "string", field_class: "key" },

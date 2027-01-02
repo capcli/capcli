@@ -35,22 +35,16 @@ describe("createSemaphore/createAsyncLock", () => {
     const sem = createSemaphore(2);
     expect(sem.max).toBe(2);
     const order: string[] = [];
-    let releaseFirst: () => void = () => undefined;
-    let releaseSecond: () => void = () => undefined;
-    const first = sem.run(
-      () =>
-        new Promise<void>((resolve) => {
-          order.push("first-start");
-          releaseFirst = resolve;
-        }),
-    );
-    const second = sem.run(
-      () =>
-        new Promise<void>((resolve) => {
-          order.push("second");
-          releaseSecond = resolve;
-        }),
-    );
+    const firstGate = Promise.withResolvers<void>();
+    const secondGate = Promise.withResolvers<void>();
+    const first = sem.run(() => {
+      order.push("first-start");
+      return firstGate.promise;
+    });
+    const second = sem.run(() => {
+      order.push("second");
+      return secondGate.promise;
+    });
     const third = sem.run(async () => {
       order.push("third");
     });
@@ -58,10 +52,10 @@ describe("createSemaphore/createAsyncLock", () => {
     expect(sem.active).toBe(2);
     expect(sem.waiting).toBe(1);
     expect(sem.tryAcquire()).toBeNull();
-    releaseFirst();
+    firstGate.resolve();
     await Bun.sleep(10);
     expect(order).toEqual(["first-start", "second", "third"]);
-    releaseSecond();
+    secondGate.resolve();
     await Promise.all([first, second, third]);
     expect(order).toEqual(["first-start", "second", "third"]);
     expect(sem.active).toBe(0);
@@ -341,7 +335,7 @@ describe("pinned http redirect and signal", () => {
       },
     });
     try {
-      const base = { headers: {}, https_only: false, maxBytes: 1024, timeoutMs: 5000 };
+      const base = { headers: {}, https_only: false, max_bytes: 1024, timeout_ms: 5000 };
       const manual = await pinnedHttpRequest(
         { ...base, url: `http://127.0.0.1:${server.port}/redir`, method: "GET" },
         { allow_loopback: true },

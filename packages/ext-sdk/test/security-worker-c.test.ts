@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DiagCode } from "@capcli/protocol";
-import { runExtension, s, sinkExtension, viewExtension } from "../src/index.js";
+import { s } from "@capcli/sdk";
+import { runExtension, sinkExtension, viewExtension } from "../src/index.js";
 import { createMemoryWireTransport, testExtension } from "../src/test.js";
 
 const codeOf = (err: unknown): string | undefined => {
@@ -109,10 +110,10 @@ describe("worker c ext-sdk regressions", () => {
     const harness = await testExtension(spec);
     try {
       harness.pushRows([{ cell_type: "note", partition_key: "a", post_state: { title: "Alpha" } }]);
-      await harness.catchUp();
+      await harness.catch_up();
       expect((await harness.query("search", {})).items).toEqual([{ id: "a" }]);
       harness.pushPoison({ cell_type: "note", partition_key: "a", taint: "untrusted", post_state: { title: "Alpha" } });
-      const result = await harness.catchUp();
+      const result = await harness.catch_up();
       expect(result.halted).toBe(true);
       expect(harness.health().rebuilding).toBe(true);
       expect(harness.transport.quarantineLines()).toEqual([]);

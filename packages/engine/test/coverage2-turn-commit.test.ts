@@ -32,7 +32,7 @@ const CONFIG = JSON.stringify({
 interface Fixture {
   readonly store: EngineStore;
   readonly dir: string;
-  readonly permitId: string;
+  readonly permit_id: string;
 }
 
 const makeFixture = (): Fixture => {
@@ -47,7 +47,7 @@ const makeFixture = (): Fixture => {
     rights: ["*"],
     turn_budget: 100,
   });
-  return { store, dir, permitId: grant.permit_id };
+  return { store, dir, permit_id: grant.permit_id };
 };
 
 const closeFixture = (fx: Fixture): void => {
@@ -62,7 +62,7 @@ const insertSignal = (
   fx: Fixture,
   id: string,
   status: string,
-  over: { target?: string; cancelKey?: string | null; corrId?: string } = {},
+  over: { target?: string; cancelKey?: string | null; corr_id?: string } = {},
 ): void => {
   withStoreDb(fx.store, "rw", (db) => {
     db.run(
@@ -72,9 +72,9 @@ const insertSignal = (
       [
         id,
         over.target ?? "order.create",
-        fx.permitId,
-        fx.permitId,
-        over.corrId ?? `corr_${id}`,
+        fx.permit_id,
+        fx.permit_id,
+        over.corr_id ?? `corr_${id}`,
         over.cancelKey ?? null,
         `idem_${id}`,
         status,
@@ -83,15 +83,15 @@ const insertSignal = (
   });
 };
 
-const journalRow = (fx: Fixture, signalId: string, outcome: JournalInsert["outcome"] = "committed"): JournalInsert => ({
-  turn_id: `turn_${signalId}`,
-  signal_id: signalId,
-  corr_id: `corr_${signalId}`,
+const journalRow = (fx: Fixture, signal_id: string, outcome: JournalInsert["outcome"] = "committed"): JournalInsert => ({
+  turn_id: `turn_${signal_id}`,
+  signal_id: signal_id,
+  corr_id: `corr_${signal_id}`,
   target: "order.create",
   cell_type: "order",
   partition_key: "_singleton",
   scope_key: "tenant",
-  permit_id: fx.permitId,
+  permit_id: fx.permit_id,
   audit_meta_json: null,
   input_json: "{}",
   pre_state_json: null,
@@ -114,8 +114,8 @@ const childSignal = (fx: Fixture, id: string): SignalInsert => ({
   target_cell: "order",
   partition_key: "_singleton",
   payload_ref: "{}",
-  permit_id: fx.permitId,
-  root_id: fx.permitId,
+  permit_id: fx.permit_id,
+  root_id: fx.permit_id,
   scope_key: "tenant",
   corr_id: `corr_${id}`,
   causation_id: null,
@@ -132,7 +132,7 @@ const childSignal = (fx: Fixture, id: string): SignalInsert => ({
 
 const commitPlan = (fx: Fixture, over: Partial<TurnCommitPlan> = {}): TurnCommitPlan => ({
   postStateJson: null,
-  signalId: "sig_main",
+  signal_id: "sig_main",
   terminalStatus: "committed",
   cancelTargetPrefix: "order.",
   cellWrite: null,
@@ -149,21 +149,21 @@ describe("commitTurnPlan", () => {
     try {
       insertSignal(fx, "sig_main", "leased");
       insertSignal(fx, "sig_cancel_key", "queued", { cancelKey: "ck1" });
-      insertSignal(fx, "sig_cancel_corr", "queued", { corrId: "corrX" });
+      insertSignal(fx, "sig_cancel_corr", "queued", { corr_id: "corrX" });
       insertSignal(fx, "sig_keep", "queued", { cancelKey: "ck2", target: "other.create" });
       const result = commitTurnPlan(
         fx.store,
         commitPlan(fx, {
           postStateJson: JSON.stringify({ total: 5, status: "open" }),
           cellWrite: {
-            cellType: "order",
-            scopeKey: "tenant",
-            partitionKey: "_singleton",
+            cell_type: "order",
+            scope_key: "tenant",
+            partition_key: "_singleton",
             mode: "set",
             nextJsonState: JSON.stringify({ total: 5, status: "open" }),
             nextTaint: "clean",
             nextEpoch: 1,
-            schemaVer: 1,
+            schema_ver: 1,
             lastTs: 2000,
           },
           cancelMatches: [
@@ -175,7 +175,7 @@ describe("commitTurnPlan", () => {
             {
               id: "io_1",
               signal_id: "sig_main",
-              permit_id: fx.permitId,
+              permit_id: fx.permit_id,
               resource_id: "probe",
               op: "echo",
               scope_key: "tenant",
@@ -219,14 +219,14 @@ describe("commitTurnPlan", () => {
         commitPlan(fx, {
           postStateJson: JSON.stringify({ total: 1 }),
           cellWrite: {
-            cellType: "order",
-            scopeKey: "tenant",
-            partitionKey: "_singleton",
+            cell_type: "order",
+            scope_key: "tenant",
+            partition_key: "_singleton",
             mode: "set",
             nextJsonState: JSON.stringify({ total: 1 }),
             nextTaint: "clean",
             nextEpoch: 1,
-            schemaVer: 1,
+            schema_ver: 1,
             lastTs: 2000,
           },
         }),
@@ -235,18 +235,18 @@ describe("commitTurnPlan", () => {
       const result = commitTurnPlan(
         fx.store,
         commitPlan(fx, {
-          signalId: "sig_del",
+          signal_id: "sig_del",
           terminalStatus: "dlq",
           journalRow: journalRow(fx, "sig_del", "dlq"),
           cellWrite: {
-            cellType: "order",
-            scopeKey: "tenant",
-            partitionKey: "_singleton",
+            cell_type: "order",
+            scope_key: "tenant",
+            partition_key: "_singleton",
             mode: "delete",
             nextJsonState: null,
             nextTaint: "clean",
             nextEpoch: 2,
-            schemaVer: 1,
+            schema_ver: 1,
             lastTs: 3000,
           },
         }),
@@ -277,7 +277,7 @@ describe("commitTurnPlan", () => {
 
 describe("commitTurnFaultPlan", () => {
   const faultPlan = (fx: Fixture, over: Partial<TurnFaultPlan> = {}): TurnFaultPlan => ({
-    signalId: "sig_main",
+    signal_id: "sig_main",
     nextSignalStatus: "queued",
     nextDeliverAt: 9000,
     quarantineCell: null,
@@ -297,14 +297,14 @@ describe("commitTurnFaultPlan", () => {
           "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, paused_until, retired_at, deleted_at, last_ts) VALUES ('order', 'tenant', '_singleton', 1, 1, 'clean', '{}', 'active', NULL, NULL, NULL, 1000)",
         );
       });
-      const budgetBefore = query<{ turn_budget: number }>(fx, "SELECT turn_budget FROM permits WHERE id = ?", [fx.permitId])[0]
+      const budgetBefore = query<{ turn_budget: number }>(fx, "SELECT turn_budget FROM permits WHERE id = ?", [fx.permit_id])[0]
         ?.turn_budget;
       const result = commitTurnFaultPlan(
         fx.store,
         faultPlan(fx, {
-          quarantineCell: { cellType: "order", scopeKey: "tenant", partitionKey: "_singleton" },
-          revokePermitId: fx.permitId,
-          refundBudgetPermitIds: [fx.permitId],
+          quarantineCell: { cell_type: "order", scope_key: "tenant", partition_key: "_singleton" },
+          revokePermitId: fx.permit_id,
+          refundBudgetPermitIds: [fx.permit_id],
         }),
       );
       expect(result).toEqual({ claimed: 1, committed: 0, failed: 1 });
@@ -317,7 +317,7 @@ describe("commitTurnFaultPlan", () => {
       const permit = query<{ revoked_at: number | null; turn_budget: number }>(
         fx,
         "SELECT revoked_at, turn_budget FROM permits WHERE id = ?",
-        [fx.permitId],
+        [fx.permit_id],
       )[0];
       expect(permit?.revoked_at).toBe(2000);
       expect(permit?.turn_budget).toBe((budgetBefore ?? 0) + 1);
@@ -333,7 +333,7 @@ describe("commitTurnFaultPlan", () => {
       expect(result).toEqual({ claimed: 1, committed: 0, failed: 1 });
       expect(query<{ status: string }>(fx, "SELECT status FROM signals WHERE id = 'sig_main'")[0]?.status).toBe("dlq");
       insertSignal(fx, "sig_other", "queued");
-      expect(commitTurnFaultPlan(fx.store, faultPlan(fx, { signalId: "sig_other" }))).toEqual({ claimed: 0, committed: 0, failed: 0 });
+      expect(commitTurnFaultPlan(fx.store, faultPlan(fx, { signal_id: "sig_other" }))).toEqual({ claimed: 0, committed: 0, failed: 0 });
     } finally {
       closeFixture(fx);
     }
@@ -346,8 +346,8 @@ const signalRow = (fx: Fixture, id: string, target: string): SignalRow => ({
   target_cell: null,
   partition_key: null,
   payload_ref: JSON.stringify({ total: 1 }),
-  permit_id: fx.permitId,
-  root_id: fx.permitId,
+  permit_id: fx.permit_id,
+  root_id: fx.permit_id,
   scope_key: "tenant",
   corr_id: `corr_${id}`,
   causation_id: null,
@@ -369,7 +369,7 @@ const insertOutbox = (fx: Fixture, id: string, status: string, replyTo: string):
   withStoreDb(fx.store, "rw", (db) => {
     db.run(
       "INSERT INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, status, leased_until, created_at) VALUES (?, ?, ?, 'probe', 'echo', 'tenant', '{}', ?, ?, 1000, 1, ?, 999999, 1000)",
-      [id, `sig_${id}`, fx.permitId, replyTo, `key_${id}`, status],
+      [id, `sig_${id}`, fx.permit_id, replyTo, `key_${id}`, status],
     );
   });
 };

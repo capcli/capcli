@@ -1,8 +1,10 @@
 
 # `capcli` — Complete End-to-End Reference Demo (`v1.0`)
 
-Single-node Escrow Settlement System built on `capcli` (`Bun` + `bun:sqlite` + pure TypeScript fluent SDK).  
+Single-node Escrow Settlement System built on `capcli` (`Bun` + `bun:sqlite` + pure TypeScript linear phased builder SDK).  
 Full-coverage reference covering all 5 primitives, all 5 effects, all Cell modes/formats, upcasters, priority views, `Io`/webhooks, blobs, failure/recovery paths, all 12 CLI verbs, MCP, and all 5 exit codes (`0, 1, 4, 5, 6`) under `docs/SPEC.md`.
+
+Architecture: `@capcli/protocol` is the single module resolver and default-views owner; `engine` owns runtime-snapshot, bundle-trust, and staged-load; `__svc io|view` carries zero `governance` and zero `typescript`; registry cells and `bundle.schema` carry no module/visibility stamps (`modules[].exports` alone decides, resolved at read time); the client has one canonical invocation (`transport.args` + `cli_args` + headers); SQL views prove through `{ entry, cell_type_refs }` plus protocol `buildViewDefinition`; apply commits directly with no seam or pending pass-through layer.
 
 ---
 
@@ -29,7 +31,7 @@ escrow-system/
 │       ├── index.ts                  # cell('escrow_order')...build() entrypoint
 │       ├── src/
 │       │   ├── schemas.core.ts       # Closed schema (@pii/@secret/@volatile/@noise/@ref/.index/.doc)
-│       │   ├── logic.core.ts         # Pure upcasters, split/state builders, terminal effect helpers (EscrowOrderCtx = CellTurnCtx<...>)
+│       │   ├── logic.core.ts         # Pure upcasters, split/state builders, terminal effect helpers (EscrowOrderCtx = CellContext<"partitioned", ...>)
 │       │   └── saga.core.ts          # Saga effect builders over the same derived EscrowOrderCtx
 │       └── fixtures/
 │           └── turns.core.ts         # Golden fixtures (incl. schema_ver: 1 migration replay)
@@ -711,9 +713,8 @@ export const fraudFlaggedSchema = obj({ order_id: str, reason: str });
 #### `cells/escrow_order/src/logic.core.ts`
 
 ```ts
-import type { Effect, Int, JcsObject } from "@capcli/protocol";
-import { reqNum, reqStr } from "@capcli/protocol";
-import type { CellMessages, CellStates, CellTurnCtx } from "@capcli/sdk";
+import type { CellContext, Effect, Int, JcsObject, Taint } from "@capcli/protocol";
+import type { CellMessages, CellStates, ContractIoMap, ContractSendMap } from "@capcli/sdk";
 import { int } from "@capcli/sdk";
 import { computePlatformSplits } from "../../../lib/escrow_math.core.js";
 
@@ -735,8 +736,11 @@ export interface RiskPolicyRow {
   readonly freeze_captures: boolean;
 }
 
-const readRow = <T>(row: JcsObject | undefined, fn: (row: JcsObject) => T): T | undefined => {
-  if (!row) return undefined;
+const numValue = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0) ? value : undefined;
+
+const readRow = <T>(row: JcsObject | undefined, fn: (row: JcsObject) => T | undefined): T | undefined => {
+  if (row === undefined) return undefined;
   try {
     return fn(row);
   } catch {
@@ -745,14 +749,21 @@ const readRow = <T>(row: JcsObject | undefined, fn: (row: JcsObject) => T): T | 
 };
 
 export const readBuyerRisk = (row: JcsObject | undefined): BuyerRiskRow | undefined =>
-  readRow(row, (r) => ({
-    account_id: reqStr(r, "account_id"),
-    blocked: reqNum(r, "blocked") === 1,
-    manual_review: reqNum(r, "manual_review") === 1,
-  }));
+  readRow(row, (row) => {
+    const account_id = row["account_id"];
+    const blocked = numValue(row["blocked"]);
+    const manual_review = numValue(row["manual_review"]);
+    if (typeof account_id !== "string" || blocked === undefined || manual_review === undefined) return undefined;
+    return { account_id, blocked: blocked === 1, manual_review: manual_review === 1 };
+  });
 
 export const readRiskPolicy = (row: JcsObject | undefined): RiskPolicyRow | undefined =>
-  readRow(row, (r) => ({ high_value_cents: reqNum(r, "high_value_cents"), freeze_captures: reqNum(r, "freeze_captures") === 1 }));
+  readRow(row, (row) => {
+    const high_value_cents = numValue(row["high_value_cents"]);
+    const freeze_captures = numValue(row["freeze_captures"]);
+    if (high_value_cents === undefined || freeze_captures === undefined) return undefined;
+    return { high_value_cents, freeze_captures: freeze_captures === 1 };
+  });
 
 export const approvalReason = (
   policy: RiskPolicyRow | undefined,
@@ -805,7 +816,15 @@ export const buildInitialEscrowState = (p: CheckoutPayload, corr_id: string): Es
     1,
   );
 
-export type EscrowOrderCtx = CellTurnCtx<"escrow_order", "partitioned", EscrowOrderState, EscrowSelfMsg>;
+export type EscrowOrderCtx = CellContext<
+  "partitioned",
+  EscrowOrderState,
+  EscrowSelfMsg,
+  Taint,
+  ContractSendMap,
+  ContractIoMap,
+  "escrow_order"
+>;
 
 export const failWith = (ctx: EscrowOrderCtx, reason: string): readonly Effect[] => [ctx.fail(reason)];
 

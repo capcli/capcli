@@ -20,8 +20,9 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import {
+  type FileStat,
   type SpawnedProcess,
-  currentExecPath,
+  bunExecutableOrThrow,
   currentPlatform,
   ensureDir,
   ensurePrivateSocketDir,
@@ -74,14 +75,14 @@ import type { EngineStore, ServerEntry } from "./engine.types.js";
 import { readStoreCommitSeq } from "./store.wire.js";
 
 export interface BusPeersOptions {
-  readonly stateDir: string;
+  readonly state_dir: string;
   readonly profile: IsolationProfile;
   readonly servers: readonly ServerConfig[];
-  readonly defaultServerCmd?: ((server: ServerConfig) => readonly string[] | null) | undefined;
-  readonly extraEnv?: Readonly<Record<string, string>> | undefined;
-  readonly requestTimeoutMs?: number | undefined;
-  readonly nowMs?: (() => number) | undefined;
-  readonly selfExe?: string | undefined;
+  readonly default_server_cmd?: ((server: ServerConfig) => readonly string[] | null) | undefined;
+  readonly extra_env?: Readonly<Record<string, string>> | undefined;
+  readonly request_timeout_ms?: number | undefined;
+  readonly now_ms?: (() => number) | undefined;
+  readonly self_exe?: string | undefined;
 }
 
 interface BusPeers extends BusLifecycle {
@@ -105,9 +106,9 @@ interface PeerProcess {
 const STABLE_UPTIME_MS = 60_000;
 
 export function createBusPeers(store: EngineStore, options: BusPeersOptions): BusPeers {
-  const now = options.nowMs ?? nowMs;
+  const now = options.now_ms ?? nowMs;
   const codec = createIpcFrameCodec();
-  const timeoutMs = options.requestTimeoutMs ?? 10_000;
+  const timeoutMs = options.request_timeout_ms ?? 10_000;
   const entries = new Map<string, ServerEntry>();
   const embedded = new Map<string, EmbeddedServerHandler>();
   const embeddedRouters = new Map<string, IpcServerRouter<IpcMethod>>();
@@ -123,17 +124,17 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
     entries.set(server.id, initialServerEntryCore(server));
   }
 
-  const serversRoot = `${options.stateDir}/private/servers`;
-  const kernelSocketPath = busSocketPath(options.stateDir);
-  const chanSocketOf = (server: ServerConfig): string => chanSocketPath(options.stateDir, server.id);
+  const serversRoot = `${options.state_dir}/private/servers`;
+  const kernelSocketPath = busSocketPath(options.state_dir);
+  const chanSocketOf = (server: ServerConfig): string => chanSocketPath(options.state_dir, server.id);
 
   const assertDataDirContained = (server: ServerConfig): string => {
-    const dir = serverDataDirCore(options.stateDir, server);
-    ensurePrivateSocketDir(`${options.stateDir}/private`);
+    const dir = serverDataDirCore(options.state_dir, server);
+    ensurePrivateSocketDir(`${options.state_dir}/private`);
     ensurePrivateSocketDir(serversRoot);
     ensurePrivateSocketDir(`${serversRoot}/${server.id}`);
     ensureDir(dir, { mode: 0o700 });
-    let cursor = options.stateDir;
+    let cursor = options.state_dir;
     for (const segment of assertServerDataDirCore(server.id, server.data_dir)) {
       cursor = `${cursor}/${segment}`;
       const st = lstat(cursor);
@@ -198,7 +199,7 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
     const handler = options.profile === "isolated" ? undefined : embedded.get(server.id);
     if (handler !== undefined) {
       const router = embeddedRouterOf(server.id, handler);
-      return callIpcPeer({ request: (frame) => router.handleFrame(frame) }, method, req, {
+      return callIpcPeer({ request: (frame) => router.handle_frame(frame) }, method, req, {
         id: frameId,
         label: `server ${server.id}`,
       });
@@ -261,26 +262,27 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
   };
 
   const ensureServerDirs = (server: ServerConfig): void => {
-    if (server.kind === "io" || server.kind === "sql_view") ensureDir(`${options.stateDir}/public/bundles`, { mode: 0o755 });
+    if (server.kind === "io" || server.kind === "sql_view") ensureDir(`${options.state_dir}/public/bundles`, { mode: 0o755 });
     if (server.kind === "io") {
-      ensureDir(`${options.stateDir}/private/keys`, { mode: 0o700 });
-      ensureDir(`${options.stateDir}/private/vault`, { mode: 0o700 });
+      ensureDir(`${options.state_dir}/private/keys`, { mode: 0o700 });
+      ensureDir(`${options.state_dir}/private/vault`, { mode: 0o700 });
     }
-    if (server.kind === "view" || server.kind === "sink") ensureDir(`${options.stateDir}/private/extensions/${server.id}`, { mode: 0o700 });
+    if (server.kind === "view" || server.kind === "sink")
+      ensureDir(`${options.state_dir}/private/extensions/${server.id}`, { mode: 0o700 });
   };
 
   const spawnServer = async (server: ServerConfig): Promise<void> => {
     if (stopped) return;
     const cmd =
-      options.defaultServerCmd?.(server) ??
+      options.default_server_cmd?.(server) ??
       (server.bin !== undefined && server.bin.length > 0
-        ? resolveServerCmd({ stateDir: options.stateDir, profile: options.profile, selfExe: options.selfExe }, server)
+        ? resolveServerCmd({ state_dir: options.state_dir, profile: options.profile, self_exe: options.self_exe }, server)
         : null);
     if (cmd === null) return;
     const dataDir = assertDataDirContained(server);
     const token = [...randomBytes(32)].map((b) => b.toString(16).padStart(2, "0")).join("");
     ensureServerDirs(server);
-    const policy = spawnPolicyForServerKind(server.kind, options.stateDir, server.id);
+    const policy = spawnPolicyForServerKind(server.kind, options.state_dir, server.id);
     const plan = await prepareServerSpawn({
       profile: options.profile,
       serverId: server.id,
@@ -295,12 +297,12 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
       ...(server.uid !== undefined ? { uid: server.uid } : {}),
       ...(server.gid !== undefined ? { gid: server.gid } : {}),
       env: {
-        ...envForServerKind(server.kind, options.extraEnv, server.env),
+        ...envForServerKind(server.kind, options.extra_env, server.env),
         ...(server.kind === "sink" ? {} : { CAPCLI_CHAN_SOCKET: chanSocketOf(server) }),
         CAPCLI_CHAN_TOKEN: token,
         CAPCLI_SERVER_DATA_DIR: dataDir,
         CAPCLI_KERNEL_SOCKET: kernelSocketPath,
-        CAPCLI_STATE_DIR: options.stateDir,
+        CAPCLI_STATE_DIR: options.state_dir,
         CAPCLI_SERVER_ID: server.id,
         ...(cmd.length === 2 && /\.(?:js|mjs)$/i.test(cmd[1] ?? "") ? { BUN_BE_BUN: "1" } : {}),
       },
@@ -334,8 +336,8 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
         ...(outputTail.text.trim().length > 0 ? { output_tail: outputTail.text.trim().slice(-1024) } : {}),
       });
       if (intentional) return;
-      const attempts = (now() - startedAtMs >= STABLE_UPTIME_MS ? 0 : entry.restartAttempts) + 1;
-      entries.set(server.id, { ...entryOf(server.id), restartAttempts: attempts });
+      const attempts = (now() - startedAtMs >= STABLE_UPTIME_MS ? 0 : entry.restart_attempts) + 1;
+      entries.set(server.id, { ...entryOf(server.id), restart_attempts: attempts });
       if (attempts > server.max_restart_attempts) {
         writeStderrJsonLog("server_restart_exhausted", { server: server.id, attempts });
         return;
@@ -368,7 +370,7 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
         restarting.delete(serverId);
       }
     }
-    entries.set(serverId, { ...entryOf(serverId), restartAttempts: 0 });
+    entries.set(serverId, { ...entryOf(serverId), restart_attempts: 0 });
     await spawnServer(entry.config);
     const deadline = now() + 10_000;
     for (;;) {
@@ -408,7 +410,7 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
       for (const entry of entries.values()) {
         if (entry.config.kind !== "sink") assertSocketPathFitsCore(chanSocketOf(entry.config), SOCKET_PATH_MAX_BYTES);
       }
-      ensurePrivateSocketDir(`${options.stateDir}/private`);
+      ensurePrivateSocketDir(`${options.state_dir}/private`);
       ensurePrivateSocketDir(serversRoot);
       for (const entry of entries.values()) assertDataDirContained(entry.config);
       listener = await serveIpcSocket(kernelSocketPath, handleFrame, codec);
@@ -433,24 +435,24 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
   };
 }
 
-export function readBusToken(stateDir: string): string | undefined {
-  const raw = readOptionalTextFile(busTokenPath(stateDir))?.trim();
+export function readBusToken(state_dir: string): string | undefined {
+  const raw = readOptionalTextFile(busTokenPath(state_dir))?.trim();
   return raw !== undefined && raw.length > 0 ? raw : undefined;
 }
 
-export function writeBusToken(stateDir: string, token: string): void {
-  writeAtomicBytes(busTokenPath(stateDir), utf8Bytes(`${token}\n`), { mode: 0o600, dirMode: 0o700 });
+export function writeBusToken(state_dir: string, token: string): void {
+  writeAtomicBytes(busTokenPath(state_dir), utf8Bytes(`${token}\n`), { mode: 0o600, dirMode: 0o700 });
 }
 
 export interface ServerLaunchInput {
-  readonly stateDir: string;
+  readonly state_dir: string;
   readonly profile: "embedded" | "isolated";
-  readonly selfExe?: string | undefined;
+  readonly self_exe?: string | undefined;
 }
 
-function verifyServerBinSha(server: ServerConfig, binPath: string): void {
+function verifyServerBinSha(server: ServerConfig, bin_path: string): void {
   if (server.bin_sha256 === undefined) return;
-  const actual = sha256Bytes(readFileBytes(binPath, { noFollow: false }));
+  const actual = sha256Bytes(readFileBytes(bin_path, { noFollow: false }));
   if (!timingSafeTokenEq(actual, server.bin_sha256.toLowerCase()))
     failCore(
       DiagCode.E_CONTRACT_VIOLATION,
@@ -460,16 +462,16 @@ function verifyServerBinSha(server: ServerConfig, binPath: string): void {
 }
 
 function resolveServerBinCmd(
-  binPath: string,
-  selfExe?: string,
-  opts?: Partial<Pick<ServerBinCmdInput, "platform" | "serverId" | "stat">>,
+  bin_path: string,
+  self_exe?: string,
+  opts?: Partial<Pick<ServerBinCmdInput, "platform" | "server_id" | "stat">>,
 ): readonly string[] {
   return serverBinCmdCore({
-    binPath,
-    selfExe: selfExe ?? currentExecPath(),
+    bin_path,
+    self_exe: self_exe ?? bunExecutableOrThrow(),
     platform: opts?.platform ?? currentPlatform(),
     comspec: readEnvVar("COMSPEC"),
-    ...(opts?.serverId !== undefined ? { serverId: opts.serverId } : {}),
+    ...(opts?.server_id !== undefined ? { server_id: opts.server_id } : {}),
     ...(opts?.stat !== undefined ? { stat: opts.stat } : {}),
   });
 }
@@ -481,14 +483,14 @@ const SVC_BY_KIND: Readonly<Record<ServerConfig["kind"], string | undefined>> = 
   sink: undefined,
 };
 
-function assertBinFile(config: ServerConfig, binPath: string): ServerBinStat {
-  let stat: ReturnType<typeof lstat>;
+function assertBinFile(config: ServerConfig, bin_path: string): ServerBinStat {
+  let stat: FileStat;
   try {
-    stat = lstat(binPath);
+    stat = lstat(bin_path);
   } catch {
-    throw contractError(`server ${config.id} bin not found: ${binPath}`);
+    throw contractError(`server ${config.id} bin not found: ${bin_path}`);
   }
-  if (stat.isSymbolicLink || !stat.isFile) throw contractError(`server ${config.id} bin must be a regular non-symlink file: ${binPath}`);
+  if (stat.isSymbolicLink || !stat.isFile) throw contractError(`server ${config.id} bin must be a regular non-symlink file: ${bin_path}`);
   return stat;
 }
 
@@ -496,50 +498,50 @@ function assertExtensionBinConfined(
   input: ServerLaunchInput,
   config: ServerConfig,
   bin: string,
-): { readonly binPath: string; readonly stat: ServerBinStat } {
+): { readonly bin_path: string; readonly stat: ServerBinStat } {
   const segments = bin.split("/");
-  let cursor = input.stateDir;
-  let stat: ReturnType<typeof lstat> | undefined;
+  let cursor = input.state_dir;
+  let stat: FileStat | undefined;
   for (const [index, segment] of segments.entries()) {
     cursor = joinPath(cursor, segment);
     try {
       stat = lstat(cursor);
     } catch {
-      throw contractError(`server ${config.id} bin not found: ${joinPath(input.stateDir, bin)}`);
+      throw contractError(`server ${config.id} bin not found: ${joinPath(input.state_dir, bin)}`);
     }
     if (stat.isSymbolicLink) throw contractError(`server ${config.id} bin path component is a symlink: ${cursor}`);
     const last = index === segments.length - 1;
     if (last ? !stat.isFile : !stat.isDirectory)
       throw contractError(`server ${config.id} bin path component is not a ${last ? "regular file" : "directory"}: ${cursor}`);
   }
-  if (stat === undefined) throw contractError(`server ${config.id} bin not found: ${joinPath(input.stateDir, bin)}`);
-  return { binPath: cursor, stat };
+  if (stat === undefined) throw contractError(`server ${config.id} bin not found: ${joinPath(input.state_dir, bin)}`);
+  return { bin_path: cursor, stat };
 }
 
 function resolveBinCmd(input: ServerLaunchInput, config: ServerConfig, bin: string): readonly string[] {
   if ((input.profile === "isolated" || config.kind === "view" || config.kind === "sink") && !config.bin_sha256)
     throw contractError(`server ${config.id} bin requires bin_sha256 under profile isolated and for kind view|sink`);
-  let binPath: string;
+  let bin_path: string;
   let stat: ServerBinStat;
   if (isAbsolutePath(bin)) {
-    binPath = bin;
-    stat = assertBinFile(config, binPath);
+    bin_path = bin;
+    stat = assertBinFile(config, bin_path);
   } else if (isExtensionBinPathCore(config.id, bin)) {
-    ({ binPath, stat } = assertExtensionBinConfined(input, config, bin));
+    ({ bin_path, stat } = assertExtensionBinConfined(input, config, bin));
   } else {
     throw contractError(
       `server ${config.id} bin ${JSON.stringify(bin)} must be an absolute path or strictly inside private/extensions/${config.id}/; bare package specifiers are rejected`,
     );
   }
-  verifyServerBinSha(config, binPath);
-  return resolveServerBinCmd(binPath, input.selfExe, { serverId: config.id, stat });
+  verifyServerBinSha(config, bin_path);
+  return resolveServerBinCmd(bin_path, input.self_exe, { server_id: config.id, stat });
 }
 
 export function resolveServerCmd(input: ServerLaunchInput, config: ServerConfig): readonly string[] {
   if (config.bin !== undefined && config.bin.length > 0) return resolveBinCmd(input, config, config.bin);
   const svc = SVC_BY_KIND[config.kind];
   if (svc === undefined) throw contractError(`server ${config.id} kind ${config.kind} requires an external bin`);
-  const selfExe = input.selfExe ?? currentExecPath();
-  const cmd = resolveServerBinCmd(selfExe, currentExecPath());
+  const self_exe = input.self_exe ?? bunExecutableOrThrow();
+  const cmd = resolveServerBinCmd(self_exe, bunExecutableOrThrow());
   return [...cmd, "__svc", svc];
 }

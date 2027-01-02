@@ -33,8 +33,8 @@ import {
 import { DEFAULT_SYSTEM_LIMITS } from "@capcli/protocol";
 import { type SqliteSession, openSqliteDatabase, sha256Hex } from "@capcli/runtime";
 
-const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
-  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+const inImmediateTxn = (store: { readonly db_path: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.db_path, { pragmas: { busyTimeoutMs: 500 } });
   try {
     db.session.transaction(() => fn(db.session));
   } finally {
@@ -108,13 +108,13 @@ const grant = (store: ReturnType<typeof openStore>, over: Partial<PermitGrantInp
   }).permit_id;
 
 const scanOptions = (dir: string, refs: readonly `vault://${string}`[]): EngineExecDeps => {
-  const ctx = createIoVaultContext({ stateDir: dir, backend: "plaintext", vaultRefs: () => refs });
+  const ctx = createIoVaultContext({ state_dir: dir, backend: "plaintext", vaultRefs: () => refs });
   return {
     mode: "governance_snapshot",
     mirror: null,
-    vaultScan: async (text: string) => vaultScanText(ctx, text),
-    sqlViewQuery: null,
-    requireVaultScan: true,
+    vault_scan: async (text: string) => vaultScanText(ctx, text),
+    sql_view_query: null,
+    require_vault_scan: true,
   };
 };
 
@@ -473,9 +473,9 @@ describe("webhook dedup precedence", () => {
               admitSignal(store, input, admitNow, {
                 mode: "governance_snapshot",
                 mirror: null,
-                vaultScan: null,
-                sqlViewQuery: null,
-                requireVaultScan: false,
+                vault_scan: null,
+                sql_view_query: null,
+                require_vault_scan: false,
               }),
             vaultSecrets: () => ({}),
             maxWebhookBytes: () => DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,

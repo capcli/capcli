@@ -26,17 +26,17 @@ import {
 } from "@capcli/protocol";
 import { type SqliteSession, generateEd25519KeyPairSync, openSqliteDatabase } from "@capcli/runtime";
 import { executeViewQuery } from "@capcli/sql-view-server";
-import { renderSkillMd } from "../src/assets.wire.js";
+import { SKILL_MD_CARD } from "../src/assets.wire.js";
+import { engineOptionsFor } from "../src/bus.wire.js";
 import { runDataVerb } from "../src/data.wire.js";
 import { runEmitVerb } from "../src/emit.wire.js";
 import { runPermitVerb } from "../src/permit.wire.js";
 import { assertExternalViewQueryableCore } from "../src/policy.core.js";
 import { runStatusVerb } from "../src/projection.wire.js";
-import { engineOptionsFor } from "../src/rpc.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
 
-const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
-  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+const inImmediateTxn = (store: { readonly db_path: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.db_path, { pragmas: { busyTimeoutMs: 500 } });
   try {
     db.session.transaction(() => fn(db.session));
   } finally {
@@ -249,17 +249,17 @@ describe("composable modules e2e root + kb + wf", () => {
       turn_budget: 100,
     };
     const supervisor: ServerSupervisor = {
-      stateDir,
+      state_dir: stateDir,
       token: "e2e-token",
       profile: "embedded",
       projections: async () => [],
-      queryRoute: async () => ({
+      query_route: async () => ({
         items: [{ id: "n2", depth: 1 }],
         pagination: { has_more: false, next_cursor: null },
         read_epoch: 0,
         taint: "clean",
       }),
-      sqlViewQuery: async () => ({
+      sql_view_query: async () => ({
         items: [],
         pagination: { has_more: false, next_cursor: null },
         view_sha256: "0".repeat(64),
@@ -268,21 +268,21 @@ describe("composable modules e2e root + kb + wf", () => {
         taint: "clean",
       }),
       repair: async () => ({ rebuilt: true, high_water_commit_seq: 0, quarantined_count: 0 }),
-      vaultScan: async () => ({ leaked: false }),
-      vaultSecretSet: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
-      vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
-      vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
-      serverConfig: () => undefined,
-      restartServer: async () => undefined,
+      vault_scan: async () => ({ leaked: false }),
+      vault_secret_set: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+      vault_reload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+      vault_check: async (refs) => ({ ok: true, checked_count: refs.length }),
+      server_config: () => undefined,
+      restart_server: async () => undefined,
       stop: async () => undefined,
     };
     const rootCtx: SurfaceContext = {
       mode: "local",
-      workspaceDir,
-      stateDir,
-      storePath: join(stateDir, "private", "capcli.db"),
-      isTty: false,
-      preAuth: rootAuth,
+      workspace_dir: workspaceDir,
+      state_dir: stateDir,
+      store_path: join(stateDir, "private", "capcli.db"),
+      is_tty: false,
+      pre_auth: rootAuth,
       supervisor,
     };
     const drain = async (bundleSha: string): Promise<void> => {
@@ -304,11 +304,11 @@ describe("composable modules e2e root + kb + wf", () => {
       expect(report1.ok).toBe(true);
       expect(report1.stages.find((stage) => stage.stage === "view_isolation")?.ok).toBe(true);
       expect(report1.stages.find((stage) => stage.stage === "scenarios")?.ok).toBe(true);
-      expect(report1.registry.cells["app"]?.module).toBeUndefined();
-      expect(report1.registry.cells["kb__node"]?.visibility).toBe("public");
-      expect(report1.registry.cells["kb__secret"]?.visibility).toBe("private");
-      expect(report1.registry.cells["wf__run"]?.visibility).toBe("public");
-      expect(report1.registry.cells["wf__hidden"]?.visibility).toBe("private");
+      expect(report1.registry.modules?.every((m) => !m.exports.cells.includes("app"))).toBe(true);
+      expect(report1.registry.modules?.find((m) => m.id === "kb")?.exports.cells).toContain("kb__node");
+      expect(report1.registry.modules?.find((m) => m.id === "kb")?.exports.cells).not.toContain("kb__secret");
+      expect(report1.registry.modules?.find((m) => m.id === "wf")?.exports.cells).toContain("wf__run");
+      expect(report1.registry.modules?.find((m) => m.id === "wf")?.exports.cells).not.toContain("wf__hidden");
       expect(report1.registry.modules?.find((m) => m.id === "kb")?.exports.views).toContain("kb__nodes");
       expect(report1.registry.modules?.find((m) => m.id === "kb")?.exports.views).not.toContain("kb__secrets");
       expect(report1.registry.modules?.find((m) => m.id === "kb")?.exports.external_views).toContain("kb__graph.impact");
@@ -323,7 +323,7 @@ describe("composable modules e2e root + kb + wf", () => {
       expect(report1.contracts_dts).not.toContain("kb__vault");
       expect(report1.contracts_dts).not.toContain("kb__graph.internal");
       expect(report1.contracts_dts).not.toContain("wf__hidden");
-      const skill = renderSkillMd();
+      const skill = SKILL_MD_CARD;
       expect(skill).not.toContain("kb__secret");
       expect(skill).not.toContain("wf__hidden");
       expect(estimateTokenCountCore(utf8Bytes(skill).byteLength)).toBeLessThanOrEqual(500);
@@ -331,7 +331,7 @@ describe("composable modules e2e root + kb + wf", () => {
       expect(() => assertExternalViewQueryableCore(report1.registry, "kb__graph.internal")).toThrow();
       const staged1: StagedBundleArtifact | undefined = report1.staged_bundle;
       if (staged1 === undefined) throw new Error("staged bundle missing");
-      const applied1 = await applyBundleCutover(store, staged1, null, applyOpts, undefined, { vaultCheck });
+      const applied1 = await applyBundleCutover(store, staged1, null, applyOpts, undefined, { vault_check: vaultCheck });
       expect(applied1.outcome).toBe("applied");
       expect(vaultChecked).toContain("vault://kb__api_key");
       expect(vaultChecked).toContain("vault://kb__vault_key");
@@ -350,7 +350,7 @@ describe("composable modules e2e root + kb + wf", () => {
       if (typeof permitId !== "string") throw new Error("permit_id missing");
       const agentCtx: SurfaceContext = {
         ...rootCtx,
-        preAuth: {
+        pre_auth: {
           id: permitId,
           root_id: "root",
           principal: "agent",
@@ -441,7 +441,7 @@ describe("composable modules e2e root + kb + wf", () => {
         report1.registry,
         { ...applyOpts, base_bundle_sha: report1.bundle_sha256 },
         undefined,
-        { vaultCheck },
+        { vault_check: vaultCheck },
       );
       expect(applied2.outcome).toBe("applied");
       expect(applied2.risk_card.unchanged_modules).toEqual(["wf"]);
@@ -461,7 +461,7 @@ describe("composable modules e2e root + kb + wf", () => {
         report2.registry,
         { ...applyOpts, base_bundle_sha: report2.bundle_sha256 },
         undefined,
-        { vaultCheck, direction: "rollback" },
+        { vault_check: vaultCheck, direction: "rollback" },
       );
       expect(rolledBack.outcome).toBe("applied");
       expect(readActiveRegistry(store)?.bundle_sha256).toBe(report1.bundle_sha256);
@@ -498,7 +498,7 @@ describe("composable modules e2e root + kb + wf", () => {
       expect(failedStages(dropOk)).toEqual([]);
       expect(dropOk.ok).toBe(true);
       expect(dropOk.registry.cells["kb__node"]).toBeUndefined();
-      expect(dropOk.registry.cells["wf__run"]?.visibility).toBe("public");
+      expect(dropOk.registry.modules?.find((m) => m.id === "wf")?.exports.cells).toContain("wf__run");
     } finally {
       store.close();
     }

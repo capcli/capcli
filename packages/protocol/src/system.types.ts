@@ -1,4 +1,4 @@
-import type { CellFixtureTurn, CellManifest, CellMessageManifest, ModuleFields, TransitionPair } from "./engine.types.js";
+import type { CellFixtureTurn, CellManifest, CellMessageManifest, TransitionPair } from "./engine.types.js";
 import type { JcsObject, JcsValue, SchemaMetaMap, SchemaNode } from "./wire.types.js";
 
 export type EndpointRef = `endpoint://${string}`;
@@ -232,16 +232,15 @@ export interface RegistryRefEdge {
   readonly target_cell: string;
 }
 
-export type RegistryCellEntry = Omit<CellManifest, "id" | "retired" | "limits"> &
-  ModuleFields & {
-    readonly retired?: boolean | undefined;
-    readonly turn_budget_ceiling?: number | undefined;
-    readonly meta?: SchemaMetaMap | undefined;
-    readonly refs: readonly RegistryRefEdge[];
-    readonly outbound_edges: readonly string[];
-    readonly transitions: Readonly<Record<string, readonly TransitionPair[]>>;
-    readonly fixtures: readonly CellFixtureTurn[];
-  };
+export type RegistryCellEntry = Omit<CellManifest, "id" | "retired" | "limits"> & {
+  readonly retired?: boolean | undefined;
+  readonly turn_budget_ceiling?: number | undefined;
+  readonly meta?: SchemaMetaMap | undefined;
+  readonly refs: readonly RegistryRefEdge[];
+  readonly outbound_edges: readonly string[];
+  readonly transitions: Readonly<Record<string, readonly TransitionPair[]>>;
+  readonly fixtures: readonly CellFixtureTurn[];
+};
 
 export type RegistryColumnType = "string" | "int" | "number" | "boolean" | "json";
 
@@ -264,11 +263,14 @@ export interface RegistryViewParam {
   readonly optional: boolean;
 }
 
-export interface ViewSpec {
+export interface ViewKeyFields {
   readonly key_col: string;
   readonly key_cell?: string | undefined;
   readonly priority_col?: string | undefined;
   readonly optional_params: readonly string[];
+}
+
+export interface ViewSpec extends ViewKeyFields {
   readonly params?: readonly RegistryViewParam[] | undefined;
   readonly fence_cols: readonly string[];
   readonly volatile_cols: readonly string[];
@@ -295,13 +297,12 @@ export interface RegistryJson {
 
 export type BundleMessageSchema = Omit<CellMessageManifest, "prefetch">;
 
-export type BundleCellSchema = Pick<CellManifest, "schema_ver" | "concurrency" | "state_schema" | "meta" | "retired"> &
-  ModuleFields & {
-    readonly field_classes: Readonly<Record<string, RegistryFieldClass>>;
-    readonly messages: Readonly<Record<string, BundleMessageSchema>>;
-  };
+export type BundleCellSchema = Pick<CellManifest, "schema_ver" | "concurrency" | "state_schema" | "meta" | "retired"> & {
+  readonly field_classes: Readonly<Record<string, RegistryFieldClass>>;
+  readonly messages: Readonly<Record<string, BundleMessageSchema>>;
+};
 
-export type BundleViewSchema = Pick<ViewSpec, "key_col" | "key_cell" | "optional_params" | "columns"> & ModuleFields;
+export type BundleViewSchema = Pick<ViewSpec, "key_col" | "key_cell" | "optional_params" | "columns">;
 
 export interface BundleSchema {
   readonly bundle_sha256: string | null;

@@ -58,13 +58,13 @@ const named = (name: string, value: unknown): Record<string, unknown> => Object.
 const moduleBundle = (): unknown =>
   bundle(
     {
-      kb__node: cellSchema({ module: "kb", visibility: "private" }),
-      kb__index: cellSchema({ module: "kb", visibility: "public" }),
+      kb__node: cellSchema(),
+      kb__index: cellSchema(),
       buyer: cellSchema(),
     },
     {
-      kb__item_list: viewSchema({ module: "kb", visibility: "private" }),
-      kb__node: viewSchema({ module: "kb", visibility: "public" }),
+      kb__item_list: viewSchema(),
+      kb__node: viewSchema(),
     },
   );
 
@@ -139,24 +139,20 @@ describe("snake_case name grammar", () => {
   });
 });
 
-describe("bundle.schema module names and visibility", () => {
-  test("decodes qualified cells and views and projects module and visibility verbatim without hiding private", () => {
+describe("bundle.schema qualified names without module stamps", () => {
+  test("decodes qualified cells and views verbatim without module or visibility stamps", () => {
     const schema = decodeBundleSchema(moduleBundle());
     expect(Object.keys(schema.cells).sort()).toEqual(["buyer", "kb__index", "kb__node"]);
-    expect(schema.cells["kb__node"]?.module).toBe("kb");
-    expect(schema.cells["kb__node"]?.visibility).toBe("private");
-    expect(schema.cells["kb__index"]?.visibility).toBe("public");
-    expect(schema.cells["buyer"]?.module).toBeUndefined();
-    expect(schema.cells["buyer"]?.visibility).toBeUndefined();
-    expect(schema.views["kb__item_list"]?.module).toBe("kb");
-    expect(schema.views["kb__item_list"]?.visibility).toBe("private");
+    expect("module" in (schema.cells["kb__node"] ?? {})).toBe(false);
+    expect("visibility" in (schema.cells["kb__node"] ?? {})).toBe(false);
+    expect("module" in (schema.views["kb__item_list"] ?? {})).toBe(false);
+    expect("visibility" in (schema.views["kb__item_list"] ?? {})).toBe(false);
     expect(schema.views["kb__item_list"]?.key_cell).toBe("kb__node");
-    expect(schema.views["kb__node"]?.visibility).toBe("public");
   });
 
-  test("accepts a qualified name without module fields and a plain root name", () => {
+  test("accepts a qualified name and a plain root name", () => {
     const schema = decodeBundleSchema(bundle({ kb__node: cellSchema(), buyer: cellSchema() }, { kb__item_list: viewSchema() }));
-    expect(schema.cells["kb__node"]?.module).toBeUndefined();
+    expect(Object.keys(schema.cells).sort()).toEqual(["buyer", "kb__node"]);
     expect(Object.keys(schema.views)).toEqual(["kb__item_list"]);
   });
 
@@ -194,7 +190,7 @@ describe("bundle.schema module names and visibility", () => {
     ).toThrow(/snake_case/);
   });
 
-  test("module and visibility are both-or-neither with enum and prefix validation on cells and views", () => {
+  test("module and visibility stamp keys fail closed as unknown keys on cells and views", () => {
     const badCells: readonly Record<string, unknown>[] = [
       { module: "kb" },
       { visibility: "private" },
@@ -296,7 +292,7 @@ describe("namespace index-state and write-plane qualified names", () => {
     await index.bootstrap();
     const mounts: MountConfig = { kb__node: { mode: "rw", create: "register", update: "register" } };
     const namespace = new FsNamespace(index, { mounts });
-    const writePlane = new FsWritePlane(index, namespace, invoker, mounts);
+    const write_plane = new FsWritePlane(index, namespace, invoker, mounts);
 
     const rootNames = namespace.list(namespace.rootNode()).map((node) => node.name);
     expect(rootNames).toEqual([".last_error", "buyer", "kb__index", "kb__item_list.toon", "kb__node", "kb__node.toon"]);
@@ -304,13 +300,13 @@ describe("namespace index-state and write-plane qualified names", () => {
 
     const cellDir = namespace.resolvePath("/kb__node");
     expect(cellDir?.kind).toBe("cell_dir");
-    expect(cellDir?.cellType).toBe("kb__node");
+    expect(cellDir?.cell_type).toBe("kb__node");
     const sameStemView = namespace.resolvePath("/kb__node.toon");
     expect(sameStemView?.kind).toBe("view_file");
-    expect(sameStemView?.viewId).toBe("kb__node");
+    expect(sameStemView?.view_id).toBe("kb__node");
     const viewFile = namespace.resolvePath("/kb__item_list.toon");
     expect(viewFile?.kind).toBe("view_file");
-    expect(viewFile?.viewId).toBe("kb__item_list");
+    expect(viewFile?.view_id).toBe("kb__item_list");
     if (viewFile === null || cellDir === null) throw new Error("qualified entries missing");
     expect(decodeUtf8(await namespace.readContent(viewFile))).toContain("Private title");
     expect(namespace.list(cellDir).map((node) => node.name)).toEqual(["_all.jsonl", "_all.toon", "n1.json"]);
@@ -322,22 +318,22 @@ describe("namespace index-state and write-plane qualified names", () => {
 
     for (const path of ["/constructor", "/toString", "/__proto__", "/hasOwnProperty", "/constructor.toon", "/kb__*", "/kb__node.extra"])
       expect(namespace.resolvePath(path)).toBeNull();
-    expect(writePlane.isRw("kb__node")).toBe(true);
-    expect(writePlane.isRw("constructor")).toBe(false);
-    expect(writePlane.configFor("constructor")).toBeUndefined();
-    expect(writePlane.targetPath("kb__node", "n2")).toBe("/kb__node/n2.json");
-    expect(writePlane.targetRefForPath("/kb__node/n2.json")).toEqual({
-      cellType: "kb__node",
-      partitionKey: "n2",
+    expect(write_plane.isRw("kb__node")).toBe(true);
+    expect(write_plane.isRw("constructor")).toBe(false);
+    expect(write_plane.configFor("constructor")).toBeUndefined();
+    expect(write_plane.targetPath("kb__node", "n2")).toBe("/kb__node/n2.json");
+    expect(write_plane.targetRefForPath("/kb__node/n2.json")).toEqual({
+      cell_type: "kb__node",
+      partition_key: "n2",
       path: "/kb__node/n2.json",
     });
-    expect(writePlane.targetRefForPath("/constructor/n2.json")).toBeNull();
+    expect(write_plane.targetRefForPath("/constructor/n2.json")).toBeNull();
     expect(namespace.formatFor("constructor")).toBe("json");
     expect(namespace.formatFor("toString")).toBe("json");
     await expect(index.queryView("constructor")).rejects.toThrow(/not in bundle/);
 
-    const created = writePlane.create(cellDir, "n2.json", 0);
-    const written = await writePlane.write(created, 0, utf8Bytes('{"id":"n2","title":"Second"}'), 1);
+    const created = write_plane.create(cellDir, "n2.json", 0);
+    const written = await write_plane.write(created, 0, utf8Bytes('{"id":"n2","title":"Second"}'), 1);
     expect(written.committed).toBe(true);
     expect(invoker.emits).toHaveLength(1);
     expect(invoker.emits[0]?.["target"]).toBe("kb__node:n2.register");
@@ -347,7 +343,7 @@ describe("namespace index-state and write-plane qualified names", () => {
 describe("dynamic key lookups", () => {
   test("cli flag, toon column, and partial schema property named like prototype members stay inert", async () => {
     const errors: string[] = [];
-    const code = await runFsCli(["constructor", "x"], { env: {}, writeStderr: (text) => errors.push(text) });
+    const code = await runFsCli(["constructor", "x"], { env: {}, write_stderr: (text) => errors.push(text) });
     expect(code).toBe(1);
     expect(errors.join("")).toContain('unknown argument "constructor"');
     const ctorProp: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
@@ -381,11 +377,11 @@ describe("dynamic key lookups", () => {
       kb__node: { mode: "rw", create: () => ["constructor", { id: "n3", title: "Third" }], update: "register" },
     };
     const namespace = new FsNamespace(index, { mounts });
-    const writePlane = new FsWritePlane(index, namespace, invoker, mounts);
+    const write_plane = new FsWritePlane(index, namespace, invoker, mounts);
     const cellDir = namespace.resolvePath("/kb__node");
     if (cellDir === null) throw new Error("qualified cell dir missing");
-    const created = writePlane.create(cellDir, "n3.json", 0);
-    await expect(writePlane.write(created, 0, utf8Bytes('{"id":"n3","title":"Third"}'), 1)).rejects.toThrow(/absent from bundle/);
+    const created = write_plane.create(cellDir, "n3.json", 0);
+    await expect(write_plane.write(created, 0, utf8Bytes('{"id":"n3","title":"Third"}'), 1)).rejects.toThrow(/absent from bundle/);
     expect(invoker.emits).toHaveLength(0);
   });
 });

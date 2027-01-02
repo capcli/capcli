@@ -49,36 +49,36 @@ describe("createIpcServerRouter", () => {
       },
     );
     const ok = frameValue(
-      await router.handleFrame(
+      await router.handle_frame(
         encodeIpcFrame({ id: "c1", method: "outbox.claim", token: "peer-token", params: { resource_ids: ["stripe"], limit: 1 } }),
       ),
     );
     expect(ok).toMatchObject({ id: "c1", ok: true, result: { leases: [] } });
     expect(seen).toEqual(["io-1:c1:stripe"]);
     const deniedRight = frameValue(
-      await router.handleFrame(
+      await router.handle_frame(
         encodeIpcFrame({ id: "c2", method: "outbox.claim", token: "peer-token", params: { resource_ids: ["other"], limit: 1 } }),
       ),
     );
     expect(deniedRight).toMatchObject({ ok: false, error: { code: "E_PERMISSION_DENIED", message: "missing claim right" } });
     const deniedAuth = frameValue(
-      await router.handleFrame(encodeIpcFrame({ id: "c3", method: "outbox.claim", params: { resource_ids: ["stripe"], limit: 1 } })),
+      await router.handle_frame(encodeIpcFrame({ id: "c3", method: "outbox.claim", params: { resource_ids: ["stripe"], limit: 1 } })),
     );
     expect(deniedAuth).toMatchObject({ ok: false, error: { code: "E_PERMISSION_DENIED", message: "bad peer token" } });
   });
 
   test("unknown method, malformed frame, bad params, and unserved method fail closed", async () => {
     const router = createIpcServerRouter({ health: async () => health(1) }, { server_label: "io-server" });
-    const unknown = frameValue(await router.handleFrame(encodeIpcFrame({ id: "u1", method: "bogus.method", params: {} })));
+    const unknown = frameValue(await router.handle_frame(encodeIpcFrame({ id: "u1", method: "bogus.method", params: {} })));
     expect(unknown).toMatchObject({ id: "u1", ok: false, error: { code: "E_CONTRACT_VIOLATION" } });
     if (!unknown.ok) expect(unknown.error.message).toContain("unknown ipc method");
-    const garbage = frameValue(await router.handleFrame(new Uint8Array([0, 0, 0, 2, 123, 125])));
+    const garbage = frameValue(await router.handle_frame(new Uint8Array([0, 0, 0, 2, 123, 125])));
     expect(garbage).toMatchObject({ id: "unknown", ok: false, error: { code: "E_CONTRACT_VIOLATION" } });
-    const extraKey = frameValue(await router.handleFrame(encodeIpcFrame({ id: "u2", method: "health", params: {}, bogus: 1 })));
+    const extraKey = frameValue(await router.handle_frame(encodeIpcFrame({ id: "u2", method: "health", params: {}, bogus: 1 })));
     expect(extraKey).toMatchObject({ id: "u2", ok: false, error: { code: "E_CONTRACT_VIOLATION" } });
-    const badParams = frameValue(await router.handleFrame(encodeIpcFrame({ id: "u3", method: "health", params: { server_id: 7 } })));
+    const badParams = frameValue(await router.handle_frame(encodeIpcFrame({ id: "u3", method: "health", params: { server_id: 7 } })));
     expect(badParams).toMatchObject({ ok: false, error: { code: "E_CONTRACT_VIOLATION" } });
-    const unserved = frameValue(await router.handleFrame(encodeIpcFrame({ id: "u4", method: "vault.check", params: { vault_refs: [] } })));
+    const unserved = frameValue(await router.handle_frame(encodeIpcFrame({ id: "u4", method: "vault.check", params: { vault_refs: [] } })));
     expect(unserved).toMatchObject({ ok: false, error: { code: "E_CONTRACT_VIOLATION", message: "io-server does not serve vault.check" } });
   });
 
@@ -88,13 +88,13 @@ describe("createIpcServerRouter", () => {
       { health: async () => health(2) },
       {
         token: "expected",
-        compareToken: (expected, presented) => {
+        compare_token: (expected, presented) => {
           compared.push(`${expected}:${presented}`);
           return presented === "presented-ok";
         },
       },
     );
-    const ok = frameValue(await router.handleFrame(encodeIpcFrame({ id: "t1", method: "health", token: "presented-ok", params: {} })));
+    const ok = frameValue(await router.handle_frame(encodeIpcFrame({ id: "t1", method: "health", token: "presented-ok", params: {} })));
     expect(ok.ok).toBe(true);
     expect(compared).toEqual(["expected:presented-ok"]);
     expect(() => createIpcServerRouter({ health: async () => health(1) }, { token: "x", authenticate: () => ({ rights: [] }) })).toThrow(
@@ -104,7 +104,7 @@ describe("createIpcServerRouter", () => {
       { health: async () => health(1) },
       { authenticate: () => ({ server_id: "", rights: ["view:journal"] }) },
     );
-    const denied = frameValue(await malformed.handleFrame(encodeIpcFrame({ id: "t2", method: "health", params: {} })));
+    const denied = frameValue(await malformed.handle_frame(encodeIpcFrame({ id: "t2", method: "health", params: {} })));
     expect(denied).toMatchObject({ ok: false, error: { code: "E_PERMISSION_DENIED" } });
     const bogusHandlers: unknown = Object.fromEntries([["bogus.method", async () => health(1)]]);
     expect(() => Reflect.apply(createIpcServerRouter, undefined, [bogusHandlers])).toThrow("is not an ipc method");
@@ -137,7 +137,7 @@ describe("createIpcServerRouter", () => {
 
   test("handler result validation and error mapping never leak unknown errors", async () => {
     const malformed = createIpcServerRouter({ health: async () => ({ ...health(1), high_water_commit_seq: -1 }) });
-    const bad = frameValue(await malformed.handleFrame(encodeIpcFrame({ id: "m1", method: "health", params: {} })));
+    const bad = frameValue(await malformed.handle_frame(encodeIpcFrame({ id: "m1", method: "health", params: {} })));
     expect(bad).toMatchObject({ ok: false, error: { code: "E_IO_UPSTREAM", retryable: true } });
     if (!bad.ok) expect(bad.error.message).toContain("handler returned a malformed result");
     const domain = createIpcServerRouter({
@@ -145,14 +145,14 @@ describe("createIpcServerRouter", () => {
         throw createCapcliError({ code: DiagCode.E_CURSOR_EXPIRED, remedy: "cursor gone", culprit: "engine" });
       },
     });
-    const domainFrame = frameValue(await domain.handleFrame(encodeIpcFrame({ id: "m2", method: "health", params: {} })));
+    const domainFrame = frameValue(await domain.handle_frame(encodeIpcFrame({ id: "m2", method: "health", params: {} })));
     expect(domainFrame).toMatchObject({ ok: false, error: { code: "E_CURSOR_EXPIRED", message: "cursor gone", retryable: false } });
     const unknownCode = createIpcServerRouter({
       health: async () => {
         throw new WireRpcError({ code: "E_BOGUS", message: "secret detail", retryable: true });
       },
     });
-    const unknownFrame = frameValue(await unknownCode.handleFrame(encodeIpcFrame({ id: "m3", method: "health", params: {} })));
+    const unknownFrame = frameValue(await unknownCode.handle_frame(encodeIpcFrame({ id: "m3", method: "health", params: {} })));
     expect(unknownFrame).toMatchObject({ ok: false, error: { code: "E_IO_UPSTREAM", message: "ipc handler failed" } });
     if (!unknownFrame.ok) expect(unknownFrame.error.message).not.toContain("secret detail");
   });
@@ -173,7 +173,7 @@ describe("callIpcPeer", () => {
         request: async (frame) => {
           const decoded = decodeIpcFrame(frame);
           seen.push(JSON.stringify(decoded?.value));
-          return router.handleFrame(frame);
+          return router.handle_frame(frame);
         },
       },
       "health",

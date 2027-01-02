@@ -10,8 +10,8 @@ import { dispatchVerb } from "../src/dispatch.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
 import type { LocalSurfaceContext, SurfaceContext } from "../src/surface.types.js";
 
-const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
-  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+const inImmediateTxn = (store: { readonly db_path: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.db_path, { pragmas: { busyTimeoutMs: 500 } });
   try {
     db.session.transaction(() => fn(db.session));
   } finally {
@@ -39,23 +39,23 @@ const tempWs = (): string => {
   return dir;
 };
 const fakeSupervisor = (stateDir: string): ServerSupervisor => ({
-  stateDir,
+  state_dir: stateDir,
   token: "fake-token",
   projections: async () => [],
-  queryRoute: async (): Promise<QueryRouteResult> => ({
+  query_route: async (): Promise<QueryRouteResult> => ({
     items: [],
     pagination: { has_more: false, next_cursor: null },
     read_epoch: 0,
     taint: "clean",
   }),
   repair: async () => ({ rebuilt: true, high_water_commit_seq: 0, quarantined_count: 0 }),
-  vaultScan: async () => ({ leaked: false }),
-  vaultSecretSet: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
-  vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
-  vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
-  serverConfig: () => undefined,
+  vault_scan: async () => ({ leaked: false }),
+  vault_secret_set: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+  vault_reload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+  vault_check: async (refs) => ({ ok: true, checked_count: refs.length }),
+  server_config: () => undefined,
   profile: "embedded",
-  sqlViewQuery: async () => ({
+  sql_view_query: async () => ({
     items: [],
     pagination: { has_more: false, next_cursor: null },
     view_sha256: "0".repeat(64),
@@ -63,20 +63,20 @@ const fakeSupervisor = (stateDir: string): ServerSupervisor => ({
     read_epoch: 0,
     taint: "clean" as const,
   }),
-  restartServer: async () => undefined,
+  restart_server: async () => undefined,
   stop: async () => undefined,
 });
 const ctxFor = (ws: string): LocalSurfaceContext => ({
   mode: "local",
-  workspaceDir: ws,
-  stateDir: join(ws, ".capcli"),
-  storePath: join(ws, ".capcli", "private", "capcli.db"),
-  isTty: false,
-  hostUid: process.getuid?.(),
+  workspace_dir: ws,
+  state_dir: join(ws, ".capcli"),
+  store_path: join(ws, ".capcli", "private", "capcli.db"),
+  is_tty: false,
+  host_uid: process.getuid?.(),
   supervisor: fakeSupervisor(join(ws, ".capcli")),
 });
 const noRpc = {
-  invokeControlVerb: async (): Promise<never> => {
+  invoke_control_verb: async (): Promise<never> => {
     throw new Error("no rpc in fs-ext control test");
   },
 };
@@ -332,7 +332,7 @@ const grant = async (rights: readonly string[], scopeKey: string): Promise<strin
   return token;
 };
 
-const openStore = (): EngineStore => openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir });
+const openStore = (): EngineStore => openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ws, state_dir: ctx.state_dir });
 
 beforeAll(async () => {
   setEnv("CAPCLI_SECRET_V2_6170695F736B", "testsecret");
@@ -578,7 +578,7 @@ describe("bundle.schema control verb", () => {
     const init = await runInitVerb(freshCtx, { seed: true }, [], noRpc);
     expect(init.ok).toBe(true);
     const freshRoot = readFileSync(join(freshWs, ".capcli", "private", "keys", "root.key"), "utf8").trim();
-    const freshStore = openEngineStore(freshCtx.storePath, { kind: "existing", workspaceDir: freshWs, stateDir: freshCtx.stateDir });
+    const freshStore = openEngineStore(freshCtx.store_path, { kind: "existing", workspace_dir: freshWs, state_dir: freshCtx.state_dir });
     try {
       const result = await handleDaemonControlVerb({
         verb: "bundle.schema",

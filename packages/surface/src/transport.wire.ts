@@ -20,35 +20,36 @@ import {
   receiptOutFrame,
   utf8Bytes,
 } from "@capcli/protocol";
+import type { TransportApp } from "@capcli/protocol";
 import { decodeBase64, newTraceId, writeConfinedFile } from "@capcli/runtime";
 import type { TransportInvocationInput } from "@dyffr/contracts";
+import { openExistingStore, openReadonlyStore } from "./bus.wire.js";
 import { executeTransportCommand } from "./dispatch.wire.js";
-import { openExistingStore, openReadonlyStore } from "./rpc.wire.js";
-import type { CapcliTransportDeps, SurfaceContext, SurfaceTextRenderer, TransportApp } from "./surface.types.js";
+import type { CapcliTransportDeps, SurfaceContext, SurfaceTextRenderer } from "./surface.types.js";
 import { openSyncCacheDb } from "./sync-cache.wire.js";
 import { buildSyncDbConfig, classifySyncError } from "./sync.core.js";
 
 export function buildTransportDeps(
-  input: Pick<CapcliTransportDeps, "store" | "syncDbHandle" | "headers" | "isTty" | "mode" | "readonlyStore" | "renderText"> & {
+  input: Pick<CapcliTransportDeps, "store" | "sync_db_handle" | "headers" | "is_tty" | "mode" | "readonly_store" | "render_text"> & {
     readonly ctx: SurfaceContext;
   },
 ): CapcliTransportDeps {
-  const { store, syncDbHandle, ctx, headers, isTty, mode, renderText } = input;
+  const { store, sync_db_handle, ctx, headers, is_tty, mode, render_text } = input;
   return {
     store,
-    workspaceDir: ctx.workspaceDir,
-    stateDir: ctx.stateDir,
+    workspace_dir: ctx.workspace_dir,
+    state_dir: ctx.state_dir,
     endpoint: ctx.endpoint,
-    permitToken: ctx.permitToken,
-    trustedUid: ctx.hostUid,
+    permit_token: ctx.permit_token,
+    trusted_uid: ctx.host_uid,
     headers,
-    isTty,
-    syncDb: buildSyncDbConfig(ctx.stateDir),
-    syncDbHandle,
+    is_tty: is_tty,
+    sync_db: buildSyncDbConfig(ctx.state_dir),
+    sync_db_handle: sync_db_handle,
     mode,
-    readonlyStore: input.readonlyStore,
-    renderText,
-    onWatchTick: ctx.onWatchTick,
+    readonly_store: input.readonly_store,
+    render_text: render_text,
+    on_watch_tick: ctx.on_watch_tick,
     supervisor: ctx.supervisor,
     mirror: ctx.mirror,
   };
@@ -57,34 +58,34 @@ export function buildTransportDeps(
 export async function withLocalTransportApp<T>(
   ctx: SurfaceContext,
   channel: {
-    readonly permitToken?: string | undefined;
+    readonly permit_token?: string | undefined;
     readonly headers: Readonly<Record<string, string>>;
-    readonly isTty: boolean;
-    readonly readonlyStore?: boolean | undefined;
-    readonly renderText?: SurfaceTextRenderer | undefined;
+    readonly is_tty: boolean;
+    readonly readonly_store?: boolean | undefined;
+    readonly render_text?: SurfaceTextRenderer | undefined;
   },
-  fn: (app: TransportApp) => Promise<T>,
+  fn: (app: TransportApp<TransportInvocationInput>) => Promise<T>,
 ): Promise<T> {
-  const store = channel.readonlyStore === true ? openReadonlyStore(ctx) : openExistingStore(ctx);
+  const store = channel.readonly_store === true ? openReadonlyStore(ctx) : openExistingStore(ctx);
   try {
-    const syncDbHandle = await openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
+    const sync_db_handle = await openSyncCacheDb(buildSyncDbConfig(ctx.state_dir));
     try {
       return await fn(
         createCapcliTransportApp(
           buildTransportDeps({
             store,
-            syncDbHandle,
-            ctx: { ...ctx, permitToken: channel.permitToken },
+            sync_db_handle: sync_db_handle,
+            ctx: { ...ctx, permit_token: channel.permit_token },
             headers: channel.headers,
-            isTty: channel.isTty,
+            is_tty: channel.is_tty,
             mode: "local",
-            readonlyStore: channel.readonlyStore,
-            renderText: channel.renderText,
+            readonly_store: channel.readonly_store,
+            render_text: channel.render_text,
           }),
         ),
       );
     } finally {
-      syncDbHandle.close();
+      sync_db_handle.close();
     }
   } finally {
     store.close();
@@ -109,7 +110,7 @@ export function receiptOutResult(picked: VerbResult, opts: SharedCommandOptions,
   };
 }
 
-function createCapcliTransportApp(deps: CapcliTransportDeps): TransportApp {
+function createCapcliTransportApp(deps: CapcliTransportDeps): TransportApp<TransportInvocationInput> {
   return {
     ...CAPCLI_TRANSPORT_APP,
     invoke: async (input: TransportInvocationInput) => (await invokeCapcliTransportWithFiles(deps, input)).result,
@@ -120,7 +121,7 @@ function persistClientOutputs(deps: CapcliTransportDeps, picked: VerbResult, opt
   if (deps.mode === "remote") return;
   if (picked.client_files !== undefined) {
     for (const [relPath, b64] of objectEntries(picked.client_files)) {
-      writeConfinedFile(deps.workspaceDir, assertSafeRelativePath(relPath), decodeBase64(b64));
+      writeConfinedFile(deps.workspace_dir, assertSafeRelativePath(relPath), decodeBase64(b64));
     }
   }
   const outIsClientFile = opts.out !== undefined && (picked.client_files?.[opts.out] !== undefined || picked.data["out"] === opts.out);
@@ -130,7 +131,7 @@ function persistClientOutputs(deps: CapcliTransportDeps, picked: VerbResult, opt
       (picked.render_entities !== undefined
         ? JSON.stringify({ ...picked.data, items: picked.render_entities })
         : JSON.stringify(picked.data));
-    writeConfinedFile(deps.workspaceDir, assertSafeRelativePath(opts.out), utf8Bytes(outJson));
+    writeConfinedFile(deps.workspace_dir, assertSafeRelativePath(opts.out), utf8Bytes(outJson));
   }
 }
 
@@ -154,8 +155,8 @@ export function pickSourceOf(result: VerbResult): JcsObject {
   };
 }
 
-export function withSyncCacheRebuildOutcome(deps: Pick<CapcliTransportDeps, "syncDbHandle">, result: VerbResult): VerbResult {
-  const outcome = deps.syncDbHandle.consumeRebuildOutcome();
+export function withSyncCacheRebuildOutcome(deps: Pick<CapcliTransportDeps, "sync_db_handle">, result: VerbResult): VerbResult {
+  const outcome = deps.sync_db_handle.consumeRebuildOutcome();
   if (outcome === null) return result;
   const field = { reason: outcome.reason, quarantine_path: outcome.quarantinePath };
   const frame = frameObjectOf(result);
@@ -173,10 +174,9 @@ export async function invokeCapcliTransportWithFiles(
   input: TransportInvocationInput,
   remoteArchive?: SourceArchive,
 ): Promise<{ readonly result: ProtocolTransportResult; readonly client_files?: Readonly<Record<string, string>> | undefined }> {
-  const traceId = input.traceId || newTraceId();
-  const authRef: { permitId?: string | undefined } = {};
+  const trace_id = input.traceId || newTraceId();
   try {
-    const cmd = await executeTransportCommand(deps, { ...input, traceId }, authRef, remoteArchive);
+    const cmd = await executeTransportCommand(deps, { ...input, traceId: trace_id }, remoteArchive);
     if (cmd.kind === "conflict") return { result: cmd.result };
     const { opts, effectiveTty } = cmd;
     const result = withSyncCacheRebuildOutcome(deps, cmd.result);
@@ -192,16 +192,16 @@ export async function invokeCapcliTransportWithFiles(
       input,
       effectiveTty,
       remote: deps.mode === "remote",
-      renderText: deps.renderText,
+      render_text: deps.render_text,
     });
     persistClientOutputs(deps, normalized, opts);
     const delivered = receiptOutResult(normalized, opts, deps.mode === "remote");
     return {
-      result: buildTransportOkResult(delivered, delivered === normalized ? rendered : "", traceId),
+      result: buildTransportOkResult(delivered, delivered === normalized ? rendered : "", trace_id),
       client_files: normalized.client_files,
     };
   } catch (error) {
-    return { result: mapTransportFailure(classifySyncError(error, error instanceof Error ? error.message : String(error)), traceId) };
+    return { result: mapTransportFailure(classifySyncError(error, error instanceof Error ? error.message : String(error)), trace_id) };
   }
 }
 
@@ -252,10 +252,11 @@ function renderTransportOutput(args: {
   readonly input: TransportInvocationInput;
   readonly effectiveTty: boolean;
   readonly remote: boolean;
-  readonly renderText?: SurfaceTextRenderer | undefined;
+  readonly render_text?: SurfaceTextRenderer | undefined;
 }): string {
-  const { picked, opts, input, effectiveTty, remote, renderText } = args;
-  const rendered = opts.quiet || picked.sync_frame !== undefined ? "" : (renderText?.(picked, effectiveTty) ?? JSON.stringify(picked.data));
+  const { picked, opts, input, effectiveTty, remote, render_text } = args;
+  const rendered =
+    opts.quiet || picked.sync_frame !== undefined ? "" : (render_text?.(picked, effectiveTty) ?? JSON.stringify(picked.data));
   if (!remote && picked.state_modified) return rendered;
   assertRenderTokenCage(picked, opts, input, effectiveTty, rendered);
   return rendered;

@@ -10,7 +10,6 @@ import {
   type ViewEnvelope,
   type ViewPagination,
   type ViewQueryInput,
-  type ViewSpec,
   canonicalizeJcs,
   computeViewResultHashCore,
   createCapcliError,
@@ -20,6 +19,7 @@ import {
   parseJcs,
   rewriteSqlParams,
   stripSqlLiteralsAndComments,
+  viewSqlIsRootOnlyCore,
 } from "@capcli/protocol";
 import { type SqlScalar, type SqliteSession, encodeBase64, reqSqlNum, sha256Hex } from "@capcli/runtime";
 
@@ -96,7 +96,7 @@ const cappedLimit = (def: ResolvedViewSpec, limit: number | undefined): number =
 };
 
 export function executeViewQuery(db: SqliteSession, def: ResolvedViewSpec, input: ViewQueryInput): ViewEnvelope {
-  if ((def.root_only || viewSqlIsRootOnly(def.sql)) && input.scope_key !== "*")
+  if ((def.root_only || viewSqlIsRootOnlyCore(def.sql)) && input.scope_key !== "*")
     throw createCapcliError({
       code: DiagCode.E_SCOPE_DENIED,
       remedy: `view ${def.id} is root-only and requires root scope`,
@@ -120,28 +120,6 @@ export function executeViewQuery(db: SqliteSession, def: ResolvedViewSpec, input
     result_sha256,
     read_epoch: queried.read_epoch,
     ...(queried.stale_snapshot ? { stale_snapshot: true } : {}),
-  };
-}
-
-const ROOT_ONLY_TABLE_RE = /\bpending_applies\b/i;
-
-const viewSqlIsRootOnly = (sql: string): boolean => ROOT_ONLY_TABLE_RE.test(stripSqlLiteralsAndComments(sql));
-
-export function buildViewDefinition(viewId: string, sql: string, entry: ViewSpec): ResolvedViewSpec {
-  if (viewId.length === 0 || sql.length === 0 || entry.key_col.length === 0) throw viewFail(`invalid view definition ${viewId}`, "engine");
-  return {
-    id: viewId,
-    sql,
-    key_col: entry.key_col,
-    ...(entry.key_cell !== undefined ? { key_cell: entry.key_cell } : {}),
-    ...(entry.priority_col !== undefined ? { priority_col: entry.priority_col } : {}),
-    optional_params: entry.optional_params,
-    ...(entry.params !== undefined ? { params: entry.params } : {}),
-    fence_cols: entry.fence_cols,
-    volatile_cols: entry.volatile_cols,
-    secret_cols: entry.secret_cols,
-    root_only: entry.root_only || viewSqlIsRootOnly(sql),
-    columns: entry.columns,
   };
 }
 

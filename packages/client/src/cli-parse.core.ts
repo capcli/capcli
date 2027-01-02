@@ -1,5 +1,6 @@
 import {
   BANNED_FLAGS,
+  type BindAddr,
   CLI_COMMAND_SPECS,
   CLI_FLAG_SPECS,
   CapcliDomainError,
@@ -23,7 +24,6 @@ import {
   isOutputFormat,
   normalizeRpcAddrCore,
   parseBindAddr,
-  parsedCommandOfWireCore,
   resolveCommandSpec,
   resolveEffectiveTty,
   resolveEmitPositionals,
@@ -98,7 +98,7 @@ function readFlagValue(
 function parseBind(flag: "--webhook-addr" | "--mcp-addr", raw: string): McpHttpAddr {
   const hint = `expected host:port with port 0..65535 (0 = ephemeral) for ${flag}; no scheme, path, query, fragment, or credentials`;
   if (!/^([^/:\s?#]+:\d+|:\d+|\[[^\]]+\]:\d+)$/.test(raw)) throw contractError(`invalid ${flag} ${JSON.stringify(raw)}; ${hint}`);
-  let parsed: ReturnType<typeof parseBindAddr>;
+  let parsed: BindAddr;
   try {
     parsed = parseBindAddr(raw, { allow_zero_port: true });
   } catch {
@@ -392,17 +392,27 @@ function foldVerbTokens(argv: readonly string[], verb: CapcliVerb): VerbAcc {
 
 const SYNC_WIRE_KEYS: readonly string[] = ["format", "since", "have", "repair", "fields", "budget", "after"];
 
+const LOCAL_BIND_KEYS: Readonly<Partial<Record<CapcliVerb, readonly string[]>>> = {
+  init: ["rpc_addr"],
+  up: ["rpc_addr", "webhook_addr"],
+  mcp: ["mcp_addr"],
+};
+
+const cliOnlyKeysOf = (verb: CapcliVerb): Set<string> =>
+  new Set([
+    ...CLI_FLAG_SPECS.filter((spec) => spec.cli_only === true && specAppliesToVerb(spec, verb)).map((spec) => spec.wire_key),
+    ...(LOCAL_BIND_KEYS[verb] ?? []),
+  ]);
+
 export function transportInputOf(
   verb: CapcliVerb,
   wire_args: Readonly<Record<string, JcsValue>>,
   headers: Readonly<Record<string, string>>,
   format: OutputFormat | undefined,
-): TransportInvocationInput | undefined {
-  const cmdSpec = CLI_COMMAND_SPECS.find((cmd) => cmd.verb === verb);
-  if (cmdSpec === undefined || (cmdSpec.kind !== "query" && cmdSpec.kind !== "mutate")) return undefined;
-  const excluded = new Set<string>([...SYNC_WIRE_KEYS, "permit"]);
+): TransportInvocationInput {
+  const excluded = new Set<string>([...SYNC_WIRE_KEYS, "permit", ...cliOnlyKeysOf(verb)]);
   for (const spec of CLI_FLAG_SPECS) {
-    if ((spec.header_key !== undefined || spec.cli_only === true) && specAppliesToVerb(spec, verb)) excluded.add(spec.wire_key);
+    if (spec.header_key !== undefined && specAppliesToVerb(spec, verb)) excluded.add(spec.wire_key);
   }
   const args: Record<string, JcsValue> = {};
   for (const [key, value] of Object.entries(wire_args)) {
@@ -417,22 +427,22 @@ export function transportInputOf(
   };
 }
 
-export function invocationWithWireArg(invocation: ClientInvocation, key: string, value: JcsValue): ClientInvocation {
-  const wire_args = { ...invocation.wire_args, [key]: value };
-  return {
-    ...invocation,
-    wire_args,
-    command: parsedCommandOfWireCore(invocation.verb, invocation.positional, wire_args),
-    transport: transportInputOf(invocation.verb, wire_args, invocation.headers, invocation.format),
-  };
+export function cliArgsOf(verb: CapcliVerb, wire_args: Readonly<Record<string, JcsValue>>): Readonly<Record<string, JcsValue>> {
+  const cliOnlyKeys = cliOnlyKeysOf(verb);
+  const cli_args: Record<string, JcsValue> = {};
+  for (const [key, value] of Object.entries(wire_args)) {
+    if (cliOnlyKeys.has(key)) cli_args[key] = value;
+  }
+  return cli_args;
+}
+
+export function invocationWithTransportArg(invocation: ClientInvocation, key: string, value: JcsValue): ClientInvocation {
+  return { ...invocation, transport: { ...invocation.transport, args: { ...invocation.transport.args, [key]: value } } };
 }
 
 function validateVerbArgs(verb: CapcliVerb, wire: JcsObject, headers: Readonly<Record<string, string>>, lenient: boolean): void {
   if (verb === "up") validateUpTls(wire);
-  const cliOnlyKeys = new Set(
-    CLI_FLAG_SPECS.filter((spec) => spec.cli_only === true && specAppliesToVerb(spec, verb)).map((spec) => spec.wire_key),
-  );
-  if (verb === "up") cliOnlyKeys.add("rpc_addr");
+  const cliOnlyKeys = cliOnlyKeysOf(verb);
   const args: Record<string, JcsValue> = {};
   for (const [key, value] of Object.entries(wire)) {
     if (!cliOnlyKeys.has(key)) args[key] = value;
@@ -445,7 +455,19 @@ function validateVerbArgs(verb: CapcliVerb, wire: JcsObject, headers: Readonly<R
 }
 
 export function validateInvocation(invocation: ClientInvocation): void {
-  validateVerbArgs(invocation.verb, invocation.wire_args, invocation.headers, false);
+  const { transport } = invocation;
+  if (invocation.verb === "up") validateUpTls({ ...transport.args, ...invocation.cli_args });
+  const sync: Record<string, JcsValue> = {
+    ...(transport.sync.format !== undefined ? { format: transport.sync.format } : {}),
+    ...(transport.sync.since !== undefined ? { since: transport.sync.since } : {}),
+    ...(transport.sync.have !== undefined ? { have: transport.sync.have } : {}),
+    ...(transport.sync.repair !== undefined ? { repair: transport.sync.repair } : {}),
+    ...(transport.sync.fields !== undefined ? { fields: [...transport.sync.fields] } : {}),
+    ...(transport.sync.budget !== undefined ? { budget: transport.sync.budget } : {}),
+    ...(transport.sync.after !== undefined ? { after: transport.sync.after } : {}),
+    ...(transport.sync.ifState !== undefined ? { if_state: transport.sync.ifState } : {}),
+  };
+  validateTransportArgs(invocation.verb, { args: transport.args, headers: transport.headers, sync });
 }
 
 function resolveVerbSpec(verbToken: string | undefined): CliCommandSpec {
@@ -466,7 +488,13 @@ function resolveVerbSpec(verbToken: string | undefined): CliCommandSpec {
   throw unknownVerbError(verbToken, "capcli --help");
 }
 
-function parseVerbInvocation(argv: readonly string[], opts: ParseArgvOptions): ClientInvocation {
+interface ParsedVerbInvocation {
+  readonly invocation: ClientInvocation;
+  readonly wire_args: Readonly<Record<string, JcsValue>>;
+  readonly format: OutputFormat | undefined;
+}
+
+function parseVerbInvocation(argv: readonly string[], opts: ParseArgvOptions): ParsedVerbInvocation {
   const cmdSpec = resolveVerbSpec(argv[0]);
   const acc = foldVerbTokens(argv, cmdSpec.verb);
   const [p0, p1, ...restPos] = acc.positional;
@@ -493,14 +521,14 @@ function parseVerbInvocation(argv: readonly string[], opts: ParseArgvOptions): C
     throw contractError(`unexpected positional argument ${JSON.stringify(positional[1])} for emit`, "capcli emit <target> [payload-json]");
   validateVerbArgs(cmdSpec.verb, wire_args, acc.headers, opts.allow_missing_required === true);
   return {
-    verb: cmdSpec.verb,
-    positional,
+    invocation: {
+      verb: cmdSpec.verb,
+      transport: transportInputOf(cmdSpec.verb, wire_args, acc.headers, acc.format),
+      cli_args: cliArgsOf(cmdSpec.verb, wire_args),
+      permit_token: acc.permit_token,
+    },
     wire_args,
     format: acc.format,
-    permit_token: acc.permit_token,
-    headers: acc.headers,
-    command: parsedCommandOfWireCore(cmdSpec.verb, positional, wire_args),
-    transport: transportInputOf(cmdSpec.verb, wire_args, acc.headers, acc.format),
   };
 }
 
@@ -515,14 +543,14 @@ export function parseArgv(argv: readonly string[], opts: ParseArgvOptions = {}):
     verbArgv = argv;
   } else verbArgv = normalizeGlobalPrefix(argv);
   if (verbArgv === undefined) return parseScannedMeta(scanGlobalTokens(argv));
-  const invocation = parseVerbInvocation(verbArgv, opts);
-  if (invocation.wire_args["help"] === true)
+  const parsed = parseVerbInvocation(verbArgv, opts);
+  if (parsed.wire_args["help"] === true)
     return {
       kind: "help",
-      verb: invocation.verb,
-      format: invocation.format,
-      budget: typeof invocation.wire_args["budget"] === "number" ? invocation.wire_args["budget"] : undefined,
-      after: typeof invocation.wire_args["after"] === "string" ? invocation.wire_args["after"] : undefined,
+      verb: parsed.invocation.verb,
+      format: parsed.format,
+      budget: typeof parsed.wire_args["budget"] === "number" ? parsed.wire_args["budget"] : undefined,
+      after: typeof parsed.wire_args["after"] === "string" ? parsed.wire_args["after"] : undefined,
     };
-  return { kind: "run", invocation };
+  return { kind: "run", invocation: parsed.invocation };
 }

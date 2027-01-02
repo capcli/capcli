@@ -24,14 +24,14 @@ const makeTransport = (
     return encodeIpcFrame({ id, ok: true, result: results[method] ?? {} });
   },
   serve: async () => ({ stop: async () => undefined }),
-  loadCursor: async () => state.cursor,
-  saveCursorAtomic: async (text) => {
+  load_cursor: async () => state.cursor,
+  save_cursor_atomic: async (text) => {
     state.cursor = text;
   },
-  appendQuarantine: async (line) => {
+  append_quarantine: async (line) => {
     state.quarantine.push(line);
   },
-  countQuarantine: async () => state.quarantine.length,
+  count_quarantine: async () => state.quarantine.length,
   sleep: async (ms) => {
     state.slept.push(ms);
   },
@@ -53,7 +53,7 @@ const rowEntry: JcsValue = {
 };
 
 describe("wire client decoders", () => {
-  test("logSnapshot decodes rows and rejects malformed fields", async () => {
+  test("log_snapshot decodes rows and rejects malformed fields", async () => {
     const captured: Captured[] = [];
     const state = { cursor: null, quarantine: [], slept: [] };
     const client = createWireClient(
@@ -69,7 +69,7 @@ describe("wire client decoders", () => {
         state,
       ),
     );
-    const snap = await client.logSnapshot({ mode: "state", cell_types: ["order"] });
+    const snap = await client.log_snapshot({ mode: "state", cell_types: ["order"] });
     expect(snap.snapshot_commit_seq).toBe(11);
     expect(snap.bundle_sha).toBe("a".repeat(64));
     expect(snap.entries.length).toBe(1);
@@ -80,7 +80,7 @@ describe("wire client decoders", () => {
     const malformed = createWireClient(
       makeTransport({ "log.snapshot": { entries: [{ kind: "row" }], snapshot_commit_seq: 11, bundle_sha: null } }, captured, state),
     );
-    await expect(malformed.logSnapshot({ mode: "state" })).rejects.toThrow("commit_seq");
+    await expect(malformed.log_snapshot({ mode: "state" })).rejects.toThrow("commit_seq");
     const unknownKey = createWireClient(
       makeTransport(
         { "log.snapshot": { entries: [{ ...rowEntry, bogus: 1 }], snapshot_commit_seq: 11, bundle_sha: null } },
@@ -88,38 +88,38 @@ describe("wire client decoders", () => {
         state,
       ),
     );
-    await expect(unknownKey.logSnapshot({ mode: "state" })).rejects.toThrow("unknown log.snapshot result entries[0] key");
+    await expect(unknownKey.log_snapshot({ mode: "state" })).rejects.toThrow("unknown log.snapshot result entries[0] key");
     expect(captured[0]?.method).toBe("log.snapshot");
     expect(captured[0]?.token).toBe("boot-token");
     expect(captured[0]?.params).toEqual({ mode: "state", cell_types: ["order"] });
   });
-  test("logSnapshot rejects non-object entries instead of filtering them", async () => {
+  test("log_snapshot rejects non-object entries instead of filtering them", async () => {
     const captured: Captured[] = [];
     const state = { cursor: null, quarantine: [], slept: [] };
     const client = createWireClient(
       makeTransport({ "log.snapshot": { entries: [rowEntry, "junk", 7], snapshot_commit_seq: 11, bundle_sha: null } }, captured, state),
     );
-    await expect(client.logSnapshot({ mode: "state" })).rejects.toThrow("entries[1] must be a plain object");
+    await expect(client.log_snapshot({ mode: "state" })).rejects.toThrow("entries[1] must be a plain object");
   });
-  test("outboxAuthorize frames io_id and strictly decodes authorized/error_code", async () => {
+  test("outbox_authorize frames io_id and strictly decodes authorized/error_code", async () => {
     const captured: Captured[] = [];
     const state = { cursor: null, quarantine: [], slept: [] };
     const okClient = createWireClient(makeTransport({ "outbox.authorize": { authorized: true } }, captured, state));
-    expect(await okClient.outboxAuthorize({ io_id: "io1" })).toEqual({ authorized: true });
+    expect(await okClient.outbox_authorize({ io_id: "io1" })).toEqual({ authorized: true });
     expect(captured[0]?.method).toBe("outbox.authorize");
     expect(captured[0]?.params).toEqual({ io_id: "io1" });
     const deniedClient = createWireClient(
       makeTransport({ "outbox.authorize": { authorized: false, error_code: "E_PERMIT_REVOKED" } }, captured, state),
     );
-    expect(await deniedClient.outboxAuthorize({ io_id: "io2" })).toEqual({ authorized: false, error_code: "E_PERMIT_REVOKED" });
+    expect(await deniedClient.outbox_authorize({ io_id: "io2" })).toEqual({ authorized: false, error_code: "E_PERMIT_REVOKED" });
     const missingClient = createWireClient(makeTransport({ "outbox.authorize": {} }, captured, state));
-    await expect(missingClient.outboxAuthorize({ io_id: "io3" })).rejects.toThrow("authorized must be a boolean");
+    await expect(missingClient.outbox_authorize({ io_id: "io3" })).rejects.toThrow("authorized must be a boolean");
     const bogusClient = createWireClient(
       makeTransport({ "outbox.authorize": { authorized: false, error_code: "E_BOGUS" } }, captured, state),
     );
-    await expect(bogusClient.outboxAuthorize({ io_id: "io4" })).rejects.toThrow("must be a diagnostic code");
+    await expect(bogusClient.outbox_authorize({ io_id: "io4" })).rejects.toThrow("must be a diagnostic code");
   });
-  test("logTail decodes bundle_changed and row entries", async () => {
+  test("log_tail decodes bundle_changed and row entries", async () => {
     const captured: Captured[] = [];
     const state = { cursor: null, quarantine: [], slept: [] };
     const client = createWireClient(
@@ -144,7 +144,7 @@ describe("wire client decoders", () => {
         state,
       ),
     );
-    const tail = await client.logTail({ after_seq: 10, limit: 50, mode: "history" });
+    const tail = await client.log_tail({ after_seq: 10, limit: 50, mode: "history" });
     expect(tail.high_water_commit_seq).toBe(13);
     expect(tail.entries.length).toBe(2);
     const first = tail.entries[0];
@@ -162,9 +162,9 @@ describe("wire client decoders", () => {
         state,
       ),
     );
-    await expect(partial.logTail({ after_seq: 10, limit: 50, mode: "history" })).rejects.toThrow("from_sha");
+    await expect(partial.log_tail({ after_seq: 10, limit: 50, mode: "history" })).rejects.toThrow("from_sha");
   });
-  test("outboxClaim decodes leases and rejects partial leases", async () => {
+  test("outbox_claim decodes leases and rejects partial leases", async () => {
     const captured: Captured[] = [];
     const state = { cursor: null, quarantine: [], slept: [] };
     const client = createWireClient(
@@ -191,15 +191,15 @@ describe("wire client decoders", () => {
         state,
       ),
     );
-    const claim = await client.outboxClaim({ resource_ids: ["pay"], limit: 10 });
+    const claim = await client.outbox_claim({ resource_ids: ["pay"], limit: 10 });
     expect(claim.leases.length).toBe(1);
     expect(claim.leases[0]?.io_id).toBe("io1");
     expect(claim.leases[0]?.request).toEqual({ amount: 5 });
     expect(claim.leases[0]?.attempts).toBe(2);
     const partial = createWireClient(makeTransport({ "outbox.claim": { leases: [{}] } }, captured, state));
-    await expect(partial.outboxClaim({ resource_ids: ["pay"], limit: 10 })).rejects.toThrow("io_id");
+    await expect(partial.outbox_claim({ resource_ids: ["pay"], limit: 10 })).rejects.toThrow("io_id");
   });
-  test("webhookAdmit round-trips and cursor/quarantine/sleep delegate", async () => {
+  test("webhook_admit round-trips and cursor/quarantine/sleep delegate", async () => {
     const captured: Captured[] = [];
     const state: { cursor: string | null; quarantine: string[]; slept: number[] } = { cursor: null, quarantine: [], slept: [] };
     const client = createWireClient(
@@ -209,7 +209,7 @@ describe("wire client decoders", () => {
         state,
       ),
     );
-    const admitted = await client.webhookAdmit({
+    const admitted = await client.webhook_admit({
       resource_id: "hook",
       target: "order:ord1.pay",
       payload: { amount: 3 },
@@ -223,11 +223,11 @@ describe("wire client decoders", () => {
     expect(admitted.state_modified).toBe(true);
     expect(admitted.deduplicated).toBe(false);
     expect(captured[0]?.method).toBe("webhook.admit");
-    expect(await client.loadCursor()).toBeNull();
-    await client.saveCursorAtomic({ after_seq: 77, bundle_sha: "e".repeat(64) });
-    expect(await client.loadCursor()).toEqual({ after_seq: 77, bundle_sha: "e".repeat(64) });
-    await client.appendQuarantine({ commit_seq: 5, reason: "poison", cell_type: "order" });
-    expect(await client.countQuarantine()).toBe(1);
+    expect(await client.load_cursor()).toBeNull();
+    await client.save_cursor_atomic({ after_seq: 77, bundle_sha: "e".repeat(64) });
+    expect(await client.load_cursor()).toEqual({ after_seq: 77, bundle_sha: "e".repeat(64) });
+    await client.append_quarantine({ commit_seq: 5, reason: "poison", cell_type: "order" });
+    expect(await client.count_quarantine()).toBe(1);
     expect(state.quarantine[0]).toContain("poison");
     await client.sleep(25);
     expect(state.slept).toEqual([25]);

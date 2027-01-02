@@ -7,7 +7,7 @@ import { OUTPUT_FORMATS, TRANSPORT_HEADERS, isModuleIdCore } from "./constants.c
 import { decodeStruct } from "./decode.core.js";
 import type { StructFieldSpec, StructSpec } from "./decode.core.js";
 import { contractError } from "./diagnostics.core.js";
-import { objectEntries, pickOneOf } from "./primitives.core.js";
+import { objectEntries, pickOneOf } from "./record.core.js";
 import type { OutputFormat } from "./system.types.js";
 import { RPC_ADDR_HINT, normalizeRpcAddrCore } from "./url.core.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";

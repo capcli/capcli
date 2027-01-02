@@ -13,7 +13,7 @@ import {
   recordDenialAndCheckThrash,
   revokePermit,
 } from "@capcli/engine";
-import { loadStagedBundle } from "@capcli/governance";
+import { loadStagedBundle, pendingApplies } from "@capcli/engine";
 import { createVaultCacheCore, writeVaultSecret } from "@capcli/io-server";
 import {
   type AuthenticatedPermit,
@@ -38,9 +38,11 @@ import {
   rankApprovalGateMessage,
 } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
+import type { WireClient } from "@capcli/wire";
 import type { TransportInvocationInput } from "@dyffr/contracts";
+import { authorizePermitInspect, createSurfaceBusClient, readPipedStdin, resolveRequestPermit } from "./bus.wire.js";
 import { shipMirrorWriteVerbResult } from "./daemon-runtime.wire.js";
-import { admitOptionsOf, runAdmitVerb } from "./emit.wire.js";
+import { runAdmitVerb } from "./emit.wire.js";
 import { projectInspectPermit } from "./inspect.core.js";
 import {
   assertExternalCellCallableCore,
@@ -53,13 +55,6 @@ import {
   toJcsObjectCore,
   verbOk,
 } from "./policy.core.js";
-import {
-  authorizePermitInspect,
-  createSurfaceBusClient,
-  listPendingAppliesForSurface,
-  readPipedStdin,
-  resolveRequestPermit,
-} from "./rpc.wire.js";
 import type { CapcliTransportDeps, SurfaceContext } from "./surface.types.js";
 
 function runPermitListVerb(store: EngineStore, auth: AuthenticatedPermit, opts: PermitCommandOptions): VerbResult {
@@ -102,34 +97,25 @@ async function runPermitApproveVerb(input: {
   if (reg === null)
     fail(DiagCode.E_NEEDS_INPUT, "no active bundle for permit approve; run capcli verify && capcli apply", { culprit: "caller" });
   const ranked = findApprovalGateCandidates(store, scopeKey, gateId, reg, opts.note)
-    .map((candidate) => ({ candidate, rank: rankApprovalGateMessage(candidate.messageName, candidate.messageSpec, candidate.transitions) }))
+    .map((candidate) => ({
+      candidate,
+      rank: rankApprovalGateMessage(candidate.message_name, candidate.message_spec, candidate.transitions),
+    }))
     .filter(({ rank }) => rank >= 0)
     .sort((a, b) => b.rank - a.rank);
   const match = ranked[0]?.candidate;
   if (match === undefined) fail(DiagCode.E_HIDDEN_TARGET, `approval gate ${gateId} not found or already decided`);
-  if (!matchPermitRightCore(auth.rights, match.requireRight)) fail(DiagCode.E_PERMISSION_DENIED, `missing right ${match.requireRight}`);
-  const msgSpec = match.messageSpec;
+  if (!matchPermitRightCore(auth.rights, match.require_right)) fail(DiagCode.E_PERMISSION_DENIED, `missing right ${match.require_right}`);
+  const msgSpec = match.message_spec;
   assertExternalCellCallableCore(reg, match.target.split(/[:.]/)[0] ?? match.target);
-  return runAdmitVerb(
-    store,
-    ctx,
-    admitOptionsOf(opts),
-    {
-      target: match.target,
-      payload: match.payload,
-      schema: msgSpec.schema,
-      permitId: auth.id,
-      taint: auth.taint,
-      requireClean: msgSpec.require_clean,
-      scopeKey: match.scopeKey,
-      expectedEpoch: match.expectedEpoch,
-      dedupKey: opts.dedup_key,
-      note: opts.note,
-      offlineMsg: "daemon offline; start capcli up before permit approve --wait",
-      timeoutMs: reg.limits.timeout_ms,
-    },
-    { verb: "permit", extra: { gate_id: gateId }, next_command: "capcli status" },
-  );
+  return runAdmitVerb(store, ctx, {
+    auth,
+    opts,
+    registry: reg,
+    spec: msgSpec,
+    signal: match,
+    presentation: { verb: "permit", extra: { gate_id: gateId }, next_command: "capcli status" },
+  });
 }
 
 function resolveGrantTurnBudget(auth: AuthenticatedPermit, opts: PermitCommandOptions): number {
@@ -149,8 +135,8 @@ function resolveGrantTurnBudget(auth: AuthenticatedPermit, opts: PermitCommandOp
 function resolveGrantRegistry(store: EngineStore, ctx: SurfaceContext): RegistryJson | null {
   const active = readActiveRegistry(store);
   if (active !== null) return active;
-  const bundlesDir = `${ctx.stateDir}/public/bundles`;
-  const stagedSha = listPendingAppliesForSurface(store)[0]?.bundle_sha256 ?? readRuntimeMeta(store).verified_bundle_sha;
+  const bundlesDir = `${ctx.state_dir}/public/bundles`;
+  const stagedSha = pendingApplies(store).list("pending")[0]?.bundle_sha256 ?? readRuntimeMeta(store).verified_bundle_sha;
   if (stagedSha === null) return null;
   return loadStagedBundle(bundlesDir, stagedSha, readInstanceConfig(store).env).registry;
 }
@@ -323,21 +309,21 @@ export function assertGrantableRightsCore(
 }
 
 interface VaultOps {
-  readonly vaultReload: (refs: readonly VaultRef[]) => Promise<VaultReloadResponse>;
-  readonly vaultSecretSet: (ref: VaultRef, secret: string) => Promise<VaultSecretSetResponse>;
+  readonly vault_reload: (refs: readonly VaultRef[]) => Promise<VaultReloadResponse>;
+  readonly vault_secret_set: (ref: VaultRef, secret: string) => Promise<VaultSecretSetResponse>;
 }
 
 async function daemonVaultOps(ctx: SurfaceContext): Promise<VaultOps | undefined> {
-  let client: ReturnType<typeof createSurfaceBusClient>;
+  let client: WireClient;
   try {
-    client = createSurfaceBusClient(ctx.stateDir, 500);
+    client = createSurfaceBusClient(ctx.state_dir, 500);
     await client.health({});
   } catch {
     return undefined;
   }
   return {
-    vaultReload: (refs) => client.vaultReload({ vault_refs: refs }),
-    vaultSecretSet: (ref, secret) => client.vaultSecretSet({ vault_ref: ref, secret }),
+    vault_reload: (refs) => client.vault_reload({ vault_refs: refs }),
+    vault_secret_set: (ref, secret) => client.vault_secret_set({ vault_ref: ref, secret }),
   };
 }
 
@@ -361,7 +347,7 @@ export async function runPermitSecretReloadVerb(
     target.length > 0
       ? [target.startsWith("vault://") ? `vault://${target.slice(8)}` : `vault://${target}`]
       : objectValues(registry?.resources ?? {}).flatMap((res) => res.vault_refs);
-  const reloaded = await ops.vaultReload(refs);
+  const reloaded = await ops.vault_reload(refs);
   const envSourced = reloaded.env_sourced_refs;
   return verbOk(
     "permit",
@@ -398,11 +384,11 @@ export async function runPermitSecretSetVerb(
   const lease = await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
   const result: VaultSecretSetResponse =
     ctx.supervisor !== undefined
-      ? await ctx.supervisor.vaultSecretSet(ref, secretValue)
+      ? await ctx.supervisor.vault_secret_set(ref, secretValue)
       : await (async (): Promise<VaultSecretSetResponse> => {
           const ops = await daemonVaultOps(ctx);
-          if (ops !== undefined) return ops.vaultSecretSet(ref, secretValue);
-          writeVaultSecret(ctx.stateDir, ref, secretValue, { backend: config.vault.backend }, createVaultCacheCore());
+          if (ops !== undefined) return ops.vault_secret_set(ref, secretValue);
+          writeVaultSecret(ctx.state_dir, ref, secretValue, { backend: config.vault.backend }, createVaultCacheCore());
           return { vault_ref: ref, set: true, vault_backend: config.vault.backend, source: "vault_file" };
         })();
   return shipMirrorWriteVerbResult({
@@ -422,9 +408,9 @@ export function recordDenialForFailure(
   permitId: string,
   code: DiagnosticCode,
   input: TransportInvocationInput,
-  traceId: string,
+  trace_id: string,
 ): TransportInvocationResult | undefined {
-  if (!DENIAL_CODES.includes(code) || deps.readonlyStore === true) return undefined;
+  if (!DENIAL_CODES.includes(code) || deps.readonly_store === true) return undefined;
   const target = typeof input.args["target"] === "string" ? input.args["target"] : input.command;
   const thrash = recordDenialAndCheckThrash(deps.store, permitId, target, code, nowMs());
   if (!thrash.blocked) return undefined;
@@ -433,5 +419,5 @@ export function recordDenialForFailure(
     remedy: `permit ${permitId} paused after repeated denials`,
     culprit: "caller",
   });
-  return mapTransportFailure(classifyErrorInstance(cooldown, cooldown.message), traceId);
+  return mapTransportFailure(classifyErrorInstance(cooldown, cooldown.message), trace_id);
 }

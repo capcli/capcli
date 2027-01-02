@@ -2,7 +2,7 @@ import {
   type EngineStore,
   type JournalRow,
   admitSignal,
-  assertAgentIntent,
+  assertAgentIntentCore,
   assertEnvMatch,
   cellWorkerPath,
   narrowScopeKey,
@@ -15,19 +15,22 @@ import {
   upcastFixtureInput,
   waitCorrSettled,
 } from "@capcli/engine";
-import { hydrateBundleDir } from "@capcli/governance";
+import { hydrateBundleDir } from "@capcli/engine";
 import {
   type AdmissionEmitResult,
   type AuthenticatedPermit,
   CapcliDomainError,
   type CellFixtureTurn,
+  type CellMessageManifest,
   DiagCode,
   type EmitCommandOptions,
   type JcsValue,
+  type PermitCommandOptions,
   type RegistryCellEntry,
   type RegistryJson,
   type RuntimeEnv,
   type SchemaNode,
+  type SimulateTurnInput,
   type VerbFailure,
   type VerbResult,
   type ViewFenceSpec,
@@ -46,10 +49,10 @@ import {
   toPrefetchedViewsMap,
 } from "@capcli/protocol";
 import { newTraceId, nowMs, resolveClientPayloadInput, sha256Hex } from "@capcli/runtime";
+import { engineOptionsFor, resolveRequestPermit } from "./bus.wire.js";
 import { uploadWorkspaceBlob } from "./data.wire.js";
 import { projectDryRunMatch } from "./inspect.core.js";
 import { assertExternalCellCallableCore, assertExternalResourceCallableCore, fail, toJcsObjectCore, verbOk } from "./policy.core.js";
-import { engineOptionsFor, resolveRequestPermit } from "./rpc.wire.js";
 import type { SurfaceContext } from "./surface.types.js";
 
 interface ResolvedFixtureTarget {
@@ -107,14 +110,14 @@ function resolveInputValue(rawInput: string, ctx: SurfaceContext, scopeKey: stri
   }
   return resolveClientPayloadInput(
     rawInput,
-    ctx.workspaceDir,
+    ctx.workspace_dir,
     upload ? (bytes) => uploadWorkspaceBlob(store, scopeKey, bytes) : undefined,
     { excludePrefixes: [".capcli"] },
   );
 }
 
-function ensureActiveBundleDir(store: EngineStore, stateDir: string, bundleSha: string): string {
-  const bundleDir = `${stateDir}/public/bundles/${bundleSha}`;
+function ensureActiveBundleDir(store: EngineStore, state_dir: string, bundleSha: string): string {
+  const bundleDir = `${state_dir}/public/bundles/${bundleSha}`;
   hydrateBundleDir(store, bundleSha, bundleDir);
   return bundleDir;
 }
@@ -133,7 +136,7 @@ interface EmitContext {
 
 async function runDryRunEmit(emit: EmitContext): Promise<VerbResult> {
   const { store, ctx, auth, bundleSha, scopeKey, effectiveTarget, payload, fixResolved, opts } = emit;
-  const bundleDir = ensureActiveBundleDir(store, ctx.stateDir, bundleSha);
+  const bundleDir = ensureActiveBundleDir(store, ctx.state_dir, bundleSha);
   let preStateOverride: JcsValue | undefined;
   let preStateSource: "override" | "fixture" | undefined;
   if (opts.state !== undefined) {
@@ -162,7 +165,7 @@ async function runDryRunEmit(emit: EmitContext): Promise<VerbResult> {
     },
     nowMs(),
     undefined,
-    engineOptionsFor(store, ctx.stateDir, ctx.supervisor),
+    engineOptionsFor(store, ctx.state_dir, ctx.supervisor),
   );
   const outcome = fixResolved !== null ? projectDryRunMatch(fixResolved.fixture, sim) : sim;
   return verbOk(
@@ -173,13 +176,26 @@ async function runDryRunEmit(emit: EmitContext): Promise<VerbResult> {
   );
 }
 
-interface AdmitOptions {
-  readonly wait?: boolean | undefined;
-  readonly intent?: string | undefined;
-  readonly session?: string | undefined;
-}
+type AdmitOptions = Pick<PermitCommandOptions, "wait" | "intent" | "session" | "dedup_key" | "corr" | "note">;
 
-export const admitOptionsOf = (opts: AdmitOptions): AdmitOptions => ({ wait: opts.wait, intent: opts.intent, session: opts.session });
+type AdmitTargetSpec = Pick<CellMessageManifest, "schema" | "require_clean">;
+
+type AdmitSignalDescriptor = Pick<SimulateTurnInput, "target" | "payload" | "scope_key" | "expected_epoch">;
+
+interface AdmitVerbRequest {
+  readonly auth: AuthenticatedPermit;
+  readonly opts: AdmitOptions;
+  readonly registry: RegistryJson;
+  readonly spec: AdmitTargetSpec;
+  readonly signal: AdmitSignalDescriptor;
+  readonly view_fence?: ViewFenceSpec | undefined;
+  readonly presentation: {
+    readonly verb: "emit" | "permit";
+    readonly extra: { readonly state_modified?: boolean | undefined; readonly gate_id?: string | undefined };
+    readonly next_command: string;
+    readonly includeStateModified?: boolean | undefined;
+  };
+}
 
 interface AdmitSignalInput {
   readonly target: string;
@@ -190,7 +206,7 @@ interface AdmitSignalInput {
   readonly requireClean: boolean;
   readonly scopeKey: string;
   readonly expectedEpoch?: number | undefined;
-  readonly viewFence?: ViewFenceSpec | undefined;
+  readonly view_fence?: ViewFenceSpec | undefined;
   readonly corrId?: string | undefined;
   readonly dedupKey?: string | undefined;
   readonly note?: string | undefined;
@@ -211,17 +227,17 @@ const buildAuditMetaJson = (opts: AdmitOptions, ctx: SurfaceContext, note?: stri
   const auditObj = {
     ...(opts.intent !== undefined ? { intent: opts.intent } : {}),
     ...(opts.session !== undefined ? { session_id: opts.session } : {}),
-    ...(ctx.traceId !== undefined && ctx.traceId.length > 0 ? { trace_id: ctx.traceId } : {}),
+    ...(ctx.trace_id !== undefined && ctx.trace_id.length > 0 ? { trace_id: ctx.trace_id } : {}),
     ...(note !== undefined ? { note } : {}),
   };
   return Object.keys(auditObj).length > 0 ? canonicalizeJcs(auditObj) : undefined;
 };
 
 const buildPrecondition = (input: AdmitSignalInput) =>
-  input.expectedEpoch !== undefined || input.viewFence !== undefined
+  input.expectedEpoch !== undefined || input.view_fence !== undefined
     ? {
         ...(input.expectedEpoch !== undefined ? { expected_epoch: input.expectedEpoch } : {}),
-        ...(input.viewFence !== undefined ? { view_fence: input.viewFence } : {}),
+        ...(input.view_fence !== undefined ? { view_fence: input.view_fence } : {}),
       }
     : undefined;
 
@@ -315,7 +331,7 @@ async function admitAndMaybeWait(
       audit_meta_json: buildAuditMetaJson(opts, ctx, input.note),
     },
     nowMs(),
-    engineOptionsFor(store, ctx.stateDir, ctx.supervisor, ctx.mirror),
+    engineOptionsFor(store, ctx.state_dir, ctx.supervisor, ctx.mirror),
   );
   const timeoutMs = input.timeoutMs;
   const outcome = opts.wait ? await waitCorrSettled(store, emitted.corr_id, input.scopeKey, timeoutMs) : undefined;
@@ -336,18 +352,24 @@ async function admitAndMaybeWait(
   };
 }
 
-export async function runAdmitVerb(
-  store: EngineStore,
-  ctx: SurfaceContext,
-  opts: AdmitOptions,
-  input: AdmitSignalInput,
-  presentation: {
-    readonly verb: "emit" | "permit";
-    readonly extra: { readonly state_modified?: boolean | undefined; readonly gate_id?: string | undefined };
-    readonly next_command: string;
-    readonly includeStateModified?: boolean | undefined;
-  },
-): Promise<VerbResult> {
+export async function runAdmitVerb(store: EngineStore, ctx: SurfaceContext, request: AdmitVerbRequest): Promise<VerbResult> {
+  const { auth, opts, registry, spec, signal, presentation } = request;
+  const input: AdmitSignalInput = {
+    target: signal.target,
+    payload: signal.payload,
+    schema: spec.schema,
+    permitId: auth.id,
+    taint: auth.taint,
+    requireClean: spec.require_clean,
+    scopeKey: signal.scope_key,
+    expectedEpoch: signal.expected_epoch,
+    view_fence: request.view_fence,
+    corrId: opts.corr,
+    dedupKey: opts.dedup_key,
+    note: opts.note,
+    offlineMsg: `daemon offline; start capcli up before ${presentation.verb === "emit" ? "emit" : "permit approve"} --wait`,
+    timeoutMs: registry.limits.timeout_ms,
+  };
   const res = await admitAndMaybeWait(store, ctx, opts, input);
   const base = {
     verb: presentation.verb,
@@ -361,12 +383,7 @@ export async function runAdmitVerb(
   return res.failure !== undefined ? { ...base, ok: false, failure: res.failure } : { ...base, ok: true };
 }
 
-function resolveEmitTarget(
-  registry: RegistryJson | null,
-  target: string,
-  env: string,
-  confirm: boolean,
-): { readonly schema: SchemaNode; readonly requireClean: boolean } {
+function resolveEmitTarget(registry: RegistryJson | null, target: string, env: string, confirm: boolean): AdmitTargetSpec {
   const parsed = parseSignalTarget(target);
   if (parsed.kind === "topic") {
     fail(DiagCode.E_CONTRACT_VIOLATION, `topic targets are internal fan-out; emit a cell message instead: ${target}`);
@@ -375,11 +392,11 @@ function resolveEmitTarget(
     if (env === "prod" && !confirm) fail(DiagCode.E_NEEDS_INPUT, "prod io probe requires --confirm");
     const opSpec = registry?.resources[parsed.resource_id]?.operations[parsed.op];
     if (opSpec === undefined) fail(DiagCode.E_CONTRACT_VIOLATION, `unknown io probe target ${target}`);
-    return { schema: opSpec.req, requireClean: true };
+    return { schema: opSpec.req, require_clean: true };
   }
   const msgSpec = parsed.kind === "cell" ? registry?.cells[parsed.cell_id]?.messages[parsed.msg_name] : undefined;
   if (msgSpec === undefined) fail(DiagCode.E_CONTRACT_VIOLATION, `unknown emit target ${target}`);
-  return { schema: msgSpec.schema, requireClean: msgSpec.require_clean };
+  return { schema: msgSpec.schema, require_clean: msgSpec.require_clean };
 }
 
 interface LiveEmitContext extends EmitContext {
@@ -389,11 +406,11 @@ interface LiveEmitContext extends EmitContext {
 
 async function runLiveEmit(emit: LiveEmitContext): Promise<VerbResult> {
   const { store, ctx, auth, env, registry, bundleSha, scopeKey, effectiveTarget, payload, fixResolved, opts } = emit;
-  assertAgentIntent(auth.principal, env, opts.intent, effectiveTarget.startsWith("io."));
+  assertAgentIntentCore(auth.principal, env, opts.intent, effectiveTarget.startsWith("io."));
   const targetSpec = resolveEmitTarget(registry, effectiveTarget, env, opts.confirm === true);
   let admittedPayload = payload;
   if (fixResolved?.fixture.schema_ver !== undefined && fixResolved.fixture.schema_ver < fixResolved.cellEntry.schema_ver) {
-    const bundleDir = ensureActiveBundleDir(store, ctx.stateDir, bundleSha);
+    const bundleDir = ensureActiveBundleDir(store, ctx.state_dir, bundleSha);
     const config = readInstanceConfig(store);
     const upcasted = await upcastFixtureInput({
       workerFile: cellWorkerPath(bundleDir, fixResolved.cellId),
@@ -407,27 +424,15 @@ async function runLiveEmit(emit: LiveEmitContext): Promise<VerbResult> {
     });
     admittedPayload = upcasted.payload;
   }
-  return runAdmitVerb(
-    store,
-    ctx,
-    admitOptionsOf(opts),
-    {
-      target: effectiveTarget,
-      payload: admittedPayload,
-      schema: targetSpec.schema,
-      permitId: auth.id,
-      taint: auth.taint,
-      requireClean: targetSpec.requireClean,
-      scopeKey,
-      expectedEpoch: opts.expected_epoch,
-      viewFence: ctx.viewFence,
-      corrId: opts.corr,
-      dedupKey: opts.dedup_key,
-      offlineMsg: "daemon offline; start capcli up before emit --wait",
-      timeoutMs: registry.limits.timeout_ms,
-    },
-    { verb: "emit", extra: {}, next_command: "capcli status --caps", includeStateModified: true },
-  );
+  return runAdmitVerb(store, ctx, {
+    auth,
+    opts,
+    registry,
+    spec: targetSpec,
+    signal: { target: effectiveTarget, payload: admittedPayload, scope_key: scopeKey, expected_epoch: opts.expected_epoch },
+    view_fence: ctx.view_fence,
+    presentation: { verb: "emit", extra: {}, next_command: "capcli status --caps", includeStateModified: true },
+  });
 }
 
 function resolveEmitRequest(input: {

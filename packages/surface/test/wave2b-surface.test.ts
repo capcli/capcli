@@ -28,14 +28,14 @@ describe("inspect corr pending signals", () => {
   test("admitted-unturned corr projects pending signals with no turns", () => {
     const res = projectInspectCorr("corr_1", [], null, [
       {
-        signalId: "s1",
+        signal_id: "s1",
         target: "escrow_order:ord.checkout_submitted",
         status: "leased",
         attempts: 1,
-        deliverAt: 10,
-        leasedUntil: 30010,
+        deliver_at: 10,
+        leased_until: 30010,
       },
-      { signalId: "s2", target: "ledger:ord.commit", status: "queued", attempts: 0, deliverAt: 10, leasedUntil: null },
+      { signal_id: "s2", target: "ledger:ord.commit", status: "queued", attempts: 0, deliver_at: 10, leased_until: null },
     ]);
     expect(res.turns).toEqual([]);
     expect(res.pending_signals.map((s) => s.signal_id)).toEqual(["s1", "s2"]);
@@ -45,10 +45,10 @@ describe("inspect corr pending signals", () => {
 
 describe("sync cache corruption", () => {
   const config = (dir: string): SurfaceSyncDbConfig => ({
-    dbPath: join(dir, "sync.db"),
-    hmacKeyPath: join(dir, "hmac.key"),
-    maxBaselinesPerScope: 4,
-    protocolVer: 1,
+    db_path: join(dir, "sync.db"),
+    hmac_key_path: join(dir, "hmac.key"),
+    max_baselines_per_scope: 4,
+    protocol_ver: 1,
   });
   test("garbage sync cache quarantines and rebuilds on open, lazy absent open creates nothing", async () => {
     const dir = mkdtempSync(join(tmpdir(), "capcli-wave2b-sync-"));

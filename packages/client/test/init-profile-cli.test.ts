@@ -15,9 +15,9 @@ const buildCliHelpText = (verb?: CapcliVerb): string => renderHelpTextCore({ ver
 
 describe("init --profile/--template cli", () => {
   test("parses profile and template as init wire args", () => {
-    expect(runOf(["init", "--profile", "knowledge-graph"]).wire_args["profile"]).toBe("knowledge-graph");
-    expect(runOf(["init", "--template", "./tpl", "--dry-run"]).wire_args["template"]).toBe("./tpl");
-    expect(runOf(["init", "--profile=observability"]).wire_args["profile"]).toBe("observability");
+    expect(runOf(["init", "--profile", "knowledge-graph"]).transport.args["profile"]).toBe("knowledge-graph");
+    expect(runOf(["init", "--template", "./tpl", "--dry-run"]).transport.args["template"]).toBe("./tpl");
+    expect(runOf(["init", "--profile=observability"]).transport.args["profile"]).toBe("observability");
   });
 
   test("rejects profile/template on other verbs and combined", () => {

@@ -66,7 +66,7 @@ describe("io vault context and methods", () => {
   test("scan, secret_set, reload, unknown method, bad ref", async () => {
     const dir = makeDir();
     writeVaultSecret(dir, "vault://probe/key", secret, { backend: "plaintext" }, createVaultCacheCore());
-    const ctx = createIoVaultContext({ stateDir: dir, backend: () => "plaintext", vaultRefs: () => ["vault://probe/key"] });
+    const ctx = createIoVaultContext({ state_dir: dir, backend: () => "plaintext", vaultRefs: () => ["vault://probe/key"] });
     expect(vaultScanText(ctx, "clean text")).toEqual({ leaked: false });
     const leaked = vaultScanText(ctx, `echo ${secret} done`);
     expect(leaked.leaked).toBe(true);
@@ -99,7 +99,7 @@ describe("startIoServer embedded and isolated seams", () => {
     let claimed = false;
     const chanPath = join(dir, "chan.sock");
     const server = await startIoServer({
-      vault: createIoVaultContext({ stateDir: dir, backend: "plaintext", vaultRefs: () => ["vault://probe/key"] }),
+      vault: createIoVaultContext({ state_dir: dir, backend: "plaintext", vaultRefs: () => ["vault://probe/key"] }),
       resourcesOf: () => ({ probe: resource }),
       endpointsOf: () => ({}),
       simModeOf: () => "mock",
@@ -133,7 +133,7 @@ describe("startIoServer embedded and isolated seams", () => {
           vaultSecrets: () => ({ "vault://probe/key": secret }),
           maxWebhookBytes: () => 4096,
         },
-        options: { renderMetrics: () => "capcli_up 1\n" },
+        options: { render_metrics: () => "capcli_up 1\n" },
       },
     });
     try {
@@ -186,39 +186,39 @@ describe("startIoServer embedded and isolated seams", () => {
       throw new Error("unused wire client method");
     };
     const client: WireClient = {
-      logSnapshot: unused,
-      logTail: unused,
-      outboxClaim: async () => ({ leases }),
-      outboxComplete: async (req) => {
+      log_snapshot: unused,
+      log_tail: unused,
+      outbox_claim: async () => ({ leases }),
+      outbox_complete: async (req) => {
         completed.push(req);
         return { settled: true };
       },
-      outboxAuthorize: async (req) => {
+      outbox_authorize: async (req) => {
         authorizeReqs.push(req);
         return req.io_id === "out9" ? { authorized: true } : { authorized: false, error_code: "E_PERMIT_REVOKED" };
       },
-      serverRegister: unused,
-      queryRoute: unused,
+      server_register: unused,
+      query_route: unused,
       health: unused,
       repair: unused,
-      vaultScan: unused,
-      vaultSecretSet: unused,
-      vaultReload: unused,
-      vaultCheck: unused,
-      webhookAdmit: async (req) => ({
+      vault_scan: unused,
+      vault_secret_set: unused,
+      vault_reload: unused,
+      vault_check: unused,
+      webhook_admit: async (req) => ({
         signal_id: req.signal_id,
         corr_id: "corr1",
         state_modified: true,
         deduplicated: false,
       }),
-      loadCursor: async () => null,
-      saveCursorAtomic: async () => undefined,
-      appendQuarantine: async () => undefined,
-      countQuarantine: async () => 0,
+      load_cursor: async () => null,
+      save_cursor_atomic: async () => undefined,
+      append_quarantine: async () => undefined,
+      count_quarantine: async () => 0,
       sleep: async () => undefined,
     };
     const server = await startIoServer({
-      vault: createIoVaultContext({ stateDir: dir, backend: "plaintext" }),
+      vault: createIoVaultContext({ state_dir: dir, backend: "plaintext" }),
       resourcesOf: () => ({ probe: resource }),
       endpointsOf: () => ({}),
       simModeOf: () => "mock",
@@ -235,7 +235,7 @@ describe("startIoServer embedded and isolated seams", () => {
       await server.stop();
     }
     const bare = await startIoServer({
-      vault: createIoVaultContext({ stateDir: dir, backend: "plaintext" }),
+      vault: createIoVaultContext({ state_dir: dir, backend: "plaintext" }),
       resourcesOf: () => ({}),
       endpointsOf: () => ({}),
       simModeOf: () => "mock",

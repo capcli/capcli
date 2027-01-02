@@ -306,11 +306,9 @@ describe("entity decoders reject module self-stamps", () => {
     expect(() => resolvedViewSpecOfJcsCore({ ...def, module: "kb", visibility: "private" })).toThrow("unknown view def key");
   });
 
-  test("composed types carry module fields without re-declaration", () => {
+  test("registry entries carry no module stamp; bundle projection carries module fields", () => {
     const registryEntry: RegistryCellEntry = {
       doc: "node",
-      module: "kb",
-      visibility: "private",
       schema_ver: 1,
       concurrency: { mode: "singleton" },
       indexes: [],
@@ -328,8 +326,6 @@ describe("entity decoders reject module self-stamps", () => {
       concurrency: { mode: "singleton" },
       state_schema: null,
       retired: false,
-      module: "kb",
-      visibility: "private",
       field_classes: {},
       messages: {},
     };
@@ -337,8 +333,6 @@ describe("entity decoders reject module self-stamps", () => {
       key_col: "id",
       optional_params: [],
       columns: [],
-      module: "kb",
-      visibility: "public",
     };
     const risk: RiskCard = {
       authority_delta: [],
@@ -361,9 +355,12 @@ describe("entity decoders reject module self-stamps", () => {
       modules: [capsModule],
       module_filter: "kb",
     };
-    expect(registryEntry.visibility).toBe("private");
-    expect(bundleCell.module).toBe("kb");
-    expect(bundleView.visibility).toBe("public");
+    expect("module" in registryEntry).toBe(false);
+    expect("visibility" in registryEntry).toBe(false);
+    expect("module" in bundleCell).toBe(false);
+    expect("visibility" in bundleCell).toBe(false);
+    expect("module" in bundleView).toBe(false);
+    expect("visibility" in bundleView).toBe(false);
     expect(risk.changed_modules).toEqual(["kb"]);
     expect(caps.modules).toEqual([capsModule]);
     expect(caps.module_filter).toBe("kb");

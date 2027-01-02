@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { Effect } from "@capcli/protocol";
-import { type CellTurnCtx, cell, s } from "../src/index.js";
+import type { CellContext, Effect, Taint } from "@capcli/protocol";
+import { type ContractIoMap, type ContractSendMap, cell, s } from "../src/index.js";
 
 declare module "../src/builder.types.js" {
   interface CellMessages {
@@ -21,8 +21,8 @@ interface ProbeState {
   readonly status: string;
 }
 
-type ProbeCtx = CellTurnCtx<"turnctx", "partitioned", ProbeState, "done">;
-type CleanProbeCtx = CellTurnCtx<"turnctx", "partitioned", ProbeState, "done", "clean">;
+type ProbeCtx = CellContext<"partitioned", ProbeState, "done", Taint, ContractSendMap, ContractIoMap, "turnctx">;
+type CleanProbeCtx = CellContext<"partitioned", ProbeState, "done", "clean", ContractSendMap, ContractIoMap, "turnctx">;
 
 const probeEffects = (ctx: ProbeCtx): readonly Effect[] => [
   ctx.mutate({ status: "done" }),
@@ -52,7 +52,7 @@ const rejectedEffects = (ctx: ProbeCtx): readonly Effect[] => [
   ctx.mutate({ wrong_status: "done" }),
 ];
 
-describe("CellTurnCtx", () => {
+describe("CellContext", () => {
   test("handler ctx delegates to a derived-ctx helper with contract-typed effects", () => {
     const built = cell("turnctx")
       .doc("probe")

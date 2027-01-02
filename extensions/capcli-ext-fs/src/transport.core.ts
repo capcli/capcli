@@ -17,11 +17,6 @@ export function reqIntRange(value: number, name: string, min: number, max: numbe
   return value;
 }
 
-export const decodeOpts = (label: string): { readonly label: string; readonly fail: (message: string) => never } => ({
-  label,
-  fail: failDiag,
-});
-
 export const prefixedDecodeOpts = (
   prefix: string,
 ): ((label: string) => { readonly label: string; readonly fail: (message: string) => never }) => {
@@ -50,10 +45,10 @@ function diagnosticError(record: unknown, diagnostic: unknown): FsDiagError | nu
   const remedy = stringProp(diagnostic, "remedy");
   return new FsDiagError(code, remedy ?? code, {
     remedy,
-    exitCode: numberProp(record, "exit_code") ?? numberProp(diagnostic, "exit_code"),
+    exit_code: numberProp(record, "exit_code") ?? numberProp(diagnostic, "exit_code"),
     expected: stringifiedProp(diagnostic, "ceiling", "expected"),
     actual: stringifiedProp(diagnostic, "measured", "actual"),
-    nextCommand: stringProp(diagnostic, "next_command"),
+    next_command: stringProp(diagnostic, "next_command"),
   });
 }
 
@@ -62,10 +57,10 @@ function codedError(record: unknown, error: unknown): FsDiagError | null {
   if (code === undefined) return null;
   return new FsDiagError(code, error instanceof Error ? error.message : code, {
     remedy: stringProp(record, "message") ?? stringProp(record, "remedy"),
-    exitCode: numberProp(record, "exit_code"),
+    exit_code: numberProp(record, "exit_code"),
     expected: stringProp(record, "expected"),
     actual: stringProp(record, "actual"),
-    nextCommand: stringProp(record, "next_command"),
+    next_command: stringProp(record, "next_command"),
   });
 }
 

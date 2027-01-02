@@ -9,7 +9,7 @@ import { verifyAnchoredDirectory } from "@capcli/runtime";
 import ts from "typescript";
 import { resolveInstalledPkgRoot } from "../src/staging.wire.js";
 import { TS_LIB_MANIFEST_SHA256 } from "../src/verify-compile.wire.js";
-import { readTsLibBundle, resolveTsLibDir } from "../src/verify-compile.wire.js";
+import { readTsLibBundle, resolveAnchoredTsLibDir } from "../src/verify-compile.wire.js";
 
 const tmpRoots: string[] = [];
 const makeDir = (label: string): string => {
@@ -18,9 +18,9 @@ const makeDir = (label: string): string => {
   return dir;
 };
 beforeAll(() => {
-  if (!existsSync(join(resolveTsLibDir(), "manifest.json")))
+  if (!existsSync(join(resolveAnchoredTsLibDir(), "manifest.json")))
     throw new Error(
-      `bundled ts-lib assets missing at ${resolveTsLibDir()}; run \`bun run build\` from the repo root, then re-run the tests`,
+      `bundled ts-lib assets missing at ${resolveAnchoredTsLibDir()}; run \`bun run build\` from the repo root, then re-run the tests`,
     );
 });
 
@@ -40,7 +40,7 @@ const errorCodeOf = (fn: () => void): string => {
 
 const copyBundled = (label: string): string => {
   const dest = join(makeDir(label), "ts-lib");
-  cpSync(resolveTsLibDir(), dest, { recursive: true });
+  cpSync(resolveAnchoredTsLibDir(), dest, { recursive: true });
   return dest;
 };
 
@@ -52,18 +52,18 @@ describe("ts-lib resolution and manifest verification", () => {
     const originalCwd = process.cwd();
     process.chdir(planted);
     try {
-      expect(resolveTsLibDir()).toContain(join("assets", "ts-lib"));
+      expect(resolveAnchoredTsLibDir()).toContain(join("assets", "ts-lib"));
     } finally {
       process.chdir(originalCwd);
     }
   });
 
   test("bundled manifest verifies against ts.version and file hashes", () => {
-    const bundle = readTsLibBundle(resolveTsLibDir());
-    expect(bundle.manifestText === null).toBe(false);
-    const manifest = parseManifestAnchorCore(bundle.manifestText ?? "", { label: "ts-lib", file_pattern: /^lib.*\.d\.ts$/ });
+    const bundle = readTsLibBundle(resolveAnchoredTsLibDir());
+    expect(bundle.manifest_text === null).toBe(false);
+    const manifest = parseManifestAnchorCore(bundle.manifest_text ?? "", { label: "ts-lib", file_pattern: /^lib.*\.d\.ts$/ });
     expect(manifest.version).toBe(ts.version);
-    assertManifestHashesCore(manifest, bundle.fileHashes, ts.version);
+    assertManifestHashesCore(manifest, bundle.file_hashes, ts.version);
     expect(Object.keys(bundle.files).length).toBe(Object.keys(manifest.files).length);
   });
 
@@ -72,8 +72,8 @@ describe("ts-lib resolution and manifest verification", () => {
     const libPath = join(dir, "lib.d.ts");
     writeFileSync(libPath, `${readFileSync(libPath, "utf8")}\ndeclare const tampered: true;\n`);
     const bundle = readTsLibBundle(dir);
-    const manifest = parseManifestAnchorCore(bundle.manifestText ?? "", { label: "ts-lib", file_pattern: /^lib.*\.d\.ts$/ });
-    expect(errorCodeOf(() => assertManifestHashesCore(manifest, bundle.fileHashes, ts.version))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    const manifest = parseManifestAnchorCore(bundle.manifest_text ?? "", { label: "ts-lib", file_pattern: /^lib.*\.d\.ts$/ });
+    expect(errorCodeOf(() => assertManifestHashesCore(manifest, bundle.file_hashes, ts.version))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("manifest version mismatch fails verification", () => {
@@ -82,8 +82,8 @@ describe("ts-lib resolution and manifest verification", () => {
     const manifest = parseManifestAnchorCore(readFileSync(manifestPath, "utf8"), { label: "ts-lib", file_pattern: /^lib.*\.d\.ts$/ });
     writeFileSync(manifestPath, JSON.stringify({ version: "0.0.0-planted", files: manifest.files }));
     const bundle = readTsLibBundle(dir);
-    const planted = parseManifestAnchorCore(bundle.manifestText ?? "", { label: "ts-lib", file_pattern: /^lib.*\.d\.ts$/ });
-    expect(errorCodeOf(() => assertManifestHashesCore(planted, bundle.fileHashes, ts.version))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    const planted = parseManifestAnchorCore(bundle.manifest_text ?? "", { label: "ts-lib", file_pattern: /^lib.*\.d\.ts$/ });
+    expect(errorCodeOf(() => assertManifestHashesCore(planted, bundle.file_hashes, ts.version))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("installed package root resolution lands on package.json, not lib/", () => {
@@ -109,8 +109,8 @@ describe("ts-lib resolution and manifest verification", () => {
     writeFileSync(join(dir, "manifest.json"), `${JSON.stringify({ version: manifest.version, files }, null, 2)}\n`);
     const bundle = readTsLibBundle(dir);
     assertManifestHashesCore(
-      parseManifestAnchorCore(bundle.manifestText ?? "", { label: "ts-lib", file_pattern: /^lib.*\.d\.ts$/ }),
-      bundle.fileHashes,
+      parseManifestAnchorCore(bundle.manifest_text ?? "", { label: "ts-lib", file_pattern: /^lib.*\.d\.ts$/ }),
+      bundle.file_hashes,
       ts.version,
     );
     expect(errorCodeOf(() => verifyAnchoredDirectory(dir, TS_LIB_MANIFEST_SHA256, ts.version))).toBe(DiagCode.E_SCHEMA_DRIFT);
@@ -133,12 +133,12 @@ describe("ts-lib resolution and manifest verification", () => {
     const libPath = join(dir, "lib.d.ts");
     writeFileSync(libPath, readFileSync(libPath, "utf8").replaceAll("\n", "\r\n"));
     const bundle = readTsLibBundle(dir);
-    const manifest = parseManifestAnchorCore(bundle.manifestText ?? "", { label: "ts-lib", file_pattern: /^lib.*\.d\.ts$/ });
-    expect(bundle.fileHashes["lib.d.ts"]).not.toBe(manifest.files["lib.d.ts"]);
-    expect(errorCodeOf(() => assertManifestHashesCore(manifest, bundle.fileHashes, ts.version))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    const manifest = parseManifestAnchorCore(bundle.manifest_text ?? "", { label: "ts-lib", file_pattern: /^lib.*\.d\.ts$/ });
+    expect(bundle.file_hashes["lib.d.ts"]).not.toBe(manifest.files["lib.d.ts"]);
+    expect(errorCodeOf(() => assertManifestHashesCore(manifest, bundle.file_hashes, ts.version))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("bundled manifest matches the embedded anchor", () => {
-    expect(Object.keys(verifyAnchoredDirectory(resolveTsLibDir(), TS_LIB_MANIFEST_SHA256, ts.version)).length).toBeGreaterThan(0);
+    expect(Object.keys(verifyAnchoredDirectory(resolveAnchoredTsLibDir(), TS_LIB_MANIFEST_SHA256, ts.version)).length).toBeGreaterThan(0);
   });
 });

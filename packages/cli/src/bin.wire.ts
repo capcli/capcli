@@ -11,11 +11,11 @@ startBin(import.meta.main, readProcessArgv(), {
     const stateDir = resolveStateDir(readEnvVar("CAPCLI_STATE_DIR"), workspaceDir);
     return runCliMain(argv, {
       mode: "local",
-      workspaceDir,
-      stateDir,
-      storePath: `${stateDir}/private/capcli.db`,
-      isTty: stdoutIsTty(),
-      hostUid: readHostUid(),
+      workspace_dir: workspaceDir,
+      state_dir: stateDir,
+      store_path: `${stateDir}/private/capcli.db`,
+      is_tty: stdoutIsTty(),
+      host_uid: readHostUid(),
     });
   },
 });

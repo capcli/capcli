@@ -21,9 +21,6 @@ import {
   isJcsObject,
   isOutputFormat,
   parseJcs,
-  reqObj,
-  reqStr,
-  reqStrArr,
 } from "@capcli/protocol";
 import { normalizeTurnsLimitCore, renderScaffoldFromCorr, renderWorkspaceManifest, renderWorktreeTsconfig } from "@capcli/surface";
 
@@ -51,12 +48,12 @@ describe("scaffold emits the flattened worktree layout", () => {
   test("tsconfig paths point at flattened sdk/protocol files, no contracts package", () => {
     const root = parseJcs(renderWorktreeTsconfig());
     if (!isJcsObject(root)) throw new Error("expected tsconfig object");
-    const paths = reqObj(reqObj(root, "compilerOptions"), "paths");
-    expect(reqStrArr(paths, "@capcli/sdk")).toEqual(["./.capcli/worktree/sdk/index.d.ts", "./.capcli/worktree/sdk/index.ts"]);
-    expect(reqStrArr(paths, "@capcli/protocol")).toEqual([
-      "./.capcli/worktree/protocol/index.d.ts",
-      "./.capcli/worktree/protocol/index.ts",
-    ]);
+    const compilerOptions = root["compilerOptions"];
+    if (!isJcsObject(compilerOptions)) throw new Error("expected compilerOptions object");
+    const paths = compilerOptions["paths"];
+    if (!isJcsObject(paths)) throw new Error("expected paths object");
+    expect(paths["@capcli/sdk"]).toEqual(["./.capcli/worktree/sdk/index.d.ts", "./.capcli/worktree/sdk/index.ts"]);
+    expect(paths["@capcli/protocol"]).toEqual(["./.capcli/worktree/protocol/index.d.ts", "./.capcli/worktree/protocol/index.ts"]);
     expect(paths["@capcli/contracts"]).toBeUndefined();
     expect(JSON.stringify(paths)).not.toContain("@capcli/contracts");
     expect(JSON.stringify(paths)).not.toContain("sdk/sdk");
@@ -64,8 +61,8 @@ describe("scaffold emits the flattened worktree layout", () => {
   test("workspace manifest stamps SYSTEM_MANIFEST_VERSION", () => {
     const manifest = parseJcs(renderWorkspaceManifest());
     if (!isJcsObject(manifest)) throw new Error("expected manifest object");
-    expect(reqStr(manifest, "capcli_version")).toBe(SYSTEM_MANIFEST_VERSION);
-    expect(reqStr(manifest, "capcli_version")).toBe("1.0.0");
+    expect(manifest["capcli_version"]).toBe(SYSTEM_MANIFEST_VERSION);
+    expect(manifest["capcli_version"]).toBe("1.0.0");
   });
   test("fixture renderer preserves the actual effect kinds of the corr", () => {
     const code = renderScaffoldFromCorr(
@@ -156,9 +153,9 @@ describe("shell flag parsing and banned flags", () => {
   test("parseArgv coerces typed flags and maps positionals", () => {
     const shell = invocationOf(["inspect", "ledger", "--turns", "--limit", "7", "--format", "json"]);
     expect(shell.verb).toBe("inspect");
-    expect(shell.wire_args["turns"]).toBe(true);
-    expect(shell.wire_args["limit"]).toBe(7);
-    expect(shell.format).toBe("json");
+    expect(shell.transport.args["turns"]).toBe(true);
+    expect(shell.transport.args["limit"]).toBe(7);
+    expect(shell.transport.sync.format).toBe("json");
     expect(isOutputFormat("json")).toBe(true);
   });
   test("banned flags scan before -- and report the offending token", () => {
@@ -192,8 +189,8 @@ describe("help text comes from generated surface help", () => {
   test("bare help shell no longer fabricates a {help:true} stub", () => {
     expect(parseArgv(["--help"]).kind).toBe("help");
     const fmtShell = invocationOf(["status", "--format", "json"]);
-    expect(fmtShell.headers[TRANSPORT_HEADERS.EXPLICIT_FORMAT]).toBe("1");
-    expect(fmtShell.wire_args["format"]).toBe("json");
+    expect(fmtShell.transport.headers?.[TRANSPORT_HEADERS.EXPLICIT_FORMAT]).toBe("1");
+    expect(fmtShell.transport.sync.format).toBe("json");
   });
   test("general help mentions --version and emit help carries --wait exit semantics", () => {
     expect(buildCliHelpText()).toContain("--version");
@@ -236,9 +233,9 @@ describe("shell misuse classification and required args", () => {
   });
   test("emit target alternatives satisfy the emit usage check", () => {
     expect(invocationOf(["emit", "cell.msg"]).verb).toBe("emit");
-    expect(invocationOf(["emit", "--target", "cell.msg"]).wire_args["target"]).toBe("cell.msg");
-    expect(invocationOf(["emit", "--fixture", "seed"]).wire_args["fixture"]).toBe("seed");
-    expect(invocationOf(["emit", "--replay-dlq", "sig-1"]).wire_args["replay_dlq"]).toBe("sig-1");
+    expect(invocationOf(["emit", "--target", "cell.msg"]).transport.args["target"]).toBe("cell.msg");
+    expect(invocationOf(["emit", "--fixture", "seed"]).transport.args["fixture"]).toBe("seed");
+    expect(invocationOf(["emit", "--replay-dlq", "sig-1"]).transport.args["replay_dlq"]).toBe("sig-1");
   });
   test("format scan and version scan run before shell parse", () => {
     expect(scanOutputFormat(["status", "--format", "json"])).toBe("json");

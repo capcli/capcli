@@ -14,7 +14,7 @@ afterAll(() => {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 const noRpc = {
-  invokeControlVerb: async (): Promise<never> => {
+  invoke_control_verb: async (): Promise<never> => {
     throw new Error("no rpc in instance reload test");
   },
 };
@@ -38,14 +38,14 @@ describe("instance.json explicit reload via init --refresh-surface", () => {
     roots.push(ws);
     const ctx: SurfaceContext = {
       mode: "local",
-      workspaceDir: ws,
-      stateDir: join(ws, ".capcli"),
-      storePath: join(ws, ".capcli", "private", "capcli.db"),
-      isTty: false,
-      hostUid: process.getuid?.(),
+      workspace_dir: ws,
+      state_dir: join(ws, ".capcli"),
+      store_path: join(ws, ".capcli", "private", "capcli.db"),
+      is_tty: false,
+      host_uid: process.getuid?.(),
     };
     expect((await runInitVerb(ctx, { env: "sim" }, [], noRpc)).ok).toBe(true);
-    const instancePath = join(ctx.stateDir, "private", "instance.json");
+    const instancePath = join(ctx.state_dir, "private", "instance.json");
     const copied = readInstanceJson(instancePath);
     copied["endpoints"] = { stripe_api: { base_url: "https://api.stripe.com/v1", egress_hosts: ["api.stripe.com"] } };
     copied["max_workers"] = 4;
@@ -53,28 +53,28 @@ describe("instance.json explicit reload via init --refresh-surface", () => {
     expect(
       await codeOf(
         Promise.resolve().then(() =>
-          openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir }),
+          openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ctx.workspace_dir, state_dir: ctx.state_dir }),
         ),
       ),
     ).toContain(DiagCode.E_ENV_MISMATCH);
     expect(
       await codeOf(
         Promise.resolve().then(() =>
-          openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir }),
+          openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ctx.workspace_dir, state_dir: ctx.state_dir }),
         ),
       ),
     ).toContain("capcli init --refresh-surface");
     const refreshed = await runInitVerb(ctx, { refresh_surface: true }, [], noRpc);
     expect(refreshed.ok).toBe(true);
     expect(refreshed.data["instance_config_reloaded"]).toBe(true);
-    const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir });
+    const store = openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ctx.workspace_dir, state_dir: ctx.state_dir });
     try {
       const config = readInstanceConfig(store);
       expect(config.max_workers).toBe(4);
       expect(config.endpoints["stripe_api"]?.base_url).toBe("https://api.stripe.com/v1");
-      writeVaultSecret(ctx.stateDir, "vault://stripe_sk", "sk_test", { backend: config.vault.backend }, createVaultCacheCore());
-      const rootToken = readFileSync(join(ctx.stateDir, "private", "keys", "root.key"), "utf8");
-      const auth = authenticatePermit(store, { bearer_token: rootToken, host_uid: ctx.hostUid }, Date.now());
+      writeVaultSecret(ctx.state_dir, "vault://stripe_sk", "sk_test", { backend: config.vault.backend }, createVaultCacheCore());
+      const rootToken = readFileSync(join(ctx.state_dir, "private", "keys", "root.key"), "utf8");
+      const auth = authenticatePermit(store, { bearer_token: rootToken, host_uid: ctx.host_uid }, Date.now());
       expect(await codeOf(runPermitSecretReloadVerb(store, auth, ctx, "vault://stripe_sk"))).toContain(DiagCode.E_IO_UPSTREAM);
     } finally {
       store.close();
@@ -85,7 +85,7 @@ describe("instance.json explicit reload via init --refresh-surface", () => {
     expect(
       await codeOf(
         Promise.resolve().then(() =>
-          openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir }),
+          openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ctx.workspace_dir, state_dir: ctx.state_dir }),
         ),
       ),
     ).toContain(DiagCode.E_ENV_MISMATCH);
@@ -96,7 +96,7 @@ describe("instance.json explicit reload via init --refresh-surface", () => {
     expect(
       await codeOf(
         Promise.resolve().then(() =>
-          openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir }),
+          openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ctx.workspace_dir, state_dir: ctx.state_dir }),
         ),
       ),
     ).toContain(DiagCode.E_ENV_MISMATCH);

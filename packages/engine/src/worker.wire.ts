@@ -27,16 +27,14 @@ import {
   isJcsObject,
   objectEntries,
   objectValues,
-  optNum,
-  optStr,
   parseJcs,
-  reqNonEmptyStr,
   rethrowDomainOrError,
   utf8Bytes,
   vaultLeakDetectedError,
   vaultScanUnavailableError,
 } from "@capcli/protocol";
 import {
+  type SpawnedProcess,
   type WorkerSpawnPlan,
   afterMs,
   fileExists,
@@ -61,6 +59,35 @@ import { deriveStateDirFromDbPathCore } from "./store-schema.core.js";
 import { resolveWorkerSandboxMode } from "./store.wire.js";
 import { readInstanceConfig, readStoreConfig, writeStoreConfig } from "./store.wire.js";
 
+const reqEffectStr = (e: JcsObject, key: string): string => {
+  const value = e[key];
+  if (typeof value !== "string" || value.length === 0) failCore(DiagCode.E_CONTRACT_VIOLATION, `${key} must be a non-empty string`, "cell");
+  return value;
+};
+
+const optEffectField = <T extends JcsValue>(
+  e: JcsObject,
+  key: string,
+  isValid: (value: JcsValue) => value is T,
+  expectation: string,
+): T | undefined => {
+  const value = e[key];
+  if (value === undefined) return undefined;
+  if (!isValid(value)) failCore(DiagCode.E_CONTRACT_VIOLATION, `${key} must be ${expectation}`, "cell");
+  return value;
+};
+
+const optEffectStr = (e: JcsObject, key: string): string | undefined =>
+  optEffectField(e, key, (value): value is string => typeof value === "string", "a string");
+
+const optEffectNum = (e: JcsObject, key: string): number | undefined =>
+  optEffectField(
+    e,
+    key,
+    (value): value is number => typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0),
+    "a finite number",
+  );
+
 const EFFECT_DECODERS: Readonly<Record<string, (e: JcsObject) => Effect>> = {
   Mutate: (e) => {
     if (e["mode"] === "delete") return { kind: "Mutate", mode: "delete" };
@@ -71,15 +98,15 @@ const EFFECT_DECODERS: Readonly<Record<string, (e: JcsObject) => Effect>> = {
     if (!Object.hasOwn(e, "payload")) failCore(DiagCode.E_CONTRACT_VIOLATION, "Send missing payload", "cell");
     const pre = e["precondition"];
     if (pre !== undefined && !isJcsObject(pre)) failCore(DiagCode.E_CONTRACT_VIOLATION, "Send precondition must be object", "cell");
-    const deliverAt = optNum(e, "deliver_at");
-    const replyTo = optStr(e, "reply_to");
-    const cancelKey = optStr(e, "cancel_key");
-    const dedupKey = optStr(e, "dedup_key");
+    const deliver_at = optEffectNum(e, "deliver_at");
+    const replyTo = optEffectStr(e, "reply_to");
+    const cancelKey = optEffectStr(e, "cancel_key");
+    const dedupKey = optEffectStr(e, "dedup_key");
     return {
       kind: "Send",
-      target: reqNonEmptyStr(e, "target"),
+      target: reqEffectStr(e, "target"),
       payload: e["payload"] ?? null,
-      ...(deliverAt !== undefined ? { deliver_at: deliverAt } : {}),
+      ...(deliver_at !== undefined ? { deliver_at: deliver_at } : {}),
       ...(replyTo !== undefined ? { reply_to: replyTo } : {}),
       ...(cancelKey !== undefined ? { cancel_key: cancelKey } : {}),
       ...(dedupKey !== undefined ? { dedup_key: dedupKey } : {}),
@@ -89,16 +116,16 @@ const EFFECT_DECODERS: Readonly<Record<string, (e: JcsObject) => Effect>> = {
   Cancel: (e) => {
     const mk = e["match_kind"];
     if (mk !== "cancel_key" && mk !== "corr_id") failCore(DiagCode.E_CONTRACT_VIOLATION, "invalid Cancel match_kind", "cell");
-    return { kind: "Cancel", match_kind: mk, match_value: reqNonEmptyStr(e, "match_value") };
+    return { kind: "Cancel", match_kind: mk, match_value: reqEffectStr(e, "match_value") };
   },
   Io: (e) => {
     if (!Object.hasOwn(e, "request")) failCore(DiagCode.E_CONTRACT_VIOLATION, "Io missing request", "cell");
     return {
       kind: "Io",
-      resource_id: reqNonEmptyStr(e, "resource_id"),
-      op: reqNonEmptyStr(e, "op"),
+      resource_id: reqEffectStr(e, "resource_id"),
+      op: reqEffectStr(e, "op"),
       request: e["request"] ?? null,
-      reply_to: reqNonEmptyStr(e, "reply_to"),
+      reply_to: reqEffectStr(e, "reply_to"),
     };
   },
   Fail: (e) => {
@@ -149,25 +176,25 @@ export function cellWorkerPath(bundleDir: string, cellId: string): string {
   return `${bundleDir}/cells/${assertEntityId(cellId, "cell id")}.js`;
 }
 
-const assertScanClean = async (vaultScan: VaultScanFn | null | undefined, text: string): Promise<void> => {
-  if (vaultScan === undefined || vaultScan === null) return;
-  const result = await vaultScan(text);
+const assertScanClean = async (vault_scan: VaultScanFn | null | undefined, text: string): Promise<void> => {
+  if (vault_scan === undefined || vault_scan === null) return;
+  const result = await vault_scan(text);
   if (result.leaked) throw vaultLeakDetectedError(result.confidence, result.kind);
 };
 
 async function encodeTurnWorkerInput(
   input: TurnInputEnvelope,
   maxEgressBytes: number,
-  vaultScan: VaultScanFn | null | undefined,
+  vault_scan: VaultScanFn | null | undefined,
 ): Promise<string> {
   const encoded = canonicalizeJcs(input);
   validateWorkerEgressCore(utf8Bytes(encoded).byteLength, maxEgressBytes);
-  await assertScanClean(vaultScan, encoded);
+  await assertScanClean(vault_scan, encoded);
   return encoded;
 }
 
-async function decodeTurnWorkerOutput(rawOut: string, vaultScan: VaultScanFn | null | undefined): Promise<TurnOutputEnvelope> {
-  await assertScanClean(vaultScan, rawOut);
+async function decodeTurnWorkerOutput(rawOut: string, vault_scan: VaultScanFn | null | undefined): Promise<TurnOutputEnvelope> {
+  await assertScanClean(vault_scan, rawOut);
   return decodeTurnOutputCore(parseJcs(rawOut));
 }
 
@@ -187,7 +214,7 @@ interface SpawnBunWorkerInput {
 async function spawnBunWorker(input: SpawnBunWorkerInput): Promise<string> {
   const { workerFile, mode, stdinJson, timeoutMs, maxEgressBytes, plan, redactStderr } = input;
   if (!fileExists(workerFile)) failCore(DiagCode.E_WORKER_CRASH, `missing worker ${workerFile}`, "engine");
-  let proc: ReturnType<typeof spawnProcess>;
+  let proc: SpawnedProcess;
   try {
     proc = spawnProcess({
       cmd: [...plan.cmd],
@@ -252,7 +279,7 @@ interface SpawnWorkerInput {
   readonly encoded: string;
   readonly timeoutMs: number;
   readonly maxEgressBytes: number;
-  readonly vaultScan?: VaultScanFn | null | undefined;
+  readonly vault_scan?: VaultScanFn | null | undefined;
   readonly opts: WorkerRunOptions;
 }
 
@@ -260,7 +287,7 @@ export async function spawnPreparedWorker(
   input: SpawnWorkerInput,
   prepareSpawn: PrepareWorkerSpawnFn = prepareWorkerSpawn,
 ): Promise<string> {
-  const { workerFile, mode, encoded, timeoutMs, maxEgressBytes, vaultScan, opts } = input;
+  const { workerFile, mode, encoded, timeoutMs, maxEgressBytes, vault_scan, opts } = input;
   const sandboxMode = resolveWorkerSandboxMode(opts.sandbox, opts.env);
   const plan = await prepareSpawn(workerFile, mode, timeoutMs, sandboxMode);
   try {
@@ -272,8 +299,8 @@ export async function spawnPreparedWorker(
       maxEgressBytes,
       plan,
       redactStderr: async (text) => {
-        if (vaultScan === undefined || vaultScan === null) return { text, match: null };
-        const result = await vaultScan(text);
+        if (vault_scan === undefined || vault_scan === null) return { text, match: null };
+        const result = await vault_scan(text);
         return result.leaked
           ? {
               text: result.redacted ?? "[REDACTED]",
@@ -292,7 +319,7 @@ interface ColdCellWorkerArgs {
   readonly input: TurnInputEnvelope;
   readonly timeoutMs: number;
   readonly maxEgressBytes: number;
-  readonly vaultScan?: VaultScanFn | null | undefined;
+  readonly vault_scan?: VaultScanFn | null | undefined;
   readonly opts?: WorkerRunOptions | undefined;
 }
 
@@ -301,21 +328,21 @@ export const coldWorkerArgs = (
   workerFile: string,
   input: TurnInputEnvelope,
   timeoutMs: number,
-  vaultScan: VaultScanFn | null | undefined,
+  vault_scan: VaultScanFn | null | undefined,
 ): ColdCellWorkerArgs => ({
   workerFile,
   input,
   timeoutMs,
   maxEgressBytes: prep.turnCtx.wireBytesCeiling,
-  vaultScan,
+  vault_scan,
   opts: prep.workerOpts,
 });
 
 export async function runColdCellWorker(args: ColdCellWorkerArgs): Promise<TurnOutputEnvelope> {
-  const { workerFile, input, timeoutMs, maxEgressBytes, vaultScan, opts = {} } = args;
-  const encoded = await encodeTurnWorkerInput(input, maxEgressBytes, vaultScan);
-  const rawOut = await spawnPreparedWorker({ workerFile, mode: "turn", encoded, timeoutMs, maxEgressBytes, vaultScan, opts });
-  return decodeTurnWorkerOutput(rawOut, vaultScan);
+  const { workerFile, input, timeoutMs, maxEgressBytes, vault_scan, opts = {} } = args;
+  const encoded = await encodeTurnWorkerInput(input, maxEgressBytes, vault_scan);
+  const rawOut = await spawnPreparedWorker({ workerFile, mode: "turn", encoded, timeoutMs, maxEgressBytes, vault_scan, opts });
+  return decodeTurnWorkerOutput(rawOut, vault_scan);
 }
 
 export async function runColdUpcastWorker(
@@ -377,14 +404,14 @@ export function governanceSnapshotWorkerOpts(store: EngineStore): WorkerRunOptio
   return loadExecutionContext(store, {
     mode: "governance_snapshot",
     mirror: null,
-    vaultScan: null,
-    sqlViewQuery: null,
-    requireVaultScan: false,
+    vault_scan: null,
+    sql_view_query: null,
+    require_vault_scan: false,
   }).workerOpts();
 }
 
 export function loadExecutionContext(store: EngineStore, deps: EngineExecDeps): ExecutionContext {
-  const stateDir = deriveStateDirFromDbPathCore(store.dbPath);
+  const stateDir = deriveStateDirFromDbPathCore(store.db_path);
   const loadConfig = (): InstanceConfig => {
     const cached = readStoreConfig(store);
     if (cached !== null) return cached;
@@ -399,7 +426,8 @@ export function loadExecutionContext(store: EngineStore, deps: EngineExecDeps): 
     workerOpts: () => ({ sandbox: loadConfig().worker?.sandbox, env: loadConfig().env }),
     deps,
     vaultScanRequired: () =>
-      deps.requireVaultScan || objectValues(readActiveRegistry(store)?.resources ?? {}).some((resource) => resource.vault_refs.length > 0),
+      deps.require_vault_scan ||
+      objectValues(readActiveRegistry(store)?.resources ?? {}).some((resource) => resource.vault_refs.length > 0),
   };
 }
 
@@ -414,7 +442,7 @@ const scanFault = (exec: ExecutionContext, err: unknown): VaultScanResponse => {
 };
 
 async function scanVaultText(exec: ExecutionContext, text: string): Promise<VaultScanResponse> {
-  const scan = exec.deps.vaultScan;
+  const scan = exec.deps.vault_scan;
   if (scan === null) {
     if (exec.vaultScanRequired()) throw vaultScanUnavailableError();
     return { leaked: false };
@@ -427,7 +455,7 @@ async function scanVaultText(exec: ExecutionContext, text: string): Promise<Vaul
 }
 
 export function assertVaultScanAvailable(exec: ExecutionContext): void {
-  if (exec.deps.vaultScan === null && exec.vaultScanRequired()) throw vaultScanUnavailableError();
+  if (exec.deps.vault_scan === null && exec.vaultScanRequired()) throw vaultScanUnavailableError();
 }
 
 export async function assertVaultScanClean(exec: ExecutionContext, text: string): Promise<void> {
@@ -441,27 +469,27 @@ export async function redactVaultText(exec: ExecutionContext, text: string): Pro
   return result.redacted ?? "[REDACTED]";
 }
 
-const sqlViewQueryOf = (deps: EngineExecDeps): NonNullable<EngineExecDeps["sqlViewQuery"]> => {
-  if (deps.sqlViewQuery === null)
+const sqlViewQueryOf = (deps: EngineExecDeps): NonNullable<EngineExecDeps["sql_view_query"]> => {
+  if (deps.sql_view_query === null)
     failCore(
       DiagCode.E_IO_UPSTREAM,
-      "sql-view-server handle not wired: kernel never runs view SQL itself; inject EngineExecDeps.sqlViewQuery",
+      "sql-view-server handle not wired: kernel never runs view SQL itself; inject EngineExecDeps.sql_view_query",
       "engine",
       { retryable: true },
     );
-  return deps.sqlViewQuery;
+  return deps.sql_view_query;
 };
 
 export async function executeTurnPrefetches(
   deps: EngineExecDeps,
-  scopeKey: string,
+  scope_key: string,
   prefetchDefs: readonly ClaimedPrefetchRequest[],
   maxPrefetchBytes: number,
 ): Promise<Readonly<Record<string, TurnViewData>>> {
   const out: Record<string, TurnViewData> = {};
   let totalBytes = 0;
   for (const req of prefetchDefs) {
-    const res = await sqlViewQueryOf(deps)({ def: req.def, scope_key: scopeKey, params: req.params });
+    const res = await sqlViewQueryOf(deps)({ def: req.def, scope_key: scope_key, params: req.params });
     const entry: TurnViewData = { items: res.items, result_sha256: res.result_sha256, view_id: req.def.id, params: req.params };
     totalBytes += utf8Bytes(canonicalizeJcs(entry)).byteLength;
     if (totalBytes > maxPrefetchBytes) {
@@ -492,7 +520,7 @@ export async function resolveFenceViewSha(
   deps: EngineExecDeps,
   bundleDir: string,
   viewFence: ViewFenceSpec,
-  scopeKey: string,
+  scope_key: string,
   registry: RegistryJson | null,
 ): Promise<string> {
   const viewId = viewFence.view_id;
@@ -504,7 +532,7 @@ export async function resolveFenceViewSha(
   const win = viewFence.window;
   const envelope = await sqlViewQueryOf(deps)({
     def,
-    scope_key: scopeKey,
+    scope_key: scope_key,
     params: viewFence.params,
     ...(win?.after_key !== undefined ? { after_key: win.after_key } : {}),
     ...(win?.cut_key !== undefined ? { cut_key: win.cut_key } : {}),

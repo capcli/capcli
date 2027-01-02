@@ -98,7 +98,7 @@ One mental model—`Permit`, `taint`, `commit_seq`, `journal`—whether you're l
 > *Tab switcher — one code slot, three views:*
 
 #### Tab 1 · Domain Rules (`@capcli/sdk`)
-Pure sync state machines with compile-time phase checks, closed schemas, and golden fixtures. Zero IO, zero locks, verified offline before prod.
+Pure sync state machines on linear phased builders — each step type exposes exactly the next legal methods — with closed schemas and golden fixtures. Zero IO, zero locks, verified offline before prod.
 
 ```ts
 import { cell, s } from "@capcli/sdk";
@@ -215,6 +215,7 @@ One binary owns the ledger, the outbox, the permits, and the journal; under `iso
 - **5 exit codes:** `0` ok · `1` denied/invalid · `4` stale/CAS · `5` internal/leak · `6` waiting/approval/ambiguous.
 - **9 verify gates:** `ast_purity`, `compile`, `determinism`, `resources`, `view_proof`, `view_isolation`, `snapshot`, `scenarios`, `surface_golden`.
 - **Built for agent context:** `SKILL.md ≤ 500` tok · `L1 200` · `L2 150` · `L3 500` · `JSON 16 KB`.
+- **One owner per mechanism:** `@capcli/protocol` is the single module resolver and default-views owner; `engine` owns runtime-snapshot, bundle-trust, and staged-load; `__svc io|view` carries zero `governance` and zero `typescript`; registry cells and `bundle.schema` carry no module/visibility stamps (`modules[].exports` alone decides, resolved at read time); the client has one canonical invocation (`transport.args` wire args + `cli_args` cli-only flags + headers); SQL views prove through one proof shape (`{ entry, cell_type_refs }` + protocol `buildViewDefinition`); apply commits directly with no seam or pending pass-through layer.
 
 ---
 

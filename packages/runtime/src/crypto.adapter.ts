@@ -1,4 +1,5 @@
 import {
+  type KeyObject,
   createCipheriv,
   createDecipheriv,
   createPrivateKey,
@@ -136,8 +137,7 @@ const ed25519KeyObject = <T extends { readonly asymmetricKeyType?: string | unde
     () => contractError(remedy),
   );
 
-const privateKeyObject = (privateKeyPem: string): ReturnType<typeof createPrivateKey> =>
-  ed25519KeyObject(() => createPrivateKey(privateKeyPem), SIGNING_KEY_REMEDY);
+const privateKeyObject = (privateKeyPem: string): KeyObject => ed25519KeyObject(() => createPrivateKey(privateKeyPem), SIGNING_KEY_REMEDY);
 
 const pemToBase64Der = (pem: string): string => pem.replace(PEM_EDGE_RE, "");
 
@@ -146,7 +146,7 @@ export function signEd25519Sync(privateKeyPem: string, payload: string): string 
   return encodeBase64(new Uint8Array(sign(null, utf8Bytes(payload), key)));
 }
 
-const publicKeyObject = (publicKey: string): ReturnType<typeof createPublicKey> => {
+const publicKeyObject = (publicKey: string): KeyObject => {
   const trimmed = publicKey.trim();
   return ed25519KeyObject(
     () =>

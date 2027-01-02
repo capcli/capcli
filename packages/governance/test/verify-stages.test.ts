@@ -19,8 +19,8 @@ import type { StagedSourceTexts } from "../src/verify.types.js";
 import { openVerifySnapshot } from "../src/verify.wire.js";
 import { assembleVerifyReportCore } from "../src/verify.wire.js";
 
-const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
-  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+const inImmediateTxn = (store: { readonly db_path: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.db_path, { pragmas: { busyTimeoutMs: 500 } });
   try {
     db.session.transaction(() => fn(db.session));
   } finally {
@@ -132,18 +132,18 @@ describe("duplicate cell definitions", () => {
       });
       unlinkProtocol = linkProtocolPackage(stagingDir);
       const sources: StagedSourceTexts = {
-        systemManifest: parseSystemManifest(null),
-        libFileLocs: [],
-        moduleLibFileLocs: {},
-        libSources: {},
-        cellSources: {
+        system_manifest: parseSystemManifest(null),
+        lib_file_locs: [],
+        module_lib_file_locs: {},
+        lib_sources: {},
+        cell_sources: {
           escrow_order: { file_path: entryPaths[0] ?? "", source_text: cellSource },
           escrow_order_copy: { file_path: entryPaths[1] ?? "", source_text: cellSource },
         },
-        cellSupportSources: [],
-        resourceSources: {},
-        externalViewSources: {},
-        scenarioSources: {},
+        cell_support_sources: [],
+        resource_sources: {},
+        external_view_sources: {},
+        scenario_sources: {},
         views: [],
       };
       let caught: CapcliDomainError | undefined;
@@ -178,18 +178,18 @@ describe("duplicate resource definitions", () => {
       });
       unlinkProtocol = linkProtocolPackage(stagingDir);
       const sources: StagedSourceTexts = {
-        systemManifest: parseSystemManifest(null),
-        libFileLocs: [],
-        moduleLibFileLocs: {},
-        libSources: {},
-        cellSources: {},
-        cellSupportSources: [],
-        resourceSources: {
+        system_manifest: parseSystemManifest(null),
+        lib_file_locs: [],
+        module_lib_file_locs: {},
+        lib_sources: {},
+        cell_sources: {},
+        cell_support_sources: [],
+        resource_sources: {
           stripe: { file_path: entryPaths[0] ?? "", source_text: resourceSource },
           stripe_copy: { file_path: entryPaths[1] ?? "", source_text: resourceSource },
         },
-        externalViewSources: {},
-        scenarioSources: {},
+        external_view_sources: {},
+        scenario_sources: {},
         views: [],
       };
       let caught: CapcliDomainError | undefined;
@@ -230,15 +230,15 @@ describe("verify snapshot live copy", () => {
       initRuntimeMeta(store, "inst_snap_empty", SNAPSHOT_CONFIG);
       const snap = openVerifySnapshot(store, stagingDir, 1_700_000_000_000);
       try {
-        expect(snap.liveCopy).toBeFalse();
-        expect(snap.snapPath).toBe(join(stagingDir, "verify-snapshot.db"));
+        expect(snap.live_copy).toBeFalse();
+        expect(snap.snap_path).toBe(join(stagingDir, "verify-snapshot.db"));
         expect(readdirSync(stagingDir).filter((name) => name.startsWith("snap_"))).toEqual([]);
-        const meta = readRuntimeMeta(snap.snapStore);
+        const meta = readRuntimeMeta(snap.snap_store);
         expect(meta.instance_id).toBe("inst_snap_empty");
         expect(meta.instance_config_json).toBe(SNAPSHOT_CONFIG);
         expect(meta.active_bundle_sha).toBeNull();
       } finally {
-        snap.snapStore.close();
+        snap.snap_store.close();
       }
     } finally {
       store.close();
@@ -260,15 +260,15 @@ describe("verify snapshot live copy", () => {
       );
       const snap = openVerifySnapshot(store, stagingDir, 1_700_000_000_000);
       try {
-        expect(snap.liveCopy).toBeTrue();
-        expect(existsSync(snap.snapPath)).toBeTrue();
+        expect(snap.live_copy).toBeTrue();
+        expect(existsSync(snap.snap_path)).toBeTrue();
         expect(readdirSync(stagingDir).filter((name) => name.startsWith("snap_") && name.endsWith(".db"))).toHaveLength(1);
-        const copied = withReadonlyViewDb(snap.snapStore, (db) =>
+        const copied = withReadonlyViewDb(snap.snap_store, (db) =>
           db.get<{ readonly json_state: string }>("SELECT json_state FROM cells WHERE cell_type = 'order'"),
         );
         expect(copied?.json_state).toBe('{"total":7}');
       } finally {
-        snap.snapStore.close();
+        snap.snap_store.close();
       }
     } finally {
       store.close();
@@ -290,9 +290,9 @@ describe("verify snapshot live copy", () => {
       );
       const signalSnap = openVerifySnapshot(store, stagingDir, 1_700_000_000_000);
       try {
-        expect(signalSnap.liveCopy).toBeTrue();
+        expect(signalSnap.live_copy).toBeTrue();
       } finally {
-        signalSnap.snapStore.close();
+        signalSnap.snap_store.close();
       }
       inImmediateTxn(store, (db) => {
         db.run("DELETE FROM signals WHERE id = 'sig_snap'");
@@ -303,9 +303,9 @@ describe("verify snapshot live copy", () => {
       });
       const bundleSnap = openVerifySnapshot(store, stagingDir, 1_700_000_000_001);
       try {
-        expect(bundleSnap.liveCopy).toBeTrue();
+        expect(bundleSnap.live_copy).toBeTrue();
       } finally {
-        bundleSnap.snapStore.close();
+        bundleSnap.snap_store.close();
       }
     } finally {
       store.close();

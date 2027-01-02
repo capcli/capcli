@@ -6,6 +6,8 @@ import {
   type InstanceConfig,
   type JcsValue,
   type MirrorLease,
+  NON_EMPTY_STRING_SPEC,
+  OPTIONAL_JCS_SPEC,
   RUNTIME_ENVS,
   type RegistryJson,
   type RuntimeEnv,
@@ -14,7 +16,9 @@ import {
   type ServerConfig,
   type ServerKind,
   TOPOLOGY_MODES,
+  type UrlLike,
   type WorkerSandboxMode,
+  assertJcsObject,
   contractFail,
   decodeStruct,
   errorMessageOfCore,
@@ -73,7 +77,7 @@ const parseEndpoint = (name: string, raw: JcsValue): InstanceConfig["endpoints"]
     },
     { label: `endpoints.${name}` },
   );
-  let url: ReturnType<typeof parseUrl>;
+  let url: UrlLike;
   try {
     url = parseUrl(obj.base_url);
   } catch {
@@ -92,26 +96,22 @@ const parseServer = (raw: JcsValue, profile: string): ServerConfig => {
   const obj = decodeStruct(
     raw,
     {
-      id: { kind: "string", non_empty: true },
+      id: NON_EMPTY_STRING_SPEC,
       kind: { kind: "enum", values: SERVER_KINDS },
-      bin: { kind: "jcs", optional: true },
-      bin_sha256: { kind: "jcs", optional: true },
-      data_dir: { kind: "string", non_empty: true },
+      bin: OPTIONAL_JCS_SPEC,
+      bin_sha256: OPTIONAL_JCS_SPEC,
+      data_dir: NON_EMPTY_STRING_SPEC,
       read_after_write: { kind: "boolean" },
       max_restart_attempts: { kind: "int", min: 0, max: 100 },
       max_mem_mb: { kind: "int", min: 1, optional: true },
-      env: { kind: "jcs", optional: true },
+      env: OPTIONAL_JCS_SPEC,
       uid: { kind: "int", min: 0, optional: true },
       gid: { kind: "int", min: 0, optional: true },
     },
     { label: "servers[]" },
   );
   if (!SERVER_ID_RE.test(obj.id)) contractFail(`servers[].id ${JSON.stringify(obj.id)} must match ${SERVER_ID_RE.source}`);
-  const rawObj: Record<string, JcsValue> = {
-    ...(obj.bin !== undefined ? { bin: obj.bin } : {}),
-    ...(obj.bin_sha256 !== undefined ? { bin_sha256: obj.bin_sha256 } : {}),
-    ...(obj.env !== undefined ? { env: obj.env } : {}),
-  };
+  const rawObj = assertJcsObject(raw);
   const { bin, bin_sha256: binSha } = parseServerBinSpec(rawObj, {
     id: obj.id,
     kind: obj.kind,
@@ -247,7 +247,7 @@ export function latchMirrorFenceOnError(store: EngineStore, err: unknown): void 
 const SEALED = Symbol("sealedEngineStore");
 
 class SealedEngineStore implements EngineStore {
-  readonly dbPath: string;
+  readonly db_path: string;
   readonly #session: SqlitePair;
   readonly #readonly: boolean;
   readonly #releaseLocks: () => void;
@@ -260,7 +260,7 @@ class SealedEngineStore implements EngineStore {
   #closed = false;
 
   constructor(dbPath: string, session: SqlitePair, readonly: boolean, releaseLocks: () => void) {
-    this.dbPath = dbPath;
+    this.db_path = dbPath;
     this.#session = session;
     this.#readonly = readonly;
     this.#releaseLocks = releaseLocks;
@@ -446,6 +446,14 @@ const runWriteTxn = <T>(store: EngineStore, gate: (store: EngineStore) => void, 
 };
 
 export const inImmediateTxn = <T>(store: EngineStore, fn: (db: SqliteSession) => T): T => runWriteTxn(store, assertMirrorWriteGate, fn);
+
+export function inMetaBumpedTxn<T>(store: EngineStore, fn: (db: SqliteSession) => T): T {
+  return inImmediateTxn(store, (db) => {
+    const result = fn(db);
+    bumpMutationSeq(db, "meta");
+    return result;
+  });
+}
 
 export function bumpedMutation<T>(store: EngineStore, fn: (db: SqliteSession) => { readonly changes: number; readonly value: T }): T {
   return inImmediateTxn(store, (db) => {

@@ -310,7 +310,7 @@ interface NfsHelpers {
   readonly rename: (fromDir: Uint8Array, from: string, toDir: Uint8Array, to: string) => Promise<number>;
   readonly remove: (dir: Uint8Array, name: string) => Promise<number>;
   readonly commit: (handle: Uint8Array) => Promise<number>;
-  readonly lastError: () => Promise<JcsObject>;
+  readonly last_error: () => Promise<JcsObject>;
 }
 
 function setupWorkspace(): void {
@@ -392,7 +392,7 @@ async function seedAndBootstrap(tokens: LiveTokens): Promise<LiveCtx> {
     tokens.root,
   );
   const emits: JcsObject[] = [];
-  const realInvoker = createRpcInvoker({ endpoint: sock, permitToken: tokens.fsToken });
+  const realInvoker = createRpcInvoker({ endpoint: sock, permit_token: tokens.fsToken });
   const invoker: RpcInvoker = {
     invoke: async (verb: RpcVerb, payload: JcsObject): Promise<unknown> => {
       if (verb === "emit") emits.push(payload);
@@ -428,7 +428,7 @@ async function seedAndBootstrap(tokens: LiveTokens): Promise<LiveCtx> {
       Object.keys(schema.views).join(",") === "note_list",
     `cells=${schema === null ? "null" : Object.keys(schema.cells).join(",")} views=${schema === null ? "null" : Object.keys(schema.views).join(",")}`,
   );
-  const noJournalInvoker = createRpcInvoker({ endpoint: sock, permitToken: tokens.noJournalToken });
+  const noJournalInvoker = createRpcInvoker({ endpoint: sock, permit_token: tokens.noJournalToken });
   const noJournalSchema = mustObject(await noJournalInvoker.invoke("bundle.schema", {}), "bundle.schema");
   const njCells = Object.keys(mustObject(noJournalSchema["cells"], "bundle.schema cells")).join(",");
   const njViews = Object.keys(mustObject(noJournalSchema["views"], "bundle.schema views")).join(",");
@@ -517,11 +517,11 @@ function makeHelpers(client: Client, server: FsNfsServer): NfsHelpers {
     const reader = await client.nfs(21, new XdrWriter().opaqueVariable(handle).uint64(0n).uint32(0));
     return reader.uint32();
   };
-  const lastError = async (): Promise<JcsObject> => {
+  const last_error = async (): Promise<JcsObject> => {
     const node = await lookup(server.namespace.handleForPath("/"), ".last_error");
     return mustObject(parseJcs((await read(node.handle)).text), ".last_error");
   };
-  return { rootHandle, lookup, read, readdir, createFile, writeFile, writeReply, rename, remove, commit, lastError };
+  return { rootHandle, lookup, read, readdir, createFile, writeFile, writeReply, rename, remove, commit, last_error };
 }
 
 async function flowReadPlane(h: NfsHelpers, noteDir: Uint8Array): Promise<void> {
@@ -562,8 +562,8 @@ async function flowCreateCommit(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Array
   const newRow = ctx.index.get("note", "new1");
   check(
     "2 epoch 1 after commit barrier",
-    newRow?.stateEpoch === 1,
-    `epoch=${newRow?.stateEpoch} commit_seq=${newRow?.commitSeq} cursor=${ctx.index.cursor}`,
+    newRow?.state_epoch === 1,
+    `epoch=${newRow?.state_epoch} commit_seq=${newRow?.commit_seq} cursor=${ctx.index.cursor}`,
   );
   check(
     "2 read back new doc",
@@ -577,7 +577,7 @@ async function flowRename(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Array): Pro
   const temp = await h.createFile(noteDir, "sedLive123");
   await h.writeFile(temp.handle, '{"body":"hello v2","id":"seed1","title":"Seed v2"}\n');
   check("3 sed-i rename flush", (await h.rename(noteDir, "sedLive123", noteDir, "seed1.json")) === 0);
-  check("3 epoch 2", ctx.index.get("note", "seed1")?.stateEpoch === 2, `epoch=${ctx.index.get("note", "seed1")?.stateEpoch}`);
+  check("3 epoch 2", ctx.index.get("note", "seed1")?.state_epoch === 2, `epoch=${ctx.index.get("note", "seed1")?.state_epoch}`);
   check(
     "3 read-your-writes immediate",
     (await h.read((await h.lookup(noteDir, "seed1.json")).handle)).text === '{"body":"hello v2","id":"seed1","title":"Seed v2"}\n',
@@ -602,7 +602,7 @@ async function flowStale(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Array): Prom
   await h.writeFile(staleTemp.handle, '{"body":"stale write","id":"seed1","title":"Stale"}\n');
   const staleStatus = await h.rename(noteDir, "sedStale456", noteDir, "seed1.json");
   check("4 stale rename NFS STALE", staleStatus === 70, `status=${staleStatus}`);
-  const staleError = await h.lastError();
+  const staleError = await h.last_error();
   check(
     "4 .last_error E_STALE_FENCE expected/actual",
     staleError["code"] === "E_STALE_FENCE" &&
@@ -611,7 +611,7 @@ async function flowStale(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Array): Prom
     JSON.stringify(staleError),
   );
   await ctx.index.syncOnce();
-  check("4 index converges to epoch 3, stale write absent", ctx.index.get("note", "seed1")?.stateEpoch === 3);
+  check("4 index converges to epoch 3, stale write absent", ctx.index.get("note", "seed1")?.state_epoch === 3);
   check(
     "4 read shows v3 not stale",
     (await h.read((await h.lookup(noteDir, "seed1.json")).handle)).text === '{"body":"hello v2","id":"seed1","title":"Seed v3"}\n',
@@ -623,7 +623,7 @@ async function flowRemoveRecreate(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Arr
   await h.read(removeBase.handle);
   check("5 REMOVE", (await h.remove(noteDir, "seed1.json")) === 0);
   const tombstone = ctx.index.get("note", "seed1");
-  check("5 tombstone epoch 4 retained", tombstone?.stateEpoch === 4 && tombstone.deletedAt !== null, `epoch=${tombstone?.stateEpoch}`);
+  check("5 tombstone epoch 4 retained", tombstone?.state_epoch === 4 && tombstone.deleted_at !== null, `epoch=${tombstone?.state_epoch}`);
   check("5 tombstone absent from namespace", (await h.lookup(noteDir, "seed1.json")).status === 2);
   const recreated = await h.createFile(noteDir, "seed1.json");
   check(
@@ -632,17 +632,17 @@ async function flowRemoveRecreate(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Arr
   );
   check(
     "5 recreate epoch 5 monotonic",
-    ctx.index.get("note", "seed1")?.stateEpoch === 5,
-    `epoch=${ctx.index.get("note", "seed1")?.stateEpoch}`,
+    ctx.index.get("note", "seed1")?.state_epoch === 5,
+    `epoch=${ctx.index.get("note", "seed1")?.state_epoch}`,
   );
-  check("5 success clears .last_error", JSON.stringify(await h.lastError()) === "{}");
+  check("5 success clears .last_error", JSON.stringify(await h.last_error()) === "{}");
 }
 
 async function flowDedupPermit(ctx: LiveCtx): Promise<void> {
   const createEmit = ctx.emits.find((emit) => emit["target"] === "note:new1.create");
   if (createEmit === undefined) throw liveError("recorded create emit missing");
   const replay = mustObject(await ctx.invoker.invoke("emit", createEmit), "emit replay");
-  check("6 dedup replay deduplicated, no epoch bump", replay["deduplicated"] === true && ctx.index.get("note", "new1")?.stateEpoch === 1);
+  check("6 dedup replay deduplicated, no epoch bump", replay["deduplicated"] === true && ctx.index.get("note", "new1")?.state_epoch === 1);
   const noJournalIndex = new FsStateIndex(ctx.noJournalInvoker, { scope_key: "tenant_a" });
   let deniedCode = "";
   try {
@@ -663,21 +663,21 @@ async function flowMalformed(ctx: LiveCtx, h: NfsHelpers, client: Client, noteDi
     `status=${held.status} stable=${held.stable}`,
   );
   check("8 daemon state unchanged while held", ctx.index.get("note", "bad1") === undefined);
-  check("8 .last_error clear while held", JSON.stringify(await h.lastError()) === "{}");
+  check("8 .last_error clear while held", JSON.stringify(await h.last_error()) === "{}");
   check("8 COMMIT malformed EINVAL", (await h.commit(bad.handle)) === 22);
-  check("8 .last_error set on COMMIT", (await h.lastError())["code"] !== undefined);
+  check("8 .last_error set on COMMIT", (await h.last_error())["code"] !== undefined);
   await h.writeFile(bad.handle, '{"body":"fixed","id":"bad1","title":"Bad fixed"}\n');
   const truncReader = await client.nfs(2, new XdrWriter().opaqueVariable(bad.handle).raw(sattr(49).build()).bool(false));
   check("8 setattr truncate buffer", truncReader.uint32() === 0);
   check("8 fixed buffer commits", (await h.commit(bad.handle)) === 0);
   check(
     "8 bad1 epoch 1, .last_error cleared",
-    ctx.index.get("note", "bad1")?.stateEpoch === 1 && JSON.stringify(await h.lastError()) === "{}",
+    ctx.index.get("note", "bad1")?.state_epoch === 1 && JSON.stringify(await h.last_error()) === "{}",
   );
   const badBase = await h.lookup(noteDir, "bad1.json");
   await h.read(badBase.handle);
   check("9 pre-restart REMOVE bad1", (await h.remove(noteDir, "bad1.json")) === 0);
-  check("9 pre-restart tombstone epoch 2", ctx.index.get("note", "bad1")?.stateEpoch === 2);
+  check("9 pre-restart tombstone epoch 2", ctx.index.get("note", "bad1")?.state_epoch === 2);
 }
 
 async function flowHumanViewLookup(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Array): Promise<void> {
@@ -692,7 +692,7 @@ async function flowHumanViewLookup(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Ar
   const temp = await h.createFile(noteDir, "sedPretty789");
   await h.writeFile(temp.handle, '{\n  "title": "New v2",\n  "id": "new1",\n  "body": "fresh"\n}\n');
   check("10 pretty unsorted JSON rename save", (await h.rename(noteDir, "sedPretty789", noteDir, "new1.json")) === 0);
-  check("10 human edit epoch 2 canonical read-back", ctx.index.get("note", "new1")?.stateEpoch === 2);
+  check("10 human edit epoch 2 canonical read-back", ctx.index.get("note", "new1")?.state_epoch === 2);
   check(
     "10 read-back canonical bytes",
     (await h.read((await h.lookup(noteDir, "new1.json")).handle)).text === '{"body":"fresh","id":"new1","title":"New v2"}\n',
@@ -724,7 +724,7 @@ async function flowHumanViewLookup(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Ar
   check("11 LOOKUP-only baseline stale rename ESTALE", staleStatus === 70, `status=${staleStatus}`);
   check(
     "11 other commit intact after stale rename",
-    ctx.index.get("note", "new1")?.stateEpoch === 3 &&
+    ctx.index.get("note", "new1")?.state_epoch === 3 &&
       (await h.read((await h.lookup(noteDir, "new1.json")).handle)).text === '{"body":"fresh","id":"new1","title":"Other writer"}\n',
   );
 }
@@ -736,7 +736,7 @@ async function flowYaml(ctx: LiveCtx, h: NfsHelpers): Promise<void> {
     "12 yaml create FILE_SYNC committed stable",
     (await h.writeReply(created.handle, "limit: 5\nlabel: Main\nid: cfg1\n", 2)).stable === 2,
   );
-  check("12 yaml epoch 1", ctx.index.get("settings", "cfg1")?.stateEpoch === 1);
+  check("12 yaml epoch 1", ctx.index.get("settings", "cfg1")?.state_epoch === 1);
   const base = await h.lookup(settingsDir, "cfg1.yaml");
   check("12 yaml canonical sorted read-back", (await h.read(base.handle)).text === "id: cfg1\nlabel: Main\nlimit: 5\n");
   const temp = await h.createFile(settingsDir, "sedYaml345");
@@ -744,13 +744,13 @@ async function flowYaml(ctx: LiveCtx, h: NfsHelpers): Promise<void> {
   check("12 yaml rename update", (await h.rename(settingsDir, "sedYaml345", settingsDir, "cfg1.yaml")) === 0);
   check(
     "12 yaml round-trip epoch 2 exact bytes",
-    ctx.index.get("settings", "cfg1")?.stateEpoch === 2 &&
+    ctx.index.get("settings", "cfg1")?.state_epoch === 2 &&
       (await h.read((await h.lookup(settingsDir, "cfg1.yaml")).handle)).text === "id: cfg1\nlabel: Main v2\nlimit: 7\n",
   );
 }
 
 async function flowTaint(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Array): Promise<void> {
-  const untrustedInvoker = createRpcInvoker({ endpoint: sock, permitToken: ctx.untrustedToken });
+  const untrustedInvoker = createRpcInvoker({ endpoint: sock, permit_token: ctx.untrustedToken });
   const taintEmit = (dedup_key: string, intent: string) => ({
     target: "note:taint1.create",
     payload: { id: "taint1", title: "Clean", body: "clean body", api_key: "sk-taint" },
@@ -790,8 +790,8 @@ async function flowTaint(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Array): Prom
   const evicted = ctx.index.get("note", "taint1");
   check(
     "14 clean-to-untrusted tail eviction marker retained",
-    evicted?.evicted === true && evicted.doc === null && evicted.stateEpoch === 2 && evicted.taint === "untrusted",
-    `epoch=${evicted?.stateEpoch} evicted=${evicted?.evicted}`,
+    evicted?.evicted === true && evicted.doc === null && evicted.state_epoch === 2 && evicted.taint === "untrusted",
+    `epoch=${evicted?.state_epoch} evicted=${evicted?.evicted}`,
   );
   check("14 evicted row absent from namespace", (await h.lookup(noteDir, "taint1.json")).status === 2);
   check("14 evicted row absent from listing", !(await h.readdir(noteDir)).includes("taint1.json"));
@@ -821,7 +821,7 @@ async function flowBundleRebuild(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Arra
   const staleTemp = await h.createFile(freshNoteDir, "sedReb678");
   await h.writeFile(staleTemp.handle, '{"body":"reb","id":"reb1","title":"Reb stale"}\n');
   check("15 old baseline rename ESTALE after rebuild", (await h.rename(freshNoteDir, "sedReb678", freshNoteDir, "reb1.json")) === 70);
-  check("15 .last_error E_STALE_FENCE after rebuild rename", (await h.lastError())["code"] === "E_STALE_FENCE");
+  check("15 .last_error E_STALE_FENCE after rebuild rename", (await h.last_error())["code"] === "E_STALE_FENCE");
   const freshFile = await h.lookup(freshNoteDir, "reb1.json");
   await h.read(freshFile.handle);
   const freshTemp = await h.createFile(freshNoteDir, "sedReb901");
@@ -829,9 +829,9 @@ async function flowBundleRebuild(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Arra
   check("15 fresh read and rename works after rebuild", (await h.rename(freshNoteDir, "sedReb901", freshNoteDir, "reb1.json")) === 0);
   check(
     "15 post-rebuild epoch 2 read-back, .last_error cleared",
-    ctx.index.get("note", "reb1")?.stateEpoch === 2 &&
+    ctx.index.get("note", "reb1")?.state_epoch === 2 &&
       (await h.read((await h.lookup(freshNoteDir, "reb1.json")).handle)).text === '{"body":"reb v2","id":"reb1","title":"Reb v2"}\n' &&
-      JSON.stringify(await h.lastError()) === "{}",
+      JSON.stringify(await h.last_error()) === "{}",
   );
 }
 
@@ -840,7 +840,7 @@ async function restartPhase(ctx: LiveCtx): Promise<void> {
   await startDaemon(ctx.root);
   const index2 = new FsStateIndex(ctx.invoker, { scope_key: "tenant_a" });
   await index2.bootstrap();
-  check("9 restart data survives", index2.get("note", "seed1")?.stateEpoch === 5 && index2.get("note", "new1")?.stateEpoch === 3);
+  check("9 restart data survives", index2.get("note", "seed1")?.state_epoch === 5 && index2.get("note", "new1")?.state_epoch === 3);
   check(
     "9 restart tombstone epoch survives",
     index2.expectedEpochFor("note", "bad1") === 2,
@@ -865,8 +865,8 @@ async function restartPhase(ctx: LiveCtx): Promise<void> {
     check("9 post-restart recreate flush", createStatus === 0 && writeReader.uint32() === 0);
     check(
       "9 post-restart recreate epoch 3",
-      index2.get("note", "bad1")?.stateEpoch === 3,
-      `epoch=${index2.get("note", "bad1")?.stateEpoch}`,
+      index2.get("note", "bad1")?.state_epoch === 3,
+      `epoch=${index2.get("note", "bad1")?.state_epoch}`,
     );
   } finally {
     client2.close();

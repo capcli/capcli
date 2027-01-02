@@ -336,8 +336,8 @@ export function createChangefeedPoller(options: ChangefeedPollerOptions): Change
     high_water_commit_seq: (): number => state.highWater,
     halted: (): boolean => state.halted,
     bootstrap: (): Promise<ChangefeedPollResult> => enqueue(bootstrapInner),
-    pollOnce: (): Promise<ChangefeedPollResult> => enqueue(pollInner),
-    catchUp: (max_steps: number = DEFAULT_MAX_STEPS): Promise<ChangefeedPollResult> => {
+    poll_once: (): Promise<ChangefeedPollResult> => enqueue(pollInner),
+    catch_up: (max_steps: number = DEFAULT_MAX_STEPS): Promise<ChangefeedPollResult> => {
       const steps = intOption(max_steps, "changefeed max_steps", 1, Number.MAX_SAFE_INTEGER);
       return enqueue(() => catchUpInner(steps));
     },

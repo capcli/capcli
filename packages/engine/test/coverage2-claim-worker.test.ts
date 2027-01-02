@@ -12,7 +12,7 @@ import {
   canonicalizeJcs,
 } from "@capcli/protocol";
 import type { RegistryJson } from "@capcli/protocol";
-import { claimDispatchBatch } from "../src/admit.wire.js";
+import { claimDispatchBatch } from "../src/claim.wire.js";
 import type { EngineExecDeps, SqlViewQueryFn, SqlViewQueryInput } from "../src/engine.types.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
@@ -46,19 +46,19 @@ const viewEntry = (id: string, over: Partial<ResolvedViewSpec> = {}): ResolvedVi
   ...over,
 });
 
-const embeddedDeps = (sqlViewQuery: SqlViewQueryFn): EngineExecDeps => ({
+const embeddedDeps = (sql_view_query: SqlViewQueryFn): EngineExecDeps => ({
   mode: "embedded",
   mirror: null,
-  vaultScan: null,
-  sqlViewQuery,
-  requireVaultScan: false,
+  vault_scan: null,
+  sql_view_query,
+  require_vault_scan: false,
 });
 const NO_SQL_DEPS: EngineExecDeps = {
   mode: "governance_snapshot",
   mirror: null,
-  vaultScan: null,
-  sqlViewQuery: null,
-  requireVaultScan: false,
+  vault_scan: null,
+  sql_view_query: null,
+  require_vault_scan: false,
 };
 
 const envelope = (items: ViewEnvelope["items"]): ViewEnvelope => ({
@@ -432,23 +432,23 @@ describe("cold cell worker", () => {
           input: turnInput({ note: "marker-secret" }),
           timeoutMs: 5_000,
           maxEgressBytes: 100_000,
-          vaultScan: scan,
+          vault_scan: scan,
         }),
       ).rejects.toThrow("vault secret detected in payload");
       const leakyOut = writeWorker(dir, "leaky.js", "process.stdout.write(JSON.stringify({ effects: [], logs: ['marker-secret'] }));");
       await expect(
-        runColdCellWorker({ workerFile: leakyOut, input: turnInput(), timeoutMs: 5_000, maxEgressBytes: 100_000, vaultScan: scan }),
+        runColdCellWorker({ workerFile: leakyOut, input: turnInput(), timeoutMs: 5_000, maxEgressBytes: 100_000, vault_scan: scan }),
       ).rejects.toThrow("vault secret detected in payload");
       const leakyErr = writeWorker(dir, "leaky-err.js", "console.error('marker-secret'); process.exit(1);");
       await expect(
-        runColdCellWorker({ workerFile: leakyErr, input: turnInput(), timeoutMs: 5_000, maxEgressBytes: 100_000, vaultScan: scan }),
+        runColdCellWorker({ workerFile: leakyErr, input: turnInput(), timeoutMs: 5_000, maxEgressBytes: 100_000, vault_scan: scan }),
       ).rejects.toThrow("vault secret detected in worker stderr");
       const clean = await runColdCellWorker({
         workerFile: file,
         input: turnInput({ total: 1 }),
         timeoutMs: 5_000,
         maxEgressBytes: 100_000,
-        vaultScan: scan,
+        vault_scan: scan,
       });
       expect(clean.logs).toEqual(["ok"]);
     } finally {

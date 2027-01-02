@@ -1,4 +1,3 @@
-import { parseJcs } from "./codec.core.js";
 import {
   ARCHIVE_LIMITS,
   FROZEN_LIMITS,
@@ -9,8 +8,9 @@ import {
   isModuleSourcePath,
 } from "./constants.core.js";
 import { DiagCode, createCapcliError, failCore } from "./diagnostics.core.js";
-import { cmpLex, fromEntries, isArrayOf, isJcsObject, objectEntries } from "./primitives.core.js";
+import { parseJcs } from "./jcs.core.js";
 import type { SourceArchive, SourceArchiveEntry } from "./protocol.types.js";
+import { cmpLex, fromEntries, isArrayOf, isJcsObject, objectEntries } from "./record.core.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
 const hasUnsafePathPrefix = (rawPath: string): boolean =>
@@ -278,7 +278,7 @@ const validEntryPath = (rel: string, pattern: RegExp | undefined): boolean => {
 };
 
 const parseManifestObject = (text: string, label: string): JcsObject => {
-  let parsed: ReturnType<typeof parseJcs>;
+  let parsed: JcsValue;
   try {
     parsed = parseJcs(text);
   } catch {

@@ -271,3 +271,74 @@ describe("subscribes order variants", () => {
     expect(subscribesIsNeverB).toBe(true);
   });
 });
+
+const proofInvalidChains = (): void => {
+  // @ts-expect-error doc is mandatory before mode
+  cell("no_doc").partitioned("id");
+  // @ts-expect-error doc is mandatory before build
+  cell("no_doc_build").build();
+  const afterDoc = cell("after_doc").doc("x");
+  // @ts-expect-error doc is once-only
+  afterDoc.doc("y");
+  // @ts-expect-error build requires mode, state, messages, handlers, fixtures
+  afterDoc.build();
+  const afterMode = cell("after_mode").doc("x").partitioned("id");
+  // @ts-expect-error state is mandatory before messages
+  afterMode.messages({ ping: { schema: s.object({ id: s.string() }) } });
+  // @ts-expect-error build requires state
+  afterMode.build();
+  const afterState = cell("after_state")
+    .doc("x")
+    .singleton()
+    .state(s.object({ status: s.string() }));
+  // @ts-expect-error handlers require messages first
+  afterState.handlers({});
+  // @ts-expect-error build requires messages and fixtures
+  afterState.build();
+  const afterMessages = cell("after_messages")
+    .doc("x")
+    .singleton()
+    .state(s.object({ status: s.string() }))
+    .messages({ ping: { schema: s.object({}) } });
+  // @ts-expect-error fixtures require handlers first
+  afterMessages.fixtures(() => []);
+  // @ts-expect-error messages is once-only
+  afterMessages.messages({ pong: { schema: s.object({}) } });
+  const afterHandlers = afterMessages.handlers({ ping: () => [] });
+  // @ts-expect-error build requires fixtures
+  afterHandlers.build();
+  // @ts-expect-error handlers is once-only
+  afterHandlers.handlers({ ping: () => [] });
+  const stateless = cell("stateless_probe").doc("x").stateless();
+  // @ts-expect-error stateless has no state phase
+  stateless.state(s.object({ status: s.string() }));
+  cell("stateless_mutate")
+    .doc("x")
+    .stateless()
+    .messages({ ping: { schema: s.object({}) } })
+    .handlers({
+      ping: ({ ctx }) => [
+        // @ts-expect-error stateless mutate is never
+        ctx.mutate(null),
+        // @ts-expect-error stateless delete is never
+        ctx.delete(),
+      ],
+    })
+    .fixtures(() => [])
+    .build();
+  const unkeyed = cell("unkeyed_probe")
+    .doc("x")
+    .partitioned("order_id")
+    .state(s.object({ status: s.string() }))
+    .messages({ ping: { schema: s.object({ note: s.string() }) } })
+    .handlers({ ping: () => [] })
+    .fixtures(() => []);
+  // @ts-expect-error partition_by absent from state and every payload makes build never
+  unkeyed.build();
+};
+
+describe("builder step type safety", () => {
+  test("invalid chains are compile-time errors", () => {
+    expect(typeof proofInvalidChains).toBe("function");
+  });
+});

@@ -5,17 +5,17 @@ import { join } from "node:path";
 import {
   type CapcliVerb,
   TRANSPORT_CAPABILITIES,
+  type TransportApp,
   type VerbResult,
   buildTransportCommands,
   hasRequestedOutFileCore,
   normalizeRpcAddrCore,
   toErrorPayload,
 } from "@capcli/protocol";
-import type { TransportInvocationInput } from "@dyffr/contracts";
+import type { TransportInvocationInput, TransportProgressEvent } from "@dyffr/contracts";
 import { HELP_ENV_LINES, renderHelpTextCore } from "../src/cli-help.core.js";
 import { normalizeBindAddr } from "../src/cli-parse.core.js";
 import { parseArgv } from "../src/cli-parse.core.js";
-import type { TransportApp } from "../src/client.types.js";
 import {
   formatInspectCell,
   formatInspectCorr,
@@ -87,7 +87,9 @@ const capture = async (fn: () => Promise<unknown> | unknown): Promise<{ stdout: 
   return { stdout: out.join(""), stderr: err.join("") };
 };
 const width = (s: string): number => s.length;
-const fakeApp = (invoke?: TransportApp["invoke"]): TransportApp => ({
+const fakeApp = (
+  invoke?: TransportApp<TransportInvocationInput, TransportProgressEvent>["invoke"],
+): TransportApp<TransportInvocationInput, TransportProgressEvent> => ({
   name: "capcli",
   version: 1,
   capabilities: TRANSPORT_CAPABILITIES,
@@ -599,7 +601,7 @@ describe("stdio + inline json + output delivery", () => {
     writeFileSync(join(dir, "params.json"), JSON.stringify({ root: "n1" }));
     const shell = runOf(["query", "graph.impact", "@params.json"]);
     const resolved = await resolveInlineJsonArg(shell, dir);
-    expect(JSON.stringify(resolved.wire_args)).toContain("n1");
+    expect(JSON.stringify(resolved.transport.args)).toContain("n1");
     const bad = runOf(["emit", "order:o1.open", "{bad"]);
     await expect(resolveInlineJsonArg(bad, dir)).rejects.toThrow(/invalid payload JSON/);
     const status = runOf(["status", "--caps"]);

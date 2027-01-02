@@ -15,6 +15,7 @@ import {
 import {
   type FileLockHandle,
   type SqlScalar,
+  type SqlitePair,
   acquireExclusiveFileLock,
   assertSqliteFileShape,
   assertSqliteQuickCheck,
@@ -128,8 +129,8 @@ export function syncInstanceConfigFromFile(store: EngineStore, stateDir: string)
   });
 }
 
-export const assertEnvMatch = (store: EngineStore, requestedEnv?: RuntimeEnv): RuntimeEnv =>
-  assertEnvMatchCore(readInstanceConfig(store).env, requestedEnv);
+export const assertEnvMatch = (store: EngineStore, requested_env?: RuntimeEnv): RuntimeEnv =>
+  assertEnvMatchCore(readInstanceConfig(store).env, requested_env);
 
 export function recordVerifiedBundleSha(store: EngineStore, bundleSha: string): void {
   const sha = assertSha256Hex(bundleSha, "engine");
@@ -190,7 +191,7 @@ export function readBootPragmas(store: EngineStore): BootPragmaSnapshot {
     if (typeof jm !== "string" || typeof sync !== "number" || typeof ver !== "number") {
       failCore(DiagCode.E_SCHEMA_DRIFT, "corrupt sqlite boot pragmas", "engine");
     }
-    return { journalMode: jm, synchronous: sync, userVersion: ver };
+    return { journal_mode: jm, synchronous: sync, user_version: ver };
   });
 }
 
@@ -202,13 +203,13 @@ export function readSchemaState(store: EngineStore): SchemaStateCore {
       const tables = db.all<{ sql: string | null }>(
         "SELECT sql FROM sqlite_master WHERE type IN ('table','index') AND name != 'sqlite_sequence' AND name NOT LIKE 'idx\\_cell\\_%' ESCAPE '\\'",
       );
-      const tableCount = db.get<{ cnt: number }>(
+      const table_count = db.get<{ cnt: number }>(
         "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name != 'sqlite_sequence'",
       );
       return {
-        userVersion: ver,
-        tableCount: tableCount?.cnt ?? 0,
-        schemaSql: tables.flatMap((r) => (r.sql === null ? [] : [r.sql])),
+        user_version: ver,
+        table_count: table_count?.cnt ?? 0,
+        schema_sql: tables.flatMap((r) => (r.sql === null ? [] : [r.sql])),
       };
     } catch (err) {
       if (isDomainErrorLike(err)) throw err;
@@ -314,7 +315,7 @@ export const isLiveDbPath = (dbPath: string): boolean => isLiveDbPathCore(canoni
 
 const liveDbLockPathFor = (dbPath: string): string => liveDbLockPathCore(canonicalDbPath(dbPath));
 
-export const acquireDbFileLock = (dbPath: string): FileLockHandle =>
+const acquireDbFileLock = (dbPath: string): FileLockHandle =>
   acquireExclusiveFileLock(dbPath, { shareDelete: true, lockOffset: DB_FILE_LOCK_OFFSET });
 
 export const acquireLiveDbPathLock = (dbPath: string): FileLockHandle | null =>
@@ -345,7 +346,7 @@ export function acquireDbReplacementLocks(dbPath: string, tmpPath: string): DbRe
   };
 }
 
-const openReadonlySession = (dbPath: string): ReturnType<typeof openSqlitePair> => {
+const openReadonlySession = (dbPath: string): SqlitePair => {
   const rw = openSqliteDatabase(dbPath, { readonly: true, pragmas: { busyTimeoutMs: 500, queryOnly: true } });
   try {
     const ro = openSqliteDatabase(dbPath, { readonly: true, pragmas: { busyTimeoutMs: 500, queryOnly: true } });
@@ -367,27 +368,27 @@ const openReadonlySession = (dbPath: string): ReturnType<typeof openSqlitePair> 
 export function openEngineStore(dbPath: string, options: OpenEngineStoreOptions): EngineStore {
   const safePath = assertSafeDbPathCore(dbPath);
   const readonly = options.kind === "readonly";
-  const mustExist = options.kind !== "bootstrap" || options.mustExist === true;
+  const must_exist = options.kind !== "bootstrap" || options.must_exist === true;
   assertRuntimeEnvConfig();
-  if (mustExist && !dbFileExists(safePath))
+  if (must_exist && !dbFileExists(safePath))
     assertSqliteFileShape(safePath, {
-      mustExist,
+      mustExist: must_exist,
       missingRemedy: `workspace not initialized: no database at ${safePath}; run capcli init`,
       missingNextCommand: "capcli init",
     });
   const pathLock = readonly ? null : acquireLiveDbPathLock(safePath);
-  let fileLock: ReturnType<typeof acquireDbFileLock> | null = null;
-  let session: ReturnType<typeof openSqlitePair>;
+  let fileLock: FileLockHandle | null = null;
+  let session: SqlitePair;
   let existed = false;
   try {
     assertSqliteFileShape(safePath, {
-      mustExist,
+      mustExist: must_exist,
       missingRemedy: `workspace not initialized: no database at ${safePath}; run capcli init`,
       missingNextCommand: "capcli init",
     });
     existed = dbFileExists(safePath);
     fileLock = readonly ? null : acquireDbFileLock(safePath);
-    session = readonly ? openReadonlySession(safePath) : openSqlitePair(safePath, { mustExist });
+    session = readonly ? openReadonlySession(safePath) : openSqlitePair(safePath, { mustExist: must_exist });
   } catch (err) {
     fileLock?.release();
     pathLock?.release();
@@ -410,7 +411,7 @@ function verifyBoot(
   store: EngineStore,
   options: OpenEngineStoreOptions,
   safePath: string,
-  session: ReturnType<typeof openSqlitePair>,
+  session: SqlitePair,
   existed: boolean,
   readonly: boolean,
 ): void {
@@ -421,8 +422,8 @@ function verifyBoot(
     applyFreshSchema(store, [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()], ENGINE_SCHEMA_VERSION);
   }
   const pragmas = readBootPragmas(store);
-  assertBootPragmaCore(pragmas.journalMode, pragmas.synchronous, pragmas.userVersion, ENGINE_SCHEMA_VERSION);
-  assertSchemaFingerprintCore(readSchemaState(store).schemaSql, sha256Hex);
+  assertBootPragmaCore(pragmas.journal_mode, pragmas.synchronous, pragmas.user_version, ENGINE_SCHEMA_VERSION);
+  assertSchemaFingerprintCore(readSchemaState(store).schema_sql, sha256Hex);
   enforceBootPolicy(store, options);
 }
 
@@ -436,12 +437,12 @@ function enforceBootPolicy(store: EngineStore, policy: OpenEngineStoreOptions): 
     return;
   }
   assertRuntimeMetaSeeded(store);
-  const stateDir = policy.stateDir ?? deriveStateDirFromDbPathCore(store.dbPath);
-  const config = policy.allowDrift === true ? readInstanceConfig(store) : assertInstanceConfigNoDrift(store, stateDir);
+  const stateDir = policy.state_dir ?? deriveStateDirFromDbPathCore(store.db_path);
+  const config = policy.allow_drift === true ? readInstanceConfig(store) : assertInstanceConfigNoDrift(store, stateDir);
   writeStoreConfig(store, config);
   assertTopologySupportedCore(config.topology_mode);
-  if (policy.requestedEnv !== undefined) assertEnvMatch(store, policy.requestedEnv);
-  if (policy.workspaceDir !== undefined) assertWorkspaceSystemManifest(policy.workspaceDir);
+  if (policy.requested_env !== undefined) assertEnvMatch(store, policy.requested_env);
+  if (policy.workspace_dir !== undefined) assertWorkspaceSystemManifest(policy.workspace_dir);
 }
 
 interface HydratedBundleVerificationInput {
@@ -458,7 +459,7 @@ export function hydrateBundleArtifacts(store: EngineStore, bundleSha: string, de
   const bundle = readAppliedBundle(store, bundleSha);
   if (bundle === null) failCore(DiagCode.E_SCHEMA_DRIFT, `bundle ${bundleSha} not found in capcli.db`, "engine");
   const unpacked = unpackBundleZst(bundle.artifacts_zst, destDir);
-  const stateDir = deriveStateDirFromDbPathCore(store.dbPath);
+  const stateDir = deriveStateDirFromDbPathCore(store.db_path);
   let storedEnv: RuntimeEnv | undefined;
   try {
     storedEnv = readInstanceConfig(store).env;

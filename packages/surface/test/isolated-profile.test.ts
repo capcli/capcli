@@ -4,13 +4,13 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { busSocketPath, openEngineStore, readBusToken, syncInstanceConfigFromFile } from "@capcli/engine";
-import { getDefaultViewEntryCore, getDefaultViewsSqlCore } from "@capcli/governance";
+import { getDefaultViewEntryCore, getDefaultViewsSqlCore } from "@capcli/protocol";
+import { buildViewDefinition } from "@capcli/protocol";
 import { createIpcSocketTransport } from "@capcli/runtime";
-import { buildViewDefinition } from "@capcli/sql-view-server";
 import { createIpcFrameCodec, createWireClient } from "@capcli/wire";
+import { engineOptionsFor } from "../src/bus.wire.js";
 import { runUpDaemon } from "../src/daemon.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
-import { engineOptionsFor } from "../src/rpc.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];
@@ -34,19 +34,19 @@ afterAll(() => {
 });
 
 const noRpc = {
-  invokeControlVerb: async (): Promise<never> => {
+  invoke_control_verb: async (): Promise<never> => {
     throw new Error("no rpc");
   },
 };
 
 const ctxFor = (ws: string): SurfaceContext => ({
   mode: "local",
-  workspaceDir: ws,
-  stateDir: join(ws, ".capcli"),
-  storePath: join(ws, ".capcli", "private", "capcli.db"),
-  isTty: false,
-  hostUid: process.getuid?.(),
-  selfExe,
+  workspace_dir: ws,
+  state_dir: join(ws, ".capcli"),
+  store_path: join(ws, ".capcli", "private", "capcli.db"),
+  is_tty: false,
+  host_uid: process.getuid?.(),
+  self_exe: selfExe,
 });
 
 const initWorkspace = async (profile: "embedded" | "isolated"): Promise<{ readonly ws: string; readonly ctx: SurfaceContext }> => {
@@ -54,15 +54,15 @@ const initWorkspace = async (profile: "embedded" | "isolated"): Promise<{ readon
   roots.push(ws);
   const ctx = ctxFor(ws);
   await runInitVerb(ctx, { env: "sim" }, [], noRpc);
-  expect(existsSync(join(ctx.stateDir, "private", "keys", "vault.key"))).toBe(true);
-  const instancePath = join(ctx.stateDir, "private", "instance.json");
+  expect(existsSync(join(ctx.state_dir, "private", "keys", "vault.key"))).toBe(true);
+  const instancePath = join(ctx.state_dir, "private", "instance.json");
   const parsed: unknown = JSON.parse(readFileSync(instancePath, "utf8"));
   if (typeof parsed !== "object" || parsed === null) throw new Error("instance config must be an object");
   const config: Record<string, unknown> = { ...parsed, profile, servers: [] };
   writeFileSync(instancePath, `${JSON.stringify(config, null, 2)}\n`);
-  const syncStore = openEngineStore(ctx.storePath, { kind: "bootstrap", mustExist: true });
+  const syncStore = openEngineStore(ctx.store_path, { kind: "bootstrap", must_exist: true });
   try {
-    syncInstanceConfigFromFile(syncStore, ctx.stateDir);
+    syncInstanceConfigFromFile(syncStore, ctx.state_dir);
   } finally {
     syncStore.close();
   }
@@ -93,39 +93,39 @@ describe("isolated profile daemon", () => {
     const { ws, ctx } = await initWorkspace("isolated");
     const port = await freePort();
     const webhookAddr = `127.0.0.1:${port}`;
-    const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir, requestedEnv: "sim" });
+    const store = openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ws, state_dir: ctx.state_dir, requested_env: "sim" });
     const handle = await runUpDaemon(store, {
       env: "sim",
-      workspaceDir: ws,
-      stateDir: ctx.stateDir,
-      webhookAddr,
-      selfExe,
+      workspace_dir: ws,
+      state_dir: ctx.state_dir,
+      webhook_addr: webhookAddr,
+      self_exe: selfExe,
     });
     try {
-      expect(handle.webhookAddr).toBe(webhookAddr);
+      expect(handle.webhook_addr).toBe(webhookAddr);
       const metrics = await fetch(`http://${webhookAddr}/metrics`);
       expect(metrics.status).toBe(200);
       expect(await metrics.text()).toContain("capcli_quarantined_cells");
       const webhook = await fetch(`http://${webhookAddr}/webhooks/nope`, { method: "POST", body: "{}" });
       expect(webhook.status).toBe(400);
-      expect(existsSync(join(ctx.stateDir, "private", "servers", "io", "chan.sock"))).toBe(true);
-      expect(existsSync(join(ctx.stateDir, "private", "servers", "sql_view", "chan.sock"))).toBe(true);
+      expect(existsSync(join(ctx.state_dir, "private", "servers", "io", "chan.sock"))).toBe(true);
+      expect(existsSync(join(ctx.state_dir, "private", "servers", "sql_view", "chan.sock"))).toBe(true);
       const bus = createWireClient(
         createIpcSocketTransport({
           codec: createIpcFrameCodec(),
-          kernelSocketPath: busSocketPath(ctx.stateDir),
-          dataDir: join(ctx.stateDir, "private", "servers", "surface"),
-          ...(readBusToken(ctx.stateDir) !== undefined ? { token: readBusToken(ctx.stateDir) } : {}),
+          kernelSocketPath: busSocketPath(ctx.state_dir),
+          dataDir: join(ctx.state_dir, "private", "servers", "surface"),
+          ...(readBusToken(ctx.state_dir) !== undefined ? { token: readBusToken(ctx.state_dir) } : {}),
         }),
       );
       expect((await bus.health({ server_id: "io" })).ok).toBe(true);
       expect((await bus.health({ server_id: "sql_view" })).ok).toBe(true);
-      await bus.vaultCheck({ vault_refs: [] });
-      await bus.vaultSecretSet({ vault_ref: "vault://probe", secret: "probe-secret-value" });
-      expect(existsSync(join(ctx.stateDir, "private", "vault", "probe"))).toBe(true);
-      const scan = await bus.vaultScan({ text: "leak probe-secret-value here" });
+      await bus.vault_check({ vault_refs: [] });
+      await bus.vault_secret_set({ vault_ref: "vault://probe", secret: "probe-secret-value" });
+      expect(existsSync(join(ctx.state_dir, "private", "vault", "probe"))).toBe(true);
+      const scan = await bus.vault_scan({ text: "leak probe-secret-value here" });
       expect(scan.leaked).toBe(true);
-      const envelope = await engineOptionsFor(store, ctx.stateDir).sqlViewQuery?.({
+      const envelope = await engineOptionsFor(store, ctx.state_dir).sql_view_query?.({
         def: PROBE_DEF,
         scope_key: "*",
         params: {},
@@ -143,19 +143,19 @@ describe("isolated profile daemon", () => {
 
   test("embedded boot still serves webhook and metrics in-process", async () => {
     const { ws, ctx } = await initWorkspace("embedded");
-    const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir, requestedEnv: "sim" });
+    const store = openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ws, state_dir: ctx.state_dir, requested_env: "sim" });
     const handle = await runUpDaemon(store, {
       env: "sim",
-      workspaceDir: ws,
-      stateDir: ctx.stateDir,
-      webhookAddr: "127.0.0.1:0",
-      selfExe,
+      workspace_dir: ws,
+      state_dir: ctx.state_dir,
+      webhook_addr: "127.0.0.1:0",
+      self_exe: selfExe,
     });
     try {
-      const metrics = await fetch(`http://${handle.webhookAddr}/metrics`);
+      const metrics = await fetch(`http://${handle.webhook_addr}/metrics`);
       expect(metrics.status).toBe(200);
       expect(await metrics.text()).toContain("capcli_quarantined_cells");
-      const envelope = await engineOptionsFor(store, ctx.stateDir).sqlViewQuery?.({
+      const envelope = await engineOptionsFor(store, ctx.state_dir).sql_view_query?.({
         def: PROBE_DEF,
         scope_key: "*",
         params: {},
@@ -169,33 +169,33 @@ describe("isolated profile daemon", () => {
 
   test("up with missing vault.key fails typed naming vault.key and creates nothing", async () => {
     const { ws, ctx } = await initWorkspace("isolated");
-    const keyPath = join(ctx.stateDir, "private", "keys", "vault.key");
+    const keyPath = join(ctx.state_dir, "private", "keys", "vault.key");
     unlinkSync(keyPath);
-    const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir, requestedEnv: "sim" });
+    const store = openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ws, state_dir: ctx.state_dir, requested_env: "sim" });
     const err = await runUpDaemon(store, {
       env: "sim",
-      workspaceDir: ws,
-      stateDir: ctx.stateDir,
-      webhookAddr: "127.0.0.1:0",
-      selfExe,
+      workspace_dir: ws,
+      state_dir: ctx.state_dir,
+      webhook_addr: "127.0.0.1:0",
+      self_exe: selfExe,
     }).catch((e: unknown) => e);
     expect(codeOf(err)).toBe("E_MISSING_SECRET");
     expect(err instanceof Error ? err.message : "").toContain("vault.key");
     expect(existsSync(keyPath)).toBe(false);
-    expect(existsSync(join(ctx.stateDir, "public", "daemon.json"))).toBe(false);
+    expect(existsSync(join(ctx.state_dir, "public", "daemon.json"))).toBe(false);
     store.close();
   }, 60_000);
 
   test("engine-options isolated without daemon fails typed naming capcli up, never local SQL", async () => {
     const { ctx } = await initWorkspace("isolated");
-    const store = openEngineStore(ctx.storePath, {
+    const store = openEngineStore(ctx.store_path, {
       kind: "existing",
-      workspaceDir: ctx.workspaceDir,
-      stateDir: ctx.stateDir,
-      requestedEnv: "sim",
+      workspace_dir: ctx.workspace_dir,
+      state_dir: ctx.state_dir,
+      requested_env: "sim",
     });
-    const err = await engineOptionsFor(store, ctx.stateDir)
-      .sqlViewQuery?.({ def: PROBE_DEF, scope_key: "*", params: {} })
+    const err = await engineOptionsFor(store, ctx.state_dir)
+      .sql_view_query?.({ def: PROBE_DEF, scope_key: "*", params: {} })
       .catch((e: unknown) => e);
     expect(codeOf(err)).toBe("E_IO_UPSTREAM");
     expect(err instanceof Error ? err.message : "").toContain("capcli up");

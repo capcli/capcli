@@ -22,7 +22,7 @@ import {
   readEnvVar,
   readFileBytes,
   readFileRange,
-  rename,
+  renameWithRetry,
   sha256Bytes,
   sha256Hex,
   stat,
@@ -233,11 +233,11 @@ export async function claimMirrorOnBoot(cfg: MirrorConfig, db: string, id: strin
   assertMirrorHeadBaseKeyCore(head, cfg.uri);
   const baseObj = await s3GetObject(buildMirrorBaseKeyCore(cfg.uri, head.gen), {}, s3);
   if (baseObj === null) failCore(DiagCode.E_MIRROR_IO, `mirror base object gen ${head.gen} not found`, "engine");
-  const walBytes = await assembleClaimWal(cfg, head, s3);
+  const wal_bytes = await assembleClaimWal(cfg, head, s3);
   const tmpPath = `${db}.claim-${newTraceId()}.tmp`;
   try {
     writeAtomicBytes(tmpPath, zstdDecompressBytesCapped(baseObj.bytes, 2_147_483_647), { mode: 0o600 });
-    writeWalFile(tmpPath, walBytes);
+    writeWalFile(tmpPath, wal_bytes);
     openEngineStore(tmpPath, { kind: "bootstrap" }).close();
     verifyDbFile(tmpPath);
     assertMirrorIdentityCore(readDbInstanceId(tmpPath), id);
@@ -250,8 +250,8 @@ export async function claimMirrorOnBoot(cfg: MirrorConfig, db: string, id: strin
         s3,
       );
       unlinkStaleWalSidecars(db);
-      rename(tmpPath, db);
-      if (fileExists(`${tmpPath}-wal`)) rename(`${tmpPath}-wal`, `${db}-wal`);
+      renameWithRetry(tmpPath, db);
+      if (fileExists(`${tmpPath}-wal`)) renameWithRetry(`${tmpPath}-wal`, `${db}-wal`);
       unlinkStaleWalSidecars(tmpPath);
       return await flushMirrorCheckpoint(cfg, db, acquired, now, s3);
     } finally {
@@ -311,7 +311,7 @@ export async function verifyMirrorHeadFreshness(store: EngineStore, mirror: Mirr
   }
   try {
     const bumped = await refreshMirrorHeartbeat(mirror.config, { head, etag: headObj.etag }, nowMs, mirror.s3);
-    mirror.onLease?.(bumped);
+    mirror.on_lease?.(bumped);
     return bumped;
   } catch (err) {
     latchMirrorFenceOnError(store, err);
@@ -368,14 +368,27 @@ export async function shipMirrorForWrite(
   const before = lease ?? binding.lease;
   try {
     const shipped = await withMirrorFenceLatch(store, async () => {
-      const walShipped = await shipWalChunks(binding.config, store.dbPath, before, now, binding.s3);
-      return walShipped === before ? flushMirrorCheckpoint(binding.config, store.dbPath, before, now, binding.s3) : walShipped;
+      const walShipped = await shipWalChunks(binding.config, store.db_path, before, now, binding.s3);
+      return walShipped === before ? flushMirrorCheckpoint(binding.config, store.db_path, before, now, binding.s3) : walShipped;
     });
-    binding.onLease?.(shipped);
+    binding.on_lease?.(shipped);
     return shipped;
   } finally {
     disarmMirrorWriteLease(store);
   }
+}
+
+export async function withMirrorWriteLease<T>(
+  store: EngineStore,
+  mirror: MirrorBinding | undefined,
+  nowMs: number,
+  work: () => T,
+  shouldShip: (result: T) => boolean,
+): Promise<T> {
+  const lease = await assertMirrorFreshForWrite(store, mirror, nowMs);
+  const result = work();
+  if (shouldShip(result)) await shipMirrorForWrite(store, mirror, nowMs, lease);
+  return result;
 }
 
 interface WalSegment {
@@ -415,7 +428,7 @@ export function readS3CredentialsFromEnv(): S3Credentials {
 
 const signingCredsOf = (deps: S3Deps): S3SigningCreds => ({
   ...deps.credentials,
-  amz_date: formatAmzDateCore(deps.nowMs()),
+  amz_date: formatAmzDateCore(deps.now_ms()),
 });
 
 const transportOf = (deps: S3Deps): S3TransportFn => deps.transport ?? ((req) => pinnedHttpRequest(req, { allow_loopback: true }));
@@ -447,8 +460,8 @@ const signedFetch = async (input: SignedFetchInput): Promise<PinnedHttpResponse>
     headers: signed,
     body: body !== undefined && method !== "GET" && method !== "HEAD" ? body : undefined,
     https_only: url.protocol === "https:",
-    maxBytes,
-    timeoutMs: S3_TIMEOUT_MS,
+    max_bytes: maxBytes,
+    timeout_ms: S3_TIMEOUT_MS,
   });
   if (res.status >= 300 && res.status < 400) {
     failCore(DiagCode.E_IO_SSRF, `s3 ${method} redirect refused (HTTP ${res.status})`, "caller");

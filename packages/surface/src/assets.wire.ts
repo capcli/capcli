@@ -14,7 +14,7 @@ import {
 } from "@capcli/runtime";
 import { fail } from "./policy.core.js";
 
-export const SURFACE_ASSETS_MANIFEST_SHA256 = "339720e784e9102d8ddc75db13414264d4ec0185097f6a60f082ec56e1cdcc3f" as const;
+export const SURFACE_ASSETS_MANIFEST_SHA256 = "9db13327cd4853f3c8846a109ab949ee5620cc34d92fe80112a34824214e3f54" as const;
 
 export function writeBundleFiles(outDir: string, bundleFiles: Readonly<Record<string, Uint8Array>>): void {
   try {
@@ -72,7 +72,7 @@ const SDK_MINIMAL_CELL_REL_PATH = "sdk/examples/minimal.cell.ts";
 
 export function materializeEmbeddedSdk(worktreeDir: string): void {
   try {
-    assertSurfaceAssetsIntegrity();
+    surfaceAssetsRootDir();
     const sdkAssets = embeddedAssetsDir("sdk");
     for (const rel of [SDK_GUIDE_REL_PATH, SDK_MINIMAL_CELL_REL_PATH]) {
       if (!fileExists(joinPath(sdkAssets, rel.slice("sdk/".length))))
@@ -122,8 +122,6 @@ export const SKILL_MD_CARD = `# capcli — SKILL.md (auto-generated; do not edit
 \`status --caps [--module <id>]|--drift|--attention\` | \`inspect <cell|trace|corr|session>\` | \`data repair <cell:pk|provider>\` | code authors: \`.capcli/worktree/sdk/GUIDE.md\`
 `;
 
-export const renderSkillMd = (): string => SKILL_MD_CARD;
-
 export function checkSkillDriftCore(actualSkillMd: string, expectedSkillMd: string): readonly string[] {
   const actual = actualSkillMd.split("\n").map((l) => l.trimEnd());
   const expected = expectedSkillMd.split("\n").map((l) => l.trimEnd());
@@ -136,34 +134,30 @@ export function checkSkillDriftCore(actualSkillMd: string, expectedSkillMd: stri
   return drift;
 }
 
-const skillMdPath = (workspaceDir: string): string => `${workspaceDir}/${SKILL_MD_FILE}`;
+const skillMdPath = (workspace_dir: string): string => `${workspace_dir}/${SKILL_MD_FILE}`;
 
-export function readSkillMdFile(workspaceDir: string): string | undefined {
-  return readOptionalTextFile(skillMdPath(workspaceDir)) ?? undefined;
+export function readSkillMdFile(workspace_dir: string): string | undefined {
+  return readOptionalTextFile(skillMdPath(workspace_dir)) ?? undefined;
 }
 
-export function syncSkillMd(workspaceDir: string): void {
-  writeTextFile(skillMdPath(workspaceDir), SKILL_MD_CARD);
+export function syncSkillMd(workspace_dir: string): void {
+  writeTextFile(skillMdPath(workspace_dir), SKILL_MD_CARD);
 }
 
 const ASSETS_MANIFEST_VERSION = "1";
 
-const assetsRootDir = (): string =>
+export const surfaceAssetsRootDir = (): string =>
   resolveAnchoredAssetsDir({
-    moduleUrl: import.meta.url,
-    packageAssetsRelPath: "../assets",
-    exeAssetsRelPath: "assets/surface",
-    expectedManifestSha256: SURFACE_ASSETS_MANIFEST_SHA256,
+    module_url: import.meta.url,
+    package_assets_rel_path: "../assets",
+    exe_assets_rel_path: "assets/surface",
+    expected_manifest_sha256: SURFACE_ASSETS_MANIFEST_SHA256,
     expected_version: ASSETS_MANIFEST_VERSION,
     label: "surface",
   });
 
-export function assertSurfaceAssetsIntegrity(): void {
-  assetsRootDir();
-}
-
 export const embeddedAssetsDir = (name: string): string => {
-  const dir = joinPath(assetsRootDir(), name);
+  const dir = joinPath(surfaceAssetsRootDir(), name);
   if (!fileExists(dir))
     fail(
       DiagCode.E_IO_UPSTREAM,

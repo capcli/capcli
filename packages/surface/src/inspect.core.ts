@@ -1,4 +1,4 @@
-import type { CellCountRecord, CorrSignalRecord, JournalRow, TransitionCountRecord } from "@capcli/engine";
+import type { JournalRow, TransitionCountRecord } from "@capcli/engine";
 import {
   type CellFixtureTurn,
   type DefaultViewId,
@@ -14,6 +14,7 @@ import {
   type InspectResourceResult,
   type InspectSessionResult,
   type InspectTurnResult,
+  type LiveCellSummary,
   type PermitSummary,
   type RegistryJson,
   type ResourceSpec,
@@ -103,13 +104,13 @@ export function projectInspectCell(input: {
   readonly cellId: string;
   readonly permitId: string;
   readonly cov: CellCoverageSummary;
-  readonly live: CellCountRecord | undefined;
+  readonly live: LiveCellSummary | undefined;
   readonly observed: readonly TransitionCountRecord[];
 }): InspectCellResult {
   const { registry, cellId, permitId, cov, live, observed } = input;
   const entry = registry.cells[cellId];
   if (entry === undefined) fail(DiagCode.E_CONTRACT_VIOLATION, `unknown cell ${cellId}`);
-  const obsIndex = new Map(observed.map((o) => [`${o.message}\0${o.fromStatus ?? ""}\0${o.toStatus}`, o.count]));
+  const obsIndex = new Map(observed.map((o) => [`${o.message}\0${o.from_status ?? ""}\0${o.to_status}`, o.count]));
   const handles: InspectHandleEntry[] = objectEntries(entry.messages).map(([msg, spec]) => {
     const declared = entry.transitions[msg] ?? spec.transitions ?? [];
     const transitions = declared.map(([from, to]) => ({ from, to, observed: obsIndex.get(`${msg}\0${from}\0${to}`) ?? 0 }));
@@ -139,13 +140,13 @@ export function projectInspectCell(input: {
     can_invoke: { covered: cov.covered.length, total: cov.total },
     transitions_applicable: hasStatusFieldInSchemaCore(entry.state_schema),
     handles,
-    observed_transitions: observed.map((o) => ({ msg: o.message, from_status: o.fromStatus, to_status: o.toStatus, count: o.count })),
+    observed_transitions: observed.map((o) => ({ msg: o.message, from_status: o.from_status, to_status: o.to_status, count: o.count })),
     coverage: { covered: cov.covered, missing: cov.missing },
     fixtures: entry.fixtures.map((f) => ({ name: f.name, golden: f.golden, expect_effects: f.expect_effects })),
     live:
       live === undefined
         ? { cell_type: cellId, rows: 0, status_counts: {}, quarantined: 0, dlq: 0 }
-        : { cell_type: live.cellType, rows: live.rows, status_counts: live.statusCounts, quarantined: live.quarantined, dlq: live.dlq },
+        : { cell_type: live.cell_type, rows: live.rows, status_counts: live.status_counts, quarantined: live.quarantined, dlq: live.dlq },
   };
 }
 
@@ -232,15 +233,15 @@ export function projectInspectCorr(
   corrId: string,
   rows: readonly JournalRow[],
   registry: RegistryJson | null,
-  signals: readonly CorrSignalRecord[] = [],
+  signals: readonly InspectCorrSignal[] = [],
 ): InspectCorrResult {
   const projected: InspectCorrSignal[] = signals.map((s) => ({
-    signal_id: s.signalId,
+    signal_id: s.signal_id,
     target: s.target,
     status: s.status,
     attempts: s.attempts,
-    deliver_at: s.deliverAt,
-    leased_until: s.leasedUntil,
+    deliver_at: s.deliver_at,
+    leased_until: s.leased_until,
   }));
   const pending = projected.filter((s) => s.status === "queued" || s.status === "leased");
   return { corr_id: corrId, turns: rows.map((r) => projectInspectTurn(r, registry)), signals: projected, pending_signals: pending };

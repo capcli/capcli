@@ -32,10 +32,10 @@ const seenReqs: QueryRouteRequest[] = [];
 let providerTaint: "clean" | "untrusted" = "clean";
 
 const supervisor: ServerSupervisor = {
-  stateDir: "",
+  state_dir: "",
   token: "fake-token",
   projections: async () => [{ id: "graph", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false }],
-  queryRoute: async (req): Promise<QueryRouteResult> => {
+  query_route: async (req): Promise<QueryRouteResult> => {
     seenReqs.push(req);
     return {
       items: [{ id: "n2", depth: 1, title: "Downstream" }],
@@ -48,13 +48,13 @@ const supervisor: ServerSupervisor = {
     };
   },
   repair: async () => ({ rebuilt: true, high_water_commit_seq: 99, quarantined_count: 0 }),
-  vaultScan: async () => ({ leaked: false }),
-  vaultSecretSet: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
-  vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
-  vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
-  serverConfig: () => undefined,
+  vault_scan: async () => ({ leaked: false }),
+  vault_secret_set: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+  vault_reload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+  vault_check: async (refs) => ({ ok: true, checked_count: refs.length }),
+  server_config: () => undefined,
   profile: "embedded",
-  sqlViewQuery: async () => ({
+  sql_view_query: async () => ({
     items: [],
     pagination: { has_more: false, next_cursor: null },
     view_sha256: "0".repeat(64),
@@ -62,19 +62,19 @@ const supervisor: ServerSupervisor = {
     read_epoch: 0,
     taint: "clean" as const,
   }),
-  restartServer: async () => undefined,
+  restart_server: async () => undefined,
   stop: async () => undefined,
 };
 
 const noRpc = {
-  invokeControlVerb: async (): Promise<never> => {
+  invoke_control_verb: async (): Promise<never> => {
     throw new Error("no rpc in external query test");
   },
 };
 
 const invokeQuery = async (params: JcsObject, after?: string): Promise<string> =>
   JSON.stringify(
-    await withLocalTransportApp(ctx, { permitToken: rootToken, headers: {}, isTty: false }, async (app) =>
+    await withLocalTransportApp(ctx, { permit_token: rootToken, headers: {}, is_tty: false }, async (app) =>
       app.invoke({
         command: "query",
         args: { view: "graph.impact", params: JSON.stringify(params) },
@@ -91,12 +91,12 @@ beforeAll(async () => {
   const stateDir = join(ws, ".capcli");
   ctx = {
     mode: "local",
-    workspaceDir: ws,
-    stateDir,
-    storePath: join(stateDir, "private", "capcli.db"),
-    isTty: false,
-    hostUid: process.getuid?.(),
-    supervisor: { ...supervisor, stateDir },
+    workspace_dir: ws,
+    state_dir: stateDir,
+    store_path: join(stateDir, "private", "capcli.db"),
+    is_tty: false,
+    host_uid: process.getuid?.(),
+    supervisor: { ...supervisor, state_dir: stateDir },
   };
   const init = await runInitVerb(ctx, { seed: true }, [], noRpc);
   expect(init.ok).toBe(true);
@@ -126,7 +126,7 @@ beforeAll(async () => {
     },
   ];
   writeFileSync(instancePath, JSON.stringify(instance, null, 2));
-  const reloadStore = openEngineStore(ctx.storePath, { kind: "bootstrap" });
+  const reloadStore = openEngineStore(ctx.store_path, { kind: "bootstrap" });
   try {
     syncInstanceConfigFromFile(reloadStore, stateDir);
   } finally {

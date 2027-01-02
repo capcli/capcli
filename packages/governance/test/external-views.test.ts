@@ -26,7 +26,7 @@ import { toRegistryCell } from "../src/bundler.wire.js";
 import { analyzeDeltaCore } from "../src/diff.core.js";
 import { checkExternalViewProvidersCore, checkRefReachabilityCore } from "../src/graph.core.js";
 import { createScenarioHarness } from "../src/scenario.wire.js";
-import { proveViewEntryCore } from "../src/sql-proof.core.js";
+import { proveViewEntryWithRefsCore } from "../src/sql-proof.core.js";
 import { readStagedSourceTexts } from "../src/staging.wire.js";
 import { validateExternalViewSpecCore } from "../src/verify-views.wire.js";
 import type { ScenarioHarnessArtifacts } from "../src/verify.types.js";
@@ -148,13 +148,13 @@ describe("external view spec decode + validate (offline)", () => {
 
   test("loaded descriptors key by provider.view and reject duplicates; loader spawns no provider binary", () => {
     const raw = [{ spec: JSON.parse(JSON.stringify(spec())), file_path: "/stage/contracts/views/graph.ts" }];
-    expect(Object.keys(parseLoadedExternalViewsCore(raw, (p) => p).externalViews)).toEqual(["graph.neighbors"]);
+    expect(Object.keys(parseLoadedExternalViewsCore(raw, (p) => p).external_views)).toEqual(["graph.neighbors"]);
     expect(() => parseLoadedExternalViewsCore([...raw, ...raw], (p) => p)).toThrow(/duplicate external view/);
-    expect(CELL_BOOTSTRAP).toContain("request.externalViews");
+    expect(CELL_BOOTSTRAP).toContain("request.external_views");
     expect(CELL_BOOTSTRAP).not.toContain("Bun.spawn");
     expect(CELL_BOOTSTRAP).not.toContain("child_process");
-    const parsed = parseLoadResult(JSON.stringify({ cells: [], resources: [], externalViews: raw, errors: {} }));
-    expect(parsed.rawExternalViews.length).toBe(1);
+    const parsed = parseLoadResult(JSON.stringify({ cells: [], resources: [], external_views: raw, errors: {} }));
+    expect(parsed.raw_external_views.length).toBe(1);
   });
 });
 
@@ -256,15 +256,19 @@ describe("sql proof opaque ban", () => {
     `-- @cell order\n-- @key account_id\nSELECT partition_key AS account_id, ${select} FROM cells WHERE cell_type = 'order' AND (:scope_key = '*' OR scope_key = :scope_key) AND (:cursor IS NULL OR partition_key > :cursor) ORDER BY account_id ASC LIMIT :limit`;
 
   test("projection/json_extract touching s.opaque() hard-fails E_VERIFY_VIEW", () => {
-    expect(() => proveViewEntryCore("v_blob", sql("json_extract(json_state, '$.blob') AS blob"), stateSchemas)).toThrow(/s\.opaque\(\)/);
-    expect(() => proveViewEntryCore("v_nested", sql("json_extract(json_state, '$.nested') AS nested"), stateSchemas)).toThrow(
+    expect(() => proveViewEntryWithRefsCore("v_blob", sql("json_extract(json_state, '$.blob') AS blob"), stateSchemas).entry).toThrow(
       /s\.opaque\(\)/,
     );
-    expect(() => proveViewEntryCore("v_inner", sql("json_extract(json_state, '$.nested.inner') AS nested_inner"), stateSchemas)).toThrow();
+    expect(() => proveViewEntryWithRefsCore("v_nested", sql("json_extract(json_state, '$.nested') AS nested"), stateSchemas).entry).toThrow(
+      /s\.opaque\(\)/,
+    );
+    expect(
+      () => proveViewEntryWithRefsCore("v_inner", sql("json_extract(json_state, '$.nested.inner') AS nested_inner"), stateSchemas).entry,
+    ).toThrow();
   });
 
   test("non-opaque projection still proves", () => {
-    const entry = proveViewEntryCore("v_tier", sql("json_extract(json_state, '$.tier') AS tier"), stateSchemas);
+    const entry = proveViewEntryWithRefsCore("v_tier", sql("json_extract(json_state, '$.tier') AS tier"), stateSchemas).entry;
     expect(entry.columns.map((c) => c.name)).toEqual(["account_id", "tier"]);
   });
 });
@@ -295,8 +299,8 @@ describe("staging + bundle seed + registry mapper", () => {
       writeFileSync(join(dir, "contracts", "views", "graph.ts"), "export default {};\n");
       writeFileSync(join(dir, "resources", "stripe.ts"), "export default {};\n");
       const sources = readStagedSourceTexts(dir);
-      expect(Object.keys(sources.externalViewSources)).toEqual(["graph"]);
-      expect(Object.keys(sources.resourceSources)).toEqual(["stripe"]);
+      expect(Object.keys(sources.external_view_sources)).toEqual(["graph"]);
+      expect(Object.keys(sources.resource_sources)).toEqual(["stripe"]);
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
@@ -307,24 +311,24 @@ describe("staging + bundle seed + registry mapper", () => {
     };
     const seedWith = buildManifestSeedJsonCore({
       archive,
-      systemManifest: manifest,
+      system_manifest: manifest,
       cells: {},
       views: {},
       resources: {},
-      externalViews: { "graph.neighbors": spec() },
-      sha256Bytes: () => "ff".repeat(32),
+      external_views: { "graph.neighbors": spec() },
+      sha256_bytes: () => "ff".repeat(32),
     });
     expect(seedWith).toContain("contracts/views/graph.ts");
     expect(seedWith).toContain('"external_views"');
     expect(seedWith).toContain('"view_providers":["graph"]');
     const seedWithout = buildManifestSeedJsonCore({
       archive: { entries: [] },
-      systemManifest: parseSystemManifest(null),
+      system_manifest: parseSystemManifest(null),
       cells: {},
       views: {},
       resources: {},
-      externalViews: {},
-      sha256Bytes: () => "ff".repeat(32),
+      external_views: {},
+      sha256_bytes: () => "ff".repeat(32),
     });
     expect(seedWithout).not.toContain("external_views");
     const reg = emitRegistryJsonCore("bb".repeat(32), manifest, {}, {}, {}, { "graph.neighbors": spec() });
@@ -386,11 +390,11 @@ describe("scenario sim_mock external query", () => {
     try {
       initRuntimeMeta(store, "inst_ext", INSTANCE_CONFIG);
       const artifacts: ScenarioHarnessArtifacts = {
-        systemManifest: parseSystemManifest(null),
-        registryCells: {},
+        system_manifest: parseSystemManifest(null),
+        registry_cells: {},
         views: {},
         resources: {},
-        externalViews: {
+        external_views: {
           "graph.neighbors": spec({
             sim_mock: [
               { node_id: "n1", payload: {} },
@@ -398,8 +402,8 @@ describe("scenario sim_mock external query", () => {
             ],
           }),
         },
-        resourceOwners: {},
-        cellManifests: {},
+        resource_owners: {},
+        cell_manifests: {},
       };
       const harness = createScenarioHarness(store, dir, artifacts, "tenant_a", 1_700_000_000_000);
       const page1 = harness.query("graph.neighbors", { node_id: "n1", limit: 1 });

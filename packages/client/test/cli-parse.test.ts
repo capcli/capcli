@@ -5,14 +5,15 @@ import {
   CapcliDomainError,
   type CapcliVerb,
   DiagCode,
+  type TransportApp,
   buildTransportCommands,
   decodeTransportResult,
   encodeTransportResult,
   specAppliesToVerb,
 } from "@capcli/protocol";
+import type { TransportInvocationInput, TransportProgressEvent } from "@dyffr/contracts";
 import { HELP_ENV_LINES, renderHelpTextCore } from "../src/cli-help.core.js";
 import { parseArgv } from "../src/cli-parse.core.js";
-import type { TransportApp } from "../src/client.types.js";
 import { serveTransportCli } from "../src/shell.wire.js";
 
 const runOf = (argv: readonly string[], opts?: { readonly allow_missing_required?: boolean }) => {
@@ -127,7 +128,7 @@ describe("parser parity corpus", () => {
     expect(parseArgv(["help", "status"])).toEqual({ kind: "help", verb: "status", format: undefined });
     expect(parseArgv(["--version", "--format", "json"])).toEqual({ kind: "version", format: "json" });
     expect(runOf(["--format", "json", "status"]).verb).toBe("status");
-    expect(runOf(["--format", "json", "status"]).format).toBe("json");
+    expect(runOf(["--format", "json", "status"]).transport.sync.format).toBe("json");
     expect(parseArgv(["status", "--help"])).toEqual({ kind: "help", verb: "status", format: undefined });
     expect(runOf(["status", "--caps"]).verb).toBe("status");
     expect(parseArgv(["--version"])).toEqual({ kind: "version", format: undefined });
@@ -136,16 +137,16 @@ describe("parser parity corpus", () => {
   test("runOf discriminates by verb with positional wire args", () => {
     const query = runOf(["query", "ledger", '{"limit":1}']);
     expect(query.verb).toBe("query");
-    expect(query.positional).toEqual(["ledger", '{"limit":1}']);
-    expect(query.wire_args["view"]).toBe("ledger");
+    expect(query.transport.args["view"]).toBe("ledger");
+    expect(query.transport.args["params"]).toBe('{"limit":1}');
     const permit = runOf(["permit", "secret", "set", "vault://x"]);
     expect(permit.verb).toBe("permit");
-    expect(permit.positional[0]).toBe("secret-set");
-    expect(permit.positional[1]).toBe("vault://x");
+    expect(permit.transport.args["sub"]).toBe("secret-set");
+    expect(permit.transport.args["arg"]).toBe("vault://x");
     const emit = runOf(["emit", "--target", "cell_a.msg", '{"x":1}']);
     expect(emit.verb).toBe("emit");
-    expect(emit.wire_args["target"]).toBe("cell_a.msg");
-    expect(emit.positional).toContain('{"x":1}');
+    expect(emit.transport.args["target"]).toBe("cell_a.msg");
+    expect(emit.transport.args["payload"]).toBe('{"x":1}');
     const status = runOf(["status", "--caps"]);
     expect(status.verb).toBe("status");
   });
@@ -158,17 +159,33 @@ describe("parser parity corpus", () => {
       ["up", "--rpc-addr", "https://h:1"],
     ])
       expect(remedy(() => runOf(argv))).toContain("invalid");
-    expect(runOf(["up", "--rpc-addr", "127.0.0.1:8443"]).wire_args["rpc_addr"]).toBe("http://127.0.0.1:8443");
-    expect(runOf(["mcp", "--mcp-addr", "127.0.0.1:0"]).wire_args["mcp_addr"]).toBe("127.0.0.1:0");
+    expect(runOf(["up", "--rpc-addr", "127.0.0.1:8443"]).cli_args["rpc_addr"]).toBe("http://127.0.0.1:8443");
+    expect(runOf(["mcp", "--mcp-addr", "127.0.0.1:0"]).cli_args["mcp_addr"]).toBe("127.0.0.1:0");
+  });
+
+  test("bind addrs survive parse in cli_args only, never transport args", () => {
+    const up = runOf(["up", "--rpc-addr", "127.0.0.1:8443", "--webhook-addr", "127.0.0.1:0"]);
+    expect(up.cli_args["rpc_addr"]).toBe("http://127.0.0.1:8443");
+    expect(up.cli_args["webhook_addr"]).toBe("127.0.0.1:0");
+    expect(up.transport.args["rpc_addr"]).toBeUndefined();
+    expect(up.transport.args["webhook_addr"]).toBeUndefined();
+    const init = runOf(["init", "--rpc-addr", "https://127.0.0.1:8443"]);
+    expect(init.cli_args["rpc_addr"]).toBe("https://127.0.0.1:8443");
+    expect(init.transport.args["rpc_addr"]).toBeUndefined();
+    const mcp = runOf(["mcp", "--mcp-addr", "127.0.0.1:0"]);
+    expect(mcp.transport.args["mcp_addr"]).toBeUndefined();
+    const remote = runOf(["status", "--rpc-addr", "http://127.0.0.1:8443"]);
+    expect(remote.cli_args["rpc_addr"]).toBe("http://127.0.0.1:8443");
+    expect(remote.transport.args["rpc_addr"]).toBeUndefined();
   });
 
   test("shell invocation maps positionals to wire args and headers", () => {
     const shell = runOf(["emit", "cell_a.msg", "{}", "--scope-key", "tenant_a", "--corr", "corr_1", "--format", "json"]);
-    expect(shell.wire_args["target"]).toBe("cell_a.msg");
-    expect(shell.wire_args["payload"]).toBe("{}");
-    expect(shell.headers["x-capcli-scope"]).toBe("tenant_a");
-    expect(shell.headers["x-capcli-corr"]).toBe("corr_1");
-    expect(shell.format).toBe("json");
+    expect(shell.transport.args["target"]).toBe("cell_a.msg");
+    expect(shell.transport.args["payload"]).toBe("{}");
+    expect(shell.transport.headers?.["x-capcli-scope"]).toBe("tenant_a");
+    expect(shell.transport.headers?.["x-capcli-corr"]).toBe("corr_1");
+    expect(shell.transport.sync.format).toBe("json");
   });
 });
 
@@ -225,7 +242,7 @@ describe("transport codec via protocol", () => {
 });
 
 describe("serveTransportCli one-parser contract", () => {
-  const app: TransportApp = {
+  const app: TransportApp<TransportInvocationInput, TransportProgressEvent> = {
     name: "capcli",
     version: 1,
     capabilities: { baseline: true, merkle: true, wal: false, gate: false },

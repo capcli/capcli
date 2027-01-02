@@ -41,21 +41,18 @@ const caps: CapsResult = {
 };
 
 describe("client --module wiring", () => {
-  test("runOf routes --module through protocol flag specs into ParsedCommand", () => {
+  test("runOf routes --module through protocol flag specs into transport args", () => {
     const shell = runOf(["status", "--caps", "--module", "kb"]);
-    expect(shell.wire_args["module"]).toBe("kb");
-    expect(shell.command.verb).toBe("status");
-    if (shell.command.verb === "status") {
-      expect(shell.command.options.caps).toBe(true);
-      expect(shell.command.options.module).toBe("kb");
-    }
+    expect(shell.transport.args["module"]).toBe("kb");
+    expect(shell.transport.args["caps"]).toBe(true);
+    expect(shell.verb).toBe("status");
     const eq = runOf(["status", "--caps", "--module=wf", "--format", "json"]);
-    expect(eq.wire_args["module"]).toBe("wf");
-    expect(eq.format).toBe("json");
+    expect(eq.transport.args["module"]).toBe("wf");
+    expect(eq.transport.sync.format).toBe("json");
     const human = runOf(["status", "--caps", "--module", "kb", "--format", "human"]);
-    expect(human.format).toBe("human");
+    expect(human.transport.sync.format).toBe("human");
     const compact = runOf(["status", "--caps", "--module", "kb", "--format", "compact"]);
-    expect(compact.format).toBe("compact");
+    expect(compact.transport.sync.format).toBe("compact");
   });
 
   test("--module without --caps and malformed module ids reject", () => {

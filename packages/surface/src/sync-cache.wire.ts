@@ -9,6 +9,7 @@ import {
   stripUndefined,
 } from "@capcli/protocol";
 import {
+  type FileLockHandle,
   type SqlScalar,
   type SqliteDatabase,
   type SqliteSession,
@@ -117,23 +118,24 @@ function cacheIntegrityReason(session: SqliteSession, ddl: string): string | nul
   return null;
 }
 
-function openAttemptFailure(err: Error | null, dbPath: string): OpenAttempt {
-  const mapped = mapSqliteError(err, dbPath, "sync cache database");
+function openAttemptFailure(err: Error | null, db_path: string): OpenAttempt {
+  const mapped = mapSqliteError(err, db_path, "sync cache database");
   if (mapped !== err && mapped.message.startsWith("corrupt ")) return { db: null, reason: `corrupt: ${err?.message ?? "unknown"}` };
   throw mapped;
 }
 
-function cachePrecheckReason(dbPath: string): string | null {
-  if (!pathExists(dbPath) && pathExists(`${dbPath}-wal`) && stat(`${dbPath}-wal`).size > 0) return "corrupt: orphan WAL without database";
-  if (pathExists(dbPath) && stat(dbPath).size === 0) return "empty_file";
-  if (!hasSqliteMagic(dbPath)) return "corrupt: bad sqlite header";
+function cachePrecheckReason(db_path: string): string | null {
+  if (!pathExists(db_path) && pathExists(`${db_path}-wal`) && stat(`${db_path}-wal`).size > 0)
+    return "corrupt: orphan WAL without database";
+  if (pathExists(db_path) && stat(db_path).size === 0) return "empty_file";
+  if (!hasSqliteMagic(db_path)) return "corrupt: bad sqlite header";
   return null;
 }
 
-function attemptOpenCacheDb(dbPath: string, ddl: string): OpenAttempt {
-  const precheck = cachePrecheckReason(dbPath);
+function attemptOpenCacheDb(db_path: string, ddl: string): OpenAttempt {
+  const precheck = cachePrecheckReason(db_path);
   if (precheck !== null) return { db: null, reason: precheck };
-  const db = openSqliteDatabase(dbPath, { create: true });
+  const db = openSqliteDatabase(db_path, { create: true });
   try {
     const verRow = db.session.get<Record<string, SqlScalar>>("PRAGMA user_version");
     const ver = verRow !== null ? reqSqlNum(verRow["user_version"], "user_version") : 0;
@@ -155,15 +157,15 @@ function attemptOpenCacheDb(dbPath: string, ddl: string): OpenAttempt {
     } catch {
       void 0;
     }
-    return openAttemptFailure(err instanceof Error ? err : null, dbPath);
+    return openAttemptFailure(err instanceof Error ? err : null, db_path);
   }
 }
 
 type OpenCacheResult = { readonly db: SqliteDatabase; readonly rebuiltFromCorruption: SyncRebuildOutcome | null };
 
-function pruneQuarantines(dbPath: string): void {
-  const dir = parentDir(dbPath);
-  const prefix = `${dbPath.slice(dir.length + 1)}.corrupt-`;
+function pruneQuarantines(db_path: string): void {
+  const dir = parentDir(db_path);
+  const prefix = `${db_path.slice(dir.length + 1)}.corrupt-`;
   let names: readonly string[];
   try {
     names = readDirNames(dir).filter((n: string) => n.startsWith(prefix) && !n.endsWith("-wal") && !n.endsWith("-shm"));
@@ -182,11 +184,11 @@ function pruneQuarantines(dbPath: string): void {
   }
 }
 
-async function withSqliteRebuildLock<T>(dbPath: string, fn: () => T): Promise<T> {
-  const lockPath = `${dbPath}.rebuild.lock`;
+async function withSqliteRebuildLock<T>(db_path: string, fn: () => T): Promise<T> {
+  const lockPath = `${db_path}.rebuild.lock`;
   let backoffMs = 10;
   for (let attempt = 0; attempt < 60; attempt += 1) {
-    let lock: ReturnType<typeof acquireExclusiveFileLock>;
+    let lock: FileLockHandle;
     try {
       lock = acquireExclusiveFileLock(lockPath);
     } catch (err) {
@@ -207,28 +209,30 @@ async function withSqliteRebuildLock<T>(dbPath: string, fn: () => T): Promise<T>
   });
 }
 
-async function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): Promise<OpenCacheResult> {
-  const first = attemptOpenCacheDb(dbPath, ddl);
+async function openCacheDb(db_path: string, ddl: string, allowRebuild: boolean): Promise<OpenCacheResult> {
+  const first = attemptOpenCacheDb(db_path, ddl);
   if (first.db !== null) return { db: first.db, rebuiltFromCorruption: null };
   if (!allowRebuild) fail(DiagCode.E_SCHEMA_DRIFT, `sync cache rebuild refused (${first.reason})`, { culprit: "engine" });
-  return withSqliteRebuildLock(dbPath, () => {
-    const retry = attemptOpenCacheDb(dbPath, ddl);
+  return withSqliteRebuildLock(db_path, () => {
+    const retry = attemptOpenCacheDb(db_path, ddl);
     if (retry.db !== null) return { db: retry.db, rebuiltFromCorruption: null };
-    const quarantinePath = quarantineCorruptDbFiles(dbPath);
-    pruneQuarantines(dbPath);
-    const fresh = attemptOpenCacheDb(dbPath, ddl);
+    const quarantinePath = quarantineCorruptDbFiles(db_path);
+    pruneQuarantines(db_path);
+    const fresh = attemptOpenCacheDb(db_path, ddl);
     if (fresh.db === null) fail(DiagCode.E_SCHEMA_DRIFT, `sync cache rebuild failed (${fresh.reason})`, { culprit: "engine" });
     return { db: fresh.db, rebuiltFromCorruption: { quarantinePath, reason: retry.reason } };
   });
 }
 
-async function openRawSyncCacheDb(
-  dbPath: string,
-  ddl: string,
-  allowRebuild = true,
-): Promise<{ readonly connection: SqliteSession; readonly rebuiltFromCorruption: SyncRebuildOutcome | null; readonly close: () => void }> {
-  ensureDir(parentDir(dbPath), { mode: 0o700 });
-  const { db, rebuiltFromCorruption } = await openCacheDb(dbPath, ddl, allowRebuild);
+interface RawSyncCacheDb {
+  readonly connection: SqliteSession;
+  readonly rebuiltFromCorruption: SyncRebuildOutcome | null;
+  readonly close: () => void;
+}
+
+async function openRawSyncCacheDb(db_path: string, ddl: string, allowRebuild = true): Promise<RawSyncCacheDb> {
+  ensureDir(parentDir(db_path), { mode: 0o700 });
+  const { db, rebuiltFromCorruption } = await openCacheDb(db_path, ddl, allowRebuild);
   return { connection: db.session, rebuiltFromCorruption, close: () => db.close() };
 }
 
@@ -297,24 +301,24 @@ const SYNC_CACHE_DDL = [
   "CREATE TABLE IF NOT EXISTS scope_meta (scope TEXT PRIMARY KEY, meta_json TEXT NOT NULL)",
 ].join("; ");
 
-export async function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { readonly allowRebuild?: boolean }): Promise<SyncDbHandle> {
-  const allowRebuild = options?.allowRebuild ?? config.allowRebuild ?? true;
-  let opened: Awaited<ReturnType<typeof openRawSyncCacheDb>> | undefined;
+export async function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { readonly allow_rebuild?: boolean }): Promise<SyncDbHandle> {
+  const allowRebuild = options?.allow_rebuild ?? config.allow_rebuild ?? true;
+  let opened: RawSyncCacheDb | undefined;
   let openError: Error | undefined;
-  if (pathExists(config.dbPath) || pathExists(`${config.dbPath}-wal`)) {
+  if (pathExists(config.db_path) || pathExists(`${config.db_path}-wal`)) {
     try {
-      opened = await openRawSyncCacheDb(config.dbPath, SYNC_CACHE_DDL, allowRebuild);
+      opened = await openRawSyncCacheDb(config.db_path, SYNC_CACHE_DDL, allowRebuild);
     } catch (err) {
       openError = err instanceof Error ? err : new Error(String(err));
     }
   }
   let hmacKey: string | undefined;
   let rebuildReported = false;
-  const raw = (): Awaited<ReturnType<typeof openRawSyncCacheDb>> => {
+  const raw = (): RawSyncCacheDb => {
     if (opened !== undefined) return opened;
     if (openError !== undefined) throw openError;
-    ensureDir(parentDir(config.dbPath), { mode: 0o700 });
-    const attempt = attemptOpenCacheDb(config.dbPath, SYNC_CACHE_DDL);
+    ensureDir(parentDir(config.db_path), { mode: 0o700 });
+    const attempt = attemptOpenCacheDb(config.db_path, SYNC_CACHE_DDL);
     const db = attempt.db;
     if (db === null)
       fail(
@@ -332,7 +336,7 @@ export async function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { r
       return opened.rebuiltFromCorruption;
     },
     hmacKey: async (): Promise<string> => {
-      if (hmacKey === undefined) hmacKey = await loadOrCreateHmacKey(config.hmacKeyPath);
+      if (hmacKey === undefined) hmacKey = await loadOrCreateHmacKey(config.hmac_key_path);
       return hmacKey;
     },
     getBaseline: (scope: string, stateDigest: string): CachedBaselineRecord | null => {
@@ -374,7 +378,7 @@ export async function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { r
         meta: canonicalizeJcs(stripUndefined(meta)),
         record,
         entities: canonicalizeJcs(record.entities),
-        maxPer: config.maxBaselinesPerScope,
+        maxPer: config.max_baselines_per_scope,
       }),
     close: () => opened?.close(),
   };

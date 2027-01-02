@@ -1,5 +1,5 @@
 import type { ChangefeedRowEntry, JcsObject, ServerHealth } from "@capcli/protocol";
-import { deriveServerHealthCore, isJcsObject, reqStr, reqStrArr } from "@capcli/protocol";
+import { deriveServerHealthCore, isJcsObject } from "@capcli/protocol";
 import { createIpcSocketTransport, readEnvVar } from "@capcli/runtime";
 import { createChangefeedPoller, createIpcFrameCodec, createWireClient, createWireServer } from "@capcli/wire";
 
@@ -62,12 +62,11 @@ const upsertNode = (entry: ChangefeedRowEntry): void => {
     return;
   }
   if (!isJcsObject(entry.post_state)) throw new Error("invalid_node_state");
-  bucket.set(entry.partition_key, {
-    id: entry.partition_key,
-    title: reqStr(entry.post_state, "title"),
-    links: reqStrArr(entry.post_state, "links"),
-    taint: entry.taint,
-  });
+  const title = entry.post_state["title"];
+  const links = entry.post_state["links"];
+  if (typeof title !== "string" || !Array.isArray(links) || !links.every((link) => typeof link === "string"))
+    throw new Error("invalid_node_state");
+  bucket.set(entry.partition_key, { id: entry.partition_key, title, links, taint: entry.taint });
 };
 
 const client = createWireClient(transport);
@@ -76,7 +75,7 @@ const applyRow = async (entry: ChangefeedRowEntry): Promise<void> => {
   try {
     upsertNode(entry);
   } catch (err) {
-    await client.appendQuarantine({
+    await client.append_quarantine({
       commit_seq: entry.commit_seq,
       reason: err instanceof Error ? err.message : "bad_row",
       cell_type: entry.cell_type,
@@ -88,8 +87,8 @@ const applyRow = async (entry: ChangefeedRowEntry): Promise<void> => {
 };
 
 const poller = createChangefeedPoller({
-  fetch_snapshot: client.logSnapshot,
-  fetch_tail: client.logTail,
+  fetch_snapshot: client.log_snapshot,
+  fetch_tail: client.log_tail,
   request: { meta_tags: { role: "node" }, mode: "state", outcomes: ["committed"] },
   snapshot_request: { cell_types: ["item"], mode: "state" },
   tail_limit: 128,
@@ -120,7 +119,7 @@ const poller = createChangefeedPoller({
     on_cursor: async (cursor) => {
       highWaterCommitSeq = Math.max(highWaterCommitSeq, cursor.after_seq);
       notifyWaiters();
-      await client.saveCursorAtomic(cursor);
+      await client.save_cursor_atomic(cursor);
     },
   },
 });
@@ -181,7 +180,7 @@ await createWireServer(transport, {
   },
 });
 
-await client.serverRegister({ id: "graph", kind: "view", views: ["impact"] });
-quarantinedCount = await client.countQuarantine();
+await client.server_register({ id: "graph", kind: "view", views: ["impact"] });
+quarantinedCount = await client.count_quarantine();
 await poller.bootstrap();
 poller.start();

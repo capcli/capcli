@@ -25,9 +25,10 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 import { type SqliteSession, newTraceId, sha256Hex } from "@capcli/runtime";
-import { cancelQueuedSignalsForPermitInTxn, readActiveCells } from "./cell.wire.js";
+import { readActiveCells } from "./cell.wire.js";
 import type { ApprovalGateCandidateFact, CellRow, EngineStore, MirrorBinding, PermitRow, PermitSqlRow } from "./engine.types.js";
-import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
+import { withMirrorWriteLease } from "./mirror.wire.js";
+import { cancelQueuedSignalsForPermitInTxn } from "./signal-queue.wire.js";
 import { decodePermitRow } from "./store-schema.core.js";
 import { assertMirrorNotFenced, bumpMutationSeq, countRows, inImmediateTxn, withStoreDb } from "./store.wire.js";
 
@@ -122,7 +123,7 @@ export function assertPermitRowActiveCore(row: PermitRow | null, label: string, 
 export function buildNewPermitRecordCore(
   input: PermitGrantInput,
   scopedKey: string,
-  permitId: string,
+  permit_id: string,
   rawToken: string,
   tokenHash: string,
 ): { readonly row: PermitRow; readonly result: PermitGrantResult } {
@@ -131,8 +132,8 @@ export function buildNewPermitRecordCore(
   if (scopedKey.length === 0) failCore(DiagCode.E_SCOPE_DENIED, "empty scope_key", "caller");
   return {
     row: {
-      id: permitId,
-      root_id: input.root_id === "root" ? permitId : input.root_id,
+      id: permit_id,
+      root_id: input.root_id === "root" ? permit_id : input.root_id,
       token_hash: tokenHash,
       principal: input.principal,
       taint: input.taint,
@@ -145,9 +146,9 @@ export function buildNewPermitRecordCore(
       revoked_at: null,
     },
     result: {
-      permit_id: permitId,
+      permit_id: permit_id,
       token: rawToken,
-      root_id: input.root_id === "root" ? permitId : input.root_id,
+      root_id: input.root_id === "root" ? permit_id : input.root_id,
       principal: input.principal,
       taint: input.taint,
       scope_key: scopedKey,
@@ -172,9 +173,9 @@ function buildGrantRecord(input: PermitGrantInput): {
   readonly result: PermitGrantResult;
 } {
   const scopedKey = narrowScopeKey(input.scope_key);
-  const permitId = `perm_${newTraceId().replaceAll("-", "").slice(0, 12)}`;
+  const permit_id = `perm_${newTraceId().replaceAll("-", "").slice(0, 12)}`;
   const rawToken = `cap_${newTraceId().replaceAll("-", "")}`;
-  return buildNewPermitRecordCore(input, scopedKey, permitId, rawToken, sha256Hex(rawToken));
+  return buildNewPermitRecordCore(input, scopedKey, permit_id, rawToken, sha256Hex(rawToken));
 }
 
 export function grantPermit(store: EngineStore, input: PermitGrantInput): PermitGrantResult {
@@ -187,36 +188,32 @@ export function grantPermitFromGrantor(store: EngineStore, grantorPermitId: stri
   return grantPermitFromGrantorRow(store, grantorPermitId, built);
 }
 
-export function revokePermitRow(store: EngineStore, permitId: string, nowMs: number): boolean {
+export function revokePermitRow(store: EngineStore, permit_id: string, nowMs: number): boolean {
   return inImmediateTxn(store, (db) => {
-    const revoked = revokePermitRowInTxn(db, permitId, nowMs);
-    if (revoked) {
-      cancelQueuedSignalsForPermitInTxn(db, permitId);
-      bumpMutationSeq(db, "meta");
-    }
+    const revoked = revokePermitAndCancelQueuedInTxn(db, permit_id, nowMs);
+    if (revoked) bumpMutationSeq(db, "meta");
     return revoked;
   });
 }
 
-export async function revokePermit(store: EngineStore, permitId: string, nowMs: number, mirror?: MirrorBinding): Promise<boolean> {
-  const lease = await assertMirrorFreshForWrite(store, mirror, nowMs);
-  const revoked = revokePermitRow(store, permitId, nowMs);
-  if (revoked) await shipMirrorForWrite(store, mirror, nowMs, lease);
-  return revoked;
-}
-
-export function assertAgentIntent(principal: Principal, env: RuntimeEnv, intent: string | undefined, requireInNonDev = true): void {
-  assertAgentIntentCore(principal, env, intent, requireInNonDev);
+export async function revokePermit(store: EngineStore, permit_id: string, nowMs: number, mirror?: MirrorBinding): Promise<boolean> {
+  return withMirrorWriteLease(
+    store,
+    mirror,
+    nowMs,
+    () => revokePermitRow(store, permit_id, nowMs),
+    (revoked) => revoked,
+  );
 }
 
 export function findApprovalGateCandidates(
   store: EngineStore,
-  scopeKey: string,
+  scope_key: string,
   gateId: string,
   registry: RegistryJson | null,
   note?: string,
 ): readonly ApprovalGateCandidateFact[] {
-  return findApprovalGateCandidatesCore(readActiveCells(store, scopeKey), gateId, registry, note);
+  return findApprovalGateCandidatesCore(readActiveCells(store, scope_key), gateId, registry, note);
 }
 
 const insertPermitRowInTxn = (db: SqliteSession, row: PermitRow): void => {
@@ -269,23 +266,30 @@ export function grantPermitFromGrantorRow(
     return insert.result;
   });
 }
-export function revokePermitRowInTxn(db: SqliteSession, permitId: string, nowMs: number): boolean {
-  return db.run("UPDATE permits SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", [nowMs, permitId]).changes !== 0;
+function revokePermitRowInTxn(db: SqliteSession, permit_id: string, nowMs: number): boolean {
+  return db.run("UPDATE permits SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", [nowMs, permit_id]).changes !== 0;
 }
 
-export const debitPermitBudgetInTxn = (db: SqliteSession, permitId: string, units: number): boolean =>
-  db.run("UPDATE permits SET turn_budget = turn_budget - ? WHERE id = ? AND turn_budget >= ?", [units, permitId, units]).changes !== 0;
-export function listPermitsRows(store: EngineStore, scopeKey?: string): readonly PermitSummary[] {
+export function revokePermitAndCancelQueuedInTxn(db: SqliteSession, permit_id: string | null | undefined, nowMs: number): boolean {
+  if (permit_id === null || permit_id === undefined || permit_id.length === 0) return false;
+  const revoked = revokePermitRowInTxn(db, permit_id, nowMs);
+  if (revoked) cancelQueuedSignalsForPermitInTxn(db, permit_id);
+  return revoked;
+}
+
+export const debitPermitBudgetInTxn = (db: SqliteSession, permit_id: string, units: number): boolean =>
+  db.run("UPDATE permits SET turn_budget = turn_budget - ? WHERE id = ? AND turn_budget >= ?", [units, permit_id, units]).changes !== 0;
+export function listPermitsRows(store: EngineStore, scope_key?: string): readonly PermitSummary[] {
   return withStoreDb(store, "ro", (db) => {
     const rows =
-      scopeKey !== undefined && scopeKey !== "*"
-        ? db.all<PermitSqlRow>("SELECT * FROM permits WHERE scope_key = ? ORDER BY id ASC", [scopeKey])
+      scope_key !== undefined && scope_key !== "*"
+        ? db.all<PermitSqlRow>("SELECT * FROM permits WHERE scope_key = ? ORDER BY id ASC", [scope_key])
         : db.all<PermitSqlRow>("SELECT * FROM permits ORDER BY id ASC");
     return rows.map((row) => permitSummaryCore(decodePermitRow(row)));
   });
 }
-export function inspectPermitRow(store: EngineStore, permitId: string): PermitSummary | null {
-  const row = withStoreDb(store, "ro", (db) => db.get<PermitSqlRow>("SELECT * FROM permits WHERE id = ? LIMIT 1", [permitId]));
+export function inspectPermitRow(store: EngineStore, permit_id: string): PermitSummary | null {
+  const row = withStoreDb(store, "ro", (db) => db.get<PermitSqlRow>("SELECT * FROM permits WHERE id = ? LIMIT 1", [permit_id]));
   return row === null ? null : permitSummaryCore(decodePermitRow(row));
 }
 export function readPermitByHash(store: EngineStore, tokenHash: string): PermitRow | null {
@@ -299,30 +303,30 @@ export function readWebhookPermit(store: EngineStore, resourceId: string): Permi
   return row === null ? null : decodePermitRow(row);
 }
 
-export function recordDenialAndCount(store: EngineStore, permitId: string, target: string, errorCode: string, nowMs: number): number {
+export function recordDenialAndCount(store: EngineStore, permit_id: string, target: string, error_code: string, nowMs: number): number {
   return inImmediateTxn(store, (db) => {
     db.run("DELETE FROM denial_events WHERE created_at <= ?", [nowMs - 60_000]);
     db.run("INSERT INTO denial_events (permit_id, target, error_code, created_at) VALUES (?, ?, ?, ?)", [
-      permitId,
+      permit_id,
       target,
-      errorCode,
+      error_code,
       nowMs,
     ]);
     bumpMutationSeq(db, "meta");
     return countRows(
       db,
       "SELECT COUNT(*) AS cnt FROM denial_events WHERE permit_id = ? AND target = ? AND error_code = ? AND created_at > ?",
-      [permitId, target, errorCode, nowMs - 60_000],
+      [permit_id, target, error_code, nowMs - 60_000],
     );
   });
 }
-export function penalizePermit(store: EngineStore, permitId: string, penaltyUnits: number, pausedUntil: number): void {
+export function penalizePermit(store: EngineStore, permit_id: string, penaltyUnits: number, pausedUntil: number): void {
   inImmediateTxn(store, (db) => {
     const res = db.run(
       "UPDATE permits SET turn_budget = MAX(0, turn_budget - ?), paused_until = MAX(COALESCE(paused_until, 0), ?) WHERE id = ?",
-      [penaltyUnits, pausedUntil, permitId],
+      [penaltyUnits, pausedUntil, permit_id],
     );
-    if (res.changes === 0) failCore(DiagCode.E_CONTRACT_VIOLATION, `permit not found ${permitId}`, "caller");
+    if (res.changes === 0) failCore(DiagCode.E_CONTRACT_VIOLATION, `permit not found ${permit_id}`, "caller");
     bumpMutationSeq(db, "meta");
   });
 }
@@ -335,17 +339,17 @@ export interface ThrashCheckResult {
 
 export function recordDenialAndCheckThrash(
   store: EngineStore,
-  permitId: string,
+  permit_id: string,
   target: string,
-  errorCode: DiagnosticCode,
+  error_code: DiagnosticCode,
   nowMs: number,
 ): ThrashCheckResult {
-  const denialCount = recordDenialAndCount(store, permitId, target, errorCode, nowMs);
+  const denialCount = recordDenialAndCount(store, permit_id, target, error_code, nowMs);
   const pausedUntil =
     denialCount < FROZEN_LIMITS.THRASH_CUTOFF
       ? null
       : nowMs + Math.min(300_000, 5_000 * 2 ** Math.min(denialCount - FROZEN_LIMITS.THRASH_CUTOFF, 10));
-  if (pausedUntil !== null) penalizePermit(store, permitId, denialCount, pausedUntil);
+  if (pausedUntil !== null) penalizePermit(store, permit_id, denialCount, pausedUntil);
   return { blocked: pausedUntil !== null, denial_count: denialCount, paused_until: pausedUntil };
 }
 
@@ -382,13 +386,13 @@ const approvalFactForMessage = (input: {
   return {
     target: `${cell.cell_type}:${cell.partition_key}.${msgName}`,
     payload,
-    expectedEpoch: cell.state_epoch,
-    scopeKey: cell.scope_key,
-    requireRight: msgSpec.require_right ?? `emit:${cell.cell_type}.${msgName}`,
-    messageName: msgName,
-    messageSpec: msgSpec,
+    expected_epoch: cell.state_epoch,
+    scope_key: cell.scope_key,
+    require_right: msgSpec.require_right ?? `emit:${cell.cell_type}.${msgName}`,
+    message_name: msgName,
+    message_spec: msgSpec,
     transitions: entry.transitions[msgName] ?? msgSpec.transitions ?? [],
-    stateStatus: typeof state["status"] === "string" ? state["status"] : null,
+    state_status: typeof state["status"] === "string" ? state["status"] : null,
   };
 };
 

@@ -33,7 +33,7 @@ const sigTextOf = (manifest: BundleManifestV2, publicKey = pair.publicKeyBase64)
     public_key: publicKey,
   });
 
-const errorCode = (fn: () => void): string => {
+const error_code = (fn: () => void): string => {
   try {
     fn();
     return "NO_ERROR";
@@ -77,8 +77,8 @@ describe("pure bundle manifest build/compare/parse", () => {
       files: manifest.files.map((f) => ({ ...f, path: f.path.replaceAll("/", "\\") })),
     };
     expect(() => assertBundleManifestMatchesCore(manifest, backslashManifest)).not.toThrow();
-    expect(errorCode(() => manifestOf({ ...files, "cells\\order.js": enc.encode("dup") }))).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    expect(errorCode(() => manifestOf({ ...files, "cells\\..\\evil.js": enc.encode("evil") }))).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    expect(error_code(() => manifestOf({ ...files, "cells\\order.js": enc.encode("dup") }))).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    expect(error_code(() => manifestOf({ ...files, "cells\\..\\evil.js": enc.encode("evil") }))).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
 
   test("tampered cell, view, registry, contracts, and vault_refs rejected by compare", () => {
@@ -86,28 +86,28 @@ describe("pure bundle manifest build/compare/parse", () => {
     const manifest = manifestOf(files);
     for (const path of ["cells/order.js", "views/v_signals.sql", "registry.json", "contracts.d.ts", "vault_refs.json"]) {
       const tampered = { ...files, [path]: enc.encode("tampered") };
-      expect(`${path}:${errorCode(() => assertBundleManifestMatchesCore(manifest, manifestOf(tampered)))}`).not.toBe(`${path}:NO_ERROR`);
+      expect(`${path}:${error_code(() => assertBundleManifestMatchesCore(manifest, manifestOf(tampered)))}`).not.toBe(`${path}:NO_ERROR`);
     }
   });
 
   test("extra unsigned file and missing signed file rejected by compare", () => {
     const files = baseFiles();
     const manifest = manifestOf(files);
-    expect(errorCode(() => assertBundleManifestMatchesCore(manifest, manifestOf({ ...files, "cells/evil.js": enc.encode("evil") })))).toBe(
+    expect(error_code(() => assertBundleManifestMatchesCore(manifest, manifestOf({ ...files, "cells/evil.js": enc.encode("evil") })))).toBe(
       DiagCode.E_SCHEMA_DRIFT,
     );
     const { "cells/order.js": _dropped, ...missing } = files;
-    expect(errorCode(() => assertBundleManifestMatchesCore(manifest, manifestOf(missing)))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(error_code(() => assertBundleManifestMatchesCore(manifest, manifestOf(missing)))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("missing required files rejected at build; manifest without vault_refs rejected at compare", () => {
     const files = baseFiles();
     const manifest = manifestOf(files);
     const stripped: BundleManifestV2 = { ...manifest, files: manifest.files.filter((f) => f.path !== "vault_refs.json") };
-    expect(errorCode(() => assertBundleManifestMatchesCore(stripped, manifest))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(error_code(() => assertBundleManifestMatchesCore(stripped, manifest))).toBe(DiagCode.E_SCHEMA_DRIFT);
     for (const required of ["registry.json", "contracts.d.ts", "vault_refs.json"]) {
       const { [required]: _dropped, ...rest } = files;
-      expect(`${required}:${errorCode(() => manifestOf(rest))}`).toBe(`${required}:${DiagCode.E_CONTRACT_VIOLATION}`);
+      expect(`${required}:${error_code(() => manifestOf(rest))}`).toBe(`${required}:${DiagCode.E_CONTRACT_VIOLATION}`);
     }
     const lowLevel = buildBundleManifestCore(
       BUNDLE_SHA,
@@ -134,30 +134,30 @@ describe("pure bundle manifest build/compare/parse", () => {
         manifest: { ...manifest, files: entries.map((f, i) => (i === 0 && isJcsObject(f) ? { ...f, evil: 1 } : f)) },
       }),
     ];
-    for (const variant of variants) expect(errorCode(() => parseBundleSigFileCore(variant))).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    for (const variant of variants) expect(error_code(() => parseBundleSigFileCore(variant))).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
 
   test("unsorted, duplicate, traversal, and non-hex manifest entries rejected at parse", () => {
     const manifest = manifestOf(baseFiles());
     const unsorted: BundleManifestV2 = { ...manifest, files: [...manifest.files].reverse() };
-    expect(errorCode(() => parseBundleSigFileCore(sigTextOf(unsorted)))).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    expect(error_code(() => parseBundleSigFileCore(sigTextOf(unsorted)))).toBe(DiagCode.E_CONTRACT_VIOLATION);
     const first = manifest.files[0];
     if (first === undefined) throw new Error("manifest fixture");
     const duplicate: BundleManifestV2 = { ...manifest, files: [...manifest.files, first] };
-    expect(errorCode(() => parseBundleSigFileCore(sigTextOf(duplicate)))).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    expect(error_code(() => parseBundleSigFileCore(sigTextOf(duplicate)))).toBe(DiagCode.E_CONTRACT_VIOLATION);
     for (const path of ["../evil.js", "/abs.js", "cells\\evil.js", "bundle.sig.json"]) {
       const evil: BundleManifestV2 = {
         ...manifest,
         files: [...manifest.files, { path, sha256: "b".repeat(64), size: 1 }].sort((a, b) => (a.path < b.path ? -1 : 1)),
       };
-      expect(`${path}:${errorCode(() => parseBundleSigFileCore(sigTextOf(evil)))}`).toBe(`${path}:E_CONTRACT_VIOLATION`);
+      expect(`${path}:${error_code(() => parseBundleSigFileCore(sigTextOf(evil)))}`).toBe(`${path}:E_CONTRACT_VIOLATION`);
     }
     const badSha: BundleManifestV2 = { ...manifest, registry_sha256: "XYZ" };
-    expect(errorCode(() => parseBundleSigFileCore(sigTextOf(badSha)))).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    expect(error_code(() => parseBundleSigFileCore(sigTextOf(badSha)))).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
 
   test("PEM public_key in sig file rejected; base64 signer form required", () => {
     const sigText = sigTextOf(manifestOf(baseFiles()), pair.publicKeyPem);
-    expect(errorCode(() => parseBundleSigFileCore(sigText))).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    expect(error_code(() => parseBundleSigFileCore(sigText))).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
 });

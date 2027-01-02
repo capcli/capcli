@@ -20,8 +20,8 @@ import { type SqliteSession, openSqliteDatabase } from "@capcli/runtime";
 import { createScenarioHarness } from "../src/scenario.wire.js";
 import type { ScenarioHarnessArtifacts } from "../src/verify.types.js";
 
-const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
-  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+const inImmediateTxn = (store: { readonly db_path: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.db_path, { pragmas: { busyTimeoutMs: 500 } });
   try {
     db.session.transaction(() => fn(db.session));
   } finally {
@@ -71,9 +71,9 @@ process.stdout.write(JSON.stringify({ effects: [{ kind: "Mutate", mode: "set", n
 describe("scenario admission vault scan semantics", () => {
   test("emit admits a real vault secret in an @secret field; denial journal is schema-redacted; drain worker scan rejects", async () => {
     const stateDir = mkdtempSync(join(tmpdir(), "capcli-scenario-secret-"));
-    const bundleDir = join(stateDir, "bundle");
-    mkdirSync(join(bundleDir, "cells"), { recursive: true });
-    writeFileSync(join(bundleDir, "cells", "order.js"), WORKER_JS);
+    const bundle_dir = join(stateDir, "bundle");
+    mkdirSync(join(bundle_dir, "cells"), { recursive: true });
+    writeFileSync(join(bundle_dir, "cells", "order.js"), WORKER_JS);
     const store = openEngineStore(join(stateDir, "private", "capcli.db"), { kind: "bootstrap" });
     try {
       initRuntimeMeta(
@@ -111,15 +111,15 @@ describe("scenario admission vault scan semantics", () => {
         db.run("UPDATE runtime_meta SET active_bundle_sha = ? WHERE id = 1", [sha]);
       });
       const artifacts: ScenarioHarnessArtifacts = {
-        systemManifest: parseSystemManifest(null),
-        registryCells: { order: cellEntry },
+        system_manifest: parseSystemManifest(null),
+        registry_cells: { order: cellEntry },
         views: {},
         resources: { probe },
-        externalViews: {},
-        resourceOwners: {},
-        cellManifests: {},
+        external_views: {},
+        resource_owners: {},
+        cell_manifests: {},
       };
-      const harness = createScenarioHarness(store, bundleDir, artifacts, "tenant", 1_700_000_000_000);
+      const harness = createScenarioHarness(store, bundle_dir, artifacts, "tenant", 1_700_000_000_000);
       let denialCode = "NO_ERROR";
       try {
         await harness.emitUntrusted("order.capture", { token: secret });

@@ -83,14 +83,14 @@ describe("staging and bundler cores", () => {
   });
   test("parseLoadResult and parseScenarioOutcomes", () => {
     const loaded = parseLoadResult(
-      JSON.stringify({ cells: [{ id: "order" }], resources: [], externalViews: [], errors: { "a.ts": "boom", "b.ts": 5 } }),
+      JSON.stringify({ cells: [{ id: "order" }], resources: [], external_views: [], errors: { "a.ts": "boom", "b.ts": 5 } }),
     );
-    expect(loaded.rawCells.length).toBe(1);
+    expect(loaded.raw_cells.length).toBe(1);
     expect(loaded.errors).toEqual({ "a.ts": "boom" });
     expect(() => parseLoadResult('["x"]')).toThrow("descriptor loader output must be a plain object");
-    expect(() => parseLoadResult('{"cells":{},"resources":[],"externalViews":[]}')).toThrow("cells must be an array");
-    expect(() => parseLoadResult('{"cells":[],"resources":{},"externalViews":[]}')).toThrow("resources must be an array");
-    expect(() => parseLoadResult('{"cells":[],"resources":[],"externalViews":{}}')).toThrow("externalViews must be an array");
+    expect(() => parseLoadResult('{"cells":{},"resources":[],"external_views":[]}')).toThrow("cells must be an array");
+    expect(() => parseLoadResult('{"cells":[],"resources":{},"external_views":[]}')).toThrow("resources must be an array");
+    expect(() => parseLoadResult('{"cells":[],"resources":[],"external_views":{}}')).toThrow("external_views must be an array");
     expect(parseScenarioOutcomes("not json")).toBeNull();
     expect(parseScenarioOutcomes('{"outcomes":{}}')).toBeNull();
     const outcomes = parseScenarioOutcomes(
@@ -118,12 +118,12 @@ describe("apply gate core", () => {
     expect(evaluateApplyGateMatrixCore("retire", "dev", "human", false)).toBe("auto");
     expect(evaluateApplyGateMatrixCore("retire", "prod", "human", false)).toBe("confirm");
     const decision = buildApplyDecisionCore({
-      bundleSha: "aa".repeat(32),
-      changeClass: "tightening",
+      bundle_sha: "aa".repeat(32),
+      change_class: "tightening",
       outcome: "applied",
-      riskCard: { authority_delta: [], egress_delta: [], golden_changed: [], affected_cells: 1 },
-      pendingId: "p1",
-      snapshotId: "s1",
+      risk_card: { authority_delta: [], egress_delta: [], golden_changed: [], affected_cells: 1 },
+      pending_id: "p1",
+      snapshot_id: "s1",
     });
     expect(decision.pending_id).toBe("p1");
     expect(decision.snapshot_id).toBe("s1");
@@ -196,9 +196,9 @@ describe("diff delta and graph checks", () => {
   test("analyzeDelta and golden names", () => {
     const prev = registry({ order: cellEntry() });
     const next = registry({ order: richCell, user: cellEntry() });
-    expect(analyzeDeltaCore(prev, next)).toMatchObject({ loosening: true, tightening: true, additiveSurface: true });
-    expect(analyzeDeltaCore(null, next)).toMatchObject({ loosening: false, tightening: false, additiveSurface: true });
-    expect(analyzeDeltaCore(next, prev)).toMatchObject({ loosening: true, tightening: true, additiveSurface: false });
+    expect(analyzeDeltaCore(prev, next)).toMatchObject({ loosening: true, tightening: true, additive_surface: true });
+    expect(analyzeDeltaCore(null, next)).toMatchObject({ loosening: false, tightening: false, additive_surface: true });
+    expect(analyzeDeltaCore(next, prev)).toMatchObject({ loosening: true, tightening: true, additive_surface: false });
     expect(diffGoldenNamesCore(prev, next)).toEqual([]);
     expect(diffGoldenNamesCore(null, next)).toEqual([]);
   });

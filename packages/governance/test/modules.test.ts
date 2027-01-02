@@ -13,7 +13,14 @@ import type {
   SourceArchive,
   ViewSpec,
 } from "@capcli/protocol";
-import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, utf8Bytes } from "@capcli/protocol";
+import {
+  CapcliDomainError,
+  DEFAULT_SYSTEM_BLOBS,
+  DEFAULT_SYSTEM_LIMITS,
+  DiagCode,
+  resolveModuleFieldsCore,
+  utf8Bytes,
+} from "@capcli/protocol";
 import { checkCellAstPurityCore } from "../src/ast-purity.core.js";
 import { enforceLibCeilingsCore, enforceModuleLibCeilingsCore } from "../src/ast.core.js";
 import { parseTsSource } from "../src/ast.core.js";
@@ -28,11 +35,8 @@ import {
   checkModuleExportsResolveCore,
   checkModuleScopeCore,
   classifyModulePathCore,
-  deriveStampCore,
   isPrivateModuleEntityCore,
   moduleOwnerOfPathCore,
-  stampOfCore,
-  visibilityOfCore,
 } from "../src/modules.core.js";
 import { proveViewEntryWithRefsCore } from "../src/sql-proof.core.js";
 import { computeModuleDigestCore, readStagedSourceTexts } from "../src/staging.wire.js";
@@ -144,10 +148,11 @@ describe("module path and visibility derivation", () => {
   });
 
   test("exports are the sole visibility SSOT", () => {
-    expect(visibilityOfCore(INDEX, "cells", "kb__node", "kb")).toBe("public");
-    expect(visibilityOfCore(INDEX, "cells", "kb__secret", "kb")).toBe("private");
-    expect(visibilityOfCore(INDEX, "cells", "app", undefined)).toBeUndefined();
-    expect(deriveStampCore(INDEX, "views", "kb__nodes", "kb")).toEqual({ module: "kb", visibility: "public" });
+    const reg = registry({ modules: [KB, WF] });
+    expect(resolveModuleFieldsCore(reg, "cells", "kb__node")).toEqual({ module: "kb", visibility: "public" });
+    expect(resolveModuleFieldsCore(reg, "cells", "kb__secret")).toEqual({ module: "kb", visibility: "private" });
+    expect(resolveModuleFieldsCore(reg, "cells", "app")).toEqual({});
+    expect(resolveModuleFieldsCore(reg, "views", "kb__nodes")).toEqual({ module: "kb", visibility: "public" });
     expect(isPrivateModuleEntityCore(INDEX, "cells", "kb__secret", undefined)).toBe(true);
     expect(isPrivateModuleEntityCore(INDEX, "cells", "kb__secret", "wf")).toBe(true);
     expect(isPrivateModuleEntityCore(INDEX, "cells", "kb__secret", "kb")).toBe(false);
@@ -157,15 +162,17 @@ describe("module path and visibility derivation", () => {
     expect(isPrivateModuleEntityCore(INDEX, "external_views", "kb__graph.impact", undefined)).toBe(false);
   });
 
-  test("prefix enforcement and self-declared stamp contradiction", () => {
+  test("prefix enforcement and resolver derivation from declared modules", () => {
     expect(checkEntityPrefixCore(INDEX, "cell", "kb__node", "kb")).toEqual([]);
     expect(checkEntityPrefixCore(INDEX, "cell", "node", "kb")[0]?.code).toBe(DiagCode.E_VERIFY_COMPILE);
     expect(checkEntityPrefixCore(INDEX, "cell", "wf__job", "kb")[0]?.code).toBe(DiagCode.E_VERIFY_COMPILE);
     expect(checkEntityPrefixCore(INDEX, "cell", "kb__node", undefined)[0]?.code).toBe(DiagCode.E_VERIFY_SCOPE);
     expect(checkEntityPrefixCore(INDEX, "cell", "zz__thing", undefined)).toEqual([]);
-    expect(stampOfCore(INDEX, "cells", "kb__secret")).toEqual({ module: "kb", visibility: "private" });
-    expect(stampOfCore(INDEX, "cells", "app")).toBeUndefined();
-    expect(stampOfCore(INDEX, "cells", "kb__node")).toEqual({ module: "kb", visibility: "public" });
+    const reg = registry({ modules: [KB, WF] });
+    expect(resolveModuleFieldsCore(reg, "cells", "kb__secret")).toEqual({ module: "kb", visibility: "private" });
+    expect(resolveModuleFieldsCore(reg, "cells", "app")).toEqual({});
+    expect(resolveModuleFieldsCore(reg, "cells", "kb__node")).toEqual({ module: "kb", visibility: "public" });
+    expect(resolveModuleFieldsCore(registry({}), "cells", "kb__node")).toEqual({});
     expect(
       checkModuleExportsResolveCore(
         INDEX,
@@ -200,14 +207,10 @@ describe("registry module scope proof", () => {
           },
         }),
         wf__job: cellEntry({
-          module: "wf",
-          visibility: "public",
           required_rights: ["emit:kb__secret.record", "*"],
           subscribes: { "topic.orders": { schema: OBJ, require_clean: false } },
         }),
         kb__node: cellEntry({
-          module: "kb",
-          visibility: "public",
           required_rights: ["emit:kb__secret.record", "view:kb__secrets", "io:kb__vault.echo"],
           subscribes: { "topic.kb__events": { schema: OBJ, require_clean: false } },
           prefetch: { secret: { view_id: "kb__secrets" } },
@@ -408,8 +411,6 @@ describe("two-tier contracts", () => {
         messages: { record: { schema: OBJ, require_clean: true } },
       }),
       wf__hidden: cellEntry({
-        module: "wf",
-        visibility: "private",
         messages: { go: { schema: OBJ, require_clean: true } },
         subscribes: { "topic.wf__events": { schema: OBJ, require_clean: false } },
       }),
@@ -475,19 +476,19 @@ describe("two-tier contracts", () => {
 describe("risk card and safe retire modules", () => {
   const golden = { name: "gold", golden: true, state: null, message: "go", payload: { v: 1 }, expect_effects: [] };
   const prev = registry({
+    modules: [KB, WF],
     cells: {
-      kb__node: cellEntry({ module: "kb", visibility: "public", required_rights: ["io:kb__api.echo"] }),
-      wf__job: cellEntry({ module: "wf", visibility: "public", fixtures: [golden] }),
+      kb__node: cellEntry({ required_rights: ["io:kb__api.echo"] }),
+      wf__job: cellEntry({ fixtures: [golden] }),
     },
     resources: { kb__api: resourceEntry("kb__api") },
   });
   const next = registry({
     bundle_sha256: "d".repeat(64),
+    modules: [KB, WF],
     cells: {
-      kb__node: cellEntry({ module: "kb", visibility: "public", required_rights: ["io:kb__api.echo"] }),
+      kb__node: cellEntry({ required_rights: ["io:kb__api.echo"] }),
       wf__job: cellEntry({
-        module: "wf",
-        visibility: "public",
         required_rights: ["io:wf__api.echo"],
         fixtures: [{ ...golden, payload: { v: 2 } }],
       }),
@@ -541,50 +542,54 @@ describe("risk card and safe retire modules", () => {
   test("digest-only cell module bump counts changed; one-sided declaration never unchanged", () => {
     const declared = registry({
       modules: [KB],
-      cells: { kb__node: cellEntry({ module: "kb", visibility: "public" }) },
+      cells: { kb__node: cellEntry() },
       resources: { kb__api: resourceEntry("kb__api") },
     });
     const bumped = registry({
       modules: [{ ...KB, sha256: "d".repeat(64) }],
-      cells: { kb__node: cellEntry({ module: "kb", visibility: "public" }) },
+      cells: { kb__node: cellEntry() },
       resources: { kb__api: resourceEntry("kb__api") },
     });
     expect(buildSemanticRiskCardCore(declared, bumped, 0).changed_modules).toEqual(["kb"]);
     expect(buildSemanticRiskCardCore(declared, declared, 0).unchanged_modules).toEqual(["kb"]);
-    const stampOnly = registry({
-      cells: { kb__node: cellEntry({ module: "kb", visibility: "public" }) },
+    const undeclared = registry({
+      cells: { kb__node: cellEntry() },
       resources: { kb__api: resourceEntry("kb__api") },
     });
-    expect(buildSemanticRiskCardCore(stampOnly, declared, 0).changed_modules).toEqual(["kb"]);
-    expect(buildSemanticRiskCardCore(declared, stampOnly, 0).changed_modules).toEqual(["kb"]);
-    expect(buildSemanticRiskCardCore(stampOnly, stampOnly, 0).unchanged_modules).toEqual(["kb"]);
+    expect(buildSemanticRiskCardCore(undeclared, declared, 0).changed_modules).toEqual(["kb"]);
+    expect(buildSemanticRiskCardCore(declared, undeclared, 0).changed_modules).toEqual(["kb"]);
+    expect(buildSemanticRiskCardCore(undeclared, undeclared, 0).unchanged_modules).toBeUndefined();
+    expect(buildSemanticRiskCardCore(undeclared, undeclared, 0).changed_modules).toBeUndefined();
   });
 
-  test("stamp absent from registry modules or contradicting exports classifies changed, never unchanged", () => {
-    const orphanStamp = registry({
+  test("undeclared prefix is no module group; exports alone decide visibility", () => {
+    const orphan = registry({
       modules: [KB],
       cells: {
-        kb__node: cellEntry({ module: "kb", visibility: "public" }),
-        wf__job: cellEntry({ module: "wf", visibility: "public" }),
+        kb__node: cellEntry(),
+        wf__job: cellEntry(),
       },
       resources: { kb__api: resourceEntry("kb__api") },
     });
-    const orphanCard = buildSemanticRiskCardCore(orphanStamp, orphanStamp, 0);
+    const orphanCard = buildSemanticRiskCardCore(orphan, orphan, 0);
     expect(orphanCard.unchanged_modules).toEqual(["kb"]);
-    expect(orphanCard.changed_modules).toEqual(["wf"]);
+    expect(orphanCard.changed_modules).toEqual([]);
     const flipped = registry({
       modules: [{ ...KB, exports: { ...KB.exports, cells: [] } }],
-      cells: { kb__node: cellEntry({ module: "kb", visibility: "public" }) },
+      cells: { kb__node: cellEntry() },
       resources: { kb__api: resourceEntry("kb__api") },
     });
     const flippedCard = buildSemanticRiskCardCore(flipped, flipped, 0);
-    expect(flippedCard.unchanged_modules).toEqual([]);
-    expect(flippedCard.changed_modules).toEqual(["kb"]);
+    expect(flippedCard.unchanged_modules).toEqual(["kb"]);
+    expect(flippedCard.changed_modules).toEqual([]);
   });
 
   test("visibility flips classify loosening and tightening", () => {
-    const priv = registry({ cells: { kb__node: cellEntry({ module: "kb", visibility: "private" }) } });
-    const pub = registry({ cells: { kb__node: cellEntry({ module: "kb", visibility: "public" }) } });
+    const priv = registry({
+      modules: [{ ...KB, exports: { ...KB.exports, cells: [] } }],
+      cells: { kb__node: cellEntry() },
+    });
+    const pub = registry({ modules: [KB], cells: { kb__node: cellEntry() } });
     expect(classifyBundleDiffCore(priv, pub)).toBe("loosening");
     expect(classifyBundleDiffCore(pub, priv)).toBe("tightening");
     expect(buildSemanticRiskCardCore(priv, pub, 0).authority_delta).toContain("visibility:kb__node:private->public");
@@ -593,7 +598,7 @@ describe("risk card and safe retire modules", () => {
   test("dropping a live module blocks with module and per-cell diagnostics", () => {
     const diags = checkSafeRetireCore(
       prev,
-      registry({ cells: { wf__job: cellEntry({ module: "wf", visibility: "public" }) } }),
+      registry({ cells: { wf__job: cellEntry() } }),
       { queued_signals_by_cell: { kb__node: 2 }, pending_io_by_cell: { kb__node: 1 } },
       { kb__node: 3 },
     );
@@ -622,7 +627,8 @@ describe("sql view cell_type refs", () => {
       bundle_sha256: "e".repeat(64),
       bundle_dir: "/tmp/bundle",
       registry: registry({
-        cells: { kb__secret: cellEntry({ module: "kb", visibility: "private" }) },
+        modules: [KB],
+        cells: { kb__secret: cellEntry() },
         views: { app_view: proven },
       }),
       contracts_dts: "",
@@ -656,12 +662,12 @@ describe("bundle seed module exclusion", () => {
     const seedOf = (entries: SourceArchive["entries"]) =>
       buildManifestSeedJsonCore({
         archive: { entries },
-        systemManifest: manifest,
+        system_manifest: manifest,
         cells: {},
         views: {},
         resources: {},
-        externalViews: {},
-        sha256Bytes: (bytes) => createHash("sha256").update(bytes).digest("hex"),
+        external_views: {},
+        sha256_bytes: (bytes) => createHash("sha256").update(bytes).digest("hex"),
       });
     const base = seedOf([{ path: "modules/kb/cells/kb__node.ts", bytes: utf8Bytes("x") }]);
     expect(
@@ -701,12 +707,12 @@ describe("registry modules emission", () => {
     const seed: Record<string, unknown> = JSON.parse(
       buildManifestSeedJsonCore({
         archive: { entries: [] },
-        systemManifest: manifest,
+        system_manifest: manifest,
         cells: {},
         views: {},
         resources: {},
-        externalViews: {},
-        sha256Bytes: (bytes) => createHash("sha256").update(bytes).digest("hex"),
+        external_views: {},
+        sha256_bytes: (bytes) => createHash("sha256").update(bytes).digest("hex"),
       }),
     );
     expect(seed["modules"]).toEqual(emitted.modules);
@@ -728,7 +734,7 @@ describe("module staging", () => {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, text);
   };
-  const manifestText = (files: Readonly<Record<string, string>>, ids: readonly string[] = ["kb"]): string => {
+  const manifest_text = (files: Readonly<Record<string, string>>, ids: readonly string[] = ["kb"]): string => {
     const modules = ids.map((id) => {
       const entries = Object.entries(files)
         .filter(([path]) => path.startsWith(`modules/${id}/`))
@@ -751,7 +757,7 @@ describe("module staging", () => {
   const stage = (files: Readonly<Record<string, string>>, ids: readonly string[] = ["kb"], manifestOverride?: string): string => {
     const dir = makeDir();
     for (const [rel, text] of Object.entries(files)) writeFile(dir, rel, text);
-    writeFile(dir, "system.manifest", manifestOverride ?? manifestText(files, ids));
+    writeFile(dir, "system.manifest", manifestOverride ?? manifest_text(files, ids));
     return dir;
   };
   const errorOf = (fn: () => unknown): CapcliDomainError => {
@@ -779,28 +785,28 @@ describe("module staging", () => {
 
   test("ownership tracked on every staged kind; extensions and tsconfig excluded", () => {
     const sources = readStagedSourceTexts(stage(baseFiles));
-    expect(sources.cellSources["kb__node"]?.module_id).toBe("kb");
-    expect(sources.cellSources["app"]?.module_id).toBeUndefined();
-    expect(sources.cellSupportSources[0]?.module_id).toBe("kb");
-    expect(sources.cellSupportSources[0]?.cell_id).toBe("kb__node");
-    expect(sources.resourceSources["kb__api"]?.module_id).toBe("kb");
-    expect(sources.externalViewSources["kb__graph"]?.module_id).toBe("kb");
-    expect(Object.values(sources.scenarioSources)[0]?.module_id).toBe("kb");
+    expect(sources.cell_sources["kb__node"]?.module_id).toBe("kb");
+    expect(sources.cell_sources["app"]?.module_id).toBeUndefined();
+    expect(sources.cell_support_sources[0]?.module_id).toBe("kb");
+    expect(sources.cell_support_sources[0]?.cell_id).toBe("kb__node");
+    expect(sources.resource_sources["kb__api"]?.module_id).toBe("kb");
+    expect(sources.external_view_sources["kb__graph"]?.module_id).toBe("kb");
+    expect(Object.values(sources.scenario_sources)[0]?.module_id).toBe("kb");
     expect(sources.views[0]?.module_id).toBe("kb");
-    expect(sources.libFileLocs).toEqual([1]);
-    expect(sources.moduleLibFileLocs).toEqual({ kb: [1] });
-    expect(Object.keys(sources.libSources)).toEqual(["lib/root_helper.ts", "modules/kb/lib/helper.ts"]);
+    expect(sources.lib_file_locs).toEqual([1]);
+    expect(sources.module_lib_file_locs).toEqual({ kb: [1] });
+    expect(Object.keys(sources.lib_sources)).toEqual(["lib/root_helper.ts", "modules/kb/lib/helper.ts"]);
     expect(JSON.stringify(sources)).not.toContain("extensions/graph");
   });
 
   test("digest tamper fails E_VERIFY_COMPILE; CRLF sources match LF digest", () => {
     const tampered = { ...baseFiles, "modules/kb/cells/kb__node.ts": "export const node = 2;\n" };
-    const dir = stage(tampered, ["kb"], manifestText(baseFiles));
+    const dir = stage(tampered, ["kb"], manifest_text(baseFiles));
     const err = errorOf(() => readStagedSourceTexts(dir));
     expect(err.diagnostic.code).toBe(DiagCode.E_VERIFY_COMPILE);
     expect(err.diagnostic.remedy).toContain("module kb sha256 mismatch");
     const crlf = { ...baseFiles, "modules/kb/cells/kb__node.ts": "export const node = 1;\r\n" };
-    expect(readStagedSourceTexts(stage(crlf, ["kb"], manifestText(baseFiles))).cellSources["kb__node"]?.module_id).toBe("kb");
+    expect(readStagedSourceTexts(stage(crlf, ["kb"], manifest_text(baseFiles))).cell_sources["kb__node"]?.module_id).toBe("kb");
   });
 
   test("flat depth-1 only: nested, private, unknown, unexpected, malformed all fail closed", () => {
@@ -846,12 +852,12 @@ describe("module staging", () => {
     };
     const dir = stage(files, ["kb", "wf"]);
     const sliced = readStagedSourceTexts(dir, "kb");
-    expect(Object.keys(sliced.cellSources)).toEqual(["kb__node"]);
-    expect(Object.keys(sliced.resourceSources)).toEqual(["kb__api"]);
+    expect(Object.keys(sliced.cell_sources)).toEqual(["kb__node"]);
+    expect(Object.keys(sliced.resource_sources)).toEqual(["kb__api"]);
     const slicedArchiveFiles = Object.fromEntries(Object.entries(files).filter(([path]) => path.startsWith("modules/kb/")));
-    const slicedDir = stage(slicedArchiveFiles, ["kb", "wf"], manifestText(files, ["kb", "wf"]));
-    expect(Object.keys(readStagedSourceTexts(slicedDir, "kb").cellSources)).toEqual(["kb__node"]);
-    const emptyDir = stage({ "cells/app.ts": "export const app = 1;\n" }, ["kb"], manifestText(baseFiles));
+    const slicedDir = stage(slicedArchiveFiles, ["kb", "wf"], manifest_text(files, ["kb", "wf"]));
+    expect(Object.keys(readStagedSourceTexts(slicedDir, "kb").cell_sources)).toEqual(["kb__node"]);
+    const emptyDir = stage({ "cells/app.ts": "export const app = 1;\n" }, ["kb"], manifest_text(baseFiles));
     const err = errorOf(() => readStagedSourceTexts(emptyDir, "kb"));
     expect(err.diagnostic.code).toBe(DiagCode.E_VERIFY_COMPILE);
     expect(err.diagnostic.remedy).toContain("module kb declared in system.manifest has no sources");
@@ -969,18 +975,16 @@ describe("module verify integration", () => {
     }
   };
 
-  test("fast verify stamps registry, public contracts omit private surface", async () => {
+  test("fast verify emits registry modules, public contracts omit private surface", async () => {
     await withStore(async (store) => {
       const report = await verifySystemArchive(store, archiveOf(workspaceFiles()), { fast: true });
       const failed = report.stages.filter((stage) => !stage.ok);
       expect(failed.map((stage) => `${stage.stage}:${stage.diagnostics.map((d) => d.remedy).join(";")}`)).toEqual([]);
       expect(report.ok).toBe(true);
-      expect(report.registry.cells["kb__node"]?.module).toBe("kb");
-      expect(report.registry.cells["kb__node"]?.visibility).toBe("public");
-      expect(report.registry.cells["kb__node"]?.meta?.["module"]).toBe("kb");
-      expect(report.registry.cells["kb__secret"]?.visibility).toBe("private");
-      expect(report.registry.cells["wf__hidden"]?.visibility).toBe("private");
-      expect(report.registry.cells["app"]?.module).toBeUndefined();
+      expect(report.registry.modules?.find((m) => m.id === "kb")?.exports.cells).toContain("kb__node");
+      expect(report.registry.modules?.find((m) => m.id === "kb")?.exports.cells).not.toContain("kb__secret");
+      expect(report.registry.modules?.find((m) => m.id === "wf")?.exports.cells).not.toContain("wf__hidden");
+      expect(report.registry.modules?.every((m) => !m.exports.cells.includes("app"))).toBe(true);
       expect(report.registry.modules?.find((m) => m.id === "kb")?.exports.views).toContain("kb__nodes");
       expect(report.registry.modules?.find((m) => m.id === "kb")?.exports.views).not.toContain("kb__secrets");
       expect(report.registry.modules?.find((m) => m.id === "kb")?.exports.external_views).toContain("kb__graph.impact");

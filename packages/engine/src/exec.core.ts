@@ -1,13 +1,17 @@
 import {
   CapcliDomainError,
+  type CellMessageManifest,
   type CellMode,
+  type CellSubscribeManifest,
   DiagCode,
   type DiagnosticCode,
   type Effect,
   type JcsObject,
   type JcsValue,
+  type ParsedSignalTarget,
   type PrefetchBindingSpec,
   type PrefetchParamBinding,
+  type RegistryCellEntry,
   type RegistryJson,
   type ResolvedViewSpec,
   type SchemaNode,
@@ -31,6 +35,7 @@ import {
   parseJcs,
   parseSignalTarget,
   partitionKeyOf,
+  resolveModuleFieldsCore,
   validateSchemaNode,
 } from "@capcli/protocol";
 import {
@@ -53,7 +58,7 @@ import type {
   TurnRows,
 } from "./engine.types.js";
 import { matchPermitRightCore, parseRightsJsonCore } from "./permit.wire.js";
-import { moduleFieldsOfCore, resolveRegistry } from "./registry.core.js";
+import { resolveRegistry } from "./registry.core.js";
 
 const parseSignalPayloadRefCore = (ref: string): JcsValue => {
   try {
@@ -120,7 +125,7 @@ const collectPrefetchDefs = (
   for (const [slot, spec] of bindings) {
     const def = resolveViewDef(spec.view_id);
     if (def !== null) {
-      const fields = moduleFieldsOfCore(registry, "views", spec.view_id);
+      const fields = resolveModuleFieldsCore(registry, "views", spec.view_id);
       assertPrivateModuleTargetCore({
         entity: spec.view_id,
         target_module: fields.module,
@@ -134,7 +139,7 @@ const collectPrefetchDefs = (
   return out;
 };
 
-const resolveTurnSpecs = (signal: SignalRow, parsed: ReturnType<typeof parseSignalTarget>, reg: RegistryJson | null) => {
+const resolveTurnSpecs = (signal: SignalRow, parsed: ParsedSignalTarget, reg: RegistryJson | null): TurnSpecs => {
   const cell = parsed.kind === "cell" ? reg?.cells[parsed.cell_id] : undefined;
   const subCell = parsed.kind === "topic" && signal.target_cell !== null ? reg?.cells[signal.target_cell] : undefined;
   const activeCell = parsed.kind === "topic" ? subCell : cell;
@@ -143,7 +148,12 @@ const resolveTurnSpecs = (signal: SignalRow, parsed: ReturnType<typeof parseSign
   return { cell, activeCell, msgSpec, subSpec };
 };
 
-type TurnSpecs = ReturnType<typeof resolveTurnSpecs>;
+interface TurnSpecs {
+  readonly cell: RegistryCellEntry | undefined;
+  readonly activeCell: RegistryCellEntry | undefined;
+  readonly msgSpec: CellMessageManifest | undefined;
+  readonly subSpec: CellSubscribeManifest | undefined;
+}
 
 const prefetchBindingsOf = (specs: TurnSpecs): readonly (readonly [string, PrefetchBindingSpec])[] => [
   ...objectEntries(specs.activeCell?.prefetch ?? {}),
@@ -166,12 +176,12 @@ export function buildClaimedTurnContextCore(
   const topology = collectTopologyMaps(reg);
   const cellTrans = parsed.kind === "cell" ? specs.cell?.transitions[parsed.msg_name] : undefined;
   const activeCellId = parsed.kind === "topic" ? (signal.target_cell ?? "") : cellTypeOf(parsed);
-  const cellFields = moduleFieldsOfCore(reg, "cells", activeCellId);
+  const cellFields = resolveModuleFieldsCore(reg, "cells", activeCellId);
   const pre = parsePrecondition(signal.precondition_json);
   return {
-    cellType: activeCellId,
+    cell_type: activeCellId,
     cellMode: cellModeOf(specs.activeCell?.concurrency),
-    partitionKey: partitionKeyOf(parsed, specs.activeCell?.concurrency, parseSignalPayloadRefCore(signal.payload_ref)),
+    partition_key: partitionKeyOf(parsed, specs.activeCell?.concurrency, parseSignalPayloadRefCore(signal.payload_ref)),
     quarantined: raw.cell?.status === "quarantined",
     cellTaint: raw.cell?.taint ?? "clean",
     lastTs: raw.cell?.last_ts ?? 0,
@@ -194,7 +204,7 @@ export function buildClaimedTurnContextCore(
     wireBytesCeiling: limits.max_call_egress_bytes,
     fenceSpec: pre?.view_fence ?? null,
     liveEpoch: raw.liveEpoch ?? raw.cell?.state_epoch ?? 0,
-    expectedEpoch: pre?.expected_epoch,
+    expected_epoch: pre?.expected_epoch,
     stateSchema: specs.activeCell?.state_schema ?? null,
     inputSchema: specs.msgSpec?.schema ?? specs.subSpec?.schema ?? null,
     outboundSchemas: topology.outboundSchemas,
@@ -237,7 +247,7 @@ export function buildTurnInputCore(
       taint: ctx.signalTaint,
       corr_id: signal.corr_id,
       epoch: ctx.liveEpoch,
-      partition_key: ctx.partitionKey,
+      partition_key: ctx.partition_key,
       permit_id: signal.permit_id,
       signal_id: signal.id,
     },
@@ -290,8 +300,8 @@ const assertCellTargetModuleCore = (registry: RegistryJson | null, target: strin
   if (parsed.kind === "topic") return;
   const fields =
     parsed.kind === "cell"
-      ? moduleFieldsOfCore(registry, "cells", parsed.cell_id)
-      : moduleFieldsOfCore(registry, "resources", parsed.resource_id);
+      ? resolveModuleFieldsCore(registry, "cells", parsed.cell_id)
+      : resolveModuleFieldsCore(registry, "resources", parsed.resource_id);
   assertPrivateModuleTargetCore({
     entity: target,
     target_module: fields.module,
@@ -320,7 +330,7 @@ export function assertEffectsModuleTargetsCore(
           culprit: "cell",
         });
         for (const subscriberId of topicSubscribers[e.target] ?? []) {
-          if (moduleFieldsOfCore(registry, "cells", subscriberId).module !== topicModule)
+          if (resolveModuleFieldsCore(registry, "cells", subscriberId).module !== topicModule)
             failCore(
               DiagCode.E_CONTRACT_VIOLATION,
               `topic fan-out ${e.target} crosses module boundary at subscriber ${subscriberId}`,
@@ -333,7 +343,7 @@ export function assertEffectsModuleTargetsCore(
       if (e.reply_to !== undefined && e.reply_to.length > 0) assertCellTargetModuleCore(registry, e.reply_to, caller_module);
       assertFenceViewModuleCore(registry, e.precondition?.view_fence?.view_id, caller_module, "cell");
     } else if (e.kind === "Io") {
-      const fields = moduleFieldsOfCore(registry, "resources", e.resource_id);
+      const fields = resolveModuleFieldsCore(registry, "resources", e.resource_id);
       assertPrivateModuleTargetCore({
         entity: `io.${e.resource_id}.${e.op}`,
         target_module: fields.module,
@@ -375,14 +385,14 @@ function preTurnPolicyInputCore(ctx: ClaimedTurnContext, signal: SignalRow, nowM
     rootBudget: ctx.rootBudget,
     continuation: signal.causation_id !== null && signal.permit_id !== signal.root_id,
     permitScopeKey: ctx.permitScopeKey,
-    scopeKey: signal.scope_key,
+    scope_key: signal.scope_key,
     requiredRight: ctx.inboundRequireRight,
     permitRights: ctx.permitRights,
     taint: ctx.signalTaint,
     requireClean: ctx.requireClean,
     target: signal.target,
     cellQuarantined: ctx.quarantined,
-    expectedEpoch: ctx.expectedEpoch,
+    expected_epoch: ctx.expected_epoch,
     liveEpoch: ctx.liveEpoch,
     fenceViewId: ctx.fenceSpec?.view_id,
     nowMs,
@@ -432,7 +442,7 @@ export function validateTurnOutputEffects(
   registry: RegistryJson | null,
 ): string | null {
   assertEffectsModuleTargetsCore(output.effects, registry, turnCtx.cellModule, turnCtx.topicSubscribers);
-  assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights, turnCtx.cellType, turnCtx.partitionKey);
+  assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights, turnCtx.cell_type, turnCtx.partition_key);
   for (const check of extractEffectOutputChecksCore(
     output.effects,
     turnCtx.stateSchema,
@@ -476,7 +486,7 @@ export const evaluateDryRunWouldDenyCore = (deny: DryRunDenyInput): readonly Dia
   const policyInput = {
     ...preTurnPolicyInputCore(deny.turnCtx, deny.signal, deny.nowMs),
     permitScopeKey: deny.adm.permitScopeKey,
-    scopeKey: deny.input.scope_key,
+    scope_key: deny.input.scope_key,
     requiredRight: deny.adm.requiredRight,
     taint: deny.input.taint,
     target: deny.input.target,
@@ -488,7 +498,7 @@ export const evaluateDryRunWouldDenyCore = (deny: DryRunDenyInput): readonly Dia
   const fenceDenials = [
     evaluateAdmissionFenceCore({
       kind: "epoch",
-      expectedEpoch: deny.input.expected_epoch,
+      expected_epoch: deny.input.expected_epoch,
       liveEpoch: deny.turnCtx.liveEpoch,
       targetKey: deny.input.target,
       fenceCols: [],

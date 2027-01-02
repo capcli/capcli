@@ -7,8 +7,8 @@ import { type SqliteSession, openSqliteDatabase } from "@capcli/runtime";
 import { runApplyVerb } from "../src/bundle.wire.js";
 import type { LocalSurfaceContext } from "../src/surface.types.js";
 
-const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
-  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+const inImmediateTxn = (store: { readonly db_path: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.db_path, { pragmas: { busyTimeoutMs: 500 } });
   try {
     db.session.transaction(() => fn(db.session));
   } finally {
@@ -34,7 +34,7 @@ const CONFIG = JSON.stringify({
   servers: [],
 });
 
-const makeStore = (): { readonly stateDir: string; readonly store: ReturnType<typeof openEngineStore> } => {
+const makeStore = (): { readonly state_dir: string; readonly store: ReturnType<typeof openEngineStore> } => {
   const stateDir = mkdtempSync(join(tmpdir(), "capcli-apply-reject-mirror-"));
   roots.push(stateDir);
   mkdirSync(join(stateDir, "private"), { recursive: true });
@@ -49,16 +49,16 @@ const makeStore = (): { readonly stateDir: string; readonly store: ReturnType<ty
   inImmediateTxn(store, (db) =>
     db.run("UPDATE runtime_meta SET instance_config_json = ? WHERE id = 1", [CONFIG.replace('"mirror_sync":false', '"mirror_sync":true')]),
   );
-  return { stateDir, store };
+  return { state_dir: stateDir, store };
 };
 
 const ctxFor = (stateDir: string, mirror: MirrorBinding | undefined): LocalSurfaceContext => ({
   mode: "local",
-  workspaceDir: stateDir,
-  stateDir,
-  storePath: join(stateDir, "private", "capcli.db"),
-  isTty: false,
-  preAuth: {
+  workspace_dir: stateDir,
+  state_dir: stateDir,
+  store_path: join(stateDir, "private", "capcli.db"),
+  is_tty: false,
+  pre_auth: {
     id: "permit_root",
     root_id: "root",
     principal: "human",
@@ -71,7 +71,7 @@ const ctxFor = (stateDir: string, mirror: MirrorBinding | undefined): LocalSurfa
 });
 
 const pendingStatus = (store: ReturnType<typeof openEngineStore>): string => {
-  const db = openSqliteDatabase(store.dbPath, { readonly: true });
+  const db = openSqliteDatabase(store.db_path, { readonly: true });
   try {
     const row: unknown = db.session.get("SELECT status FROM pending_applies WHERE id = ?", ["pending_mirror_reject"]);
     if (typeof row !== "object" || row === null) throw new Error("pending row missing");
@@ -85,7 +85,7 @@ const pendingStatus = (store: ReturnType<typeof openEngineStore>): string => {
 
 describe("apply reject mirror pass-through", () => {
   test("reject under mirror_sync without a mirror binding fences, pending row untouched", async () => {
-    const { stateDir, store } = makeStore();
+    const { state_dir: stateDir, store } = makeStore();
     try {
       await expect(runApplyVerb(store, ctxFor(stateDir, undefined), { reject: "pending_mirror_reject" })).rejects.toThrow(
         /mirror_sync is on but no mirror binding/,
@@ -97,13 +97,13 @@ describe("apply reject mirror pass-through", () => {
   });
 
   test("reject under mirror_sync reaches the ctx mirror binding instead of fencing unbound", async () => {
-    const { stateDir, store } = makeStore();
+    const { state_dir: stateDir, store } = makeStore();
     const reached: string[] = [];
     const mirror: MirrorBinding = {
       config: { uri: "s3://mirror-bucket/prefix", sync: true },
       s3: {
         credentials: { access_key_id: "test-access", secret_access_key: "test-secret", region: "us-east-1" },
-        nowMs: () => 1_700_000_000_000,
+        now_ms: () => 1_700_000_000_000,
         transport: async (req) => {
           reached.push(req.url);
           throw new Error("mirror transport sentinel reached");

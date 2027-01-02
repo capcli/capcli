@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getDefaultViewEntryCore } from "@capcli/governance";
+import { getDefaultViewEntryCore } from "@capcli/protocol";
 import { DiagCode, type ViewSpec, assertBlobMimeMatches } from "@capcli/protocol";
 import { readBlobSource, readFileBytes } from "@capcli/runtime";
 import { parseAfterCursorCore } from "../src/policy.core.js";

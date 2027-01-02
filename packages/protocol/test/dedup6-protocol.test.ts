@@ -1,0 +1,194 @@
+import { describe, expect, test } from "bun:test";
+import {
+  DEFAULT_SYSTEM_BLOBS,
+  DEFAULT_SYSTEM_LIMITS,
+  DIAGNOSTIC_CODES,
+  DIAGNOSTIC_META,
+  DiagCode,
+  EXIT_CODES,
+  buildViewSpecCore,
+  createDiagnostic,
+  getDefaultViewEntryCore,
+  getDefaultViewsSqlCore,
+  getDiagnosticExitCode,
+  isDefaultViewIdCore,
+  parseSystemManifest,
+  parseTemplateManifestCore,
+  resolveModuleFieldsCore,
+} from "../src/index.js";
+import type { ModuleManifestEntry, RegistryJson } from "../src/index.js";
+
+const moduleEntry = (id: string, exports: Partial<ModuleManifestEntry["exports"]> = {}): ModuleManifestEntry => ({
+  id,
+  source: `modules/${id}`,
+  sha256: "a".repeat(64),
+  exports: { cells: [], views: [], external_views: [], resources: [], ...exports },
+});
+
+const registryWith = (modules: readonly ModuleManifestEntry[] | undefined): RegistryJson => ({
+  bundle_sha256: "b".repeat(64),
+  limits: DEFAULT_SYSTEM_LIMITS,
+  blobs: DEFAULT_SYSTEM_BLOBS,
+  cells: {},
+  views: {},
+  resources: {},
+  ...(modules !== undefined ? { modules } : {}),
+});
+
+describe("diagnostic identity is keyed by code literal", () => {
+  test("44 codes, identity map, named meta, exit set", () => {
+    expect(DIAGNOSTIC_CODES.length).toBe(44);
+    expect(Object.keys(DIAGNOSTIC_META).length).toBe(44);
+    for (const code of DIAGNOSTIC_CODES) {
+      expect(DiagCode[code]).toBe(code);
+      expect(DIAGNOSTIC_META[code].domain.length).toBeGreaterThan(0);
+      expect([EXIT_CODES.OK, EXIT_CODES.ERROR, EXIT_CODES.CONFLICT, EXIT_CODES.GATE_OR_LEAK, EXIT_CODES.PARKED]).toContain(
+        DIAGNOSTIC_META[code].exit_code,
+      );
+      expect(getDiagnosticExitCode(code)).toBe(DIAGNOSTIC_META[code].exit_code);
+      expect(createDiagnostic({ code, remedy: "x" }).domain).toBe(DIAGNOSTIC_META[code].domain);
+    }
+    const reversed = [...DIAGNOSTIC_CODES].reverse();
+    for (const code of reversed) expect(DIAGNOSTIC_META[code]).toEqual(DIAGNOSTIC_META[DiagCode[code]]);
+    expect(DIAGNOSTIC_META[DiagCode.E_MISSING_SECRET]).toEqual({ domain: "io", exit_code: 6 });
+    expect(DIAGNOSTIC_META[DiagCode.E_SCOPE_DENIED]).toEqual({ domain: "policy", exit_code: 1 });
+  });
+});
+
+describe("resolveModuleFieldsCore", () => {
+  const registry = registryWith([
+    moduleEntry("kb", {
+      cells: ["kb__node"],
+      views: ["kb__nodes"],
+      external_views: ["kb__graph.search"],
+      resources: ["kb__api"],
+    }),
+    moduleEntry("kb_extra", { cells: ["kb_extra__node"] }),
+    moduleEntry("wf", { cells: ["kb__secret"] }),
+  ]);
+
+  test("public and private from owner exports only", () => {
+    expect(resolveModuleFieldsCore(registry, "cells", "kb__node")).toEqual({ module: "kb", visibility: "public" });
+    expect(resolveModuleFieldsCore(registry, "cells", "kb__secret")).toEqual({ module: "kb", visibility: "private" });
+    expect(resolveModuleFieldsCore(registry, "views", "kb__nodes")).toEqual({ module: "kb", visibility: "public" });
+    expect(resolveModuleFieldsCore(registry, "views", "kb__hidden")).toEqual({ module: "kb", visibility: "private" });
+    expect(resolveModuleFieldsCore(registry, "resources", "kb__api")).toEqual({ module: "kb", visibility: "public" });
+    expect(resolveModuleFieldsCore(registry, "resources", "kb__other")).toEqual({ module: "kb", visibility: "private" });
+  });
+
+  test("external_views head before dot", () => {
+    expect(resolveModuleFieldsCore(registry, "external_views", "kb__graph.search")).toEqual({ module: "kb", visibility: "public" });
+    expect(resolveModuleFieldsCore(registry, "external_views", "kb__graph.hidden")).toEqual({ module: "kb", visibility: "private" });
+    expect(resolveModuleFieldsCore(registry, "external_views", "graph.search")).toEqual({});
+  });
+
+  test("unknown owner, root entity, no modules, null registry", () => {
+    expect(resolveModuleFieldsCore(registry, "cells", "zz__node")).toEqual({});
+    expect(resolveModuleFieldsCore(registry, "cells", "root_cell")).toEqual({});
+    expect(resolveModuleFieldsCore(registry, "cells", "__node")).toEqual({});
+    expect(resolveModuleFieldsCore(registryWith(undefined), "cells", "kb__node")).toEqual({});
+    expect(resolveModuleFieldsCore(registryWith([]), "cells", "kb__node")).toEqual({});
+    expect(resolveModuleFieldsCore(null, "cells", "kb__node")).toEqual({});
+  });
+
+  test("prefix collision resolves to longest qualified owner segment before __", () => {
+    expect(resolveModuleFieldsCore(registry, "cells", "kb_extra__node")).toEqual({ module: "kb_extra", visibility: "public" });
+    expect(resolveModuleFieldsCore(registry, "cells", "kb_extra__hidden")).toEqual({ module: "kb_extra", visibility: "private" });
+  });
+});
+
+describe("default views in protocol", () => {
+  test("ids, sql, entries, buildViewSpecCore", () => {
+    expect(isDefaultViewIdCore("inbox")).toBe(true);
+    expect(isDefaultViewIdCore("orders")).toBe(false);
+    expect(getDefaultViewsSqlCore()["inbox"]).toContain("SELECT");
+    expect(getDefaultViewEntryCore("pending_applies").root_only).toBe(true);
+    const spec = buildViewSpecCore({
+      key_col: "id",
+      optional_params: [],
+      fence_cols: ["id"],
+      columns: [
+        { name: "id", type: "string", field_class: "key" },
+        { name: "secret_col", type: "string", field_class: "secret" },
+        { name: "ts", type: "int", field_class: "volatile" },
+      ],
+    });
+    expect(spec.secret_cols).toEqual(["secret_col"]);
+    expect(spec.volatile_cols).toEqual(["ts"]);
+    expect(spec.root_only).toBe(false);
+  });
+});
+
+describe("manifest and template decoders fail closed", () => {
+  test("system manifest hostile, empty, unknown-key inputs", () => {
+    const base = { capcli_version: "1.0.0", limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS };
+    expect(parseSystemManifest(JSON.stringify(base)).capcli_version).toBe("1.0.0");
+    expect(() => parseSystemManifest(JSON.stringify({ ...base, bogus: 1 }))).toThrow("unknown system.manifest key");
+    expect(() => parseSystemManifest(JSON.stringify({ ...base, limits: { ...DEFAULT_SYSTEM_LIMITS, bogus: 1 } }))).toThrow(
+      "unknown system.manifest limits key",
+    );
+    expect(() => parseSystemManifest(JSON.stringify({ ...base, limits: {} }))).toThrow();
+    expect(() => parseSystemManifest(JSON.stringify({ ...base, limits: null }))).toThrow("limits must be an object");
+    expect(() => parseSystemManifest(JSON.stringify({ ...base, blobs: { ...DEFAULT_SYSTEM_BLOBS, allowed_mime: [] } }))).toThrow(
+      "allowed_mime",
+    );
+    expect(() => parseSystemManifest(JSON.stringify({ capcli_version: "1.0.0" }))).toThrow("requires limits and blobs");
+    expect(() => parseSystemManifest("{}")).toThrow();
+    expect(() => parseSystemManifest("[]")).toThrow();
+    expect(() =>
+      parseSystemManifest(
+        JSON.stringify({
+          ...base,
+          modules: [
+            {
+              id: "kb",
+              source: "modules/kb",
+              sha256: "a".repeat(64),
+              exports: { cells: ["other__x"], views: [], external_views: [], resources: [] },
+            },
+          ],
+        }),
+      ),
+    ).toThrow("must be qualified");
+    expect(() =>
+      parseSystemManifest(
+        JSON.stringify({
+          ...base,
+          modules: [
+            {
+              id: "kb",
+              source: "modules/kb",
+              sha256: "a".repeat(64),
+              exports: { cells: [], views: [], external_views: [], resources: [], bogus: [] },
+            },
+          ],
+        }),
+      ),
+    ).toThrow("unknown");
+  });
+
+  test("template manifest hostile, empty, unknown-key inputs", () => {
+    const base = { version: 1, name: "starter", description: "starter template", files: ["a.ts"] };
+    expect(parseTemplateManifestCore(base).name).toBe("starter");
+    expect(() => parseTemplateManifestCore({ ...base, bogus: 1 })).toThrow("unknown template manifest key");
+    expect(() => parseTemplateManifestCore({})).toThrow();
+    expect(() => parseTemplateManifestCore(null)).toThrow("must be a JSON object");
+    expect(() => parseTemplateManifestCore({ ...base, files: "a.ts" })).toThrow("files must be an array");
+    expect(() => parseTemplateManifestCore({ ...base, files: ["../escape.ts"] })).toThrow();
+    expect(() => parseTemplateManifestCore({ ...base, servers: [{ id: "srv", kind: "view", bogus: 1 }] })).toThrow("unknown");
+    expect(() =>
+      parseTemplateManifestCore({
+        ...base,
+        servers: [
+          {
+            id: "srv",
+            kind: "view",
+            bin: "private/extensions/srv/bin/run",
+            read_after_write: true,
+            max_restart_attempts: 101,
+          },
+        ],
+      }),
+    ).toThrow("max_restart_attempts");
+  });
+});

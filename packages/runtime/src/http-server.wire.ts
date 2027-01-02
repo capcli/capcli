@@ -22,10 +22,10 @@ interface PolicyHttpServerOptions {
   readonly port: number;
   readonly https?: boolean | undefined;
   readonly tls?: TlsOptions | undefined;
-  readonly tlsLabels?: TlsLabels | undefined;
-  readonly requestCertWhenCa?: boolean | undefined;
-  readonly permitToken?: string | undefined;
-  readonly requireBearer?: boolean | undefined;
+  readonly tls_labels?: TlsLabels | undefined;
+  readonly request_cert_when_ca?: boolean | undefined;
+  readonly permit_token?: string | undefined;
+  readonly require_bearer?: boolean | undefined;
   readonly allow_plaintext_non_loopback?: boolean | undefined;
   readonly https_message?: string | undefined;
   readonly plaintext_message?: string | undefined;
@@ -35,8 +35,8 @@ interface PolicyHttpServerOptions {
 
 interface PolicyHttpContext {
   readonly req: RawHttpRequest;
-  readonly serverPort: number;
-  readonly bearerToken: string | null;
+  readonly server_port: number;
+  readonly bearer_token: string | null;
 }
 
 type PolicyHttpHandler = (ctx: PolicyHttpContext) => Promise<RawHttpResponse>;
@@ -44,7 +44,7 @@ type PolicyHttpHandler = (ctx: PolicyHttpContext) => Promise<RawHttpResponse>;
 interface PolicyHttpServerHandle {
   readonly hostname: string;
   readonly port: number;
-  readonly requireBearer: boolean;
+  readonly require_bearer: boolean;
   readonly stop: () => Promise<void>;
 }
 
@@ -76,8 +76,8 @@ export function startPolicyHttpServer(
     https_message: opts.https_message ?? DEFAULT_HTTPS_MESSAGE,
     plaintext_message: `${opts.plaintext_message ?? DEFAULT_PLAINTEXT_MESSAGE} (bind ${opts.hostname})`,
   });
-  const requireBearer = opts.requireBearer ?? httpRequireBearer(opts.hostname, tlsPresent);
-  if (requireBearer && (opts.permitToken === undefined || opts.permitToken.length === 0)) {
+  const require_bearer = opts.require_bearer ?? httpRequireBearer(opts.hostname, tlsPresent);
+  if (require_bearer && (opts.permit_token === undefined || opts.permit_token.length === 0)) {
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
       remedy: "non-loopback or TLS bind requires a permit token for bearer auth; pass --permit or set CAPCLI_PERMIT",
@@ -93,15 +93,15 @@ export function startPolicyHttpServer(
       ...(tlsPresent
         ? {
             tls: materializeTlsOptions(opts.tls, {
-              ...(opts.tlsLabels !== undefined ? { labels: opts.tlsLabels } : {}),
-              ...(opts.requestCertWhenCa === true ? { requestCertWhenCa: true } : {}),
+              ...(opts.tls_labels !== undefined ? { labels: opts.tls_labels } : {}),
+              ...(opts.request_cert_when_ca === true ? { request_cert_when_ca: true } : {}),
             }),
           }
         : {}),
     },
-    async (req, serverPort) => {
-      if (!hostHeaderOk(req.headers["host"], opts.hostname, serverPort)) return formatErr(403, "host header rejected");
-      const auth = classifyBearerAuth(req.headers, { requireBearer, expectedToken: opts.permitToken });
+    async (req, server_port) => {
+      if (!hostHeaderOk(req.headers["host"], opts.hostname, server_port)) return formatErr(403, "host header rejected");
+      const auth = classifyBearerAuth(req.headers, { requireBearer: require_bearer, expectedToken: opts.permit_token });
       if (auth.kind === "malformed") return formatErr(401, "Authorization header must be Bearer <permit-token>");
       if (auth.kind === "required") return formatErr(401, "Authorization Bearer token required");
       if (auth.kind === "mismatch") return formatErr(401, "Authorization Bearer does not match permit token");
@@ -109,7 +109,7 @@ export function startPolicyHttpServer(
       const release = gate.tryAcquire();
       if (release === null) return formatErr(503, "server saturated");
       try {
-        return await handler({ req, serverPort, bearerToken: auth.token ?? null });
+        return await handler({ req, server_port, bearer_token: auth.token ?? null });
       } finally {
         release();
       }
@@ -119,7 +119,7 @@ export function startPolicyHttpServer(
   return {
     hostname: server.hostname,
     port: server.port,
-    requireBearer,
+    require_bearer,
     stop: () => server.stop(),
   };
 }

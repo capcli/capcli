@@ -5,25 +5,9 @@ import { join } from "node:path";
 import { DiagCode, utf8Bytes } from "@capcli/protocol";
 import type { SqlScalar } from "@capcli/runtime";
 import { sha256Bytes, zstdCompressBytes, zstdDecompressBytesCapped } from "@capcli/runtime";
+import { attachBlobRefRow, detachBlobRefsRow, detachSignalBlobs, getBlob, putBlob } from "../src/blob.wire.js";
 import { compressBundleCells, unpackBundleZst } from "../src/bundle.wire.js";
-import {
-  attachBlobRefRow,
-  cancelSignal,
-  countAffectedCells,
-  countLiveCellsByType,
-  detachBlobRefsRow,
-  detachSignalBlobs,
-  findDedupSignalInTxn,
-  getBlob,
-  putBlob,
-  readActiveCells,
-  readCellJsonState,
-  readLeasedTurnCount,
-  readReplySourceInTxn,
-  readSignalsByCorrScoped,
-  repairQuarantinedCell,
-  replayDlqSignal,
-} from "../src/cell.wire.js";
+import { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState, repairQuarantinedCell } from "../src/cell.wire.js";
 import { commitCutoverAtomic, expireStaleSignals, readPendingUpcastCells, readPendingUpcastSignals } from "../src/cutover.wire.js";
 import type { EngineStore, JournalInsert } from "../src/engine.types.js";
 import {
@@ -40,25 +24,25 @@ import {
   touchHeartbeat,
 } from "../src/instance.wire.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
+import { deleteArchivedJournalRows, readColdJournalRows, runLifecycleSweep } from "../src/journal-sweep.wire.js";
 import {
-  deleteArchivedJournalRows,
   insertJournalInTxn,
-  readAmbiguousIoCountsByResource,
-  readCellCountByType,
-  readCellCounts,
-  readColdJournalRows,
   readCommittedCellJournalRows,
   readCommittedTransitionCounts,
-  readEngineDbCounts,
-  readEngineScopedCounts,
   readJournalByCorrScoped,
   readJournalTailRows,
   readJournalTurnById,
   readLastJournalRow,
   readMinRetainedCommitSeq,
   readSessionJournalRows,
-  runLifecycleSweep,
 } from "../src/journal.wire.js";
+import {
+  aggregateCellCounts,
+  readAmbiguousIoCountsByResource,
+  readCellCountByType,
+  readEngineDbCounts,
+  readEngineScopedCounts,
+} from "../src/metrics.wire.js";
 import {
   claimPendingIoOutboxIds,
   claimPendingScenarioOutbox,
@@ -67,7 +51,7 @@ import {
   readIoOutboxItem,
   readOutboxReplyTargetInTxn,
   reconcileAmbiguousIoRow,
-  settleOutboxFromServer,
+  settleOutbox,
   settleScenarioOutboxItem,
 } from "../src/outbox.wire.js";
 import {
@@ -83,6 +67,14 @@ import {
   revokePermit,
   revokePermitRow,
 } from "../src/permit.wire.js";
+import {
+  cancelSignal,
+  findDedupSignalInTxn,
+  readLeasedTurnCount,
+  readReplySourceInTxn,
+  readSignalsByCorrScoped,
+  replayDlqSignal,
+} from "../src/signal-queue.wire.js";
 import { readAppliedBundle, readRuntimeMeta } from "../src/store.wire.js";
 import { bumpMutationSeq, inImmediateTxn, withStoreDb } from "../src/store.wire.js";
 
@@ -125,12 +117,12 @@ const insertCell = (store: EngineStore, type: string, pk: string, status = "acti
     "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, last_ts) VALUES (?, 'tenant', ?, 1, 1, 'clean', ?, ?, 1000)",
     [type, pk, state, status],
   );
-const insertSignalSql = (store: EngineStore, id: string, status = "queued", permitId = "perm_x"): void =>
+const insertSignalSql = (store: EngineStore, id: string, status = "queued", permit_id = "perm_x"): void =>
   sql(
     store,
     `INSERT INTO signals (id, target, payload_ref, permit_id, root_id, scope_key, corr_id, deliver_at, idempotency_key, priority, schema_ver, taint, attempts, status)
      VALUES (?, 'order.create', '{}', ?, ?, 'tenant', 'corr_1', 1000, ?, 'WORK', 1, 'clean', 0, ?)`,
-    [id, permitId, permitId, `idem_${id}`, status],
+    [id, permit_id, permit_id, `idem_${id}`, status],
   );
 
 describe("blob and cell repos", () => {
@@ -343,7 +335,7 @@ describe("journal, metrics, signal repos", () => {
       expect(readSessionJournalRows(store, "sess_1", "tenant")).toEqual([]);
       expect(readLastJournalRow(store, "tenant")?.turn_id).toBe("t2");
       expect(readCommittedTransitionCounts(store, "order", "tenant").length).toBeGreaterThanOrEqual(0);
-      expect(readJournalTailRows(store, { afterSeq: 0, limit: 10 }).length).toBeGreaterThanOrEqual(1);
+      expect(readJournalTailRows(store, { after_seq: 0, limit: 10 }).length).toBeGreaterThanOrEqual(1);
       expect(readMinRetainedCommitSeq(store)).toBe(1);
       expect(readColdJournalRows(store, Date.now() + 10_000_000, 1).length).toBeGreaterThanOrEqual(0);
       expect(deleteArchivedJournalRows(store, [])).toBe(0);
@@ -360,10 +352,10 @@ describe("journal, metrics, signal repos", () => {
       insertSignalSql(store, "sig_queued", "queued");
       insertSignalSql(store, "sig_leased", "leased");
       sql(store, "UPDATE signals SET leased_until = 999999 WHERE id = 'sig_leased'");
-      expect(readEngineDbCounts(store).dlqDepth).toBe(1);
-      expect(readEngineScopedCounts(store, "tenant", "active")).toMatchObject({ quarantinedCells: 1, dlqDepth: 1, ambiguousIo: 0 });
-      expect(readCellCounts(store, "tenant").length).toBeGreaterThanOrEqual(1);
-      expect(readCellCountByType(store, "order", "tenant").cellType).toBe("order");
+      expect(readEngineDbCounts(store).dlq_depth).toBe(1);
+      expect(readEngineScopedCounts(store, "tenant", "active")).toMatchObject({ quarantined_cells: 1, dlq_depth: 1, ambiguous_io: 0 });
+      expect(aggregateCellCounts(store, "tenant").length).toBeGreaterThanOrEqual(1);
+      expect(readCellCountByType(store, "order", "tenant").cell_type).toBe("order");
       expect(readAmbiguousIoCountsByResource(store, null, "tenant")).toEqual({});
       expect(readLeasedTurnCount(store)).toBe(1);
       expect(readSignalsByCorrScoped(store, "corr_1", "tenant").length).toBe(3);
@@ -377,7 +369,12 @@ describe("journal, metrics, signal repos", () => {
       expect(() => replayDlqSignal(store, "missing", false, 6000)).toThrow();
       inImmediateTxn(store, (db) => {
         expect(
-          findDedupSignalInTxn(db, { scopeKey: "tenant", target: "order.create", idempotencyKey: "idem_sig_queued", dedupGlobal: false }),
+          findDedupSignalInTxn(db, {
+            scope_key: "tenant",
+            target: "order.create",
+            idempotency_key: "idem_sig_queued",
+            dedup_global: false,
+          }),
         ).not.toBeNull();
         expect(readReplySourceInTxn(db, "sig_queued")).not.toBeNull();
         expect(readReplySourceInTxn(db, "missing")).toBeNull();
@@ -425,7 +422,7 @@ describe("outbox and turn-commit helpers", () => {
         attempts: item.row.attempts,
         leased_until: item.row.leased_until ?? 0,
       });
-      expect(settleOutboxFromServer(store, { io_id: "out1", status: "done", attempts: 1, leased_until: 62000 }, 4000)).toBe(false);
+      expect(settleOutbox(store, { io_id: "out1", status: "done", attempts: 1, leased_until: 62000 }, 4000)).toBe(false);
       expect(
         reconcileAmbiguousIoRow(store, { io_id: "out1", resolution: "ok", payload: { id: "y" } }, { ok: true, data: { id: "y" } }, 5000),
       ).toBe(false);
@@ -448,9 +445,9 @@ describe("store meta, bundle archive, cutover, lifecycle", () => {
       setCutoverLocked(store, false, 3000);
       touchHeartbeat(store, 4000);
       clearHeartbeat(store);
-      expect(readBootPragmas(store)).toMatchObject({ journalMode: "wal", userVersion: 4 });
+      expect(readBootPragmas(store)).toMatchObject({ journal_mode: "wal", user_version: 4 });
       applyBootPragmas(store);
-      expect(readSchemaState(store)).toMatchObject({ userVersion: 4, tableCount: 11 });
+      expect(readSchemaState(store)).toMatchObject({ user_version: 4, table_count: 11 });
       execSqliteDdl(store, ["CREATE TABLE IF NOT EXISTS cov_extra (id INTEGER)"]);
       applyFreshSchema(store, ["CREATE TABLE IF NOT EXISTS cov_extra2 (id INTEGER)"], 1);
       expect(reconcileCellIndexes(store, "order", [["status"]], (text) => sha256Bytes(utf8Bytes(text)))).toEqual([

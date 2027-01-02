@@ -16,6 +16,7 @@ import {
 } from "@capcli/protocol";
 import { peerUidOf } from "./ffi.adapter.js";
 import { applyOwnerOnlyPipeDacl, loadPipeSecurityLib } from "./pipe-security.adapter.js";
+import { type TimerHandle, afterMs } from "./process.adapter.js";
 
 const IS_WIN32 = process.platform === "win32";
 
@@ -229,13 +230,13 @@ const probeNotLiveCore = (err: unknown): boolean => {
 };
 
 export async function probeUnixSocket(socketPath: string): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: TimerHandle | undefined;
   try {
     const connect = connectSocket({ unix: socketPath, socket: { data: () => undefined, error: () => undefined } });
     const socket = await Promise.race([
       connect,
       new Promise<never>((_, rej) => {
-        timer = setTimeout(() => {
+        timer = afterMs(PROBE_TIMEOUT_MS, () => {
           void connect.then(
             (s) => s.terminate(),
             () => undefined,
@@ -248,7 +249,7 @@ export async function probeUnixSocket(socketPath: string): Promise<boolean> {
               retryable: true,
             }),
           );
-        }, PROBE_TIMEOUT_MS);
+        });
       }),
     ]);
     socket.end();
@@ -258,7 +259,7 @@ export async function probeUnixSocket(socketPath: string): Promise<boolean> {
     if (err instanceof Error && err.name === "CapcliDomainError") throw err;
     throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: err instanceof Error ? err.message : String(err) });
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    timer?.cancel();
   }
 }
 

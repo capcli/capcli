@@ -2,12 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initRuntimeMeta, openEngineStore } from "@capcli/engine";
+import { initRuntimeMeta, loadStagedBundle, openEngineStore, pendingApplies, signStagedBundle } from "@capcli/engine";
 import { canonicalizeJcs, parseSystemManifest } from "@capcli/protocol";
 import { generateEd25519KeyPairSync } from "@capcli/runtime";
-import { insertPendingApply, refreshPendingApplyBase, transitionPendingApply } from "../src/apply.wire.js";
-import { buildBundleMetadata, loadStagedBundle, materializeStagedBundle, signStagedBundle } from "../src/bundle.wire.js";
-import { proveViewEntryCore } from "../src/sql-proof.core.js";
+import { buildBundleMetadata, materializeStagedBundle } from "../src/bundle.wire.js";
+import { proveViewEntryWithRefsCore } from "../src/sql-proof.core.js";
 
 const enc = new TextEncoder();
 const VIEW_SQL =
@@ -16,14 +15,14 @@ const VIEW_SQL =
 const makeStaged = (bundlesDir: string) =>
   buildBundleMetadata({
     archive: { entries: [{ path: "cells/order.ts", bytes: enc.encode("export const order = 1;\n") }] },
-    bundleDir: bundlesDir,
-    systemManifest: parseSystemManifest(null),
+    bundle_dir: bundlesDir,
+    system_manifest: parseSystemManifest(null),
     cells: {},
-    views: { v_signals: proveViewEntryCore("v_signals", VIEW_SQL, {}) },
+    views: { v_signals: proveViewEntryWithRefsCore("v_signals", VIEW_SQL, {}).entry },
     resources: {},
-    externalViews: {},
-    cellJsFiles: { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
-    vaultRefs: ["vault://probe_secret"],
+    external_views: {},
+    cell_js_files: { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
+    vault_refs: ["vault://probe_secret"],
   });
 
 const writeKey = (stateDir: string): void => {
@@ -40,18 +39,18 @@ describe("bundle byte integrity", () => {
       writeKey(stateDir);
       const bundlesDir = join(stateDir, "public", "bundles");
       const staged = makeStaged(bundlesDir);
-      const bundleDir = join(bundlesDir, staged.bundle_sha256);
-      mkdirSync(join(bundleDir, "cells"), { recursive: true });
-      mkdirSync(join(bundleDir, "views"), { recursive: true });
+      const bundle_dir = join(bundlesDir, staged.bundle_sha256);
+      mkdirSync(join(bundle_dir, "cells"), { recursive: true });
+      mkdirSync(join(bundle_dir, "views"), { recursive: true });
       const tamperedRegistry = canonicalizeJcs(staged.registry).replace('"timeout_ms":10000', '"timeout_ms":10001');
-      writeFileSync(join(bundleDir, "registry.json"), tamperedRegistry);
-      writeFileSync(join(bundleDir, "contracts.d.ts"), staged.contracts_dts);
-      writeFileSync(join(bundleDir, "vault_refs.json"), "[]");
-      writeFileSync(join(bundleDir, "cells", "order.js"), "export const order = 1;\n");
-      writeFileSync(join(bundleDir, "views", "v_signals.sql"), VIEW_SQL);
+      writeFileSync(join(bundle_dir, "registry.json"), tamperedRegistry);
+      writeFileSync(join(bundle_dir, "contracts.d.ts"), staged.contracts_dts);
+      writeFileSync(join(bundle_dir, "vault_refs.json"), "[]");
+      writeFileSync(join(bundle_dir, "cells", "order.js"), "export const order = 1;\n");
+      writeFileSync(join(bundle_dir, "views", "v_signals.sql"), VIEW_SQL);
       materializeStagedBundle(bundlesDir, staged, "dev");
-      expect(readFileSync(join(bundleDir, "registry.json"), "utf8")).toBe(canonicalizeJcs(staged.registry));
-      expect(readFileSync(join(bundleDir, "vault_refs.json"), "utf8")).toBe(canonicalizeJcs(["vault://probe_secret"]));
+      expect(readFileSync(join(bundle_dir, "registry.json"), "utf8")).toBe(canonicalizeJcs(staged.registry));
+      expect(readFileSync(join(bundle_dir, "vault_refs.json"), "utf8")).toBe(canonicalizeJcs(["vault://probe_secret"]));
       expect(loadStagedBundle(bundlesDir, staged.bundle_sha256, "dev").vault_refs).toEqual(["vault://probe_secret"]);
     } finally {
       rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -65,15 +64,15 @@ describe("bundle byte integrity", () => {
       const bundlesDir = join(stateDir, "public", "bundles");
       const staged = makeStaged(bundlesDir);
       materializeStagedBundle(bundlesDir, staged, "dev");
-      const bundleDir = join(bundlesDir, staged.bundle_sha256);
-      const registryPath = join(bundleDir, "registry.json");
+      const bundle_dir = join(bundlesDir, staged.bundle_sha256);
+      const registryPath = join(bundle_dir, "registry.json");
       const original = readFileSync(registryPath, "utf8");
       writeFileSync(registryPath, original.replace('"timeout_ms":10000', '"timeout_ms":10001'));
       expect(() => loadStagedBundle(bundlesDir, staged.bundle_sha256, "dev")).toThrow();
       writeFileSync(registryPath, original);
-      writeFileSync(join(bundleDir, "evil.js"), "export {};\n");
+      writeFileSync(join(bundle_dir, "evil.js"), "export {};\n");
       expect(() => loadStagedBundle(bundlesDir, staged.bundle_sha256, "dev")).toThrow("unexpected file");
-      rmSync(join(bundleDir, "evil.js"));
+      rmSync(join(bundle_dir, "evil.js"));
       expect(loadStagedBundle(bundlesDir, staged.bundle_sha256, "dev").bundle_sha256).toBe(staged.bundle_sha256);
     } finally {
       rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -131,13 +130,13 @@ describe("bundle byte integrity", () => {
         created_at: 1,
         status: "pending" as const,
       };
-      insertPendingApply(store, row, 1);
-      const refreshed = refreshPendingApplyBase(store, "pending_x", "c".repeat(64), 2);
+      pendingApplies(store).insert(row, 1);
+      const refreshed = pendingApplies(store).refresh_base("pending_x", "c".repeat(64), 2);
       expect(refreshed.base_bundle_sha).toBe("c".repeat(64));
       expect(refreshed.created_at).toBe(2);
-      transitionPendingApply(store, "pending_x", "rejected", 3);
-      expect(() => refreshPendingApplyBase(store, "pending_x", null, 4)).toThrow("is not pending");
-      expect(() => refreshPendingApplyBase(store, "pending_x", null, -1)).toThrow("now_ms");
+      pendingApplies(store).transition("pending_x", "rejected", 3);
+      expect(() => pendingApplies(store).refresh_base("pending_x", null, 4)).toThrow("is not pending");
+      expect(() => pendingApplies(store).refresh_base("pending_x", null, -1)).toThrow("now_ms");
     } finally {
       store.close();
       rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

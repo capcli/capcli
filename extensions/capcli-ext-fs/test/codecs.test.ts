@@ -41,17 +41,17 @@ interface Row {
   readonly note?: string | null;
 }
 
-const assertCodecReject = (fn: () => unknown, nfsStatus: number): FsDiagError => {
+const assertCodecReject = (fn: () => unknown, nfs_status: number): FsDiagError => {
   try {
     fn();
   } catch (error) {
     if (error instanceof FsDiagError) {
-      expect(error.nfsStatus).toBe(nfsStatus);
+      expect(error.nfs_status).toBe(nfs_status);
       return error;
     }
-    throw new FsDiagError("E_CONTRACT_VIOLATION", `expected FsDiagError nfs status ${nfsStatus}, got ${String(error)}`);
+    throw new FsDiagError("E_CONTRACT_VIOLATION", `expected FsDiagError nfs status ${nfs_status}, got ${String(error)}`);
   }
-  throw new FsDiagError("E_CONTRACT_VIOLATION", `expected FsDiagError nfs status ${nfsStatus}`);
+  throw new FsDiagError("E_CONTRACT_VIOLATION", `expected FsDiagError nfs status ${nfs_status}`);
 };
 
 describe("conformance harness", () => {
@@ -108,12 +108,12 @@ describe("json codec", () => {
     assertCodecReject(() => codec.decode?.(enc.encode('{"pk":"a","count":-0}'), rowSchema), NFS3ERR_INVAL);
     assertCodecReject(() => codec.decode?.(enc.encode("{"), rowSchema), NFS3ERR_INVAL);
     const schemaError = assertCodecReject(() => codec.decode?.(enc.encode('{"count":2}'), rowSchema), NFS3ERR_INVAL);
-    expect(schemaError.fieldPath).toBe("$.pk");
+    expect(schemaError.field_path).toBe("$.pk");
     assertCodecReject(() => codec.decode?.(enc.encode('{"pk":"a","extra":1}'), rowSchema), NFS3ERR_INVAL);
   });
 
-  test("strictCanonical is explicit opt-in only", () => {
-    const strict = jsonCodec<Row>({ strictCanonical: true });
+  test("strict_canonical is explicit opt-in only", () => {
+    const strict = jsonCodec<Row>({ strict_canonical: true });
     expect(strict.decode?.(enc.encode('{"pk":"a"}'), rowSchema)).toEqual({ pk: "a" });
     expect(strict.decode?.(enc.encode('{"pk":"a"}\n'), rowSchema)).toEqual({ pk: "a" });
     assertCodecReject(() => strict.decode?.(enc.encode('{ "pk": "a" }'), rowSchema), NFS3ERR_INVAL);
@@ -172,7 +172,7 @@ describe("yaml codec", () => {
 });
 
 describe("jsonl codec", () => {
-  test("without diffKey it is read-only and decode rejects EPERM", () => {
+  test("without diff_key it is read-only and decode rejects EPERM", () => {
     const codec = jsonlCodec<Row>();
     expect(codec.mode).toBe("ro");
     const encoded = codec.encode([{ pk: "a" }, { pk: "b", count: 1 }], rowSchema);
@@ -181,8 +181,8 @@ describe("jsonl codec", () => {
     assertCodecReject(() => codec.diff([], []), NFS3ERR_PERM);
   });
 
-  test("with diffKey it round-trips rows and rejects malformed lines with line numbers", () => {
-    const codec = jsonlCodec<Row>({ diffKey: (row) => row.pk });
+  test("with diff_key it round-trips rows and rejects malformed lines with line numbers", () => {
+    const codec = jsonlCodec<Row>({ diff_key: (row) => row.pk });
     expect(codec.mode).toBe("rw");
     const rows: Row[] = [
       { pk: "a", label: "x,y" },
@@ -200,7 +200,7 @@ describe("jsonl codec", () => {
     ]);
     const dupKey = assertCodecReject(() => codec.decode(enc.encode('{"pk":"a","pk":"b"}\n'), rowSchema), NFS3ERR_INVAL);
     expect(dupKey.line).toBe(1);
-    const strict = jsonlCodec<Row>({ diffKey: (row) => row.pk, strictCanonical: true });
+    const strict = jsonlCodec<Row>({ diff_key: (row) => row.pk, strict_canonical: true });
     expect(strict.decode(enc.encode('{"pk":"a"}\n'), rowSchema)).toEqual([{ pk: "a" }]);
     expect(strict.decode(enc.encode('{"pk":"a"}\r\n{"pk":"b"}\r\n'), rowSchema)).toEqual([{ pk: "a" }, { pk: "b" }]);
     const spaced = assertCodecReject(() => strict.decode(enc.encode('{"pk": "a"}\n'), rowSchema), NFS3ERR_INVAL);
@@ -208,7 +208,7 @@ describe("jsonl codec", () => {
   });
 
   test("diff is by primary key, never line index", () => {
-    const codec = jsonlCodec<Row>({ diffKey: (row) => row.pk });
+    const codec = jsonlCodec<Row>({ diff_key: (row) => row.pk });
     const prev: Row[] = [
       { pk: "a", count: 1 },
       { pk: "b", count: 2 },

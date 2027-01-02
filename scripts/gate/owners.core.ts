@@ -21,19 +21,14 @@ export const OWNER_RULES: readonly OwnerRule[] = [
     reason: "vault mutations owned by io-server vault module",
   },
   {
-    pattern: /^(?:insert|approve|reject|expire)PendingApply/,
-    owners: ["packages/governance/src/apply.wire.ts"],
-    reason: "pending_applies owned by governance apply wire",
-  },
-  {
     pattern: /(?:LiveCellsByType|AffectedCells)/,
     owners: ["packages/engine/src/cell.wire.ts"],
     reason: "cell queries owned by engine cell table-owner wire",
   },
   {
     pattern: /^(?:readColdJournal|deleteArchivedJournal)/,
-    owners: ["packages/engine/src/journal.wire.ts"],
-    reason: "journal archival owned by journal table-owner wire",
+    owners: ["packages/engine/src/journal-sweep.wire.ts"],
+    reason: "journal archival owned by engine journal-sweep wire",
   },
   {
     pattern: /^(?:resolvePartitionKey|resolveCellPartitionKey|partitionKey)/,

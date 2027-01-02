@@ -17,14 +17,18 @@ const DYFFR_FREE_PACKAGES: ReadonlySet<string> = new Set([
 ]);
 
 const TABLE_OWNER_WIRE: ReadonlySet<string> = new Set([
+  "packages/engine/src/blob.wire.ts",
   "packages/engine/src/cell.wire.ts",
   "packages/engine/src/journal.wire.ts",
   "packages/engine/src/outbox.wire.ts",
+  "packages/engine/src/pending-apply.wire.ts",
+  "packages/engine/src/signal-queue.wire.ts",
 ]);
 
 const SQL_WRITE_ORCHESTRATOR_WIRE: ReadonlySet<string> = new Set([
   "packages/engine/src/cutover.wire.ts",
   "packages/engine/src/instance.wire.ts",
+  "packages/engine/src/journal-sweep.wire.ts",
   "packages/engine/src/permit.wire.ts",
   "packages/engine/src/store.wire.ts",
   "packages/surface/src/sync-cache.wire.ts",

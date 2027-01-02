@@ -5,7 +5,7 @@ import { FsDiagError, NFS3ERR_INVAL, NFS3ERR_PERM } from "./errno.core.js";
 
 export type CodecMode = "ro" | "rw";
 export interface CodecInvalidOptions {
-  readonly fieldPath?: string | undefined;
+  readonly field_path?: string | undefined;
   readonly line?: number | undefined;
 }
 
@@ -13,7 +13,7 @@ export type SchemaValidator = (schema: SchemaNode, value: JcsValue) => readonly 
 
 export interface CodecOptions {
   readonly validate?: SchemaValidator | undefined;
-  readonly strictCanonical?: boolean | undefined;
+  readonly strict_canonical?: boolean | undefined;
 }
 
 export interface FsCodec<Doc = unknown> {
@@ -22,17 +22,17 @@ export interface FsCodec<Doc = unknown> {
   readonly mode: CodecMode;
   encode(input: Doc | readonly Doc[], schema: SchemaNode): Uint8Array;
   decode?(bytes: Uint8Array, schema: SchemaNode): Doc | readonly Doc[];
-  diffKey?(row: Doc): string;
+  diff_key?(row: Doc): string;
 }
 
 export const lenientCodecOptions: CodecOptions = { validate: (): readonly string[] => [] };
 
 export function invalid(message: string, options: CodecInvalidOptions = {}): never {
-  throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, message, { nfsStatus: NFS3ERR_INVAL, exitCode: 1, ...options });
+  throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, message, { nfs_status: NFS3ERR_INVAL, exit_code: 1, ...options });
 }
 
 export function notPermitted(message: string): never {
-  throw new FsDiagError(DiagCode.E_PERMISSION_DENIED, message, { nfsStatus: NFS3ERR_PERM, exitCode: 1 });
+  throw new FsDiagError(DiagCode.E_PERMISSION_DENIED, message, { nfs_status: NFS3ERR_PERM, exit_code: 1 });
 }
 
 export function checkedDoc<Doc>(value: unknown): Doc;
@@ -51,8 +51,8 @@ export function assertValidValue(schema: SchemaNode, value: unknown, validate: S
   const first = errors[0];
   if (first !== undefined) {
     const separator = first.indexOf(": ");
-    const fieldPath = separator > 0 ? first.slice(0, separator) : undefined;
-    return invalid(`schema validation failed: ${errors.join("; ")}`, fieldPath === undefined ? {} : { fieldPath });
+    const field_path = separator > 0 ? first.slice(0, separator) : undefined;
+    return invalid(`schema validation failed: ${errors.join("; ")}`, field_path === undefined ? {} : { field_path });
   }
   return strict;
 }
@@ -77,12 +77,8 @@ const partialHandlers: { readonly [K in SchemaNode["kind"]]: PartialHandler<K> }
   }),
 };
 
-function applyPartial<K extends SchemaNode["kind"]>(schema: Extract<SchemaNode, { readonly kind: K }>): SchemaNode {
+export function partialSchemaNode<K extends SchemaNode["kind"]>(schema: Extract<SchemaNode, { readonly kind: K }>): SchemaNode {
   return partialHandlers[schema.kind](schema);
-}
-
-export function partialSchemaNode(schema: SchemaNode): SchemaNode {
-  return applyPartial(schema);
 }
 
 export function decodeUtf8OrInvalid(bytes: Uint8Array): string {

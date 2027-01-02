@@ -32,7 +32,7 @@ export function loadTlsMaterial(value: string, opts?: TlsMaterialOptions): strin
 interface MaterializeTlsOptions {
   readonly labels?: TlsLabels | undefined;
   readonly noFollow?: boolean | undefined;
-  readonly requestCertWhenCa?: boolean | undefined;
+  readonly request_cert_when_ca?: boolean | undefined;
 }
 
 export function materializeTlsOptions(tls: TlsOptions, opts?: MaterializeTlsOptions): TlsOptions {
@@ -45,10 +45,10 @@ export function materializeTlsOptions(tls: TlsOptions, opts?: MaterializeTlsOpti
     cert: material(tls.cert, opts?.labels?.cert),
     key: material(tls.key, opts?.labels?.key),
     ...(tls.ca !== undefined
-      ? { ca: material(tls.ca, opts?.labels?.ca), ...(opts?.requestCertWhenCa === true ? { request_cert: true } : {}) }
+      ? { ca: material(tls.ca, opts?.labels?.ca), ...(opts?.request_cert_when_ca === true ? { request_cert: true } : {}) }
       : {}),
     ...(tls.reject_unauthorized !== undefined ? { reject_unauthorized: tls.reject_unauthorized } : {}),
-    ...(tls.request_cert !== undefined && opts?.requestCertWhenCa !== true ? { request_cert: tls.request_cert } : {}),
+    ...(tls.request_cert !== undefined && opts?.request_cert_when_ca !== true ? { request_cert: tls.request_cert } : {}),
   };
 }
 

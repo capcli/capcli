@@ -1,5 +1,6 @@
 import {
   DiagCode,
+  type RegistryColumnType,
   type RegistryViewColumn,
   type RegistryViewParam,
   type SchemaNode,
@@ -28,7 +29,6 @@ import {
   collectViewParamsCore,
   conjuncts,
   eqOperands,
-  failViewCore,
   isScopeGuard,
   optionalParamsOf,
   unwrapCast,
@@ -41,20 +41,19 @@ import {
   ROOT_ONLY_TABLES,
   VOLATILE_COLS,
   checkExprType,
+  emitSqlExprCore,
+  failViewCore,
   parseSelectAst,
   parseViewDirectivesCore,
   tokenizeSql,
 } from "./sql-parse.core.js";
-import type { ColType, Expr, ParseStep, Proj, ProvenSelect, ProvenViewEntry, SelectAst, TableSrc, Tok } from "./verify.types.js";
+import type { Expr, ParseStep, Proj, ProvenSelect, ProvenViewEntry, SelectAst, TableSrc, Tok } from "./verify.types.js";
 
-interface ResolvedDirectives {
-  readonly fenceCols: readonly string[];
-  readonly keyCol: string;
-  readonly keyCell: string | undefined;
-  readonly priorityCol: string | undefined;
-  readonly optionalParams: readonly string[];
+type ResolvedDirectives = Pick<ViewSpec, "fence_cols" | "key_col" | "optional_params"> & {
+  readonly key_cell: string | undefined;
+  readonly priority_col: string | undefined;
   readonly params: readonly RegistryViewParam[];
-}
+};
 
 const splitDirective = (value: string | undefined): readonly string[] => (value ?? "").split(",").filter((c) => c.length > 0);
 
@@ -65,22 +64,23 @@ const resolveDirectivesCore = (viewId: string, proven: ProvenSelect, directives:
     return col;
   };
   const directiveFence = splitDirective(directives["fence-cols"]).map((c) => assertCol("fence-cols", c));
-  const fenceCols = directiveFence.length > 0 ? directiveFence : proven.cols.filter((c) => c.field_class === "semantic").map((c) => c.name);
-  const keyCol = directives["key"] !== undefined ? assertCol("key", directives["key"]) : proven.keyCol;
-  const priorityCol = directives["priority"] !== undefined ? assertCol("priority", directives["priority"]) : proven.priorityCol;
+  const fence_cols =
+    directiveFence.length > 0 ? directiveFence : proven.cols.filter((c) => c.field_class === "semantic").map((c) => c.name);
+  const key_col = directives["key"] !== undefined ? assertCol("key", directives["key"]) : proven.key_col;
+  const priority_col = directives["priority"] !== undefined ? assertCol("priority", directives["priority"]) : proven.priority_col;
   const paramNames = new Set(proven.params.map((p) => p.name));
   const directiveOptional = splitDirective(directives["optional"]).map((p) => {
     if (!paramNames.has(p)) failViewCore(viewId, `@optional param ${p} is not a view param (${[...paramNames].join(",") || "none"})`);
     return p;
   });
-  const optionalParams = [...new Set([...proven.optionalParams, ...directiveOptional])].sort(cmpLex);
-  const optionalSet = new Set(optionalParams);
+  const optional_params = [...new Set([...proven.optional_params, ...directiveOptional])].sort(cmpLex);
+  const optionalSet = new Set(optional_params);
   return {
-    fenceCols,
-    keyCol,
-    keyCell: directives["cell"] ?? proven.keyCell,
-    priorityCol: priorityCol ?? (proven.cols.some((c) => c.name === "priority") ? "priority" : undefined),
-    optionalParams,
+    fence_cols,
+    key_col,
+    key_cell: directives["cell"] ?? proven.key_cell,
+    priority_col: priority_col ?? (proven.cols.some((c) => c.name === "priority") ? "priority" : undefined),
+    optional_params,
     params: proven.params.map((p) => ({ ...p, optional: optionalSet.has(p.name) })),
   };
 };
@@ -89,13 +89,13 @@ const buildProjEntries = (viewId: string, ast: SelectAst, env: CheckEnv): readon
   const projEntries: ProjEntry[] = [];
   for (const p of ast.projs) {
     if (projEntries.some((e) => e.proj.alias === p.alias)) failViewCore(viewId, `duplicate projection alias ${p.alias}`);
-    projEntries.push({ proj: p, type: checkExprType(p.expr, env) });
+    projEntries.push({ proj: p, col_type: checkExprType(p.expr, env) });
   }
   return projEntries;
 };
 
 const assertOnWhereTypes = (ast: SelectAst, env: CheckEnv): void => {
-  for (const on of ast.onExprs) checkExprType(on, env);
+  for (const on of ast.on_exprs) checkExprType(on, env);
   if (ast.where !== null) checkExprType(ast.where, env);
 };
 
@@ -112,9 +112,9 @@ const assertScopeGuards = (viewId: string, ast: SelectAst, env: CheckEnv, whereC
 };
 
 const assertRestTypes = (ast: SelectAst, env: CheckEnv, aliasEnv: CheckEnv): void => {
-  for (const g of ast.groupBy) checkExprType(g, aliasEnv);
+  for (const g of ast.group_by) checkExprType(g, aliasEnv);
   if (ast.having !== null) checkExprType(ast.having, aliasEnv);
-  for (const o of ast.orderBy) checkExprType(o.expr, aliasEnv);
+  for (const o of ast.order_by) checkExprType(o.expr, aliasEnv);
   if (ast.limit !== null) checkExprType(ast.limit, env);
 };
 
@@ -134,7 +134,7 @@ const jsonLookupFor = (proj: Proj, cellSchema: SchemaNode | undefined): Unwrappe
   return pathArg?.k === "str" ? schemaLookupAtPath(cellSchema, pathArg.val) : null;
 };
 
-const projColType = (proj: Proj, type: ColType, lookup: UnwrappedSchemaMeta | null): ColType => {
+const projColType = (proj: Proj, type: RegistryColumnType, lookup: UnwrappedSchemaMeta | null): RegistryColumnType => {
   if (unwrapSqlExpr(proj.expr).k === "cast") return type;
   return lookup !== null ? schemaColumnType(lookup.node) : type;
 };
@@ -159,7 +159,7 @@ const buildCols = (
   cellSchema: SchemaNode | undefined,
   cteCols: ReadonlyMap<string, RegistryViewColumn>,
 ): readonly RegistryViewColumn[] =>
-  projEntries.map(({ proj, type }) => {
+  projEntries.map(({ proj, col_type }) => {
     const lookup = jsonLookupFor(proj, cellSchema);
     const expr = unwrapSqlExpr(proj.expr);
     const inherited = expr.k === "col" ? cteCols.get(expr.name) : undefined;
@@ -168,7 +168,7 @@ const buildCols = (
     const values = projColValues(proj, lookup);
     return {
       name: proj.alias,
-      type: projColType(proj, type, lookup),
+      type: projColType(proj, col_type, lookup),
       field_class: projFieldClass(proj.alias, keyCol, lookup),
       ...(lookup?.wrapped ? { nullable: true } : {}),
       ...(values !== undefined ? { values } : {}),
@@ -193,45 +193,45 @@ function proveSelectAt(input: {
     initialCtes,
   );
   const ast = parsed.value;
-  const env: CheckEnv = { viewId, ...buildSourceEnv(viewId, ast) };
+  const env: CheckEnv = { view_id: viewId, ...buildSourceEnv(viewId, ast) };
   const projEntries = buildProjEntries(viewId, ast, env);
-  const aliasEnv: CheckEnv = { ...env, aliases: fromEntries(projEntries.map((e) => [e.proj.alias, e.type])) };
+  const aliasEnv: CheckEnv = { ...env, aliases: fromEntries(projEntries.map((e) => [e.proj.alias, e.col_type])) };
   assertOnWhereTypes(ast, env);
   const whereConj = ast.where === null ? [] : conjuncts(ast.where);
   assertScopeGuards(viewId, ast, env, whereConj);
   assertRestTypes(ast, env, aliasEnv);
   const cteList = ast.sources.flatMap((s) => (s.kind === "cte" ? [s.sub] : []));
   const cteCols = new Map(cteList.flatMap((c) => c.cols.map((col): readonly [string, RegistryViewColumn] => [col.name, col])));
-  const cellTypeVal = sqlCellTypeOf(whereConj) ?? cteList.find((c) => c.keyCell !== undefined)?.keyCell ?? directives["cell"];
-  const keyCell = cellTypeVal !== undefined && hasOwn(stateSchemas, cellTypeVal) ? cellTypeVal : undefined;
-  const cellSchema = keyCell !== undefined ? stateSchemas[keyCell] : undefined;
+  const cellTypeVal = sqlCellTypeOf(whereConj) ?? cteList.find((c) => c.key_cell !== undefined)?.key_cell ?? directives["cell"];
+  const key_cell = cellTypeVal !== undefined && hasOwn(stateSchemas, cellTypeVal) ? cellTypeVal : undefined;
+  const cellSchema = key_cell !== undefined ? stateSchemas[key_cell] : undefined;
   assertNoWholeJsonColsCore(viewId, ast);
-  assertJsonExtractPathsCore(viewId, ast, keyCell, cellSchema);
+  assertJsonExtractPathsCore(viewId, ast, key_cell, cellSchema);
   assertProjectionsCore(viewId, ast, directives["key"]);
   const outerCursor = isOuter
     ? assertOuterCursor(viewId, ast, projEntries, whereConj)
-    : { keyCol: projEntries[0]?.proj.alias ?? "", priorityCol: undefined };
-  const cols = buildCols(projEntries, outerCursor.keyCol, cellSchema, cteCols);
-  const optionalParams = [...new Set([...optionalParamsOf(whereConj), ...cteList.flatMap((c) => c.optionalParams)])].sort(cmpLex);
+    : { key_col: projEntries[0]?.proj.alias ?? "", priority_col: undefined };
+  const cols = buildCols(projEntries, outerCursor.key_col, cellSchema, cteCols);
+  const optional_params = [...new Set([...optionalParamsOf(whereConj), ...cteList.flatMap((c) => c.optional_params)])].sort(cmpLex);
   const paramMap = new Map(
-    [...cteList.flatMap((c) => c.params), ...collectViewParamsCore(ast, optionalParams, env.allCols, cellSchema)].map((p) => [p.name, p]),
+    [...cteList.flatMap((c) => c.params), ...collectViewParamsCore(ast, optional_params, env.all_cols, cellSchema)].map((p) => [p.name, p]),
   );
   const rootOnly =
     ast.sources.some(
-      (src) => (src.kind === "table" && ROOT_ONLY_TABLES.includes(src.table)) || (src.kind !== "table" && src.sub.rootOnly),
+      (src) => (src.kind === "table" && ROOT_ONLY_TABLES.includes(src.table)) || (src.kind !== "table" && src.sub.root_only),
     ) ||
-    objectValues(parsed.ownCtes).some((c) => c.rootOnly) ||
-    cteList.some((c) => c.rootOnly);
+    objectValues(parsed.ownCtes).some((c) => c.root_only) ||
+    cteList.some((c) => c.root_only);
   return {
     value: {
       cols,
-      keyCol: outerCursor.keyCol,
-      keyCell,
-      priorityCol: outerCursor.priorityCol,
-      optionalParams,
+      key_col: outerCursor.key_col,
+      key_cell,
+      priority_col: outerCursor.priority_col,
+      optional_params,
       params: [...paramMap.values()].sort((a, b) => cmpLex(a.name, b.name)),
       distinct: ast.distinct,
-      rootOnly,
+      root_only: rootOnly,
       ast,
       ctes: parsed.ownCtes,
     },
@@ -270,7 +270,7 @@ const collectCellTypeRefsSelect = (select: ProvenSelect): readonly string[] => {
     ...refs,
     ...select.ast.sources.flatMap((source) => (source.kind === "table" ? [] : collectCellTypeRefsSelect(source.sub))),
     ...Object.values(select.ctes).flatMap((cte) => collectCellTypeRefsSelect(cte)),
-    ...(select.keyCell === undefined ? [] : [select.keyCell]),
+    ...(select.key_cell === undefined ? [] : [select.key_cell]),
   ];
 };
 
@@ -298,15 +298,15 @@ export function proveViewEntryWithRefsCore(
   const canonicalSql =
     directivePrefix.length > 0 ? `${directivePrefix}\n${emitProvenSelectCore(proven.value)}` : emitProvenSelectCore(proven.value);
   const entry: ProvenViewEntry = {
-    key_col: resolved.keyCol,
-    ...optField("key_cell", resolved.keyCell),
-    ...optField("priority_col", resolved.priorityCol),
-    optional_params: resolved.optionalParams,
+    key_col: resolved.key_col,
+    ...optField("key_cell", resolved.key_cell),
+    ...optField("priority_col", resolved.priority_col),
+    optional_params: resolved.optional_params,
     params: resolved.params,
-    fence_cols: resolved.fenceCols.length > 0 ? resolved.fenceCols : [resolved.keyCol],
+    fence_cols: resolved.fence_cols.length > 0 ? resolved.fence_cols : [resolved.key_col],
     volatile_cols: proven.value.cols.filter((c) => c.field_class === "volatile").map((c) => c.name),
     secret_cols: proven.value.cols.filter((c) => c.field_class === "secret").map((c) => c.name),
-    root_only: proven.value.rootOnly,
+    root_only: proven.value.root_only,
     columns: proven.value.cols,
     canonical_sql: canonicalSql,
     distinct: proven.value.distinct,
@@ -317,75 +317,9 @@ export function proveViewEntryWithRefsCore(
   const refs = new Set<string>([
     ...collectCellTypeRefsSelect(proven.value),
     ...(directives["cell"] === undefined ? [] : [directives["cell"]]),
-    ...(resolved.keyCell === undefined ? [] : [resolved.keyCell]),
+    ...(resolved.key_cell === undefined ? [] : [resolved.key_cell]),
   ]);
   return { entry, cell_type_refs: [...refs].sort(cmpLex) };
-}
-
-export const proveViewEntryCore = (
-  id: string,
-  sql: string,
-  schemas: Readonly<Record<string, SchemaNode>>,
-  exp?: ViewSpec,
-): ProvenViewEntry => proveViewEntryWithRefsCore(id, sql, schemas, exp).entry;
-
-const CAST_SQL: Readonly<Record<ColType, string>> = {
-  int: "INTEGER",
-  number: "REAL",
-  string: "TEXT",
-  boolean: "INTEGER",
-  json: "TEXT",
-};
-
-const BIN_SQL: Readonly<Record<string, string>> = {
-  and: "AND",
-  or: "OR",
-  like: "LIKE",
-  not_like: "NOT LIKE",
-};
-
-const quoteStr = (val: string): string => `'${val.replaceAll("'", "''")}'`;
-
-const emitNum = (val: number): string => {
-  if (!Number.isFinite(val)) failCore(DiagCode.E_VERIFY_VIEW, `non-finite numeric literal in proven view SQL: ${val}`, "cell");
-  return String(val);
-};
-
-function emitExprCore(expr: Expr): string {
-  switch (expr.k) {
-    case "col":
-      return expr.tbl !== null ? `${expr.tbl}.${expr.name}` : expr.name;
-    case "param":
-      return `:${expr.name.toLowerCase()}`;
-    case "str":
-      return quoteStr(expr.val);
-    case "num":
-      return emitNum(expr.val);
-    case "null":
-      return "NULL";
-    case "star":
-      return "*";
-    case "paren":
-      return emitExprCore(expr.expr);
-    case "not":
-      return `(NOT ${emitExprCore(expr.expr)})`;
-    case "neg":
-      return `(-${emitExprCore(expr.expr)})`;
-    case "bin":
-      return `(${emitExprCore(expr.left)} ${BIN_SQL[expr.op] ?? expr.op} ${emitExprCore(expr.right)})`;
-    case "is_null":
-      return `(${emitExprCore(expr.expr)} IS ${expr.negated ? "NOT " : ""}NULL)`;
-    case "in":
-      return `(${emitExprCore(expr.expr)} ${expr.negated ? "NOT " : ""}IN (${expr.items.map(emitExprCore).join(", ")}))`;
-    case "call":
-      return `${expr.name}(${expr.args.map(emitExprCore).join(", ")})`;
-    case "cast":
-      return `CAST(${emitExprCore(expr.expr)} AS ${CAST_SQL[expr.toType]})`;
-    case "case": {
-      const branches = expr.branches.map((b) => `WHEN ${emitExprCore(b.when)} THEN ${emitExprCore(b.thenExpr)}`).join(" ");
-      return `(CASE ${branches}${expr.elseExpr !== null ? ` ELSE ${emitExprCore(expr.elseExpr)}` : ""} END)`;
-    }
-  }
 }
 
 const emitSource = (src: TableSrc): string => {
@@ -398,15 +332,16 @@ const emitFrom = (ast: SelectAst): string => {
   const first = ast.sources[0];
   if (first === undefined) failCore(DiagCode.E_VERIFY_VIEW, "proven view SQL has no source", "cell");
   const joins = ast.sources.slice(1).map((src, i) => {
-    const on = ast.onExprs[i];
-    return ` JOIN ${emitSource(src)}${on !== undefined ? ` ON ${emitExprCore(on)}` : ""}`;
+    const on = ast.on_exprs[i];
+    return ` JOIN ${emitSource(src)}${on !== undefined ? ` ON ${emitSqlExprCore(on)}` : ""}`;
   });
   return `FROM ${emitSource(first)}${joins.join("")}`;
 };
 
-const optClause = (kw: string, expr: Expr | null): string => (expr !== null ? ` ${kw} ${emitExprCore(expr)}` : "");
+const optClause = (kw: string, expr: Expr | null): string => (expr !== null ? ` ${kw} ${emitSqlExprCore(expr)}` : "");
 
-const listClause = (kw: string, exprs: readonly Expr[]): string => (exprs.length > 0 ? ` ${kw} ${exprs.map(emitExprCore).join(", ")}` : "");
+const listClause = (kw: string, exprs: readonly Expr[]): string =>
+  exprs.length > 0 ? ` ${kw} ${exprs.map(emitSqlExprCore).join(", ")}` : "";
 
 function emitProvenSelectCore(proven: ProvenSelect): string {
   const ast = proven.ast;
@@ -415,12 +350,12 @@ function emitProvenSelectCore(proven: ProvenSelect): string {
     cteNames.length > 0
       ? `WITH ${cteNames.map((name) => `${name} AS (${emitProvenSelectCore(proven.ctes[name] ?? proven)})`).join(", ")} `
       : "";
-  const projs = ast.projs.map((p) => `${emitExprCore(p.expr)} AS ${p.alias}`).join(", ");
+  const projs = ast.projs.map((p) => `${emitSqlExprCore(p.expr)} AS ${p.alias}`).join(", ");
   const order =
-    ast.orderBy.length > 0 ? ` ORDER BY ${ast.orderBy.map((o) => `${emitExprCore(o.expr)} ${o.dir.toUpperCase()}`).join(", ")}` : "";
+    ast.order_by.length > 0 ? ` ORDER BY ${ast.order_by.map((o) => `${emitSqlExprCore(o.expr)} ${o.dir.toUpperCase()}`).join(", ")}` : "";
   return (
     `${withPart}SELECT ${ast.distinct ? "DISTINCT " : ""}${projs} ${emitFrom(ast)}` +
-    `${optClause("WHERE", ast.where)}${listClause("GROUP BY", ast.groupBy)}${optClause("HAVING", ast.having)}` +
+    `${optClause("WHERE", ast.where)}${listClause("GROUP BY", ast.group_by)}${optClause("HAVING", ast.having)}` +
     `${order}${optClause("LIMIT", ast.limit)}`
   );
 }

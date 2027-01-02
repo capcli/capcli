@@ -24,7 +24,7 @@ import {
 } from "../src/rpc-socket.wire.js";
 import { createDaemonRpcLineHandler, trustedUidFromPeer } from "../src/rpc.wire.js";
 
-import { buildParsedCommandFromTransport } from "../src/dispatch.wire.js";
+import { parseTransportInvocationCore } from "../src/dispatch.wire.js";
 import { classifySyncError, mapViewSigCode } from "../src/sync.core.js";
 
 const roots: string[] = [];
@@ -46,7 +46,7 @@ describe("kernel peerUid enforcement", () => {
       seen.push(peerUid);
       return { state_modified: false, data: {} };
     });
-    const spoofed = JSON.stringify({ kind: "control", verb: "down", payload: {}, permit_token: null, hostUid: 0 });
+    const spoofed = JSON.stringify({ kind: "control", verb: "down", payload: {}, permit_token: null, host_uid: 0 });
     await expect(handler(spoofed, 4242)).rejects.toThrow(/unknown RPC control frame key/);
     expect(seen).toEqual([]);
     const valid = JSON.stringify({ kind: "control", verb: "down", payload: {}, permit_token: null });
@@ -75,7 +75,7 @@ describe("kernel peerUid enforcement", () => {
           unix: sockPath,
           socket: {
             open(sock) {
-              sock.write(`${JSON.stringify({ kind: "control", verb: "down", payload: {}, permit_token: null, hostUid: 0 })}\n`);
+              sock.write(`${JSON.stringify({ kind: "control", verb: "down", payload: {}, permit_token: null, host_uid: 0 })}\n`);
             },
             data(_sock, chunk) {
               clearTimeout(timer);
@@ -291,7 +291,7 @@ describe("ParsedCommand discrimination", () => {
   });
 
   test("emit options carry emit-only fields, no status fields", () => {
-    const parsed = buildParsedCommandFromTransport("emit", input("emit", { target: "cell.msg", dedup_key: "ck_1", wait: true }));
+    const parsed = parseTransportInvocationCore("emit", input("emit", { target: "cell.msg", dedup_key: "ck_1", wait: true })).parsed;
     expect(parsed.verb).toBe("emit");
     if (parsed.verb !== "emit") throw new Error("expected emit");
     expect(parsed.options.dedup_key).toBe("ck_1");
@@ -302,7 +302,7 @@ describe("ParsedCommand discrimination", () => {
   });
 
   test("status options carry status-only fields, no emit fields", () => {
-    const parsed = buildParsedCommandFromTransport("status", input("status", { caps: true, slice: "escrow_order" }));
+    const parsed = parseTransportInvocationCore("status", input("status", { caps: true, slice: "escrow_order" })).parsed;
     if (parsed.verb !== "status") throw new Error("expected status");
     expect(parsed.options.caps).toBe(true);
     expect(parsed.options.slice).toBe("escrow_order");
@@ -311,18 +311,21 @@ describe("ParsedCommand discrimination", () => {
   });
 
   test("init and permit and data narrow to their own options", () => {
-    const init = buildParsedCommandFromTransport("init", input("init", { mirror: "s3://bucket/prefix", seed: true }));
+    const init = parseTransportInvocationCore("init", input("init", { mirror: "s3://bucket/prefix", seed: true })).parsed;
     if (init.verb !== "init") throw new Error("expected init");
     expect(init.options.mirror).toBe("s3://bucket/prefix");
     expect(Object.hasOwn(init.options, "rights")).toBe(false);
 
-    const permit = buildParsedCommandFromTransport("permit", input("permit", { sub: "grant", rights: ["verify"], turn_budget: 5 }));
+    const permit = parseTransportInvocationCore("permit", input("permit", { sub: "grant", rights: ["verify"], turn_budget: 5 })).parsed;
     if (permit.verb !== "permit") throw new Error("expected permit");
     expect(permit.options.rights).toEqual(["verify"]);
     expect(permit.options.turn_budget).toBe(5);
     expect(Object.hasOwn(permit.options, "mirror")).toBe(false);
 
-    const data = buildParsedCommandFromTransport("data", input("data", { sub: "blob-get", arg: "abc", out: "f.bin" }));
+    const data = parseTransportInvocationCore("data", {
+      ...input("data", { sub: "blob-get", arg: "abc" }),
+      headers: { "x-capcli-out": "f.bin" },
+    }).parsed;
     if (data.verb !== "data") throw new Error("expected data");
     expect(Object.hasOwn(data.options, "mirror")).toBe(false);
     expect(data.positional).toEqual(["blob-get", "abc"]);
@@ -348,12 +351,12 @@ describe("VerbResult discrimination", () => {
 describe("prometheus rendering from numeric snapshot", () => {
   test("exact metric names, types, order, trailing newline", () => {
     const text = renderPrometheusMetrics({
-      quarantinedCells: 2,
-      dlqDepth: 3,
-      ambiguousIo: 1,
-      secretLeaks: 4,
-      walBytes: 4096,
-      freeDiskPct: 87.5,
+      quarantined_cells: 2,
+      dlq_depth: 3,
+      ambiguous_io: 1,
+      secret_leaks: 4,
+      wal_bytes: 4096,
+      free_disk_pct: 87.5,
     });
     expect(text).toBe(
       [

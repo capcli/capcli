@@ -62,7 +62,7 @@ describe("strict transport arg shape", () => {
       handler(
         JSON.stringify({
           kind: "transport",
-          archive: { entries: [], sliceCell: null, bogus: 1 },
+          archive: { entries: [], slice_cell: null, bogus: 1 },
           input: { command: "verify", args: {}, sync: {}, headers: {}, trace_id: "t", auth_header: null },
         }),
         null,

@@ -41,9 +41,9 @@ import type {
 import type { OperatorHttpRequest, PinnedHttpRequest, PinnedHttpResponse } from "@capcli/runtime";
 
 export interface BootPragmaSnapshot {
-  readonly journalMode: string;
+  readonly journal_mode: string;
   readonly synchronous: number;
-  readonly userVersion: number;
+  readonly user_version: number;
 }
 
 export interface ScopedBlobRecord {
@@ -73,9 +73,9 @@ interface ModuleTargetFields {
 
 export interface AdmissionContext extends ModuleTargetFields {
   readonly instanceEnv: RuntimeEnv;
-  readonly resolvedTarget: string;
-  readonly cellType: string;
-  readonly partitionKey: string;
+  readonly resolved_target: string;
+  readonly cell_type: string;
+  readonly partition_key: string;
   readonly liveEpoch: number;
   readonly fenceCols: readonly string[];
   readonly targetKey: string;
@@ -85,7 +85,7 @@ export interface AdmissionContext extends ModuleTargetFields {
   readonly permitRevoked?: boolean | undefined;
   readonly permitBudget?: number | undefined;
   readonly requiredRight: string;
-  readonly rootId: string;
+  readonly root_id: string;
   readonly corrTurnCount: number;
   readonly turnBudgetCeiling: number | null;
   readonly queueFull: boolean;
@@ -103,9 +103,9 @@ export interface TurnRows {
 }
 
 export interface ClaimedTurnContext {
-  readonly cellType: string;
+  readonly cell_type: string;
   readonly cellMode: CellMode;
-  readonly partitionKey: string;
+  readonly partition_key: string;
   readonly quarantined?: boolean | undefined;
   readonly cellTaint: Taint;
   readonly lastTs: number;
@@ -128,7 +128,7 @@ export interface ClaimedTurnContext {
   readonly wireBytesCeiling: number;
   readonly fenceSpec: ViewFenceSpec | null;
   readonly liveEpoch: number;
-  readonly expectedEpoch?: number | undefined;
+  readonly expected_epoch?: number | undefined;
   readonly stateSchema: SchemaNode | null;
   readonly inputSchema: SchemaNode | null;
   readonly outboundSchemas: Readonly<Record<string, SchemaNode>>;
@@ -149,14 +149,14 @@ export interface ClaimedTurnContext {
 type TurnCellWriteMode = "set" | "delete";
 
 export interface TurnCellWritePlan {
-  readonly cellType: string;
-  readonly scopeKey: string;
-  readonly partitionKey: string;
+  readonly cell_type: string;
+  readonly scope_key: string;
+  readonly partition_key: string;
   readonly mode: TurnCellWriteMode;
   readonly nextJsonState: string | null;
   readonly nextTaint: Taint;
   readonly nextEpoch: number;
-  readonly schemaVer: number;
+  readonly schema_ver: number;
   readonly lastTs: number;
 }
 
@@ -170,7 +170,7 @@ interface CancelMatchFact {
 
 export interface TurnCommitPlan {
   readonly postStateJson: string | null;
-  readonly signalId: string;
+  readonly signal_id: string;
   readonly terminalStatus: TurnTerminalStatus;
   readonly cancelTargetPrefix: string;
   readonly cellWrite: TurnCellWritePlan | null;
@@ -183,13 +183,13 @@ export interface TurnCommitPlan {
 type TurnFaultSignalStatus = "queued" | "dlq" | "cancelled_revoked" | "expired";
 
 interface QuarantineCellFact {
-  readonly cellType: string;
-  readonly scopeKey: string;
-  readonly partitionKey: string;
+  readonly cell_type: string;
+  readonly scope_key: string;
+  readonly partition_key: string;
 }
 
 export interface TurnFaultPlan {
-  readonly signalId: string;
+  readonly signal_id: string;
   readonly nextSignalStatus: TurnFaultSignalStatus;
   readonly nextDeliverAt: number;
   readonly quarantineCell: QuarantineCellFact | null;
@@ -199,20 +199,13 @@ export interface TurnFaultPlan {
   readonly journalRow: JournalInsert;
 }
 
-export interface PendingCellUpcastRow {
-  readonly cellType: string;
-  readonly scopeKey: string;
-  readonly partitionKey: string;
-  readonly stateEpoch: number;
-  readonly schemaVer: number;
-  readonly jsonState: string;
-}
+export type PendingCellUpcastRow = Pick<CellRow, "cell_type" | "scope_key" | "partition_key" | "state_epoch" | "schema_ver" | "json_state">;
 
 export interface PendingSignalUpcastRow {
-  readonly signalId: string;
+  readonly signal_id: string;
   readonly target: string;
-  readonly schemaVer: number;
-  readonly payloadRef: string;
+  readonly schema_ver: number;
+  readonly payload_ref: string;
 }
 
 export interface PreTurnPolicyInput extends ModuleTargetFields {
@@ -224,14 +217,14 @@ export interface PreTurnPolicyInput extends ModuleTargetFields {
   readonly rootBudget: number;
   readonly continuation: boolean;
   readonly permitScopeKey: string;
-  readonly scopeKey: string;
+  readonly scope_key: string;
   readonly requiredRight?: string | undefined;
   readonly permitRights: readonly string[];
   readonly taint: Taint;
   readonly requireClean: boolean;
   readonly target: string;
   readonly cellQuarantined?: boolean | undefined;
-  readonly expectedEpoch?: number | undefined;
+  readonly expected_epoch?: number | undefined;
   readonly liveEpoch: number;
   readonly fenceViewId?: string | undefined;
   readonly fenceMatch?: boolean | undefined;
@@ -267,14 +260,14 @@ export interface S3Credentials {
   readonly endpoint?: string | undefined;
 }
 
-type S3TransportRequest = Omit<OperatorHttpRequest, "headers" | "body" | "timeoutMs" | "overflowMessage"> &
-  Pick<PinnedHttpRequest, "headers" | "body" | "https_only" | "timeoutMs">;
+type S3TransportRequest = Omit<OperatorHttpRequest, "headers" | "body" | "timeout_ms" | "overflow_message"> &
+  Pick<PinnedHttpRequest, "headers" | "body" | "https_only" | "timeout_ms">;
 
 export type S3TransportFn = (req: S3TransportRequest) => Promise<PinnedHttpResponse>;
 
 export interface S3Deps {
   readonly credentials: S3Credentials;
-  readonly nowMs: ClockFn;
+  readonly now_ms: ClockFn;
   readonly transport?: S3TransportFn | undefined;
 }
 
@@ -285,7 +278,7 @@ export interface MirrorTarget {
 
 export interface MirrorBinding extends MirrorTarget {
   readonly lease: MirrorLease;
-  readonly onLease?: ((lease: MirrorLease) => void) | undefined;
+  readonly on_lease?: ((lease: MirrorLease) => void) | undefined;
 }
 
 export type WorkerMode = "turn" | "upcast";
@@ -298,13 +291,13 @@ export interface WorkerRunOptions {
 export interface ApprovalGateCandidateFact {
   readonly target: string;
   readonly payload: JcsObject;
-  readonly expectedEpoch: number;
-  readonly scopeKey: string;
-  readonly requireRight: string;
-  readonly messageName: string;
-  readonly messageSpec: CellMessageManifest;
+  readonly expected_epoch: number;
+  readonly scope_key: string;
+  readonly require_right: string;
+  readonly message_name: string;
+  readonly message_spec: CellMessageManifest;
   readonly transitions: readonly TransitionPair[];
-  readonly stateStatus: string | null;
+  readonly state_status: string | null;
 }
 
 export type VaultScanFn = (text: string) => Promise<VaultScanResponse>;
@@ -319,43 +312,43 @@ export type EngineExecDeps =
   | {
       readonly mode: "isolated";
       readonly mirror: MirrorBinding | null;
-      readonly vaultScan: VaultScanFn;
-      readonly sqlViewQuery: SqlViewQueryFn | null;
-      readonly requireVaultScan: boolean;
+      readonly vault_scan: VaultScanFn;
+      readonly sql_view_query: SqlViewQueryFn | null;
+      readonly require_vault_scan: boolean;
     }
   | {
       readonly mode: "embedded";
       readonly mirror: MirrorBinding | null;
-      readonly vaultScan: VaultScanFn | null;
-      readonly sqlViewQuery: SqlViewQueryFn;
-      readonly requireVaultScan: boolean;
+      readonly vault_scan: VaultScanFn | null;
+      readonly sql_view_query: SqlViewQueryFn;
+      readonly require_vault_scan: boolean;
     }
   | {
       readonly mode: "governance_snapshot";
       readonly mirror: null;
-      readonly vaultScan: VaultScanFn | null;
-      readonly sqlViewQuery: SqlViewQueryFn | null;
-      readonly requireVaultScan: boolean;
+      readonly vault_scan: VaultScanFn | null;
+      readonly sql_view_query: SqlViewQueryFn | null;
+      readonly require_vault_scan: boolean;
     };
 
 export interface DedupSignalInput {
-  readonly scopeKey: string;
-  readonly resolvedTarget: string;
-  readonly auditPayloadJson: string;
-  readonly idempotencyKey: string;
-  readonly dedupGlobal?: boolean | undefined;
+  readonly scope_key: string;
+  readonly resolved_target: string;
+  readonly audit_payload_json: string;
+  readonly idempotency_key: string;
+  readonly dedup_global?: boolean | undefined;
 }
 
 export interface AdmittedSignalInput extends DedupSignalInput {
-  readonly signalId: string;
-  readonly permitId: string;
-  readonly rootId: string;
-  readonly corrId: string;
+  readonly signal_id: string;
+  readonly permit_id: string;
+  readonly root_id: string;
+  readonly corr_id: string;
   readonly priority: SignalInsert["priority"];
-  readonly schemaVer: number;
-  readonly preconditionJson: string | null;
+  readonly schema_ver: number;
+  readonly precondition_json: string | null;
   readonly taint: Taint;
-  readonly auditMetaJson: string | null;
+  readonly audit_meta_json: string | null;
 }
 
 export interface PreparedTurnContext {
@@ -366,58 +359,32 @@ export interface PreparedTurnContext {
 }
 
 export interface EngineStore {
-  readonly dbPath: string;
+  readonly db_path: string;
   readonly close: () => void;
 }
 
 export type OpenEngineStoreOptions =
-  | { readonly kind: "bootstrap"; readonly mustExist?: boolean | undefined }
+  | { readonly kind: "bootstrap"; readonly must_exist?: boolean | undefined }
   | {
       readonly kind: "existing" | "readonly";
-      readonly requestedEnv?: RuntimeEnv | undefined;
-      readonly workspaceDir?: string | undefined;
-      readonly stateDir?: string | undefined;
-      readonly allowDrift?: boolean | undefined;
+      readonly requested_env?: RuntimeEnv | undefined;
+      readonly workspace_dir?: string | undefined;
+      readonly state_dir?: string | undefined;
+      readonly allow_drift?: boolean | undefined;
     };
-
-export interface CorrSignalRecord {
-  readonly signalId: string;
-  readonly target: string;
-  readonly status: string;
-  readonly attempts: number;
-  readonly deliverAt: number;
-  readonly leasedUntil: number | null;
-}
 
 export interface TransitionCountRecord {
   readonly message: string;
-  readonly fromStatus: string | null;
-  readonly toStatus: string;
+  readonly from_status: string | null;
+  readonly to_status: string;
   readonly count: number;
 }
 
-export interface CellCountRecord {
-  readonly cellType: string;
-  readonly rows: number;
-  readonly statusCounts: Readonly<Record<string, number>>;
-  readonly quarantined: number;
-  readonly dlq: number;
-}
-
-export interface EngineMetricsSnapshot {
-  readonly quarantinedCells: number;
-  readonly dlqDepth: number;
-  readonly ambiguousIo: number;
-  readonly secretLeaks: number;
-  readonly walBytes: number;
-  readonly freeDiskPct: number;
-}
-
 export interface EngineScopedCounts {
-  readonly quarantinedCells: number;
-  readonly dlqDepth: number;
-  readonly ambiguousIo: number;
-  readonly statusCells: number;
+  readonly quarantined_cells: number;
+  readonly dlq_depth: number;
+  readonly ambiguous_io: number;
+  readonly status_cells: number;
 }
 
 export interface CellRow {
@@ -514,17 +481,17 @@ export interface ServerEntry {
   readonly config: ServerConfig;
   readonly status: ServerStatus;
   readonly health: ServerHealth | null;
-  readonly registeredAtMs: number | null;
-  readonly restartAttempts: number;
+  readonly registered_at_ms: number | null;
+  readonly restart_attempts: number;
   readonly views: readonly string[];
-  readonly lastExitCode: number | null;
-  readonly lastCrashAt: number | null;
+  readonly last_exit_code: number | null;
+  readonly last_crash_at: number | null;
 }
 
 export interface SchemaStateCore {
-  readonly userVersion: number;
-  readonly tableCount: number;
-  readonly schemaSql: readonly string[];
+  readonly user_version: number;
+  readonly table_count: number;
+  readonly schema_sql: readonly string[];
 }
 
 type SqlRowOf<T> = {
@@ -542,6 +509,7 @@ export type CorrIdSqlRow = Pick<SignalSqlRow, "id" | "corr_id">;
 export type BlobScopeSqlRow = Pick<BlobRefRow, "scope_key">;
 export type SignalIdTargetSqlRow = Pick<SignalSqlRow, "id" | "target" | "schema_ver" | "payload_ref">;
 export type StaleSignalSqlRow = Pick<SignalSqlRow, "id" | "target" | "schema_ver">;
+export type ReplySourceSqlRow = Pick<SignalSqlRow, "permit_id" | "root_id" | "corr_id" | "priority" | "schema_ver" | "taint">;
 
 export interface TransitionGroupSqlRow {
   readonly target: string;

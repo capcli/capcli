@@ -6,10 +6,10 @@ import { createIpcServerRouter, createWireClient, encodeQuarantineEntry } from "
 const transportReturning = (raw: Uint8Array): WireTransport => ({
   request: async () => raw,
   serve: async () => ({ stop: async () => undefined }),
-  loadCursor: async () => null,
-  saveCursorAtomic: async () => undefined,
-  appendQuarantine: async () => undefined,
-  countQuarantine: async () => 0,
+  load_cursor: async () => null,
+  save_cursor_atomic: async () => undefined,
+  append_quarantine: async () => undefined,
+  count_quarantine: async () => 0,
   sleep: async () => undefined,
 });
 
@@ -76,32 +76,34 @@ describe("ipc router param validation", () => {
   };
   test("partial and multi frame inputs become error frames", async () => {
     const frame = encodeIpcFrame({ id: "1", method: "health", params: {} });
-    const partial = decode(await router.handleFrame(frame.slice(0, 2)));
+    const partial = decode(await router.handle_frame(frame.slice(0, 2)));
     expect(partial.ok).toBe(false);
     expect(partial.error?.message).toContain("exactly one frame");
-    const multi = decode(await router.handleFrame(new Uint8Array([...frame, ...frame])));
+    const multi = decode(await router.handle_frame(new Uint8Array([...frame, ...frame])));
     expect(multi.ok).toBe(false);
   });
   test("repair drop_poison must be boolean", async () => {
     const frame = encodeIpcFrame({ id: "1", method: "repair", params: { provider: "p1", drop_poison: "yes" } });
-    const res = decode(await router.handleFrame(frame));
+    const res = decode(await router.handle_frame(frame));
     expect(res.ok).toBe(false);
     expect(res.error?.message).toContain("drop_poison must be a boolean");
   });
   test("query.route numeric params and params object validation", async () => {
     const base = { provider: "p1", view: "v1", scope_key: "t1", params: {} };
-    const badLimit = decode(await router.handleFrame(encodeIpcFrame({ id: "1", method: "query.route", params: { ...base, limit: "10" } })));
+    const badLimit = decode(
+      await router.handle_frame(encodeIpcFrame({ id: "1", method: "query.route", params: { ...base, limit: "10" } })),
+    );
     expect(badLimit.error?.message).toContain("limit must be an integer");
     const badSeq = decode(
-      await router.handleFrame(encodeIpcFrame({ id: "1", method: "query.route", params: { ...base, min_commit_seq: "3" } })),
+      await router.handle_frame(encodeIpcFrame({ id: "1", method: "query.route", params: { ...base, min_commit_seq: "3" } })),
     );
     expect(badSeq.error?.message).toContain("min_commit_seq must be an integer");
     const badParams = decode(
-      await router.handleFrame(encodeIpcFrame({ id: "1", method: "query.route", params: { ...base, params: "nope" } })),
+      await router.handle_frame(encodeIpcFrame({ id: "1", method: "query.route", params: { ...base, params: "nope" } })),
     );
     expect(badParams.error?.message).toContain("params must be a plain object");
     const good = decode(
-      await router.handleFrame(encodeIpcFrame({ id: "1", method: "query.route", params: { ...base, limit: 10, min_commit_seq: 3 } })),
+      await router.handle_frame(encodeIpcFrame({ id: "1", method: "query.route", params: { ...base, limit: 10, min_commit_seq: 3 } })),
     );
     expect(good.ok).toBe(true);
   });

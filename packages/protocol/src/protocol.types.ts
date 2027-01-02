@@ -569,16 +569,16 @@ export interface WireServerHandle {
 }
 
 export interface WireQuarantineSleep<TEntry> {
-  readonly appendQuarantine: (entry: TEntry) => Promise<void>;
-  readonly countQuarantine: () => Promise<number>;
+  readonly append_quarantine: (entry: TEntry) => Promise<void>;
+  readonly count_quarantine: () => Promise<number>;
   readonly sleep: (ms: number) => Promise<void>;
 }
 
 export interface WireTransport extends WireQuarantineSleep<string> {
   readonly request: (frame: Uint8Array) => Promise<Uint8Array>;
   readonly serve: (handler: (frame: Uint8Array) => Promise<Uint8Array>) => Promise<WireServerHandle>;
-  readonly loadCursor: () => Promise<string | null>;
-  readonly saveCursorAtomic: (text: string) => Promise<void>;
+  readonly load_cursor: () => Promise<string | null>;
+  readonly save_cursor_atomic: (text: string) => Promise<void>;
   readonly token?: string | undefined;
-  readonly compareToken?: ((expected: string, presented: string) => boolean) | undefined;
+  readonly compare_token?: ((expected: string, presented: string) => boolean) | undefined;
 }

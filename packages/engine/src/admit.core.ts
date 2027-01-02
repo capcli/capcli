@@ -24,6 +24,7 @@ import {
   isPrivateModuleTargetCore,
   objectValues,
   parseSignalTarget,
+  resolveModuleFieldsCore,
   resolvePartition,
   safeTargetCellParts,
   validateSchemaNode,
@@ -45,7 +46,7 @@ import {
   parseRightsJsonCore,
   permitLivenessDenialsCore,
 } from "./permit.wire.js";
-import { moduleFieldsOfCore, resolveRegistry } from "./registry.core.js";
+import { resolveRegistry } from "./registry.core.js";
 
 const denial = (code: DiagnosticCode, remedy: string, measured?: number, ceiling?: number, culprit: Culprit = "caller"): PreTurnDenial => ({
   code,
@@ -88,7 +89,7 @@ export function assertFenceViewModuleCore(
   culprit?: Culprit | undefined,
 ): void {
   if (fenceViewId === undefined) return;
-  const fields = moduleFieldsOfCore(registry, "views", fenceViewId);
+  const fields = resolveModuleFieldsCore(registry, "views", fenceViewId);
   assertPrivateModuleTargetCore({
     entity: fenceViewId,
     target_module: fields.module,
@@ -108,7 +109,7 @@ export function moduleTopicOfCore(target: string): string | undefined {
 type AdmissionFenceInput =
   | {
       readonly kind: "epoch";
-      readonly expectedEpoch: number | undefined;
+      readonly expected_epoch: number | undefined;
       readonly liveEpoch: number;
       readonly targetKey: string;
       readonly fenceCols: readonly string[];
@@ -124,18 +125,18 @@ export function evaluateAdmissionFenceCore(input: AdmissionFenceInput): PreTurnD
     if (input.viewFence === null || input.actualResultSha256 === input.viewFence.expected_result_sha256) return null;
     return denial(DiagCode.E_CAS_DRIFT, `view fence ${input.viewFence.view_id} drifted`);
   }
-  if (input.expectedEpoch === undefined || input.expectedEpoch === input.liveEpoch) return null;
+  if (input.expected_epoch === undefined || input.expected_epoch === input.liveEpoch) return null;
   const remedy =
     input.fenceCols.length > 0
       ? `epoch mismatch on ${input.targetKey} [${input.fenceCols.join(",")}]`
-      : `epoch drifted: expected ${input.expectedEpoch}, live ${input.liveEpoch}`;
-  return denial(DiagCode.E_STALE_FENCE, remedy, input.liveEpoch, input.expectedEpoch);
+      : `epoch drifted: expected ${input.expected_epoch}, live ${input.liveEpoch}`;
+  return denial(DiagCode.E_STALE_FENCE, remedy, input.liveEpoch, input.expected_epoch);
 }
 
 const fenceDenialsCore = (input: PreTurnPolicyInput): readonly (PreTurnDenial | null)[] => [
   evaluateAdmissionFenceCore({
     kind: "epoch",
-    expectedEpoch: input.expectedEpoch,
+    expected_epoch: input.expected_epoch,
     liveEpoch: input.liveEpoch,
     targetKey: input.target,
     fenceCols: [],
@@ -167,32 +168,32 @@ export function buildAdmissionContextCore(
   const cell = parsed.kind === "cell" ? reg?.cells[parsed.cell_id] : undefined;
   const targetFields =
     parsed.kind === "cell"
-      ? moduleFieldsOfCore(reg, "cells", parsed.cell_id)
+      ? resolveModuleFieldsCore(reg, "cells", parsed.cell_id)
       : parsed.kind === "io"
-        ? moduleFieldsOfCore(reg, "resources", parsed.resource_id)
+        ? resolveModuleFieldsCore(reg, "resources", parsed.resource_id)
         : {};
   const permit = raw.permit;
   const msgSpec = parsed.kind === "cell" ? cell?.messages[parsed.msg_name] : undefined;
-  const partitionKey = resolvePartition({ parsed, concurrency: cell?.concurrency, payload }, "admission").partition_key ?? "";
-  if (parsed.kind === "cell" && cell?.concurrency.mode === "partitioned" && partitionKey.length === 0) {
+  const partition_key = resolvePartition({ parsed, concurrency: cell?.concurrency, payload }, "admission").partition_key ?? "";
+  if (parsed.kind === "cell" && cell?.concurrency.mode === "partitioned" && partition_key.length === 0) {
     failCore(DiagCode.E_CONTRACT_VIOLATION, `missing partition key ${cell.concurrency.partition_by} for ${parsed.cell_id}`, "caller");
   }
-  const resolvedTarget = admittedTarget(parsed, target, partitionKey);
+  const resolved_target = admittedTarget(parsed, target, partition_key);
   return {
     instanceEnv,
-    resolvedTarget,
-    cellType: cellTypeOf(parsed),
-    partitionKey,
+    resolved_target,
+    cell_type: cellTypeOf(parsed),
+    partition_key,
     liveEpoch: raw.liveEpoch,
     fenceCols: collectCellFenceCols(reg, parsed),
-    targetKey: partitionKey.length > 0 ? partitionKey : resolvedTarget,
+    targetKey: partition_key.length > 0 ? partition_key : resolved_target,
     permitScopeKey: permit?.scope_key ?? "",
     permitRights: permit === null ? [] : parseRightsJsonCore(permit.rights_json),
     permitMissing: permit === null,
     permitRevoked: permit?.revoked_at !== null && permit !== null,
     permitBudget: permit?.turn_budget,
-    requiredRight: msgSpec?.require_right ?? deriveRequiredRightCore(resolvedTarget),
-    rootId: permit?.root_id ?? "",
+    requiredRight: msgSpec?.require_right ?? deriveRequiredRightCore(resolved_target),
+    root_id: permit?.root_id ?? "",
     corrTurnCount: raw.corrTurnCount,
     turnBudgetCeiling: cell?.turn_budget_ceiling ?? null,
     queueFull: raw.queueFull,
@@ -206,31 +207,31 @@ export function buildAdmissionContextCore(
 
 export interface DeniedJournalInput {
   readonly target: string;
-  readonly scopeKey: string;
-  readonly permitId: string;
-  readonly corrId: string;
-  readonly signalId: string;
-  readonly errorCode: DiagnosticCode;
-  readonly inputJson: string;
-  readonly auditMetaJson: string | null;
-  readonly nowMs: number;
+  readonly scope_key: string;
+  readonly permit_id: string;
+  readonly corr_id: string;
+  readonly signal_id: string;
+  readonly error_code: DiagnosticCode;
+  readonly input_json: string;
+  readonly audit_meta_json: string | null;
+  readonly now_ms: number;
   readonly hmac: HmacFn;
 }
 
 export function buildDeniedJournalCore(input: DeniedJournalInput): JournalInsert {
-  const { target, scopeKey, permitId, corrId, signalId, errorCode, inputJson, auditMetaJson, nowMs, hmac } = input;
-  const { cell_type: cellType, partition_key: partitionKey } = safeTargetCellParts(target);
+  const { target, scope_key, permit_id, corr_id, signal_id, error_code, input_json, audit_meta_json, now_ms: nowMs, hmac } = input;
+  const { cell_type, partition_key } = safeTargetCellParts(target);
   return {
-    turn_id: deriveTurnUuid(permitId, signalId, 0, hmac),
-    signal_id: signalId,
-    corr_id: corrId,
+    turn_id: deriveTurnUuid(permit_id, signal_id, 0, hmac),
+    signal_id: signal_id,
+    corr_id: corr_id,
     target,
-    cell_type: cellType,
-    partition_key: partitionKey,
-    scope_key: scopeKey,
-    permit_id: permitId,
-    audit_meta_json: auditMetaJson,
-    input_json: inputJson,
+    cell_type: cell_type,
+    partition_key: partition_key,
+    scope_key: scope_key,
+    permit_id: permit_id,
+    audit_meta_json: audit_meta_json,
+    input_json: input_json,
     pre_state_json: null,
     prefetched_json: null,
     ctx_ts: nowMs,
@@ -238,7 +239,7 @@ export function buildDeniedJournalCore(input: DeniedJournalInput): JournalInsert
     duration_ms: 0,
     attempts: 0,
     budget_spent: 0,
-    error_code: errorCode,
+    error_code: error_code,
     state_diff_json: null,
     effects_json: "[]",
     logs_json: "[]",
@@ -270,7 +271,7 @@ export function assertAdmissionTurnCeilingCore(corrTurnCount: number, turnBudget
 
 const scopeDenial = (input: PreTurnPolicyInput): PreTurnDenial | null => {
   try {
-    narrowScopeKey(input.permitScopeKey, input.scopeKey);
+    narrowScopeKey(input.permitScopeKey, input.scope_key);
     return null;
   } catch (err) {
     if (err instanceof CapcliDomainError) return { code: err.diagnostic.code, error: err };
@@ -346,7 +347,7 @@ export function assertPreTurnPolicyCore(input: PreTurnPolicyInput, stage: PreTur
 export function assertAdmissionFenceCore(input: AdmissionEmitInput, adm: AdmissionContext): void {
   const fenceDenial = evaluateAdmissionFenceCore({
     kind: "epoch",
-    expectedEpoch: input.precondition?.expected_epoch,
+    expected_epoch: input.precondition?.expected_epoch,
     liveEpoch: adm.liveEpoch,
     targetKey: adm.targetKey,
     fenceCols: adm.fenceCols,
@@ -361,14 +362,14 @@ export function validateAdmissionChecks(args: {
   readonly preVaultSet: ReadonlySet<string>;
 }): void {
   const { input, adm, reg, preVaultSet } = args;
-  if (adm.resolvedTarget.startsWith("topic."))
+  if (adm.resolved_target.startsWith("topic."))
     failCore(
       DiagCode.E_CONTRACT_VIOLATION,
-      `topic targets are internal fan-out; emit a cell message instead: ${adm.resolvedTarget}`,
+      `topic targets are internal fan-out; emit a cell message instead: ${adm.resolved_target}`,
       "caller",
     );
   assertPrivateModuleTargetCore({
-    entity: adm.resolvedTarget,
+    entity: adm.resolved_target,
     target_module: adm.target_module,
     visibility: adm.target_visibility,
     caller_module: adm.caller_module,
@@ -377,13 +378,13 @@ export function validateAdmissionChecks(args: {
   if (adm.permitMissing === true) failCore(DiagCode.E_PERMIT_INVALID, "missing permit", "caller");
   if (adm.permitRevoked === true) failCore(DiagCode.E_PERMIT_REVOKED, "permit revoked", "caller");
   if (adm.permitBudget !== undefined && adm.permitBudget <= 0) failCore(DiagCode.E_BUDGET_EXHAUSTED, "permit budget exhausted", "caller");
-  const requireClean = (input.require_clean ?? false) || (adm.instanceEnv === "prod" && adm.resolvedTarget.startsWith("io."));
+  const requireClean = (input.require_clean ?? false) || (adm.instanceEnv === "prod" && adm.resolved_target.startsWith("io."));
   if (!canSatisfyTaintCore(input.taint, requireClean)) {
-    failCore(DiagCode.E_TAINT_REJECTED, `untrusted signal rejected by ${adm.resolvedTarget}`, "caller");
+    failCore(DiagCode.E_TAINT_REJECTED, `untrusted signal rejected by ${adm.resolved_target}`, "caller");
   }
   narrowScopeKey(adm.permitScopeKey, input.scope_key);
   if (!matchPermitRightCore(adm.permitRights, adm.requiredRight)) {
-    failCore(DiagCode.E_PERMISSION_DENIED, `missing right ${adm.requiredRight} for target ${adm.resolvedTarget}`, "caller");
+    failCore(DiagCode.E_PERMISSION_DENIED, `missing right ${adm.requiredRight} for target ${adm.resolved_target}`, "caller");
   }
   const schemaErrors = validateSchemaNode(input.schema, input.payload, ioResResolverOf(reg));
   if (schemaErrors.length > 0) failCore(DiagCode.E_CONTRACT_VIOLATION, schemaErrors[0] ?? "schema mismatch", "caller");

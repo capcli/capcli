@@ -47,23 +47,21 @@ import type { ExtractedBundleArtifacts, StagedSourceTexts } from "./verify.types
 
 export const TS_LIB_MANIFEST_SHA256 = "4f5cf5a145a56e5dcb2a2df9ef0345cda17fa1123a796de434462d0fd36e60eb" as const;
 
-const anchoredTsLibDir = (expectedVersion?: string): string =>
+export const resolveAnchoredTsLibDir = (expectedVersion?: string): string =>
   resolveAnchoredAssetsDir({
-    moduleUrl: import.meta.url,
-    packageAssetsRelPath: "../assets/ts-lib",
-    exeAssetsRelPath: "assets/ts-lib",
-    expectedManifestSha256: TS_LIB_MANIFEST_SHA256,
+    module_url: import.meta.url,
+    package_assets_rel_path: "../assets/ts-lib",
+    exe_assets_rel_path: "assets/ts-lib",
+    expected_manifest_sha256: TS_LIB_MANIFEST_SHA256,
     expected_version: expectedVersion,
     label: "bundled ts-lib",
-    requiredFiles: ["lib.d.ts"],
+    required_files: ["lib.d.ts"],
   });
-
-export const resolveTsLibDir = (): string => anchoredTsLibDir();
 
 interface TsLibBundle {
   readonly files: Readonly<Record<string, string>>;
-  readonly manifestText: string | null;
-  readonly fileHashes: Readonly<Record<string, string>>;
+  readonly manifest_text: string | null;
+  readonly file_hashes: Readonly<Record<string, string>>;
 }
 
 export const readTsLibBundle = (tsLibDir: string): TsLibBundle => {
@@ -79,21 +77,21 @@ export const readTsLibBundle = (tsLibDir: string): TsLibBundle => {
   const bytesByName = fromEntries(names.map((f) => [f, readFileBytes(joinPath(tsLibDir, f))]));
   return {
     files: fromEntries(objectEntries(bytesByName).map(([name, bytes]) => [name, decodeUtf8Lossy(bytes)])),
-    manifestText: readOptionalTextFile(joinPath(tsLibDir, "manifest.json")),
-    fileHashes: fromEntries(objectEntries(bytesByName).map(([name, bytes]) => [name, sha256Bytes(bytes)])),
+    manifest_text: readOptionalTextFile(joinPath(tsLibDir, "manifest.json")),
+    file_hashes: fromEntries(objectEntries(bytesByName).map(([name, bytes]) => [name, sha256Bytes(bytes)])),
   };
 };
 
 const loadVerifiedTsLib = (explicitLib: string | null, tsVersion: string): TsLibBundle => {
-  const tsLibDir = explicitLib ?? anchoredTsLibDir(tsVersion);
+  const tsLibDir = explicitLib ?? resolveAnchoredTsLibDir(tsVersion);
   const bundle = readTsLibBundle(tsLibDir);
-  if (bundle.manifestText === null)
+  if (bundle.manifest_text === null)
     failCore(
       DiagCode.E_SCHEMA_DRIFT,
       `ts-lib dir ${tsLibDir} has no manifest.json; run \`bun run build\` from the repo root to generate the bundled ts-lib assets, or point the ts-lib option at a complete anchored ts-lib directory`,
       "engine",
     );
-  if (explicitLib !== null) verifyAnchoredDirectory(tsLibDir, sha256Hex(bundle.manifestText), tsVersion);
+  if (explicitLib !== null) verifyAnchoredDirectory(tsLibDir, sha256Hex(bundle.manifest_text), tsVersion);
   return bundle;
 };
 
@@ -210,8 +208,8 @@ export function runTypecheckFilesCore(
 
 interface ParsedStagedSources {
   readonly purity: readonly { readonly sf: ts.SourceFile; readonly sliced: boolean; readonly owner: string | undefined }[];
-  readonly cellSupport: readonly { readonly cell_id: string; readonly sf: ts.SourceFile }[];
-  readonly byPath: ReadonlyMap<string, ts.SourceFile>;
+  readonly cell_support: readonly { readonly cell_id: string; readonly sf: ts.SourceFile }[];
+  readonly by_path: ReadonlyMap<string, ts.SourceFile>;
 }
 
 export function parseStagedSources(sources: StagedSourceTexts): ParsedStagedSources {
@@ -223,20 +221,20 @@ export function parseStagedSources(sources: StagedSourceTexts): ParsedStagedSour
     sf: parseTsSource(e.file_path, e.source_text),
     owner: e.module_id,
   });
-  const lib = objectValues(sources.libSources).map(parse);
-  const cells = objectValues(sources.cellSources).map(parse);
-  const cellSupport = sources.cellSupportSources.map((e) => ({ cell_id: e.cell_id, ...parse(e) }));
-  const resources = objectValues(sources.resourceSources).map(parse);
-  const externalViews = objectValues(sources.externalViewSources).map(parse);
-  const scenarios = objectValues(sources.scenarioSources).map(parse);
-  const all = [...lib, ...cells, ...cellSupport, ...resources, ...externalViews, ...scenarios];
+  const lib = objectValues(sources.lib_sources).map(parse);
+  const cells = objectValues(sources.cell_sources).map(parse);
+  const cell_support = sources.cell_support_sources.map((e) => ({ cell_id: e.cell_id, ...parse(e) }));
+  const resources = objectValues(sources.resource_sources).map(parse);
+  const external_views = objectValues(sources.external_view_sources).map(parse);
+  const scenarios = objectValues(sources.scenario_sources).map(parse);
+  const all = [...lib, ...cells, ...cell_support, ...resources, ...external_views, ...scenarios];
   return {
     purity: [
-      ...[...lib, ...cells, ...cellSupport].map((e) => ({ sf: e.sf, sliced: true, owner: e.owner })),
-      ...[...resources, ...externalViews, ...scenarios].map((e) => ({ sf: e.sf, sliced: false, owner: e.owner })),
+      ...[...lib, ...cells, ...cell_support].map((e) => ({ sf: e.sf, sliced: true, owner: e.owner })),
+      ...[...resources, ...external_views, ...scenarios].map((e) => ({ sf: e.sf, sliced: false, owner: e.owner })),
     ],
-    cellSupport: cellSupport.map((e) => ({ cell_id: e.cell_id, sf: e.sf })),
-    byPath: new Map(all.map((e) => [e.sf.fileName, e.sf])),
+    cell_support: cell_support.map((e) => ({ cell_id: e.cell_id, sf: e.sf })),
+    by_path: new Map(all.map((e) => [e.sf.fileName, e.sf])),
   };
 }
 
@@ -247,11 +245,11 @@ export function runAstPurityStage(
   startMs: number,
 ): VerifyStageResult {
   const diagnostics: readonly Diagnostic[] = [
-    ...enforceLibCeilingsCore(sources.libFileLocs),
-    ...enforceModuleLibCeilingsCore(sources.moduleLibFileLocs),
+    ...enforceLibCeilingsCore(sources.lib_file_locs),
+    ...enforceModuleLibCeilingsCore(sources.module_lib_file_locs),
     ...parsed.purity.flatMap((e) =>
       checkCellAstPurityCore(e.sf, e.sliced ? options.slice : undefined, {
-        modules: sources.systemManifest.modules,
+        modules: sources.system_manifest.modules,
         owner: e.owner,
       }),
     ),
@@ -261,7 +259,7 @@ export function runAstPurityStage(
 
 interface CompileStageResult {
   readonly stage: VerifyStageResult;
-  readonly inferredRights: Readonly<Record<string, readonly string[]>>;
+  readonly inferred_rights: Readonly<Record<string, readonly string[]>>;
 }
 
 const typecheckPrograms = (
@@ -270,7 +268,7 @@ const typecheckPrograms = (
   artifacts: ExtractedBundleArtifacts,
   options: VerifyOptions,
 ): readonly Readonly<Record<string, string>>[] => {
-  const modules = artifacts.systemManifest.modules ?? [];
+  const modules = artifacts.system_manifest.modules ?? [];
   if (modules.length === 0) return [stagedFiles];
   const shared: Record<string, string> = {};
   const rootFiles: Record<string, string> = {};
@@ -313,36 +311,40 @@ export function runCompileStage(
   options: VerifyOptions,
   startMs: number,
 ): CompileStageResult {
-  const results = objectEntries(artifacts.cellModules).map(([cellId, cellEntry]) => {
-    const cellSf = parsed.byPath.get(cellEntry.file_path) ?? parseTsSource(cellEntry.file_path, cellEntry.source_text);
-    const supportSfs = parsed.cellSupport.filter((s) => s.cell_id === cellId).map((s) => s.sf);
+  const results = objectEntries(artifacts.cell_modules).map(([cellId, cellEntry]) => {
+    const cellSf = parsed.by_path.get(cellEntry.file_path) ?? parseTsSource(cellEntry.file_path, cellEntry.source_text);
+    const supportSfs = parsed.cell_support.filter((s) => s.cell_id === cellId).map((s) => s.sf);
     const complexities = [cellSf, ...supportSfs].flatMap(computeModuleComplexitiesCore);
     const ceilingDiags = enforceVerifyCeilingsCore(
       cellEntry.module.manifest,
       cellEntry.module.fixtures,
       complexities,
-      cellEntry.workerJsBytes.byteLength,
-      artifacts.systemManifest.limits.max_indexes,
+      cellEntry.worker_js_bytes.byteLength,
+      artifacts.system_manifest.limits.max_indexes,
     );
     const inferred = [...new Set([cellSf, ...supportSfs].flatMap(inferCellRightsCore))].sort();
-    return [cellId, { diagnostics: ceilingDiags, inferredRights: inferred }] as const;
+    return [cellId, { diagnostics: ceilingDiags, inferred_rights: inferred }] as const;
   });
   const stagedFiles = { ...readDirectoryTsFiles(stagingDir), ...collectTypecheckSupportFiles(stagingDir, sources) };
   const explicitLib = options.ts_lib_dir !== undefined && options.ts_lib_dir.length > 0 ? options.ts_lib_dir : null;
   const bundle = loadVerifiedTsLib(explicitLib, ts.version);
   const externalViewDiags = [
-    ...objectValues(artifacts.externalViews).flatMap((spec) => validateExternalViewSpecCore(spec)),
-    ...checkExternalViewProvidersCore(artifacts.externalViews, sources.systemManifest.view_providers, Object.keys(artifacts.registryCells)),
+    ...objectValues(artifacts.external_views).flatMap((spec) => validateExternalViewSpecCore(spec)),
+    ...checkExternalViewProvidersCore(
+      artifacts.external_views,
+      sources.system_manifest.view_providers,
+      Object.keys(artifacts.registry_cells),
+    ),
   ];
   const diagnostics = [
     ...typecheckPrograms(stagedFiles, staged, artifacts, options).flatMap((program) => runTypecheckFilesCore(program, bundle.files)),
     ...results.flatMap(([, res]) => res.diagnostics),
     ...externalViewDiags,
   ];
-  const inferredRights = fromEntries(results.map(([id, res]) => [id, res.inferredRights]));
+  const inferred_rights = fromEntries(results.map(([id, res]) => [id, res.inferred_rights]));
   return {
     stage: { stage: "compile", ok: diagnostics.length === 0, duration_ms: nowMs() - startMs, diagnostics },
-    inferredRights,
+    inferred_rights,
   };
 }
 
@@ -384,8 +386,8 @@ export function mergedCompileStageOf(
     ? compiled.stage.diagnostics
     : [
         ...compiled.stage.diagnostics,
-        ...checkRegistryGraphDiagsCore(staged, options.slice, compiled.inferredRights),
-        ...checkModuleScopeCore(buildModuleIndexCore(artifacts.systemManifest.modules), staged.registry, artifacts.resourceOwners),
+        ...checkRegistryGraphDiagsCore(staged, options.slice, compiled.inferred_rights),
+        ...checkModuleScopeCore(buildModuleIndexCore(artifacts.system_manifest.modules), staged.registry, artifacts.resource_owners),
         ...starterDriftDiags(archive, staged),
       ];
   return { stage: "compile", ok: diagnostics.length === 0, duration_ms: compiled.stage.duration_ms, diagnostics };

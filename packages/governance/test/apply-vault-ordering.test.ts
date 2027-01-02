@@ -7,10 +7,10 @@ import { parseSystemManifest } from "@capcli/protocol";
 import { type SqliteSession, generateEd25519KeyPairSync, openSqliteDatabase } from "@capcli/runtime";
 import { applyBundleCutover, assertBundleVaultSecretsResolvable } from "../src/apply.wire.js";
 import { buildBundleMetadata, materializeStagedBundle } from "../src/bundle.wire.js";
-import { proveViewEntryCore } from "../src/sql-proof.core.js";
+import { proveViewEntryWithRefsCore } from "../src/sql-proof.core.js";
 
-const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
-  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+const inImmediateTxn = (store: { readonly db_path: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.db_path, { pragmas: { busyTimeoutMs: 500 } });
   try {
     db.session.transaction(() => fn(db.session));
   } finally {
@@ -53,21 +53,21 @@ describe("apply vault ordering", () => {
       inImmediateTxn(store, (db) =>
         db.run("UPDATE runtime_meta SET active_bundle_sha = ?, write_seq = 11 WHERE id = 1", [SENTINEL_ACTIVE_SHA]),
       );
-      const views = { v_signals: proveViewEntryCore("v_signals", VIEW_SQL, {}) };
+      const views = { v_signals: proveViewEntryWithRefsCore("v_signals", VIEW_SQL, {}).entry };
       const staged = buildBundleMetadata({
         archive: { entries: [{ path: "cells/order.ts", bytes: enc.encode("export {};\n") }] },
-        bundleDir: bundlesDir,
-        systemManifest: parseSystemManifest(null),
+        bundle_dir: bundlesDir,
+        system_manifest: parseSystemManifest(null),
         cells: {},
         views,
         resources: {},
-        externalViews: {},
-        cellJsFiles: { "cells/order.js": enc.encode("export {};\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
-        vaultRefs: ["vault://missing_secret"],
+        external_views: {},
+        cell_js_files: { "cells/order.js": enc.encode("export {};\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
+        vault_refs: ["vault://missing_secret"],
       });
       materializeStagedBundle(bundlesDir, staged, "dev");
 
-      await expect(assertBundleVaultSecretsResolvable(staged)).rejects.toThrow(/vaultCheck/);
+      await expect(assertBundleVaultSecretsResolvable(staged)).rejects.toThrow(/vault_check/);
       const prodErr = await assertBundleVaultSecretsResolvable(staged, undefined, "prod").catch((err: unknown) => err);
       const prodDiagnostic: unknown = typeof prodErr === "object" && prodErr !== null ? Reflect.get(prodErr, "diagnostic") : undefined;
       const prodCode: unknown =
@@ -98,7 +98,7 @@ describe("apply vault ordering", () => {
           },
           undefined,
           {
-            vaultCheck: async () => {
+            vault_check: async () => {
               throw new Error("missing vault secret vault://missing_secret");
             },
           },

@@ -1,7 +1,13 @@
-import { parseJcsObjectCore } from "./codec.core.js";
-import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, EFFECT_KINDS, FROZEN_LIMITS, SHA256_HEX_RE } from "./constants.core.js";
+import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, EFFECT_KINDS, FROZEN_LIMITS } from "./constants.core.js";
 import { SYSTEM_MANIFEST_VERSION, TAINT_VALUES, assertEntityId, isModuleIdCore, isModuleIdQualifiedCore } from "./constants.core.js";
-import { assertClosedKeys, decodeStruct, optField, optionalRecordSpecCore, reqObjValue } from "./decode.core.js";
+import {
+  NON_EMPTY_STRING_SPEC,
+  assertClosedKeys,
+  decodeStruct,
+  optField,
+  optionalRecordSpecCore,
+  sha256FieldSpecCore,
+} from "./decode.core.js";
 import { DiagCode, contractFail, createCapcliError, decodeFail } from "./diagnostics.core.js";
 import type { CellConcurrency, CellFixtureTurn, CellLimits, CellManifest, CellMessageManifest } from "./engine.types.js";
 import type {
@@ -11,12 +17,13 @@ import type {
   PrefetchParamBinding,
   TransitionPair,
 } from "./engine.types.js";
-import { fromEntries, isArrayOf, isJcsObject, objectEntries } from "./primitives.core.js";
+import { parseJcsObjectCore } from "./jcs.core.js";
+import { fromEntries, isArrayOf, isJcsObject, objectEntries } from "./record.core.js";
 import { decodeSchemaMetaMapCore, decodeSchemaNodeCore } from "./schema.core.js";
 import type { SchemaDecodeFail } from "./schema.core.js";
 import type { CapcliRootConfig, ExternalViewSpec, ModuleExportsSpec, ModuleManifestEntry, SystemBlobConfig } from "./system.types.js";
 import type { SystemLimits, SystemManifest, TaintPolicy, VaultBackend } from "./system.types.js";
-import type { JcsObject, JcsValue, SchemaNode } from "./wire.types.js";
+import type { JcsValue, SchemaNode } from "./wire.types.js";
 
 export const decodeCellSchemaCore = (value: JcsValue): SchemaNode =>
   decodeSchemaNodeCore(value, "registry schema", decodeFail(DiagCode.E_SCHEMA_DRIFT, "engine"));
@@ -68,17 +75,34 @@ const decodePrefetchParamCore = (slot: string, key: string, raw: JcsValue): Pref
 
 export const decodePrefetchCore = (raw: JcsValue): Readonly<Record<string, PrefetchBindingSpec>> | undefined => {
   if (!isJcsObject(raw)) return undefined;
-  return fromEntries(
-    objectEntries(raw).map(([k, v]) => {
-      if (!isJcsObject(v)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetch.${k} must be object` });
-      const obj = decodeStruct(v, { view_id: { kind: "string" }, params: { kind: "object", optional: true } }, { label: `prefetch.${k}` });
-      const params =
-        obj.params !== undefined
-          ? fromEntries(objectEntries(obj.params).map(([pk, pv]) => [pk, decodePrefetchParamCore(k, pk, pv)]))
-          : undefined;
-      return [k, { view_id: obj.view_id, ...(params !== undefined ? { params } : {}) }];
-    }),
-  );
+  return decodeStruct(
+    { prefetch: raw },
+    {
+      prefetch: {
+        kind: "record",
+        label: "prefetch",
+        values: {
+          kind: "custom",
+          decode: (value: JcsValue, label: string): PrefetchBindingSpec => {
+            const slot = label.slice("prefetch.".length);
+            if (!isJcsObject(value))
+              throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetch.${slot} must be object` });
+            const obj = decodeStruct(
+              value,
+              { view_id: { kind: "string" }, params: { kind: "object", optional: true } },
+              { label: `prefetch.${slot}` },
+            );
+            const params =
+              obj.params !== undefined
+                ? fromEntries(objectEntries(obj.params).map(([pk, pv]) => [pk, decodePrefetchParamCore(slot, pk, pv)]))
+                : undefined;
+            return { view_id: obj.view_id, ...(params !== undefined ? { params } : {}) };
+          },
+        },
+      },
+    },
+    { label: "prefetch" },
+  ).prefetch;
 };
 
 export const decodeIndexesCore = (value: JcsValue | undefined): readonly (string | readonly string[])[] => {
@@ -249,136 +273,201 @@ export {};
 
 const RFC_MIME_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
 
-const expectPos = (raw: JcsObject, key: string, kind: "number" | "integer"): number => {
-  const value = raw[key];
-  const valid = typeof value === "number" && value > 0 && (kind === "integer" ? Number.isSafeInteger(value) : Number.isFinite(value));
-  if (!valid) contractFail(`system.manifest limits.${key} must be a positive ${kind}`);
-  return value;
-};
+const positiveLimit = (key: string, kind: "number" | "integer") => ({
+  kind: "custom" as const,
+  required_message: `system.manifest limits.${key} must be a positive ${kind}`,
+  decode: (value: JcsValue): number => {
+    const valid = typeof value === "number" && value > 0 && (kind === "integer" ? Number.isSafeInteger(value) : Number.isFinite(value));
+    if (!valid) contractFail(`system.manifest limits.${key} must be a positive ${kind}`);
+    return value;
+  },
+});
 
-const expectBoundedBytes = (raw: JcsObject, section: string, key: string): number => {
-  const value = raw[key];
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > FROZEN_LIMITS.MAX_RPC_BYTES) {
-    contractFail(`system.manifest ${section}.${key} must be an integer 1..${FROZEN_LIMITS.MAX_RPC_BYTES}`);
-  }
-  return value;
-};
-
-const LIMIT_KINDS: Readonly<Record<keyof SystemLimits, "number" | "integer" | "bounded">> = {
-  timeout_ms: "number",
-  lease_ttl_ms: "number",
-  max_attempts: "integer",
-  max_prefetch_bytes: "number",
-  max_call_egress_bytes: "number",
-  max_indexes: "integer",
-  max_webhook_payload_bytes: "bounded",
-  dedup_ttl_ms: "number",
-  max_pending_applies: "integer",
-  max_journal_hot_days: "integer",
-};
+const boundedBytes = (section: string, key: string) => ({
+  kind: "custom" as const,
+  required_message: `system.manifest ${section}.${key} must be an integer 1..${FROZEN_LIMITS.MAX_RPC_BYTES}`,
+  decode: (value: JcsValue): number => {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > FROZEN_LIMITS.MAX_RPC_BYTES)
+      contractFail(`system.manifest ${section}.${key} must be an integer 1..${FROZEN_LIMITS.MAX_RPC_BYTES}`);
+    return value;
+  },
+});
 
 function parseLimits(raw: JcsValue): SystemLimits {
-  const obj = reqObjValue(raw, "system.manifest limits");
-  assertClosedKeys(obj, Object.keys(DEFAULT_SYSTEM_LIMITS), "system.manifest limits");
-  return Object.freeze(
-    fromEntries(
-      objectEntries(LIMIT_KINDS).map(([key, kind]) => [
-        key,
-        kind === "bounded" ? expectBoundedBytes(obj, "limits", key) : expectPos(obj, key, kind),
-      ]),
-    ),
+  if (!isJcsObject(raw)) contractFail("system.manifest limits must be an object");
+  const obj = decodeStruct(
+    raw,
+    {
+      timeout_ms: positiveLimit("timeout_ms", "number"),
+      lease_ttl_ms: positiveLimit("lease_ttl_ms", "number"),
+      max_attempts: positiveLimit("max_attempts", "integer"),
+      max_prefetch_bytes: positiveLimit("max_prefetch_bytes", "number"),
+      max_call_egress_bytes: positiveLimit("max_call_egress_bytes", "number"),
+      max_indexes: positiveLimit("max_indexes", "integer"),
+      max_webhook_payload_bytes: boundedBytes("limits", "max_webhook_payload_bytes"),
+      dedup_ttl_ms: positiveLimit("dedup_ttl_ms", "number"),
+      max_pending_applies: positiveLimit("max_pending_applies", "integer"),
+      max_journal_hot_days: positiveLimit("max_journal_hot_days", "integer"),
+    },
+    { label: "system.manifest limits" },
   );
+  return Object.freeze(obj);
 }
 
-const parseMaxUploadBytes = (raw: JcsObject): number => expectBoundedBytes(raw, "blobs", "max_upload_bytes");
-
-const parseAllowedMime = (raw: JcsObject): readonly string[] => {
-  const rawMime = raw["allowed_mime"];
-  if (
-    !isArrayOf(rawMime) ||
-    rawMime.length === 0 ||
-    !rawMime.every((item): item is string => typeof item === "string" && RFC_MIME_RE.test(item))
-  ) {
-    contractFail("system.manifest blobs.allowed_mime must be a non-empty RFC MIME list");
-  }
-  return Object.freeze([...new Set(rawMime.map((mime) => mime.toLowerCase()))]);
-};
-
 function parseBlobs(raw: JcsValue): SystemBlobConfig {
-  const obj = reqObjValue(raw, "system.manifest blobs");
-  assertClosedKeys(obj, Object.keys(DEFAULT_SYSTEM_BLOBS), "system.manifest blobs");
-  const maxUpload = parseMaxUploadBytes(obj);
-  const allowedMime = parseAllowedMime(obj);
-  const strictIsolation = obj["strict_blob_isolation"];
-  if (typeof strictIsolation !== "boolean") contractFail("system.manifest blobs.strict_blob_isolation must be boolean");
-  return Object.freeze({
-    max_upload_bytes: maxUpload,
-    allowed_mime: allowedMime,
-    strict_blob_isolation: strictIsolation,
-  });
+  if (!isJcsObject(raw)) contractFail("system.manifest blobs must be an object");
+  const obj = decodeStruct(
+    raw,
+    {
+      max_upload_bytes: boundedBytes("blobs", "max_upload_bytes"),
+      allowed_mime: {
+        kind: "custom",
+        required_message: "system.manifest blobs.allowed_mime must be a non-empty RFC MIME list",
+        decode: (value: JcsValue): readonly string[] => {
+          if (
+            !isArrayOf(value) ||
+            value.length === 0 ||
+            !value.every((item): item is string => typeof item === "string" && RFC_MIME_RE.test(item))
+          )
+            contractFail("system.manifest blobs.allowed_mime must be a non-empty RFC MIME list");
+          return Object.freeze([...new Set(value.map((mime) => mime.toLowerCase()))]);
+        },
+      },
+      strict_blob_isolation: {
+        kind: "custom",
+        required_message: "system.manifest blobs.strict_blob_isolation must be boolean",
+        decode: (value: JcsValue): boolean => {
+          if (typeof value !== "boolean") contractFail("system.manifest blobs.strict_blob_isolation must be boolean");
+          return value;
+        },
+      },
+    },
+    { label: "system.manifest blobs" },
+  );
+  return Object.freeze(obj);
 }
 
 export function parseViewProvidersCore(raw: JcsValue | undefined, label: string): readonly string[] | undefined {
   if (raw === undefined) return undefined;
-  if (!isArrayOf(raw) || !raw.every((item): item is string => typeof item === "string"))
-    contractFail(`${label} view_providers must be an array of provider id strings`);
-  const providers = raw.map((provider) => assertEntityId(provider, `${label} view_providers entry`));
-  if (new Set(providers).size !== providers.length) contractFail(`${label} view_providers must be unique`);
-  return Object.freeze(providers);
+  const obj = decodeStruct(
+    { view_providers: raw },
+    {
+      view_providers: {
+        kind: "custom",
+        decode: (value: JcsValue): readonly string[] => {
+          if (!isArrayOf(value) || !value.every((item): item is string => typeof item === "string"))
+            contractFail(`${label} view_providers must be an array of provider id strings`);
+          const providers = value.map((provider) => assertEntityId(provider, `${label} view_providers entry`));
+          if (new Set(providers).size !== providers.length) contractFail(`${label} view_providers must be unique`);
+          return Object.freeze(providers);
+        },
+      },
+    },
+    { label },
+  );
+  return obj.view_providers;
 }
 
-const MODULE_ENTRY_KEYS: readonly string[] = ["id", "source", "sha256", "exports"];
-const MODULE_EXPORT_KEYS: readonly string[] = ["cells", "views", "external_views", "resources"];
+const moduleExportList = (module_id: string, key: string, owner: string) => ({
+  kind: "custom" as const,
+  required_message: `${owner} modules.${module_id}.exports.${key} must be an array of entity id strings`,
+  decode: (value: JcsValue): readonly string[] => {
+    const label = `${owner} modules.${module_id}.exports.${key}`;
+    if (!isArrayOf(value) || !value.every((item): item is string => typeof item === "string"))
+      contractFail(`${label} must be an array of entity id strings`);
+    for (const entry of value) {
+      const qualified =
+        key === "external_views"
+          ? entry.split(".").length === 2 &&
+            isModuleIdQualifiedCore(entry.split(".")[0] ?? "", module_id) &&
+            isModuleIdCore(entry.split(".")[1] ?? "")
+          : isModuleIdQualifiedCore(entry, module_id);
+      if (!qualified)
+        contractFail(`${label} entry ${JSON.stringify(entry)} must be qualified as ${JSON.stringify(`${module_id}__<local>`)}`);
+    }
+    if (new Set(value).size !== value.length) contractFail(`${label} must be unique`);
+    return Object.freeze([...value]);
+  },
+});
 
-const parseModuleExportList = (raw: JcsValue | undefined, moduleId: string, key: string, owner: string): readonly string[] => {
-  const label = `${owner} modules.${moduleId}.exports.${key}`;
-  if (!isArrayOf(raw) || !raw.every((item): item is string => typeof item === "string"))
-    contractFail(`${label} must be an array of entity id strings`);
-  for (const entry of raw) {
-    const qualified =
-      key === "external_views"
-        ? entry.split(".").length === 2 &&
-          isModuleIdQualifiedCore(entry.split(".")[0] ?? "", moduleId) &&
-          isModuleIdCore(entry.split(".")[1] ?? "")
-        : isModuleIdQualifiedCore(entry, moduleId);
-    if (!qualified) contractFail(`${label} entry ${JSON.stringify(entry)} must be qualified as ${JSON.stringify(`${moduleId}__<local>`)}`);
-  }
-  if (new Set(raw).size !== raw.length) contractFail(`${label} must be unique`);
-  return Object.freeze([...raw]);
-};
-
-const parseModuleExports = (raw: JcsValue | undefined, moduleId: string, owner: string): ModuleExportsSpec => {
-  const obj = reqObjValue(raw, `${owner} modules.${moduleId}.exports`);
-  assertClosedKeys(obj, MODULE_EXPORT_KEYS, `${owner} modules.${moduleId}.exports`);
-  return Object.freeze({
-    cells: parseModuleExportList(obj["cells"], moduleId, "cells", owner),
-    views: parseModuleExportList(obj["views"], moduleId, "views", owner),
-    external_views: parseModuleExportList(obj["external_views"], moduleId, "external_views", owner),
-    resources: parseModuleExportList(obj["resources"], moduleId, "resources", owner),
-  });
+const parseModuleExports = (raw: JcsValue | undefined, module_id: string, owner: string): ModuleExportsSpec => {
+  if (!isJcsObject(raw)) contractFail(`${owner} modules.${module_id}.exports must be an object`);
+  return Object.freeze(
+    decodeStruct(
+      raw,
+      {
+        cells: moduleExportList(module_id, "cells", owner),
+        views: moduleExportList(module_id, "views", owner),
+        external_views: moduleExportList(module_id, "external_views", owner),
+        resources: moduleExportList(module_id, "resources", owner),
+      },
+      { label: `${owner} modules.${module_id}.exports` },
+    ),
+  );
 };
 
 const parseModuleEntry = (raw: JcsValue, index: number, owner: string): ModuleManifestEntry => {
   const label = `${owner} modules[${index}]`;
   if (!isJcsObject(raw)) contractFail(`${label} must be an object`);
-  assertClosedKeys(raw, MODULE_ENTRY_KEYS, label);
-  const id = raw["id"];
-  if (typeof id !== "string" || !isModuleIdCore(id))
-    contractFail(`${label}.id ${JSON.stringify(id)} must be a snake_case module id without __`);
-  const source = raw["source"];
-  if (source !== `modules/${id}`) contractFail(`${label}.source must be ${JSON.stringify(`modules/${id}`)}`);
-  const sha256 = raw["sha256"];
-  if (typeof sha256 !== "string" || !SHA256_HEX_RE.test(sha256)) contractFail(`${label}.sha256 must be a lowercase 64-hex sha256 digest`);
-  return Object.freeze({ id, source, sha256, exports: parseModuleExports(raw["exports"], id, owner) });
+  assertClosedKeys(raw, ["id", "source", "sha256", "exports"], label);
+  const head = decodeStruct(
+    { id: raw["id"] },
+    {
+      id: {
+        kind: "custom",
+        required_message: `${label}.id undefined must be a snake_case module id without __`,
+        decode: (value: JcsValue): string => {
+          if (typeof value !== "string" || !isModuleIdCore(value))
+            contractFail(`${label}.id ${JSON.stringify(value)} must be a snake_case module id without __`);
+          return value;
+        },
+      },
+    },
+    { label },
+  );
+  const obj = decodeStruct(
+    raw,
+    {
+      id: { kind: "string" },
+      source: {
+        kind: "custom",
+        required_message: `${label}.source must be ${JSON.stringify(`modules/${head.id}`)}`,
+        decode: (value: JcsValue): string => {
+          if (value !== `modules/${head.id}`) contractFail(`${label}.source must be ${JSON.stringify(`modules/${head.id}`)}`);
+          return value;
+        },
+      },
+      sha256: sha256FieldSpecCore(`${label}.sha256 must be a lowercase 64-hex sha256 digest`, false),
+      exports: {
+        kind: "custom",
+        required_message: `${owner} modules.${head.id}.exports must be an object`,
+        decode: (value: JcsValue): ModuleExportsSpec => parseModuleExports(value, head.id, owner),
+      },
+    },
+    { label },
+  );
+  return Object.freeze(obj);
 };
 
 export function parseSystemModulesCore(raw: JcsValue | undefined, owner = "system.manifest"): readonly ModuleManifestEntry[] | undefined {
   if (raw === undefined) return undefined;
-  if (!isArrayOf(raw)) contractFail(`${owner} modules must be an array of module entries`);
-  const modules = raw.map((entry, index) => parseModuleEntry(entry, index, owner));
-  const ids = modules.map((entry) => entry.id);
-  if (new Set(ids).size !== ids.length) contractFail(`${owner} modules ids must be unique`);
-  return Object.freeze(modules);
+  const obj = decodeStruct(
+    { modules: raw },
+    {
+      modules: {
+        kind: "custom",
+        decode: (value: JcsValue): readonly ModuleManifestEntry[] => {
+          if (!isArrayOf(value)) contractFail(`${owner} modules must be an array of module entries`);
+          const modules = value.map((entry, index) => parseModuleEntry(entry, index, owner));
+          const ids = modules.map((entry) => entry.id);
+          if (new Set(ids).size !== ids.length) contractFail(`${owner} modules ids must be unique`);
+          return Object.freeze(modules);
+        },
+      },
+    },
+    { label: owner },
+  );
+  return obj.modules;
 }
 
 export function parseSystemManifest(rawJson: string | null): SystemManifest {
@@ -392,22 +481,42 @@ export function parseSystemManifest(rawJson: string | null): SystemManifest {
   if (rawJson.length === 0 || rawJson.length > FROZEN_LIMITS.MAX_RPC_BYTES)
     contractFail(`system.manifest must be 1..${FROZEN_LIMITS.MAX_RPC_BYTES} bytes`);
   const doc = parseJcsObjectCore(rawJson, "system.manifest");
-  assertClosedKeys(doc, ["capcli_version", "view_providers", "modules", "limits", "blobs"], "system.manifest");
-  const version = doc["capcli_version"];
-  if (typeof version !== "string" || version.length === 0) contractFail("system.manifest capcli_version must be a non-empty string");
-  if (version !== SYSTEM_MANIFEST_VERSION)
-    contractFail(`system.manifest capcli_version ${JSON.stringify(version)} does not match supported ${SYSTEM_MANIFEST_VERSION}`);
-  const limitsRaw = doc["limits"];
-  const blobsRaw = doc["blobs"];
-  if (limitsRaw === undefined || blobsRaw === undefined) contractFail("system.manifest requires limits and blobs");
-  const viewProviders = parseViewProvidersCore(doc["view_providers"], "system.manifest");
-  const modules = parseSystemModulesCore(doc["modules"]);
+  const sections = decodeStruct(
+    doc,
+    {
+      capcli_version: { kind: "jcs", optional: true },
+      view_providers: { kind: "jcs", optional: true },
+      modules: { kind: "jcs", optional: true },
+      limits: { kind: "jcs", optional: true },
+      blobs: { kind: "jcs", optional: true },
+    },
+    { label: "system.manifest" },
+  );
+  const head = decodeStruct(
+    { capcli_version: doc["capcli_version"] },
+    {
+      capcli_version: {
+        kind: "custom",
+        required_message: "system.manifest capcli_version must be a non-empty string",
+        decode: (value: JcsValue): string => {
+          if (typeof value !== "string" || value.length === 0) contractFail("system.manifest capcli_version must be a non-empty string");
+          if (value !== SYSTEM_MANIFEST_VERSION)
+            contractFail(`system.manifest capcli_version ${JSON.stringify(value)} does not match supported ${SYSTEM_MANIFEST_VERSION}`);
+          return value;
+        },
+      },
+    },
+    { label: "system.manifest" },
+  );
+  if (sections.limits === undefined || sections.blobs === undefined) contractFail("system.manifest requires limits and blobs");
+  const view_providers = parseViewProvidersCore(sections.view_providers, "system.manifest");
+  const modules = parseSystemModulesCore(sections.modules);
   return Object.freeze({
-    capcli_version: version,
-    ...(viewProviders !== undefined ? { view_providers: viewProviders } : {}),
+    capcli_version: head.capcli_version,
+    ...(view_providers !== undefined ? { view_providers } : {}),
     ...(modules !== undefined ? { modules } : {}),
-    limits: parseLimits(limitsRaw),
-    blobs: parseBlobs(blobsRaw),
+    limits: parseLimits(sections.limits),
+    blobs: parseBlobs(sections.blobs),
   });
 }
 
@@ -453,9 +562,9 @@ export function decodeExternalViewSpecCore(
   const obj = decodeStruct(
     raw,
     {
-      provider: { kind: "string", non_empty: true },
-      view: { kind: "string", non_empty: true },
-      doc: { kind: "string", non_empty: true },
+      provider: NON_EMPTY_STRING_SPEC,
+      view: NON_EMPTY_STRING_SPEC,
+      doc: NON_EMPTY_STRING_SPEC,
       taint_policy: { kind: "enum", values: EXTERNAL_VIEW_TAINT_POLICIES },
       params: { kind: "jcs" },
       row: { kind: "jcs" },

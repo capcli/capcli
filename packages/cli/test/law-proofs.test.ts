@@ -18,7 +18,7 @@ function readTree(dir: string): string {
 describe("dedup-3 law proofs owned by cli/integration", () => {
   test("E_SCOPE_DENIED exits 1; OCC/CAS conflicts exit 4", () => {
     expect(getDiagnosticExitCode(DiagCode.E_SCOPE_DENIED)).toBe(1);
-    expect(DIAGNOSTIC_META[DiagCode.E_SCOPE_DENIED][1]).toBe(1);
+    expect(DIAGNOSTIC_META[DiagCode.E_SCOPE_DENIED].exit_code).toBe(1);
     expect(getDiagnosticExitCode(DiagCode.E_STALE_FENCE)).toBe(4);
     expect(getDiagnosticExitCode(DiagCode.E_CAS_DRIFT)).toBe(4);
     expect(getDiagnosticExitCode(DiagCode.E_HIDDEN_TARGET)).toBe(4);

@@ -41,11 +41,9 @@ function outboxGenerationOf(record: IoOutboxQuotaRecord): OutboxGeneration {
 
 class IoControlError extends Error {
   readonly causeError: unknown;
-  readonly settled: boolean;
-  constructor(causeError: unknown, settled: boolean) {
-    super(settled && causeError instanceof Error ? causeError.message : "authorize withheld");
+  constructor(causeError: unknown) {
+    super("authorize withheld");
     this.causeError = causeError;
-    this.settled = settled;
   }
 }
 
@@ -56,7 +54,7 @@ const authorizeGuarded = async (host: IoHost, outboxId: string): Promise<void> =
     await authorizeOutboxEgress(host, outboxId);
   } catch (err) {
     if (isRevoked(err)) throw err;
-    throw new IoControlError(err, false);
+    throw new IoControlError(err);
   }
 };
 
@@ -82,13 +80,13 @@ const retryResult = (
 });
 
 const assertEgressCaps = (req: EgressFetchRequest): number => {
-  if (!Number.isSafeInteger(req.maxBytes) || req.maxBytes < 0)
-    throw fail(DiagCode.E_CONTRACT_VIOLATION, `egress maxBytes must be a non-negative integer, got ${req.maxBytes}`);
-  if (!Number.isFinite(req.timeoutMs) || req.timeoutMs <= 0)
-    throw fail(DiagCode.E_CONTRACT_VIOLATION, `egress timeoutMs must be positive, got ${req.timeoutMs}`);
-  const maxRedirects = Math.min(Math.max(req.maxRedirects ?? MAX_REDIRECTS, 0), MAX_REDIRECT_HOPS);
+  if (!Number.isSafeInteger(req.max_bytes) || req.max_bytes < 0)
+    throw fail(DiagCode.E_CONTRACT_VIOLATION, `egress max_bytes must be a non-negative integer, got ${req.max_bytes}`);
+  if (!Number.isFinite(req.timeout_ms) || req.timeout_ms <= 0)
+    throw fail(DiagCode.E_CONTRACT_VIOLATION, `egress timeout_ms must be positive, got ${req.timeout_ms}`);
+  const maxRedirects = Math.min(Math.max(req.max_redirects ?? MAX_REDIRECTS, 0), MAX_REDIRECT_HOPS);
   if (!Number.isInteger(maxRedirects))
-    throw fail(DiagCode.E_CONTRACT_VIOLATION, `egress maxRedirects must be an integer, got ${req.maxRedirects}`);
+    throw fail(DiagCode.E_CONTRACT_VIOLATION, `egress max_redirects must be an integer, got ${req.max_redirects}`);
   return maxRedirects;
 };
 
@@ -114,8 +112,8 @@ export async function fetchWithHardenedRedirects(
         body: sendBody,
         https_only: req.https_only,
         egress_hosts: req.egress_hosts,
-        maxBytes: req.maxBytes,
-        timeoutMs: req.timeoutMs,
+        max_bytes: req.max_bytes,
+        timeout_ms: req.timeout_ms,
         redirect: "manual",
         ...(req.tls !== undefined ? { tls: req.tls } : {}),
         ...(req.signal !== undefined ? { signal: req.signal } : {}),
@@ -265,8 +263,8 @@ async function attemptIoRealCall(input: IoAttemptInput): Promise<IoExecutionResu
         body: prepared.body,
         https_only: binding.allow_http !== true,
         egress_hosts: binding.egress_hosts,
-        maxBytes: limits.max_call_egress_bytes,
-        timeoutMs: limits.timeout_ms,
+        max_bytes: limits.max_call_egress_bytes,
+        timeout_ms: limits.timeout_ms,
       },
       {
         allow_loopback: binding.allow_http === true,
@@ -301,7 +299,7 @@ function assertSimMock(input: IoAttemptInput): void {
   if (errs.length > 0) throw fail(DiagCode.E_CONTRACT_VIOLATION, errs[0] ?? "sim_mock schema mismatch", "cell");
 }
 
-async function executeIoOutboxRecordInternal(input: IoOutboxRecordInput): Promise<{ readonly result: IoExecutionResult }> {
+export async function executeIoOutboxItem(input: IoOutboxRecordInput): Promise<IoExecutionResult> {
   const { host, record, spec, simMode, nowMs } = input;
   const opSpec = Object.hasOwn(spec.operations, record.row.op) ? spec.operations[record.row.op] : undefined;
   if (opSpec === undefined) throw fail(DiagCode.E_CONTRACT_VIOLATION, `unknown io op ${spec.id}.${record.row.op}`, "engine");
@@ -315,28 +313,11 @@ async function executeIoOutboxRecordInternal(input: IoOutboxRecordInput): Promis
   try {
     result = sim ? await attemptIoSimCall(attemptInput) : await attemptIoRealCall(attemptInput);
   } catch (err) {
-    if (err instanceof IoControlError && !err.settled) throw err.causeError;
+    if (err instanceof IoControlError) throw err.causeError;
     result = failureResult(record.row.id, err instanceof CapcliDomainError ? err.diagnostic.code : DiagCode.E_IO_UPSTREAM);
   }
-  try {
-    await host.settle(record.row.id, result, nowMs, generation);
-  } catch (err) {
-    throw new IoControlError(err, true);
-  }
-  return { result };
-}
-
-export async function executeIoOutboxRecord(input: IoOutboxRecordInput): Promise<{ readonly result: IoExecutionResult }> {
-  try {
-    return await executeIoOutboxRecordInternal(input);
-  } catch (err) {
-    if (err instanceof IoControlError && err.settled) throw err.causeError;
-    throw err;
-  }
-}
-
-export async function executeIoOutboxItem(input: IoOutboxRecordInput): Promise<IoExecutionResult> {
-  return (await executeIoOutboxRecord(input)).result;
+  await host.settle(record.row.id, result, nowMs, generation);
+  return result;
 }
 
 const markOutboxRetry = async (host: IoHost, record: IoOutboxQuotaRecord, err: Error, nowMs: number): Promise<void> => {
@@ -365,11 +346,19 @@ export async function runIoOutboxTick(input: IoOutboxTickInput): Promise<{ reado
   const limit = Math.max(1, Math.min(64, Math.trunc(maxWorkers)));
   const records = await claim(limit, nowMs);
   const runOne = async (record: IoOutboxQuotaRecord): Promise<void> => {
+    let settleAttempted = false;
+    const trackedHost: IoHost = {
+      ...host,
+      settle: async (outboxId, result, settleNowMs, generation) => {
+        settleAttempted = true;
+        await host.settle(outboxId, result, settleNowMs, generation);
+      },
+    };
     try {
       const target = resolveOutboxEndpointCore(record, resources, endpoints, simMode);
-      await executeIoOutboxRecordInternal({ host, record, binding: target.binding, spec: target.spec, simMode, nowMs });
+      await executeIoOutboxItem({ host: trackedHost, record, binding: target.binding, spec: target.spec, simMode, nowMs });
     } catch (err) {
-      if (err instanceof IoControlError && err.settled) return;
+      if (settleAttempted) return;
       await markOutboxRetry(host, record, err instanceof Error ? err : new Error(String(err)), nowMs);
     }
   };

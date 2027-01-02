@@ -62,9 +62,9 @@ export function formatTreeLines(items: readonly string[], w: Width): readonly st
   return items.map((item, idx) => line(`${idx === items.length - 1 ? "└─" : "├─"} ${item}`, w));
 }
 
-export function formatEntriesTree(data: JcsObject, isTty: boolean, measureWidth: Width): string {
+export function formatEntriesTree(data: JcsObject, is_tty: boolean, measureWidth: Width): string {
   const entries = objectEntries(data);
-  if (!isTty) return entries.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" ");
+  if (!is_tty) return entries.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" ");
   const maxKey = entries.reduce((acc, [k]) => Math.max(acc, measureWidth(k)), 0);
   return formatTreeLines(
     entries.map(
@@ -98,9 +98,9 @@ export function formatEntitiesTable(entities: readonly JcsObject[], columns?: re
   return [header, ...rows].join("\n");
 }
 
-export function formatControlResult(result: VerbResult, isTty: boolean, measureWidth: Width): string {
+export function formatControlResult(result: VerbResult, is_tty: boolean, measureWidth: Width): string {
   const footer = truncateToWidth(`> next: ${result.next_command}`, FROZEN_LIMITS.TTY_LINE_WIDTH, measureWidth);
-  return `${formatEntriesTree(result.data, isTty, measureWidth)}\n${footer}`;
+  return `${formatEntriesTree(result.data, is_tty, measureWidth)}\n${footer}`;
 }
 
 export function formatCapsResult(caps: CapsResult, w: Width, next_command: string): string {
@@ -304,9 +304,9 @@ export function formatInspectResource(res: InspectResourceResult, w: Width, next
   );
 }
 
-export function formatSurfaceResult(result: VerbResult, isTty: boolean, w: Width): string {
+export function formatSurfaceResult(result: VerbResult, is_tty: boolean, w: Width): string {
   const presentation = result.presentation;
-  if (presentation === undefined) return formatControlResult(result, isTty, w);
+  if (presentation === undefined) return formatControlResult(result, is_tty, w);
   switch (presentation.kind) {
     case "caps":
       return formatCapsResult(presentation.value, w, result.next_command);

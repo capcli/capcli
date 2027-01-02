@@ -1,4 +1,4 @@
-import { isArrayOf, isPlainRecord, utf8Bytes } from "@capcli/protocol";
+import { isArrayOf, isJcsObject, utf8Bytes } from "@capcli/protocol";
 import type { SchemaNode } from "@capcli/protocol";
 import { checkedDoc, invalid } from "./codec.core.js";
 import type { FsCodec } from "./codec.core.js";
@@ -9,7 +9,7 @@ export function deepEqualStrict(a: unknown, b: unknown): boolean {
   if (isArrayOf<unknown>(a) && isArrayOf<unknown>(b)) {
     return a.length === b.length && a.every((item, index) => deepEqualStrict(item, b[index]));
   }
-  if (!isPlainRecord(a) || !isPlainRecord(b)) return false;
+  if (!isJcsObject(a) || !isJcsObject(b)) return false;
   const aKeys = Object.keys(a);
   const bKeys = Object.keys(b);
   if (aKeys.length !== bKeys.length) return false;
@@ -155,7 +155,7 @@ export interface ConformanceCaseResult {
 }
 
 export interface ConformanceReport {
-  readonly codecId: string;
+  readonly codec_id: string;
   readonly mode: "ro" | "rw";
   readonly ok: boolean;
   readonly cases: readonly ConformanceCaseResult[];
@@ -176,13 +176,13 @@ const caseResult = (name: string, run: () => ConformanceCaseResult): Conformance
   }
 };
 
-const expectCodecReject = (name: string, nfsStatus: number, run: () => void, acceptedDetail: string): ConformanceCaseResult => {
+const expectCodecReject = (name: string, nfs_status: number, run: () => void, acceptedDetail: string): ConformanceCaseResult => {
   try {
     run();
     return { name, ok: false, detail: acceptedDetail };
   } catch (error) {
-    const ok = error instanceof FsDiagError && error.nfsStatus === nfsStatus;
-    return { name, ok, detail: ok ? undefined : `expected nfs status ${nfsStatus}, got ${errorDetail(error)}` };
+    const ok = error instanceof FsDiagError && error.nfs_status === nfs_status;
+    return { name, ok, detail: ok ? undefined : `expected nfs status ${nfs_status}, got ${errorDetail(error)}` };
   }
 };
 
@@ -237,7 +237,7 @@ export const runConformance: ConformanceFn = (codec, schema, docs, options = {})
       ? (options.accepted ?? []).map((testCase) => acceptedCaseResult(codec, schema, testCase))
       : [];
   const cases = [...docCases, ...malformedCases, ...acceptedCases];
-  return { codecId: codec.id, mode: codec.mode, ok: cases.every((entry) => entry.ok), cases };
+  return { codec_id: codec.id, mode: codec.mode, ok: cases.every((entry) => entry.ok), cases };
 };
 
 export const assertConformance: ConformanceFn = (codec, schema, docs, options = {}) => {

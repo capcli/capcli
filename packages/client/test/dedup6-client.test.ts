@@ -2,13 +2,18 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TRANSPORT_CAPABILITIES, buildTransportCommands, utf8Bytes } from "@capcli/protocol";
+import {
+  TRANSPORT_CAPABILITIES,
+  type TransportApp,
+  buildTransportCommands,
+  filterArchiveEntries,
+  formatErrLineCore,
+  utf8Bytes,
+} from "@capcli/protocol";
+import type { TransportInvocationInput, TransportProgressEvent } from "@dyffr/contracts";
 import { pageHelpTextCore, renderHelpTextCore } from "../src/cli-help.core.js";
 import { isAgentHarnessEnv, parseArgv, resolveClientTty, resolveSessionId } from "../src/cli-parse.core.js";
-import type { TransportApp } from "../src/client.types.js";
-import { formatErrLineCore } from "../src/index.js";
 import { handleMcpLine } from "../src/mcp.wire.js";
-import { filterArchiveEntries } from "../src/rpc-args.wire.js";
 import { handleRemoteOkResult } from "../src/shell.wire.js";
 
 describe("dedup-6 client ownership", () => {
@@ -42,16 +47,16 @@ describe("dedup-6 client ownership", () => {
   test("single parse emits transport input directly", () => {
     const action = parseArgv(["emit", "cell_a.msg", "{}", "--scope-key", "tenant_a", "--format", "json"]);
     if (action.kind !== "run") throw new Error(action.kind);
-    expect(action.invocation.transport?.command).toBe("emit");
-    expect(action.invocation.transport?.args["scope_key"]).toBeUndefined();
-    expect(action.invocation.transport?.headers?.["x-capcli-scope"]).toBe("tenant_a");
-    expect(action.invocation.transport?.sync.format).toBe("json");
+    expect(action.invocation.transport.command).toBe("emit");
+    expect(action.invocation.transport.args["scope_key"]).toBeUndefined();
+    expect(action.invocation.transport.headers?.["x-capcli-scope"]).toBe("tenant_a");
+    expect(action.invocation.transport.sync.format).toBe("json");
     expect(parseArgv(["up"]).kind).toBe("run");
   });
 
   test("mcp help:true answered in client, app never invoked", async () => {
     let invoked = 0;
-    const app: TransportApp = {
+    const app: TransportApp<TransportInvocationInput, TransportProgressEvent> = {
       name: "capcli",
       version: 1,
       capabilities: TRANSPORT_CAPABILITIES,

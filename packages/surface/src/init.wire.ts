@@ -60,6 +60,7 @@ import {
   writeTextFile,
 } from "@capcli/runtime";
 import { materializeEmbeddedSdk, materializeWorktreeSdk, syncSkillMd } from "./assets.wire.js";
+import { openReadonlyStore } from "./bus.wire.js";
 import { createS3Deps, resolveWorkspaceMirror } from "./daemon-runtime.wire.js";
 import {
   type InitTemplatePlan,
@@ -76,21 +77,25 @@ import {
   templatePlanData,
 } from "./init-template.wire.js";
 import { assertKnownSliceOrModuleCore, fail, moduleIdsOfRegistryCore, toJcsObjectCore, verbOk } from "./policy.core.js";
-import { openReadonlyStore } from "./rpc.wire.js";
 import type { RemoteControlRpc, SurfaceContext } from "./surface.types.js";
 
-export function activeContracts(ctx: SurfaceContext): { readonly dts: string; readonly registry: RegistryJson | null } {
-  if (!pathExists(ctx.storePath)) return { dts: STARTER_CONTRACTS_DTS, registry: null };
+interface ActiveContracts {
+  readonly dts: string;
+  readonly registry: RegistryJson | null;
+}
+
+export function activeContracts(ctx: SurfaceContext): ActiveContracts {
+  if (!pathExists(ctx.store_path)) return { dts: STARTER_CONTRACTS_DTS, registry: null };
   const store = openReadonlyStore(ctx, true);
   try {
-    assertWorkspaceSystemManifest(ctx.workspaceDir);
+    assertWorkspaceSystemManifest(ctx.workspace_dir);
     return readActiveContracts(store);
   } finally {
     store.close();
   }
 }
 
-function readActiveContracts(store: EngineStore): ReturnType<typeof activeContracts> {
+function readActiveContracts(store: EngineStore): ActiveContracts {
   const { bundle } = readActiveBundle(store);
   if (bundle === null) return { dts: STARTER_CONTRACTS_DTS, registry: null };
   const dts = bundle.contracts_dts.length > 0 ? bundle.contracts_dts : STARTER_CONTRACTS_DTS;
@@ -99,7 +104,7 @@ function readActiveContracts(store: EngineStore): ReturnType<typeof activeContra
 
 export function knownCellIds(ctx: SurfaceContext): ReadonlySet<string> {
   const known = new Set<string>();
-  for (const entry of listDir(`${ctx.workspaceDir}/cells`)) known.add(entry.replace(/\.ts$/, ""));
+  for (const entry of listDir(`${ctx.workspace_dir}/cells`)) known.add(entry.replace(/\.ts$/, ""));
   const { registry } = activeContracts(ctx);
   for (const cellId of Object.keys(registry?.cells ?? {})) known.add(cellId);
   return known;
@@ -107,7 +112,7 @@ export function knownCellIds(ctx: SurfaceContext): ReadonlySet<string> {
 
 function knownModuleIds(ctx: SurfaceContext, registry?: RegistryJson | null): ReadonlySet<string> {
   const known = new Set<string>(moduleIdsOfRegistryCore(registry ?? activeContracts(ctx).registry));
-  const manifestText = readOptionalTextFile(`${ctx.workspaceDir}/system.manifest`);
+  const manifestText = readOptionalTextFile(`${ctx.workspace_dir}/system.manifest`);
   if (manifestText !== null) {
     for (const entry of parseSystemManifest(manifestText).modules ?? []) known.add(entry.id);
   }
@@ -130,7 +135,7 @@ export function dryRunPlan(ctx: SurfaceContext, options: InitCommandOptions, pos
   const head = positional[0];
   const mode = initModeOf(head, options);
   if (options.slice !== undefined && options.slice.length > 0) assertKnownInitSlice(ctx, options.slice);
-  const mirror = mode === "workspace" ? resolveWorkspaceMirror(ctx.workspaceDir, options.mirror) : undefined;
+  const mirror = mode === "workspace" ? resolveWorkspaceMirror(ctx.workspace_dir, options.mirror) : undefined;
   const wouldWrite: Record<string, readonly string[]> = {
     workspace: [
       ".capcli-root",
@@ -138,7 +143,7 @@ export function dryRunPlan(ctx: SurfaceContext, options: InitCommandOptions, pos
       "tsconfig.json",
       SKILL_MD_FILE,
       ".capcli/worktree/contracts.d.ts",
-      `${ctx.stateDir}/private/capcli.db`,
+      `${ctx.state_dir}/private/capcli.db`,
     ],
     scaffold: ["<scaffold file>"],
     resource: [`resources/${positional[1] ?? "api"}.ts`],
@@ -155,7 +160,7 @@ export function dryRunPlan(ctx: SurfaceContext, options: InitCommandOptions, pos
       ".capcli/worktree/contracts.d.ts",
       "tsconfig.json",
       SKILL_MD_FILE,
-      `${ctx.stateDir}/private/capcli.db instance_config_json reload from instance.json`,
+      `${ctx.state_dir}/private/capcli.db instance_config_json reload from instance.json`,
     ],
   };
   return verbOk(
@@ -172,8 +177,8 @@ export function dryRunPlan(ctx: SurfaceContext, options: InitCommandOptions, pos
   );
 }
 
-export function ensureBundleSigningKey(stateDir: string): string {
-  const keyPath = joinPath(stateDir, "private", "keys", "bundle-signing.key");
+export function ensureBundleSigningKey(state_dir: string): string {
+  const keyPath = joinPath(state_dir, "private", "keys", "bundle-signing.key");
   if (!fileExists(keyPath)) writePrivateKeyFileAtomic(keyPath, generateEd25519KeyPairSync().privateKeyPem);
   return keyPath;
 }
@@ -193,14 +198,14 @@ const createTracker = () => {
 };
 
 interface InitFilesInput {
-  readonly workspaceDir: string;
-  readonly stateDir: string;
+  readonly workspace_dir: string;
+  readonly state_dir: string;
   readonly instanceId: string;
   readonly instanceConfigJson: string;
   readonly rootToken: string;
   readonly agentToken: string | null;
-  readonly mirrorUri: string | undefined;
-  readonly rpcAddr: string | undefined;
+  readonly mirror_uri: string | undefined;
+  readonly rpc_addr: string | undefined;
   readonly seed: boolean;
   readonly track: (p: string) => string;
   readonly ctx: SurfaceContext;
@@ -209,44 +214,44 @@ interface InitFilesInput {
 
 const writeInitFiles = (input: InitFilesInput): string => {
   const {
-    workspaceDir,
-    stateDir,
+    workspace_dir,
+    state_dir,
     instanceId,
     instanceConfigJson,
     rootToken,
     agentToken,
-    mirrorUri,
-    rpcAddr,
+    mirror_uri: mirrorUri,
+    rpc_addr: rpcAddr,
     seed,
     track,
     ctx,
     templatePlan,
   } = input;
-  writeAtomicBytes(`${stateDir}/private/instance.json`, utf8Bytes(instanceConfigJson), { mode: 0o600, dirMode: 0o700 });
-  writeAtomicBytes(`${stateDir}/private/keys/root.key`, utf8Bytes(rootToken), { mode: 0o600, dirMode: 0o700 });
-  ensureBundleSigningKey(stateDir);
-  const vaultKeyPath = ensureVaultKeyFile(stateDir);
-  if (agentToken !== null) writeAtomicBytes(`${stateDir}/private/keys/agent.key`, utf8Bytes(agentToken), { mode: 0o600, dirMode: 0o700 });
-  materializeEmbeddedSdk(`${stateDir}/public`);
-  writeTextFile(`${stateDir}/public/contracts.d.ts`, STARTER_CONTRACTS_DTS);
-  track(`${workspaceDir}/.capcli/worktree`);
-  materializeWorktreeSdk(`${workspaceDir}/.capcli/worktree`, STARTER_CONTRACTS_DTS);
-  writeTextFile(track(`${workspaceDir}/system.manifest`), templatePlan?.systemManifestText ?? renderWorkspaceManifest());
-  writeTextFile(track(`${workspaceDir}/tsconfig.json`), renderWorktreeTsconfig());
-  track(`${workspaceDir}/${SKILL_MD_FILE}`);
-  syncSkillMd(workspaceDir);
+  writeAtomicBytes(`${state_dir}/private/instance.json`, utf8Bytes(instanceConfigJson), { mode: 0o600, dirMode: 0o700 });
+  writeAtomicBytes(`${state_dir}/private/keys/root.key`, utf8Bytes(rootToken), { mode: 0o600, dirMode: 0o700 });
+  ensureBundleSigningKey(state_dir);
+  const vaultKeyPath = ensureVaultKeyFile(state_dir);
+  if (agentToken !== null) writeAtomicBytes(`${state_dir}/private/keys/agent.key`, utf8Bytes(agentToken), { mode: 0o600, dirMode: 0o700 });
+  materializeEmbeddedSdk(`${state_dir}/public`);
+  writeTextFile(`${state_dir}/public/contracts.d.ts`, STARTER_CONTRACTS_DTS);
+  track(`${workspace_dir}/.capcli/worktree`);
+  materializeWorktreeSdk(`${workspace_dir}/.capcli/worktree`, STARTER_CONTRACTS_DTS);
+  writeTextFile(track(`${workspace_dir}/system.manifest`), templatePlan?.systemManifestText ?? renderWorkspaceManifest());
+  writeTextFile(track(`${workspace_dir}/tsconfig.json`), renderWorktreeTsconfig());
+  track(`${workspace_dir}/${SKILL_MD_FILE}`);
+  syncSkillMd(workspace_dir);
   if (seed) {
-    writeTextFile(track(`${workspaceDir}/cells/starter.ts`), renderScaffoldTarget("cell", "starter"));
-    writeTextFile(track(`${workspaceDir}/views/starter.sql`), renderScaffoldTarget("view", "starter"));
-    writeTextFile(track(`${workspaceDir}/scenarios/starter.ts`), renderScaffoldTarget("scenario", "starter"));
+    writeTextFile(track(`${workspace_dir}/cells/starter.ts`), renderScaffoldTarget("cell", "starter"));
+    writeTextFile(track(`${workspace_dir}/views/starter.sql`), renderScaffoldTarget("view", "starter"));
+    writeTextFile(track(`${workspace_dir}/scenarios/starter.ts`), renderScaffoldTarget("scenario", "starter"));
   }
   if (templatePlan !== undefined) applyInitTemplatePlan(ctx, templatePlan, track);
-  writeTextFile(track(`${workspaceDir}/.capcli-root`), renderRootConfig(instanceId, mirrorUri, rpcAddr));
+  writeTextFile(track(`${workspace_dir}/.capcli-root`), renderRootConfig(instanceId, mirrorUri, rpcAddr));
   return vaultKeyPath;
 };
 
 function assertWorkspaceUninitialized(ctx: SurfaceContext): void {
-  if (fileExists(ctx.storePath) || fileExists(`${ctx.workspaceDir}/.capcli-root`)) {
+  if (fileExists(ctx.store_path) || fileExists(`${ctx.workspace_dir}/.capcli-root`)) {
     fail(DiagCode.E_CONTRACT_VIOLATION, "workspace already initialized; run capcli init --refresh-surface", { culprit: "caller" });
   }
 }
@@ -256,35 +261,35 @@ async function runInitWorkspaceVerb(
   options: InitCommandOptions,
   templatePlan?: InitTemplatePlan,
 ): Promise<VerbResult> {
-  const { workspaceDir, stateDir } = ctx;
-  const mirrorUri = resolveWorkspaceMirror(workspaceDir, options.mirror);
+  const { workspace_dir, state_dir } = ctx;
+  const mirrorUri = resolveWorkspaceMirror(workspace_dir, options.mirror);
   assertWorkspaceUninitialized(ctx);
   const env = options.env ?? "dev";
   const instanceId = newTraceId();
   const instanceConfigJson = renderInstanceConfig(env, templatePlan?.servers ?? []);
   const tracker = createTracker();
   for (const p of [
-    stateDir,
-    `${stateDir}/private`,
-    `${stateDir}/private/keys`,
-    `${stateDir}/public`,
-    ctx.storePath,
-    `${ctx.storePath}-wal`,
-    `${ctx.storePath}-shm`,
-    `${stateDir}/private/instance.json`,
-    `${stateDir}/private/keys/root.key`,
-    `${stateDir}/private/keys/agent.key`,
-    `${stateDir}/private/keys/bundle-signing.key`,
-    `${stateDir}/private/keys/vault.key`,
-    `${stateDir}/public/contracts.d.ts`,
+    state_dir,
+    `${state_dir}/private`,
+    `${state_dir}/private/keys`,
+    `${state_dir}/public`,
+    ctx.store_path,
+    `${ctx.store_path}-wal`,
+    `${ctx.store_path}-shm`,
+    `${state_dir}/private/instance.json`,
+    `${state_dir}/private/keys/root.key`,
+    `${state_dir}/private/keys/agent.key`,
+    `${state_dir}/private/keys/bundle-signing.key`,
+    `${state_dir}/private/keys/vault.key`,
+    `${state_dir}/public/contracts.d.ts`,
   ])
     tracker.track(p);
   let store: EngineStore | undefined;
   try {
-    store = openEngineStore(ctx.storePath, { kind: "bootstrap" });
+    store = openEngineStore(ctx.store_path, { kind: "bootstrap" });
     try {
       initRuntimeMeta(store, instanceId, instanceConfigJson);
-      if (mirrorUri !== undefined) await initMirrorSeed({ uri: mirrorUri }, store.dbPath, instanceId, nowMs(), createS3Deps());
+      if (mirrorUri !== undefined) await initMirrorSeed({ uri: mirrorUri }, store.db_path, instanceId, nowMs(), createS3Deps());
       const granted = grantPermit(store, {
         root_id: "root",
         principal: "human",
@@ -305,14 +310,14 @@ async function runInitWorkspaceVerb(
             })
           : null;
       const vaultKeyPath = writeInitFiles({
-        workspaceDir,
-        stateDir,
+        workspace_dir: workspace_dir,
+        state_dir: state_dir,
         instanceId,
         instanceConfigJson,
         rootToken: granted.token,
         agentToken: agentGranted?.token ?? null,
-        mirrorUri,
-        rpcAddr: options.rpc_addr,
+        mirror_uri: mirrorUri,
+        rpc_addr: options.rpc_addr,
         seed: Boolean(options.seed),
         track: tracker.track,
         ctx,
@@ -324,8 +329,8 @@ async function runInitWorkspaceVerb(
           initialized: true,
           instance_id: instanceId,
           root_permit_id: granted.permit_id,
-          root_key_path: joinPath(stateDir, "private", "keys", "root.key"),
-          bundle_signing_key_path: joinPath(stateDir, "private", "keys", "bundle-signing.key"),
+          root_key_path: joinPath(state_dir, "private", "keys", "root.key"),
+          bundle_signing_key_path: joinPath(state_dir, "private", "keys", "bundle-signing.key"),
           vault_key_path: vaultKeyPath,
           vault_backend: "aes256gcm",
         },
@@ -342,8 +347,8 @@ async function runInitWorkspaceVerb(
 }
 
 function readFetchProfile(ctx: SurfaceContext): string | undefined {
-  if (!fileExists(ctx.storePath)) return readInstanceFileConfig(ctx.stateDir)?.profile;
-  const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir });
+  if (!fileExists(ctx.store_path)) return readInstanceFileConfig(ctx.state_dir)?.profile;
+  const store = openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ctx.workspace_dir, state_dir: ctx.state_dir });
   try {
     return readInstanceConfig(store).profile;
   } finally {
@@ -352,12 +357,12 @@ function readFetchProfile(ctx: SurfaceContext): string | undefined {
 }
 
 function readLocalOpenApiSpec(ctx: SurfaceContext, openapi: string): string {
-  const localPath = isAbsolutePath(openapi) ? openapi : joinPath(ctx.workspaceDir, openapi);
+  const localPath = isAbsolutePath(openapi) ? openapi : joinPath(ctx.workspace_dir, openapi);
   if (!fileExists(localPath)) fail(DiagCode.E_NEEDS_INPUT, `openapi spec file not found: ${openapi}`);
-  if (!isPathInsideDir(localPath, ctx.workspaceDir))
+  if (!isPathInsideDir(localPath, ctx.workspace_dir))
     fail(DiagCode.E_CONTRACT_VIOLATION, `openapi spec path escapes workspace: ${openapi}`, { culprit: "caller" });
-  const confinedRel = relativePath(resolveCanonicalPath(ctx.workspaceDir), resolveCanonicalPath(localPath)).replaceAll("\\", "/");
-  return decodeUtf8(readConfinedBytes(ctx.workspaceDir, confinedRel, FROZEN_LIMITS.MAX_RPC_BYTES));
+  const confinedRel = relativePath(resolveCanonicalPath(ctx.workspace_dir), resolveCanonicalPath(localPath)).replaceAll("\\", "/");
+  return decodeUtf8(readConfinedBytes(ctx.workspace_dir, confinedRel, FROZEN_LIMITS.MAX_RPC_BYTES));
 }
 
 async function runInitResourceVerb(
@@ -375,7 +380,7 @@ async function runInitResourceVerb(
     );
   const input = { resource_id: safeId, source: openapi, ops: options.ops ?? [], fetch_remote: Boolean(options.fetch) };
   const synced = options.fetch ? await fetchAndSyncOpenApiResource(input) : syncOpenApiResource(input, readLocalOpenApiSpec(ctx, openapi));
-  writeTextFile(joinPath(ctx.workspaceDir, "resources", `${synced.resource_id}.ts`), synced.generated_ts);
+  writeTextFile(joinPath(ctx.workspace_dir, "resources", `${synced.resource_id}.ts`), synced.generated_ts);
   return verbOk(
     "init",
     { resource_id: synced.resource_id, spec_sha256: synced.spec_sha256 },
@@ -384,7 +389,7 @@ async function runInitResourceVerb(
   );
 }
 
-function resolveCellMessageSchema(registry: NonNullable<ReturnType<typeof readActiveRegistry>>, target: string): SchemaNode {
+function resolveCellMessageSchema(registry: RegistryJson, target: string): SchemaNode {
   const parsed = parseSignalTarget(target);
   if (parsed.kind !== "cell" || parsed.msg_name.length === 0)
     fail(DiagCode.E_SCHEMA_DRIFT, `target ${target} does not resolvePath to a cell message; refusing to scaffold unsanitized`);
@@ -402,9 +407,9 @@ const effectKindsOf = (effects: JcsValue): readonly string[] =>
 
 function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: InitCommandOptions): VerbResult {
   if (fromCorr.length === 0) fail(DiagCode.E_NEEDS_INPUT, "missing --from-corr value");
-  const store = openEngineStore(ctx.storePath, { kind: "readonly", workspaceDir: ctx.workspaceDir, stateDir: ctx.stateDir });
+  const store = openEngineStore(ctx.store_path, { kind: "readonly", workspace_dir: ctx.workspace_dir, state_dir: ctx.state_dir });
   try {
-    const auth = authenticatePermit(store, { bearer_token: options.permit ?? ctx.permitToken, host_uid: ctx.hostUid }, nowMs());
+    const auth = authenticatePermit(store, { bearer_token: options.permit ?? ctx.permit_token, host_uid: ctx.host_uid }, nowMs());
     const registry = readActiveRegistry(store);
     if (registry === null) fail(DiagCode.E_SCHEMA_DRIFT, "no active bundle registry; cannot scrub --from-corr replay safely");
     const first = readJournalByCorrScoped(store, fromCorr, narrowScopeKey(auth.scope_key, options.scope_key))[0];
@@ -431,7 +436,7 @@ async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string, rpc: 
   const local = activeContracts(ctx);
   assertKnownInitSlice(ctx, sliceCell, local.registry);
   const sliceModule = sliceCell.length > 0 && knownModuleIds(ctx, local.registry).has(sliceCell) ? sliceCell : undefined;
-  const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
+  const worktreeDir = `${ctx.workspace_dir}/.capcli/worktree`;
   const localDts =
     sliceModule !== undefined && local.registry !== null
       ? emitContractsDtsCore(local.registry, { kind: "module", module_id: sliceModule }, local.registry.modules)
@@ -439,7 +444,7 @@ async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string, rpc: 
   materializeWorktreeSdk(worktreeDir, localDts);
   let contractsDts = localDts;
   if (ctx.endpoint !== undefined) {
-    const res = await rpc.invokeControlVerb(ctx.endpoint, "worktree_sync", { slice: sliceCell }, ctx.permitToken);
+    const res = await rpc.invoke_control_verb(ctx.endpoint, "worktree_sync", { slice: sliceCell }, ctx.permit_token);
     const dts = isJcsObject(res.data) && typeof res.data["contracts_dts"] === "string" ? res.data["contracts_dts"] : "";
     if (dts.length > 0) {
       contractsDts = dts;
@@ -450,7 +455,7 @@ async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string, rpc: 
     sliceModule === undefined
       ? {}
       : (() => {
-          const moduleDir = `${ctx.workspaceDir}/modules/${sliceModule}`;
+          const moduleDir = `${ctx.workspace_dir}/modules/${sliceModule}`;
           writeTextFile(`${moduleDir}/contracts.d.ts`, contractsDts);
           writeTextFile(`${moduleDir}/tsconfig.json`, renderModuleTsconfig());
           return {
@@ -479,14 +484,14 @@ function initScaffoldKind(positional: readonly string[], opts: InitCommandOption
 }
 
 function reloadInstanceConfig(ctx: SurfaceContext): JcsObject {
-  if (!fileExists(ctx.storePath)) return { instance_config_reloaded: false };
-  if (fileExists(joinPath(ctx.stateDir, "public", "daemon.json")))
+  if (!fileExists(ctx.store_path)) return { instance_config_reloaded: false };
+  if (fileExists(joinPath(ctx.state_dir, "public", "daemon.json")))
     fail(
       DiagCode.E_CONTRACT_VIOLATION,
       "stop the daemon with capcli down before capcli init --refresh-surface reloads instance.json into instance_config_json",
       { culprit: "caller", next_command: "capcli down" },
     );
-  const fileConfig = readInstanceFileConfig(ctx.stateDir);
+  const fileConfig = readInstanceFileConfig(ctx.state_dir);
   const probe = openReadonlyStore(ctx, true);
   try {
     const pinned = readInstanceConfig(probe);
@@ -495,9 +500,9 @@ function reloadInstanceConfig(ctx: SurfaceContext): JcsObject {
   } finally {
     probe.close();
   }
-  const store = openEngineStore(ctx.storePath, { kind: "bootstrap", mustExist: true });
+  const store = openEngineStore(ctx.store_path, { kind: "bootstrap", must_exist: true });
   try {
-    const config = syncInstanceConfigFromFile(store, ctx.stateDir);
+    const config = syncInstanceConfigFromFile(store, ctx.state_dir);
     return { instance_config_reloaded: true, env: config.env, sim_mode: config.sim.mode, servers: config.servers.length };
   } finally {
     store.close();
@@ -506,31 +511,35 @@ function reloadInstanceConfig(ctx: SurfaceContext): JcsObject {
 
 function runInitSurfaceRefreshVerb(ctx: SurfaceContext): VerbResult {
   const reloaded = reloadInstanceConfig(ctx);
-  ensureBundleSigningKey(ctx.stateDir);
-  const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
+  ensureBundleSigningKey(ctx.state_dir);
+  const worktreeDir = `${ctx.workspace_dir}/.capcli/worktree`;
   const active = activeContracts(ctx);
   materializeWorktreeSdk(worktreeDir, active.dts);
-  materializeEmbeddedSdk(`${ctx.stateDir}/public`);
-  writeTextFile(`${ctx.stateDir}/public/contracts.d.ts`, active.dts);
+  materializeEmbeddedSdk(`${ctx.state_dir}/public`);
+  writeTextFile(`${ctx.state_dir}/public/contracts.d.ts`, active.dts);
   const tsconfig = renderWorktreeTsconfig();
-  writeTextFile(`${ctx.workspaceDir}/tsconfig.json`, tsconfig);
-  syncSkillMd(ctx.workspaceDir);
+  writeTextFile(`${ctx.workspace_dir}/tsconfig.json`, tsconfig);
+  syncSkillMd(ctx.workspace_dir);
   return verbOk("init", { tsconfig, worktree: worktreeDir, slice: null, ...reloaded }, "capcli status", { state_modified: true });
 }
 
-const runInitScaffoldVerb = (workspaceDir: string, kind: "cell" | "view" | "scenario", name: string): VerbResult => {
+const runInitScaffoldVerb = (workspace_dir: string, kind: "cell" | "view" | "scenario", name: string): VerbResult => {
   const safeName = assertSafeId(name, "scaffold_name");
   const relPath = `${kind}s/${safeName}.${kind === "view" ? "sql" : "ts"}`;
-  writeTextFile(`${workspaceDir}/${relPath}`, renderScaffoldTarget(kind, safeName));
+  writeTextFile(`${workspace_dir}/${relPath}`, renderScaffoldTarget(kind, safeName));
   return verbOk("init", { file: relPath }, "capcli verify --fast", { state_modified: true });
 };
 
 const isScaffoldKindPos = (value: string | undefined): boolean => value === "cell" || value === "view" || value === "scenario";
 
-const routeScaffoldSubVerb = (workspaceDir: string, options: InitCommandOptions, positional: readonly string[]): VerbResult | undefined => {
+const routeScaffoldSubVerb = (
+  workspace_dir: string,
+  options: InitCommandOptions,
+  positional: readonly string[],
+): VerbResult | undefined => {
   if (positional[0] !== "scaffold" || options.from_corr !== undefined) return undefined;
   const name = isScaffoldKindPos(positional[1]) ? (positional[2] ?? "draft") : (positional[1] ?? "draft");
-  return runInitScaffoldVerb(workspaceDir, initScaffoldKind(positional, options), name);
+  return runInitScaffoldVerb(workspace_dir, initScaffoldKind(positional, options), name);
 };
 
 async function runInitTemplateVerb(ctx: SurfaceContext, options: InitCommandOptions): Promise<VerbResult> {
@@ -550,7 +559,7 @@ export async function runInitVerb(
 ): Promise<VerbResult> {
   if (options.dry_run) return dryRunPlan(ctx, options, positional);
   if (options.profile !== undefined || options.template !== undefined) return runInitTemplateVerb(ctx, options);
-  const scaffold = routeScaffoldSubVerb(ctx.workspaceDir, options, positional);
+  const scaffold = routeScaffoldSubVerb(ctx.workspace_dir, options, positional);
   if (scaffold !== undefined) return scaffold;
   if (options.openapi !== undefined) return runInitResourceVerb(ctx, resourceIdOf(positional), options.openapi, options);
   if (options.from_corr !== undefined) return runInitFromCorrVerb(ctx, options.from_corr, options);

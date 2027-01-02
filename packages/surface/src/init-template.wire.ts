@@ -37,7 +37,7 @@ import {
   sha256Bytes,
   writeConfinedFile,
 } from "@capcli/runtime";
-import { assertSurfaceAssetsIntegrity, embeddedAssetsDir } from "./assets.wire.js";
+import { embeddedAssetsDir } from "./assets.wire.js";
 import { toJcsObjectCore, verbOk } from "./policy.core.js";
 import type { SurfaceContext } from "./surface.types.js";
 
@@ -276,19 +276,18 @@ function resolveTemplateDir(ctx: SurfaceContext, options: InitCommandOptions): {
       contractFail(
         `invalid --profile value ${JSON.stringify(options.profile)}${suggestionSuffix(options.profile, INIT_PROFILES)}; valid values: ${INIT_PROFILES.join("|")}`,
       );
-    assertSurfaceAssetsIntegrity();
     return { dir: joinPath(embeddedAssetsDir("profiles"), profile), label: `profile ${profile}` };
   }
   if (options.template !== undefined) {
     const template = assertLocalTemplateDirCore(options.template);
-    const dir = isAbsolutePath(template) ? resolvePath(template) : resolvePath(joinPath(ctx.workspaceDir, template));
+    const dir = isAbsolutePath(template) ? resolvePath(template) : resolvePath(joinPath(ctx.workspace_dir, template));
     return { dir, label: template };
   }
   return contractFail("init template resolution requires --profile or --template");
 }
 
 export function resolveInitTemplatePlan(ctx: SurfaceContext, options: InitCommandOptions): InitTemplatePlan {
-  if (fileExists(joinPath(ctx.workspaceDir, ".capcli-root")) || fileExists(joinPath(ctx.workspaceDir, "system.manifest")))
+  if (fileExists(joinPath(ctx.workspace_dir, ".capcli-root")) || fileExists(joinPath(ctx.workspace_dir, "system.manifest")))
     contractFail("workspace already initialized; run capcli init --refresh-surface");
   const { dir, label } = resolveTemplateDir(ctx, options);
   assertTemplateRoot(dir, label);
@@ -326,7 +325,7 @@ export function applyInitTemplatePlan(
     if (file.dest === "workspace" && file.destRel === "system.manifest") continue;
     const bytes = plan.payload.get(file.source);
     if (bytes === undefined) contractFail(`template payload missing for ${JSON.stringify(file.source)}`);
-    const root = file.dest === "state" ? ctx.stateDir : ctx.workspaceDir;
+    const root = file.dest === "state" ? ctx.state_dir : ctx.workspace_dir;
     const parts = file.destRel.split("/");
     for (let i = 1; i <= parts.length; i++) track(joinPath(root, ...parts.slice(0, i)));
     writeConfinedFile(root, file.destRel, bytes, {
@@ -345,7 +344,7 @@ export function templatePlanData(plan: InitTemplatePlan): Record<string, unknown
     description: plan.manifest.description,
     view_providers: plan.viewProviders,
     files: plan.files.map((file) => ({
-      path: file.dest === "state" ? `<stateDir>/${file.destRel}` : file.destRel,
+      path: file.dest === "state" ? `<state_dir>/${file.destRel}` : file.destRel,
       sha256: file.sha256,
       bytes: file.bytes,
     })),
@@ -374,8 +373,8 @@ export function templateDryRunResult(ctx: SurfaceContext, options: InitCommandOp
         "tsconfig.json",
         ...plan.files
           .filter((file) => file.destRel !== "system.manifest")
-          .map((file) => (file.dest === "state" ? `<stateDir>/${file.destRel}` : file.destRel)),
-        "<stateDir>/private/instance.json",
+          .map((file) => (file.dest === "state" ? `<state_dir>/${file.destRel}` : file.destRel)),
+        "<state_dir>/private/instance.json",
       ],
     }),
     options.profile !== undefined ? `capcli init --profile ${options.profile}` : "capcli init --template <dir>",

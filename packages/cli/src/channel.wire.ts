@@ -16,13 +16,20 @@ import {
   writePrimaryFrame,
 } from "@capcli/client";
 import {
+  CLI_FLAG_SPECS,
   CapcliDomainError,
   DiagCode,
   type ExitCode,
   FROZEN_LIMITS,
+  type JcsObject,
+  type JcsValue,
+  type VerbResult,
   createCapcliError,
+  isOutputFormat,
   normalizeRpcAddrCore,
   optField,
+  parsedCommandOfWireCore,
+  positionalKeysForCore,
   sameSocketEndpoint,
   socketEndpointPath,
   validateUpTls,
@@ -41,7 +48,6 @@ import {
 import {
   type SurfaceContext,
   type UpBindPlan,
-  type VerbResult,
   assertOfflineDispatchAllowed,
   dispatchVerb,
   resolveWorkspaceMirror,
@@ -52,8 +58,22 @@ import {
 const onCliWatchTick = (result: VerbResult): void => writePrimaryFrame(formatSurfaceResult(result, true, stringWidth));
 const renderSurfaceText = (result: VerbResult, isTty: boolean): string => formatSurfaceResult(result, isTty, stringWidth);
 
+const wireArgsOf = (invocation: ClientInvocation): JcsObject => {
+  const wire: Record<string, JcsValue> = {
+    ...invocation.transport.args,
+    ...invocation.cli_args,
+  };
+  for (const spec of CLI_FLAG_SPECS) {
+    if (spec.header_key === undefined || wire[spec.wire_key] !== undefined) continue;
+    const raw = invocation.transport.headers?.[spec.header_key];
+    if (raw !== undefined) wire[spec.wire_key] = spec.kind === "boolean" ? raw === "true" : raw;
+  }
+  return wire;
+};
+
 const resolveUpBind = (invocation: ClientInvocation, tlsOpts: RpcTlsFlagOptions | undefined): UpBindPlan => {
-  const rawRpcAddr = wireStr(invocation.wire_args, "rpc_addr");
+  const wire = wireArgsOf(invocation);
+  const rawRpcAddr = wireStr(wire, "rpc_addr");
   const rpcAddr = rawRpcAddr !== undefined ? normalizeRpcAddrCore(rawRpcAddr, { allow_https: true }) : undefined;
   validateUpTls({
     ...optField("rpc_addr", rpcAddr),
@@ -63,31 +83,38 @@ const resolveUpBind = (invocation: ClientInvocation, tlsOpts: RpcTlsFlagOptions 
     ...optField("rpc_allow_plaintext_nonloopback", tlsOpts?.allow_plaintext_nonloopback),
   });
   return {
-    webhookAddr: normalizeBindAddr("--webhook-addr", wireStr(invocation.wire_args, "webhook_addr") ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR),
-    rpcAddr,
+    webhook_addr: normalizeBindAddr("--webhook-addr", wireStr(wire, "webhook_addr") ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR),
+    rpc_addr: rpcAddr,
     tls: tlsOpts?.cert !== undefined && tlsOpts.key !== undefined ? { cert: tlsOpts.cert, key: tlsOpts.key, ca: tlsOpts.ca } : undefined,
     allow_plaintext_non_loopback: tlsOpts?.allow_plaintext_nonloopback,
   };
 };
 
 async function runLifecycleCli(invocation: ClientInvocation, ctx: SurfaceContext, effectiveTty: boolean): Promise<ExitCode> {
-  const parsed = invocation.command;
+  const wire = wireArgsOf(invocation);
+  const positional = positionalKeysForCore(invocation.verb).flatMap((key) => {
+    const value = wire[key];
+    return typeof value === "string" ? [value] : [];
+  });
+  const parsed = parsedCommandOfWireCore(invocation.verb, positional, wire);
+  const rawFormat = invocation.transport.sync.format;
+  const format = rawFormat !== undefined && isOutputFormat(rawFormat) ? rawFormat : undefined;
   const result =
     parsed.verb === "up"
       ? await runUpCommand(
-          { ...ctx, isTty: effectiveTty },
+          { ...ctx, is_tty: effectiveTty },
           parsed.options,
-          invocation.format,
-          resolveUpBind(invocation, rpcTlsOptionsFromWire(invocation.wire_args)),
+          format,
+          resolveUpBind(invocation, rpcTlsOptionsFromWire(wire)),
           {
             render: renderSurfaceText,
-            writeLine: writePrimaryFrame,
+            write_line: writePrimaryFrame,
           },
         )
-      : await dispatchVerb(ctx, parsed, { invokeControlVerb: invokeRpcControlVerb });
+      : await dispatchVerb(ctx, parsed, { invoke_control_verb: invokeRpcControlVerb });
   return emitControlResult(result, {
     invocation,
-    workspace_dir: ctx.workspaceDir,
+    workspace_dir: ctx.workspace_dir,
     effective_tty: effectiveTty,
     suppress: parsed.verb === "up",
   });
@@ -118,7 +145,7 @@ async function resolveActiveEndpoint(
 ): Promise<string | undefined> {
   if (explicitEndpoint !== undefined && explicitEndpoint.length > 0) return normalizeRpcAddrCore(explicitEndpoint, { allow_https: true });
   if (ctx.endpoint !== undefined) return normalizeRpcAddrCore(ctx.endpoint, { allow_https: true });
-  const configured = resolveRpcEndpoint(ctx.stateDir, undefined, ctx.workspaceDir, envName);
+  const configured = resolveRpcEndpoint(ctx.state_dir, undefined, ctx.workspace_dir, envName);
   const socketPath = socketEndpointPath(configured);
   if (socketPath === undefined) return configured;
   let reachable = false;
@@ -130,10 +157,10 @@ async function resolveActiveEndpoint(
   }
   if (reachable) return configured;
   if (verb === "status") return undefined;
-  if (!daemonLockHeld(ctx.stateDir, configured)) return undefined;
+  if (!daemonLockHeld(ctx.state_dir, configured)) return undefined;
   throw createCapcliError({
     code: DiagCode.E_IO_UPSTREAM,
-    remedy: `daemon lock ${ctx.stateDir}/private/capcli.lock is held but daemon endpoint ${configured} did not answer${probeFailure !== undefined ? ` (${probeFailure})` : ""}; refusing offline dispatch against a live daemon; retry, or run capcli down and then capcli up`,
+    remedy: `daemon lock ${ctx.state_dir}/private/capcli.lock is held but daemon endpoint ${configured} did not answer${probeFailure !== undefined ? ` (${probeFailure})` : ""}; refusing offline dispatch against a live daemon; retry, or run capcli down and then capcli up`,
     culprit: "engine",
     retryable: true,
     next_command: "capcli down",
@@ -142,17 +169,17 @@ async function resolveActiveEndpoint(
 
 async function runOfflineCli(ctx: SurfaceContext, dispatch: ShellDispatch, localPermit: string | undefined): Promise<ExitCode> {
   const { invocation } = dispatch;
-  assertOfflineDispatchAllowed(ctx.storePath, invocation.verb);
+  assertOfflineDispatchAllowed(ctx.store_path, invocation.verb);
   const localDispatch = { ...dispatch, permit_token: localPermit };
   const mcp = invocation.verb === "mcp";
   return withLocalTransportApp(
-    { ...ctx, endpoint: undefined, ...(mcp ? {} : { permitToken: localPermit, onWatchTick: onCliWatchTick }) },
+    { ...ctx, endpoint: undefined, ...(mcp ? {} : { permit_token: localPermit, on_watch_tick: onCliWatchTick }) },
     {
-      permitToken: localPermit,
+      permit_token: localPermit,
       headers: mcp ? {} : dispatch.headers,
-      isTty: mcp ? false : dispatch.effective_tty,
-      readonlyStore: mcp || invocation.verb === "status",
-      ...(mcp ? { renderText: renderSurfaceText } : {}),
+      is_tty: mcp ? false : dispatch.effective_tty,
+      readonly_store: mcp || invocation.verb === "status",
+      ...(mcp ? { render_text: renderSurfaceText } : {}),
     },
     (app) => serveShellApp(app, localDispatch),
   );
@@ -163,18 +190,18 @@ async function dispatchCliCommand(ctx: SurfaceContext, dispatch: ShellDispatch, 
   const explicitPermit = dispatch.permit_token;
   const localPermit = explicitPermit ?? rootKeyPermit;
   if (invocation.verb === "init" || invocation.verb === "up")
-    return runLifecycleCli(invocation, { ...ctx, permitToken: localPermit }, effectiveTty);
+    return runLifecycleCli(invocation, { ...ctx, permit_token: localPermit }, effectiveTty);
   const endpoint = await resolveActiveEndpoint(
     ctx,
-    wireStr(invocation.wire_args, "env"),
-    wireStr(invocation.wire_args, "rpc_addr"),
+    wireStr(wireArgsOf(invocation), "env"),
+    wireStr(wireArgsOf(invocation), "rpc_addr"),
     invocation.verb,
   );
   const permitForEndpoint =
-    endpoint !== undefined && !sameSocketEndpoint(endpoint, `${ctx.stateDir}/public/capcli.sock`) ? explicitPermit : localPermit;
-  if (invocation.verb === "down") return runLifecycleCli(invocation, { ...ctx, endpoint, permitToken: permitForEndpoint }, effectiveTty);
+    endpoint !== undefined && !sameSocketEndpoint(endpoint, `${ctx.state_dir}/public/capcli.sock`) ? explicitPermit : localPermit;
+  if (invocation.verb === "down") return runLifecycleCli(invocation, { ...ctx, endpoint, permit_token: permitForEndpoint }, effectiveTty);
   if (endpoint !== undefined)
-    return serveShellApp(createRemoteTransportApp(endpoint, explicitPermit, ctx.workspaceDir), {
+    return serveShellApp(createRemoteTransportApp(endpoint, explicitPermit, ctx.workspace_dir), {
       ...dispatch,
       permit_token: invocation.verb === "mcp" ? permitForEndpoint : explicitPermit,
     });
@@ -188,28 +215,28 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
   }
   return runShellMain(argv, {
     dispatch: async (rawInvocation) => {
-      const rawStateDir = rawInvocation.wire_args["state_dir"];
+      const rawStateDir = wireArgsOf(rawInvocation)["state_dir"];
       const effectiveCtx =
         typeof rawStateDir === "string"
           ? {
               ...ctx,
-              stateDir: resolvePath(ctx.workspaceDir, rawStateDir),
-              storePath: `${resolvePath(ctx.workspaceDir, rawStateDir)}/private/capcli.db`,
+              state_dir: resolvePath(ctx.workspace_dir, rawStateDir),
+              store_path: `${resolvePath(ctx.workspace_dir, rawStateDir)}/private/capcli.db`,
             }
           : ctx;
       const env = readEnvMap();
       assertRuntimeEnvConfigCore(env);
-      resolveWorkspaceMirror(effectiveCtx.workspaceDir, wireStr(rawInvocation.wire_args, "mirror"));
+      resolveWorkspaceMirror(effectiveCtx.workspace_dir, wireStr(wireArgsOf(rawInvocation), "mirror"));
       const dispatch = await prepareShellDispatch(
         rawInvocation,
-        effectiveCtx.workspaceDir,
-        effectiveCtx.permitToken,
-        effectiveCtx.isTty,
+        effectiveCtx.workspace_dir,
+        effectiveCtx.permit_token,
+        effectiveCtx.is_tty,
         env,
       );
       const rootKeyRaw =
-        dispatch.permit_token === undefined && effectiveCtx.isTty && !isAgentHarnessEnv(env)
-          ? readOptionalTextFile(`${effectiveCtx.stateDir}/private/keys/root.key`)?.trim()
+        dispatch.permit_token === undefined && effectiveCtx.is_tty && !isAgentHarnessEnv(env)
+          ? readOptionalTextFile(`${effectiveCtx.state_dir}/private/keys/root.key`)?.trim()
           : undefined;
       const rootKeyPermit = rootKeyRaw !== undefined && rootKeyRaw.length > 0 ? rootKeyRaw : undefined;
       return dispatchCliCommand(effectiveCtx, dispatch, rootKeyPermit);

@@ -16,24 +16,24 @@ export interface JsonlCodec<Doc = unknown> extends FsCodec<Doc> {
 }
 
 export interface JsonlCodecOptions<Doc> extends CodecOptions {
-  readonly diffKey?: ((row: Doc) => string) | undefined;
+  readonly diff_key?: ((row: Doc) => string) | undefined;
 }
 
 export function jsonlCodec<Doc = unknown>(options: JsonlCodecOptions<Doc> = {}): JsonlCodec<Doc> {
   const validate = options.validate;
-  const strictCanonical = options.strictCanonical === true;
-  const diffKey = options.diffKey;
+  const strict_canonical = options.strict_canonical === true;
+  const diff_key = options.diff_key;
   const codec: JsonlCodec<Doc> = {
     id: "jsonl",
     ext: "jsonl",
-    mode: diffKey === undefined ? "ro" : "rw",
+    mode: diff_key === undefined ? "ro" : "rw",
     encode(input: Doc | readonly Doc[], schema: SchemaNode): Uint8Array {
       if (!isArrayOf<Doc>(input)) return invalid("jsonl encode requires an array of rows");
       const lines = input.map((row) => canonicalizeJcs(assertValidValue(schema, row, validate)));
       return utf8Bytes(lines.length === 0 ? "" : `${lines.join("\n")}\n`);
     },
     decode(bytes: Uint8Array, schema: SchemaNode): readonly Doc[] {
-      if (diffKey === undefined) return notPermitted("jsonl is read-only without a diffKey");
+      if (diff_key === undefined) return notPermitted("jsonl is read-only without a diff_key");
       const text = decodeUtf8OrInvalid(bytes);
       if (text === "") return [];
       const lines = text.split("\n");
@@ -47,7 +47,7 @@ export function jsonlCodec<Doc = unknown>(options: JsonlCodecOptions<Doc> = {}):
         } catch (error) {
           return invalid(`malformed jsonl line: ${error instanceof Error ? error.message : String(error)}`, { line: index + 1 });
         }
-        if (strictCanonical && canonicalizeJcs(parsed) !== line) return invalid("jsonl line is not canonical JCS", { line: index + 1 });
+        if (strict_canonical && canonicalizeJcs(parsed) !== line) return invalid("jsonl line is not canonical JCS", { line: index + 1 });
         try {
           return checkedDoc<Doc>(assertValidValue(schema, parsed, validate));
         } catch (error) {
@@ -57,10 +57,10 @@ export function jsonlCodec<Doc = unknown>(options: JsonlCodecOptions<Doc> = {}):
       });
     },
     diff(prevRows: readonly Doc[], nextRows: readonly Doc[]): JsonlDiff<Doc> {
-      if (diffKey === undefined) return notPermitted("jsonl diff requires a diffKey");
+      if (diff_key === undefined) return notPermitted("jsonl diff requires a diff_key");
       const prevByKey = new Map<string, Doc>();
       for (const row of prevRows) {
-        const key = diffKey(row);
+        const key = diff_key(row);
         if (prevByKey.has(key)) return invalid(`duplicate jsonl diff key in previous rows: ${key}`);
         prevByKey.set(key, row);
       }
@@ -68,7 +68,7 @@ export function jsonlCodec<Doc = unknown>(options: JsonlCodecOptions<Doc> = {}):
       const updated: Doc[] = [];
       const nextKeys = new Set<string>();
       for (const row of nextRows) {
-        const key = diffKey(row);
+        const key = diff_key(row);
         if (nextKeys.has(key)) return invalid(`duplicate jsonl diff key in next rows: ${key}`);
         nextKeys.add(key);
         const prev = prevByKey.get(key);
@@ -79,8 +79,8 @@ export function jsonlCodec<Doc = unknown>(options: JsonlCodecOptions<Doc> = {}):
       return { created, updated, deleted };
     },
   };
-  if (diffKey !== undefined) {
-    return { ...codec, diffKey };
+  if (diff_key !== undefined) {
+    return { ...codec, diff_key };
   }
   return codec;
 }

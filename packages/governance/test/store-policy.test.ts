@@ -26,8 +26,8 @@ import {
 import { type SqliteSession, hmacSha256Hex, openSqliteDatabase, sha256Hex } from "@capcli/runtime";
 import { verifySystemArchive } from "../src/verify.wire.js";
 
-const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
-  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+const inImmediateTxn = (store: { readonly db_path: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.db_path, { pragmas: { busyTimeoutMs: 500 } });
   try {
     db.session.transaction(() => fn(db.session));
   } finally {
@@ -172,7 +172,7 @@ describe("openEngineStore policy enforcement", () => {
   test("bootstrap opens fresh unseeded; existing then opens seeded", () => {
     const { dbPath, store } = seedStore("fresh");
     store.close();
-    const reopened = openEngineStore(dbPath, { kind: "existing", requestedEnv: "sim" });
+    const reopened = openEngineStore(dbPath, { kind: "existing", requested_env: "sim" });
     expect(readInstanceConfig(reopened).env).toBe("sim");
     reopened.close();
   });
@@ -180,7 +180,7 @@ describe("openEngineStore policy enforcement", () => {
   test("existing with env mismatch throws E_ENV_MISMATCH at open and returns no handle", () => {
     const { dbPath, store } = seedStore("env");
     store.close();
-    const err = domainErrorOf(() => openEngineStore(dbPath, { kind: "existing", requestedEnv: "prod" }));
+    const err = domainErrorOf(() => openEngineStore(dbPath, { kind: "existing", requested_env: "prod" }));
     expect(err.diagnostic.code).toBe(DiagCode.E_ENV_MISMATCH);
   });
 
@@ -217,10 +217,10 @@ describe("openEngineStore policy enforcement", () => {
     const { dir, dbPath, store } = seedStore("manifest");
     store.close();
     writeFileSync(join(dir, "system.manifest"), "not a manifest\n");
-    expect(() => openEngineStore(dbPath, { kind: "existing", workspaceDir: dir })).toThrow();
+    expect(() => openEngineStore(dbPath, { kind: "existing", workspace_dir: dir })).toThrow();
   });
 
-  test("mustExist on missing db throws E_NEEDS_INPUT with init remedy", () => {
+  test("existing on missing db throws E_NEEDS_INPUT with init remedy", () => {
     const dir = makeDir("missing");
     const err = domainErrorOf(() => openEngineStore(join(dir, "private", "capcli.db"), { kind: "existing" }));
     expect(err.diagnostic.code).toBe(DiagCode.E_NEEDS_INPUT);

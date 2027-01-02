@@ -6,8 +6,8 @@ import { emitContractsDtsCore } from "../src/bundle.core.js";
 import { checkFixturesCore, checkPartitionAndIndexesCore } from "../src/graph.core.js";
 import { checkPrefetchParamsCore } from "../src/graph.core.js";
 import { checkInternalSendersCore, checkRightsVsSendsCore } from "../src/graph.core.js";
-import { proveViewEntryCore } from "../src/sql-proof.core.js";
-import { readTsLibBundle, resolveTsLibDir } from "../src/verify-compile.wire.js";
+import { proveViewEntryWithRefsCore } from "../src/sql-proof.core.js";
+import { readTsLibBundle, resolveAnchoredTsLibDir } from "../src/verify-compile.wire.js";
 import { runTypecheckFilesCore } from "../src/verify-compile.wire.js";
 
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
@@ -235,23 +235,23 @@ describe("view SQL proof mutations (8a-8d)", () => {
     const sql = base(
       "partition_key AS account_id, CAST(json_extract(json_state, '$.blocked') AS INTEGER) AS blocked, json_extract(json_state, '$.tier') AS tier",
     );
-    const entry = proveViewEntryCore("v", sql, schemas);
+    const entry = proveViewEntryWithRefsCore("v", sql, schemas).entry;
     expect(entry.columns.map((c) => c.name)).toEqual(["account_id", "blocked", "tier"]);
   });
 
   test("8a json_extract path typo fails", () => {
     const sql = base("partition_key AS account_id, json_extract(json_state, '$.tierX') AS tierX");
-    expect(() => proveViewEntryCore("v", sql, schemas)).toThrow("json_extract path '$.tierX'");
+    expect(() => proveViewEntryWithRefsCore("v", sql, schemas).entry).toThrow("json_extract path '$.tierX'");
   });
 
   test("8b alias mismatch fails", () => {
     const sql = base("partition_key AS account_id, json_extract(json_state, '$.tier') AS tierX");
-    expect(() => proveViewEntryCore("v", sql, schemas)).toThrow("alias tierx does not match");
+    expect(() => proveViewEntryWithRefsCore("v", sql, schemas).entry).toThrow("alias tierx does not match");
   });
 
   test("8c constant extra column fails", () => {
     const sql = base("partition_key AS account_id, 1 AS bogus");
-    expect(() => proveViewEntryCore("v", sql, schemas)).toThrow("bogus is a constant with no source column");
+    expect(() => proveViewEntryWithRefsCore("v", sql, schemas).entry).toThrow("bogus is a constant with no source column");
   });
 
   test("8d unknown fence column fails", () => {
@@ -259,7 +259,7 @@ describe("view SQL proof mutations (8a-8d)", () => {
       "partition_key AS account_id, CAST(json_extract(json_state, '$.blocked') AS INTEGER) AS blocked",
       "-- @cell order\n-- @key account_id\n-- @fence-cols blockedX\n",
     );
-    expect(() => proveViewEntryCore("v", sql, schemas)).toThrow("@fence-cols column blockedX");
+    expect(() => proveViewEntryWithRefsCore("v", sql, schemas).entry).toThrow("@fence-cols column blockedX");
   });
 });
 
@@ -328,7 +328,7 @@ describe("contracts dts generation", () => {
       "node_modules/@capcli/protocol/dist/index.d.ts":
         "export type Int = number;\nexport type JcsValue = unknown;\nexport type IoReply<T> = T;\n",
     };
-    const tsLibFiles = readTsLibBundle(resolveTsLibDir()).files;
+    const tsLibFiles = readTsLibBundle(resolveAnchoredTsLibDir()).files;
     const unaugmented = runTypecheckFilesCore(staged, tsLibFiles);
     expect(unaugmented.map((d) => d.remedy).join("\n")).toContain("Property 'buyer_risk_profile' does not exist on type 'Views'");
     const augmented = runTypecheckFilesCore({ ...staged, ".capcli/worktree/contracts.d.ts": dts }, tsLibFiles);

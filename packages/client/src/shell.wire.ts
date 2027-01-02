@@ -12,6 +12,7 @@ import {
   SKILL_MD_FILE,
   TRANSPORT_CAPABILITIES,
   TRANSPORT_HEADERS,
+  type TransportApp,
   type TransportInvocationResult,
   type VerbResult,
   assertTokenCage,
@@ -48,14 +49,7 @@ import { validateAxisRequest } from "@dyffr/contracts";
 import type { TransportInvocationInput, TransportProgressEvent } from "@dyffr/contracts";
 import { HELP_ENV_LINES, helpPageJsonCore, pageHelpTextCore, renderHelpTextCore } from "./cli-help.core.js";
 import { parseArgv, parseMcpHttpAddr, resolveClientTty, resolveSessionId, scanOutputFormat, validateInvocation } from "./cli-parse.core.js";
-import type {
-  ArgvAction,
-  ClientInvocation,
-  RemoteClientContext,
-  ShellDispatch,
-  TransportApp,
-  TransportAuthOptions,
-} from "./client.types.js";
+import type { ArgvAction, ClientInvocation, RemoteClientContext, ShellDispatch, TransportAuthOptions } from "./client.types.js";
 import { formatControlResult, formatEntitiesTable } from "./format.core.js";
 import { serveMcpHttp, serveMcpStdio } from "./mcp.wire.js";
 import {
@@ -206,15 +200,16 @@ export interface ControlEmitSpec {
 }
 
 export function emitControlResult(result: VerbResult, spec: ControlEmitSpec): ExitCode {
-  const pick = wireStr(spec.invocation.wire_args, "pick");
-  const out = wireStr(spec.invocation.wire_args, "out");
-  const quiet = spec.invocation.wire_args["quiet"] === true;
-  const no_color = spec.invocation.wire_args["no_color"] === true;
+  const headers = spec.invocation.transport.headers ?? {};
+  const pick = headers[TRANSPORT_HEADERS.PICK];
+  const out = headers[TRANSPORT_HEADERS.OUT];
+  const quiet = headers[TRANSPORT_HEADERS.QUIET] === "true";
+  const no_color = headers[TRANSPORT_HEADERS.NO_COLOR] === "true";
   const picked = pick !== undefined ? { picked: pickJsonField(result.data, pick) } : result.data;
   const json_text = JSON.stringify(picked);
   if (out !== undefined) writeClientFile(spec.workspace_dir, out, utf8Bytes(json_text));
   if (!quiet && !spec.suppress) {
-    const is_json = spec.invocation.format === "json";
+    const is_json = spec.invocation.transport.sync.format === "json";
     if (out !== undefined) writePrimaryFrame(is_json ? JSON.stringify({ out }) : `out=${JSON.stringify(out)}`);
     else {
       if (is_json) assertTokenCage("json", utf8Bytes(json_text).byteLength);
@@ -223,7 +218,7 @@ export function emitControlResult(result: VerbResult, spec: ControlEmitSpec): Ex
           ? json_text
           : formatControlResult(
               { ...result, data: picked },
-              spec.effective_tty && spec.invocation.format !== "compact" && !no_color,
+              spec.effective_tty && spec.invocation.transport.sync.format !== "compact" && !no_color,
               stringWidth,
             ),
       );
@@ -238,14 +233,14 @@ export interface ServeTransportCliOptions extends TransportAuthOptions {
 }
 
 export async function serveTransportCli(
-  app: TransportApp,
+  app: TransportApp<TransportInvocationInput, TransportProgressEvent>,
   invocation: ClientInvocation,
   opts: ServeTransportCliOptions,
 ): Promise<ExitCode> {
   try {
     const cmdSpec = CLI_COMMAND_SPECS.find((cmd) => cmd.verb === invocation.verb);
     const transport = invocation.transport;
-    if (cmdSpec === undefined || transport === undefined || (cmdSpec.kind !== "query" && cmdSpec.kind !== "mutate"))
+    if (cmdSpec === undefined || (cmdSpec.kind !== "query" && cmdSpec.kind !== "mutate"))
       throw contractError(`Unknown command "${invocation.verb}"`);
     const sync = { ...transport.sync, format: transport.sync.format ?? (opts.is_tty ? "human" : "compact") };
     const axis_err = validateAxisRequest(app.capabilities, cmdSpec.kind, sync);
@@ -276,7 +271,7 @@ export async function serveTransportCli(
     return result.exit_code;
   } catch (error) {
     const mapped = mapSurfaceFailure(error instanceof Error ? error : null, newTraceId());
-    printTransportResult(mapped, invocation.format === "json" ? "json" : undefined);
+    printTransportResult(mapped, invocation.transport.sync.format === "json" ? "json" : undefined);
     return mapped.exit_code;
   }
 }
@@ -286,13 +281,12 @@ export function resolveShellHeaders(
   effective_tty: boolean,
   env: Readonly<Record<string, string | undefined>>,
 ): Readonly<Record<string, string>> {
-  const session_id = resolveSessionId(invocation.headers[TRANSPORT_HEADERS.SESSION] ?? wireStr(invocation.wire_args, "session"), env);
+  const headers = invocation.transport.headers ?? {};
+  const session_id = resolveSessionId(headers[TRANSPORT_HEADERS.SESSION], env);
   return {
-    ...invocation.headers,
+    ...headers,
     [TRANSPORT_HEADERS.TTY]: effective_tty ? "1" : "0",
-    ...(session_id !== undefined && invocation.headers[TRANSPORT_HEADERS.SESSION] === undefined
-      ? { [TRANSPORT_HEADERS.SESSION]: session_id }
-      : {}),
+    ...(session_id !== undefined && headers[TRANSPORT_HEADERS.SESSION] === undefined ? { [TRANSPORT_HEADERS.SESSION]: session_id } : {}),
   };
 }
 
@@ -314,7 +308,11 @@ export async function prepareShellDispatch(
   };
 }
 
-export async function runMcpWithApp(app: TransportApp, mcp_addr: string | undefined, permit_token: string | undefined): Promise<void> {
+export async function runMcpWithApp(
+  app: TransportApp<TransportInvocationInput, TransportProgressEvent>,
+  mcp_addr: string | undefined,
+  permit_token: string | undefined,
+): Promise<void> {
   if (mcp_addr === undefined) {
     await serveMcpStdio(app, { transport: "stdio", ...(permit_token !== undefined ? { auth_header: permit_token } : {}) });
     return;
@@ -323,9 +321,12 @@ export async function runMcpWithApp(app: TransportApp, mcp_addr: string | undefi
   await awaitShutdownStop(handle);
 }
 
-export async function serveShellApp(app: TransportApp, dispatch: ShellDispatch): Promise<ExitCode> {
+export async function serveShellApp(
+  app: TransportApp<TransportInvocationInput, TransportProgressEvent>,
+  dispatch: ShellDispatch,
+): Promise<ExitCode> {
   if (dispatch.invocation.verb === "mcp") {
-    await runMcpWithApp(app, wireStr(dispatch.invocation.wire_args, "mcp_addr"), dispatch.permit_token);
+    await runMcpWithApp(app, wireStr(dispatch.invocation.cli_args, "mcp_addr"), dispatch.permit_token);
     return 0;
   }
   return serveTransportCli(app, dispatch.invocation, {
@@ -461,7 +462,11 @@ export async function handleRemoteOkResult(args: {
   if (res.frame !== undefined) writeRequestedOutFile(input, res.frame.json, workspace_dir, read_only ? undefined : client_files);
 }
 
-export function createRemoteTransportApp(endpoint: string, permit_token: string | undefined, workspace_dir: string): TransportApp {
+export function createRemoteTransportApp(
+  endpoint: string,
+  permit_token: string | undefined,
+  workspace_dir: string,
+): TransportApp<TransportInvocationInput, TransportProgressEvent> {
   return {
     name: "capcli",
     version: FROZEN_LIMITS.PROTOCOL_VERSION,
@@ -505,8 +510,8 @@ export function createRemoteTransportApp(endpoint: string, permit_token: string 
 }
 
 function requireEndpoint(invocation: ClientInvocation, ctx: RemoteClientContext): string {
-  const explicit = ctx.endpoint !== undefined && ctx.endpoint.length > 0 ? ctx.endpoint : wireStr(invocation.wire_args, "rpc_addr");
-  const endpoint = resolveRemoteEndpoint(explicit, ctx.workspace_dir, wireStr(invocation.wire_args, "env"), ctx.env);
+  const explicit = ctx.endpoint !== undefined && ctx.endpoint.length > 0 ? ctx.endpoint : wireStr(invocation.cli_args, "rpc_addr");
+  const endpoint = resolveRemoteEndpoint(explicit, ctx.workspace_dir, invocation.transport.headers?.[TRANSPORT_HEADERS.ENV], ctx.env);
   if (endpoint === undefined || endpoint.length === 0)
     throw createCapcliError({
       code: DiagCode.E_NEEDS_INPUT,

@@ -38,25 +38,25 @@ describe("dedup-4 surface", () => {
     ]);
     const restarted: string[] = [];
     const supervisor: ServerSupervisor = {
-      stateDir: tempRoot(),
+      state_dir: tempRoot(),
       token: "t",
       profile: "isolated",
       projections: async () => [],
-      queryRoute: async () => {
+      query_route: async () => {
         throw new Error("unused");
       },
-      sqlViewQuery: async () => {
+      sql_view_query: async () => {
         throw new Error("unused");
       },
       repair: async () => {
         throw new Error("unused");
       },
-      vaultScan: async () => ({ leaked: false }),
-      vaultSecretSet: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
-      vaultReload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
-      vaultCheck: async (refs) => ({ ok: true, checked_count: refs.length }),
-      serverConfig: (id) => configured.get(id),
-      restartServer: async (id) => {
+      vault_scan: async () => ({ leaked: false }),
+      vault_secret_set: async (ref) => ({ vault_ref: ref, set: true, vault_backend: "plaintext", source: "vault_file" }),
+      vault_reload: async (refs) => ({ reloaded_count: refs.length, vault_backend: "plaintext", env_sourced_refs: [] }),
+      vault_check: async (refs) => ({ ok: true, checked_count: refs.length }),
+      server_config: (id) => configured.get(id),
+      restart_server: async (id) => {
         restarted.push(id);
       },
       stop: async () => undefined,
@@ -71,10 +71,10 @@ describe("dedup-4 surface", () => {
     try {
       const ctx: SurfaceContext = {
         mode: "local",
-        workspaceDir: root,
-        stateDir: root,
-        storePath: join(root, "private", "capcli.db"),
-        isTty: false,
+        workspace_dir: root,
+        state_dir: root,
+        store_path: join(root, "private", "capcli.db"),
+        is_tty: false,
       };
       const auth = {
         id: "root",
@@ -112,14 +112,14 @@ describe("dedup-4 surface", () => {
 
   test("engine store OS lock excludes a second opener until close", () => {
     const root = tempRoot();
-    const dbPath = join(root, "private", "capcli.db");
-    const first = openEngineStore(dbPath, { kind: "bootstrap" });
+    const db_path = join(root, "private", "capcli.db");
+    const first = openEngineStore(db_path, { kind: "bootstrap" });
     try {
-      expect(() => openEngineStore(dbPath, { kind: "bootstrap" })).toThrow();
+      expect(() => openEngineStore(db_path, { kind: "bootstrap" })).toThrow();
     } finally {
       first.close();
     }
-    const second = openEngineStore(dbPath, { kind: "bootstrap" });
+    const second = openEngineStore(db_path, { kind: "bootstrap" });
     second.close();
   });
 });

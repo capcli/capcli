@@ -177,10 +177,6 @@ export function exitProcess(code: number): never {
   process.exit(code);
 }
 
-export function currentExecPath(): string {
-  return bunExecutableOrThrow();
-}
-
 export function currentPlatform(): string {
   return process.platform;
 }
@@ -228,7 +224,7 @@ export function writeStderrJsonLog(event: string, fields: Readonly<Record<string
   process.stderr.write(`${JSON.stringify({ event, ts: nowMs(), ...fields })}\n`);
 }
 
-const timerHandle = (timer: ReturnType<typeof setTimeout>, clear: (timer: ReturnType<typeof setTimeout>) => void): TimerHandle => ({
+const timerHandle = <T>(timer: T, clear: (timer: T) => void): TimerHandle => ({
   cancel: (): void => {
     clear(timer);
   },

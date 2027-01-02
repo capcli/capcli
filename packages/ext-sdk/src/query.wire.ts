@@ -8,10 +8,7 @@ import {
   createCapcliError,
   isArrayOf,
   isJcsObject,
-  isPlainRecord,
-  optInt,
   registeredViewKeyCore,
-  reqObjValue,
   validateSchemaNode,
 } from "@capcli/protocol";
 import type { QueryCtx, QueryState, ResolvedLimits, ResolvedViewDef, ViewExtensionSpec, ViewQueryOutput } from "./ext.types.js";
@@ -32,7 +29,7 @@ const cursorFromRow = (def: ResolvedViewDef, row: JcsObject): string | undefined
 const taintOf = (declared: Taint | undefined, items: readonly JcsObject[]): Taint =>
   declared === "untrusted" || items.some((item) => item["taint"] === "untrusted") ? "untrusted" : "clean";
 
-const isQueryOutput = (value: unknown): value is ViewQueryOutput<JcsObject> => isPlainRecord(value) && isArrayOf(value["items"]);
+const isQueryOutput = (value: unknown): value is ViewQueryOutput<JcsObject> => isJcsObject(value) && isArrayOf(value["items"]);
 
 const viewLabel = (req: QueryRouteRequest): string => registeredViewKeyCore(req.provider, req.view);
 
@@ -58,23 +55,20 @@ const resolveViewDef = (spec: ViewExtensionSpec<string, unknown>, state: QuerySt
 
 interface QueryWindow {
   readonly limit: number;
-  readonly fetchLimit: number;
+  readonly fetch_limit: number;
   readonly cursor?: string | undefined;
 }
 
 const resolveQueryWindow = (limits: ResolvedLimits, req: QueryRouteRequest): QueryWindow => {
-  const raw = reqObjValue(req, "query request");
-  const declaredLimit = optInt(raw, "limit", {
-    min: 1,
-    fail: () => contractFail("query limit must be a positive integer"),
-  });
-  optInt(raw, "min_commit_seq", {
-    min: 0,
-    fail: () => contractFail("query min_commit_seq must be a non-negative integer"),
-  });
+  const declaredLimit = req.limit;
+  if (declaredLimit !== undefined && (!Number.isSafeInteger(declaredLimit) || declaredLimit < 1))
+    return contractFail("query limit must be a positive integer");
+  const minCommitSeq = req.min_commit_seq;
+  if (minCommitSeq !== undefined && (!Number.isSafeInteger(minCommitSeq) || Object.is(minCommitSeq, -0) || minCommitSeq < 0))
+    return contractFail("query min_commit_seq must be a non-negative integer");
   const limit = Math.min(declaredLimit ?? limits.max_view_rows, limits.max_view_rows);
   const cursor = req.cursor ?? req.after_key;
-  return { limit, fetchLimit: limit + 1, ...(cursor !== undefined ? { cursor } : {}) };
+  return { limit, fetch_limit: limit + 1, ...(cursor !== undefined ? { cursor } : {}) };
 };
 
 const queryCtxOf = (state: QueryState, req: QueryRouteRequest, window: QueryWindow): QueryCtx => ({
@@ -83,7 +77,7 @@ const queryCtxOf = (state: QueryState, req: QueryRouteRequest, window: QueryWind
   scope_key: req.scope_key,
   ...(window.cursor !== undefined ? { cursor: window.cursor } : {}),
   limit: window.limit,
-  fetch_limit: window.fetchLimit,
+  fetch_limit: window.fetch_limit,
   ...(req.min_commit_seq !== undefined ? { min_commit_seq: req.min_commit_seq } : {}),
   ...(req.max_taint !== undefined ? { max_taint: req.max_taint } : {}),
   high_water_commit_seq: state.high_water_commit_seq,
@@ -147,7 +141,7 @@ export async function executeQuery(
       retryable: true,
     });
   if (!isQueryOutput(output)) contractFail(`view ${viewLabel(req)} query must return { items }`);
-  const fetched: readonly JcsObject[] = output.items.slice(0, window.fetchLimit);
+  const fetched: readonly JcsObject[] = output.items.slice(0, window.fetch_limit);
   validateRows(def, req, fetched);
   const hasMore = fetched.length > window.limit;
   const items: readonly JcsObject[] = hasMore ? fetched.slice(0, window.limit) : fetched;

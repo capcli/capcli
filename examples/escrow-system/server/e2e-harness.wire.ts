@@ -88,12 +88,12 @@ export interface E2eHarness {
 
 export const createE2eHarness = (opts: {
   readonly label: string;
-  readonly exampleDir: string;
-  readonly workPrefix: string;
+  readonly example_dir: string;
+  readonly work_prefix: string;
 }): E2eHarness => {
-  const scriptDir = dirname(opts.exampleDir);
+  const scriptDir = dirname(opts.example_dir);
   const bin = resolveCapcliBin(scriptDir, opts.label);
-  const work = makeE2eWork(opts.workPrefix);
+  const work = makeE2eWork(opts.work_prefix);
   const stateDir = join(work, ".capcli");
   const baseEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {

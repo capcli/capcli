@@ -410,8 +410,8 @@ describe("bun http server", () => {
 describe("policy http server", () => {
   test("bearer auth, origin reject, and host spoof rejection", async () => {
     const server = startPolicyHttpServer(
-      { hostname: "127.0.0.1", port: 0, requireBearer: true, permitToken: "permit-token-value" },
-      async (ctx) => ({ status: 200, headers: {}, body: utf8Bytes(`token:${ctx.bearerToken}`) }),
+      { hostname: "127.0.0.1", port: 0, require_bearer: true, permit_token: "permit-token-value" },
+      async (ctx) => ({ status: 200, headers: {}, body: utf8Bytes(`token:${ctx.bearer_token}`) }),
       formatHttpErrorJson,
     );
     try {
@@ -431,7 +431,7 @@ describe("policy http server", () => {
       });
       expect(ok.status).toBe(200);
       expect(await ok.text()).toBe("token:permit-token-value");
-      expect(server.requireBearer).toBe(true);
+      expect(server.require_bearer).toBe(true);
       const origin = await fetch(`http://127.0.0.1:${server.port}/x`, {
         headers: { authorization: "Bearer permit-token-value", origin: "https://evil.example" },
       });
@@ -475,23 +475,23 @@ describe("pinned http request", () => {
           headers: { "content-type": "application/json", host: "evil.example" },
           body: utf8Bytes("{}"),
           https_only: false,
-          maxBytes: 4096,
-          timeoutMs: 5000,
+          max_bytes: 4096,
+          timeout_ms: 5000,
         },
-        { allow_loopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
+        { allow_loopback: true, lookup_fn: async () => [{ address: "127.0.0.1", family: 4 }] },
       );
       expect(res.status).toBe(201);
       expect(new TextDecoder().decode(res.body)).toBe("body={}");
       await expect(
         pinnedHttpRequest(
-          { url: "not a url", method: "GET", headers: {}, https_only: false, maxBytes: 100, timeoutMs: 1000 },
-          { allow_loopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
+          { url: "not a url", method: "GET", headers: {}, https_only: false, max_bytes: 100, timeout_ms: 1000 },
+          { allow_loopback: true, lookup_fn: async () => [{ address: "127.0.0.1", family: 4 }] },
         ),
       ).rejects.toThrow();
       await expect(
         pinnedHttpRequest(
-          { url: `http://localhost:${server.port}/rpc`, method: "GET", headers: {}, https_only: true, maxBytes: 100, timeoutMs: 1000 },
-          { allow_loopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
+          { url: `http://localhost:${server.port}/rpc`, method: "GET", headers: {}, https_only: true, max_bytes: 100, timeout_ms: 1000 },
+          { allow_loopback: true, lookup_fn: async () => [{ address: "127.0.0.1", family: 4 }] },
         ),
       ).rejects.toThrow("blocked egress protocol");
       await expect(
@@ -502,28 +502,28 @@ describe("pinned http request", () => {
             headers: {},
             https_only: false,
             egress_hosts: ["example.com"],
-            maxBytes: 100,
-            timeoutMs: 1000,
+            max_bytes: 100,
+            timeout_ms: 1000,
           },
-          { allow_loopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
+          { allow_loopback: true, lookup_fn: async () => [{ address: "127.0.0.1", family: 4 }] },
         ),
       ).rejects.toThrow("not allowlisted");
       await expect(
         pinnedHttpRequest(
-          { url: `http://localhost:${server.port}/rpc`, method: "GET", headers: {}, https_only: false, maxBytes: 100, timeoutMs: 1000 },
-          { allow_loopback: true, lookupFn: async () => [] },
+          { url: `http://localhost:${server.port}/rpc`, method: "GET", headers: {}, https_only: false, max_bytes: 100, timeout_ms: 1000 },
+          { allow_loopback: true, lookup_fn: async () => [] },
         ),
       ).rejects.toThrow("dns empty");
       await expect(
         pinnedHttpRequest(
-          { url: `http://localhost:${server.port}/rpc`, method: "GET", headers: {}, https_only: false, maxBytes: 100, timeoutMs: 1000 },
-          { allow_loopback: true, lookupFn: async () => [{ address: "8.8.8.8", family: 4 }] },
+          { url: `http://localhost:${server.port}/rpc`, method: "GET", headers: {}, https_only: false, max_bytes: 100, timeout_ms: 1000 },
+          { allow_loopback: true, lookup_fn: async () => [{ address: "8.8.8.8", family: 4 }] },
         ),
       ).rejects.toThrow("non-loopback");
       await expect(
         pinnedHttpRequest(
-          { url: `http://localhost:${server.port}/rpc`, method: "POST", headers: {}, https_only: false, maxBytes: 2, timeoutMs: 5000 },
-          { allow_loopback: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] },
+          { url: `http://localhost:${server.port}/rpc`, method: "POST", headers: {}, https_only: false, max_bytes: 2, timeout_ms: 5000 },
+          { allow_loopback: true, lookup_fn: async () => [{ address: "127.0.0.1", family: 4 }] },
         ),
       ).rejects.toThrow("exceeded");
     } finally {

@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createE2eHarness, isRecord, makeE2eWork } from "../../escrow-system/server/e2e-harness.wire.js";
 
-const h = createE2eHarness({ label: "knowledge-graph", exampleDir: import.meta.dir, workPrefix: "capcli-graph-e2e-" });
+const h = createE2eHarness({ label: "knowledge-graph", example_dir: import.meta.dir, work_prefix: "capcli-graph-e2e-" });
 const scriptDir = h.script_dir;
 const work = h.work;
 const binWork = makeE2eWork("capcli-graph-bin-");

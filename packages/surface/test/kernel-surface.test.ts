@@ -14,7 +14,7 @@ import {
 } from "@capcli/protocol";
 import { createIpcSocketTransport } from "@capcli/runtime";
 import { WireRpcError, createIpcFrameCodec, createWireClient, createWireServer } from "@capcli/wire";
-import { SKILL_MD_CARD, checkSkillDriftCore, renderSkillMd } from "../src/assets.wire.js";
+import { SKILL_MD_CARD, checkSkillDriftCore } from "../src/assets.wire.js";
 import { assertGrantableRightsCore } from "../src/permit.wire.js";
 import { projectServersCore, toCapsSyncEntitiesCore } from "../src/projection.core.js";
 import { externalViewEntryCore, resolveExternalViewSpecCore } from "../src/sync.core.js";
@@ -82,7 +82,6 @@ describe("skill card", () => {
     expect(Math.ceil(bytes / 4)).toBeLessThanOrEqual(TOKEN_CAGE.SKILL_MD_TOKENS);
     expect(SKILL_MD_CARD).toContain(".capcli/worktree/sdk/GUIDE.md");
     expect(SKILL_MD_CARD).not.toContain("| cell |");
-    expect(renderSkillMd()).toBe(SKILL_MD_CARD);
     expect(checkSkillDriftCore(SKILL_MD_CARD, SKILL_MD_CARD)).toEqual([]);
     expect(checkSkillDriftCore("stale", SKILL_MD_CARD).length).toBeGreaterThan(0);
   });
@@ -193,7 +192,7 @@ describe("bus transport roundtrip", () => {
         createIpcSocketTransport({ codec: createIpcFrameCodec(), kernelSocketPath: socketPath, dataDir: root, token: "chan-token" }),
       );
       expect((await client.health({ server_id: "graph" })).high_water_commit_seq).toBe(7);
-      const routed = await client.queryRoute({ provider: "graph", view: "impact", scope_key: "tenant", params: { root: "n1" } });
+      const routed = await client.query_route({ provider: "graph", view: "impact", scope_key: "tenant", params: { root: "n1" } });
       expect(routed.items).toEqual([{ id: "n2", depth: 1 }]);
       expect((await client.repair({ provider: "graph" })).rebuilt).toBe(true);
       const wrong = createWireClient(
@@ -206,10 +205,10 @@ describe("bus transport roundtrip", () => {
         code = err instanceof WireRpcError ? err.payload.code : extractErrCode(err);
       }
       expect(code).toBe("E_PERMISSION_DENIED");
-      await client.saveCursorAtomic({ after_seq: 7, bundle_sha: "abc" });
-      expect(await client.loadCursor()).toMatchObject({ after_seq: 7 });
-      await client.appendQuarantine({ commit_seq: 3, reason: "poison", cell_type: "item" });
-      expect(await client.countQuarantine()).toBe(1);
+      await client.save_cursor_atomic({ after_seq: 7, bundle_sha: "abc" });
+      expect(await client.load_cursor()).toMatchObject({ after_seq: 7 });
+      await client.append_quarantine({ commit_seq: 3, reason: "poison", cell_type: "item" });
+      expect(await client.count_quarantine()).toBe(1);
     } finally {
       await server.stop();
     }

@@ -16,11 +16,12 @@ import {
   isLoopbackHost,
   utf8Bytes,
 } from "@capcli/protocol";
+import { type TimerHandle, afterMs } from "./process.adapter.js";
 
 interface HttpRequestBase {
   readonly url: string;
   readonly method: string;
-  readonly maxBytes: number;
+  readonly max_bytes: number;
   readonly signal?: AbortSignal | undefined;
   readonly tls?: TlsConfig | undefined;
   readonly redirect?: "error" | "follow" | "manual" | undefined;
@@ -31,7 +32,7 @@ export interface PinnedHttpRequest extends HttpRequestBase {
   readonly body?: Uint8Array | undefined;
   readonly https_only: boolean;
   readonly egress_hosts?: readonly string[] | undefined;
-  readonly timeoutMs: number;
+  readonly timeout_ms: number;
 }
 
 export interface PinnedHttpResponse {
@@ -42,14 +43,14 @@ export interface PinnedHttpResponse {
 
 export interface PinnedTransportOptions {
   readonly allow_loopback?: boolean | undefined;
-  readonly lookupFn?: ((hostname: string) => Promise<readonly { readonly address: string; readonly family: number }[]>) | undefined;
+  readonly lookup_fn?: ((hostname: string) => Promise<readonly { readonly address: string; readonly family: number }[]>) | undefined;
 }
 
 export interface OperatorHttpRequest extends HttpRequestBase {
   readonly headers?: Readonly<Record<string, string>> | undefined;
   readonly body?: string | Uint8Array | undefined;
-  readonly timeoutMs?: number | undefined;
-  readonly overflowMessage?: string | undefined;
+  readonly timeout_ms?: number | undefined;
+  readonly overflow_message?: string | undefined;
 }
 
 export interface OperatorHttpResponse extends PinnedHttpResponse {
@@ -81,14 +82,14 @@ const FORBIDDEN_REQUEST_HEADERS: readonly string[] =
   "host content-length connection proxy-authorization proxy-connection transfer-encoding te trailer upgrade".split(" ");
 const REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
 
-type CoreHttpRequest = Omit<OperatorHttpRequest, "headers" | "body" | "timeoutMs" | "redirect"> & {
+type CoreHttpRequest = Omit<OperatorHttpRequest, "headers" | "body" | "timeout_ms" | "redirect"> & {
   readonly headers: Readonly<Record<string, string>>;
   readonly body: Uint8Array | undefined;
-  readonly timeoutMs: number | undefined;
+  readonly timeout_ms: number | undefined;
   readonly redirect: "error" | "follow" | "manual";
   readonly policy: HttpPolicy;
-  readonly httpsOnly: boolean;
-  readonly egressHosts: readonly string[] | undefined;
+  readonly https_only: boolean;
+  readonly egress_hosts: readonly string[] | undefined;
   readonly transport: PinnedTransportOptions;
 };
 
@@ -128,13 +129,13 @@ function parseOperatorUrl(urlStr: string): URL {
 const isLoopbackEgress = (req: CoreHttpRequest): boolean =>
   req.policy === "egress" &&
   req.transport.allow_loopback === true &&
-  (isLoopbackHost(new URL(req.url).hostname.toLowerCase()) || req.transport.lookupFn !== undefined);
+  (isLoopbackHost(new URL(req.url).hostname.toLowerCase()) || req.transport.lookup_fn !== undefined);
 
 function parseEgressUrl(req: CoreHttpRequest): UrlLike {
   if (!isLoopbackEgress(req))
     return assertSafeEgressUrl(req.url, {
-      https_only: req.httpsOnly,
-      ...(req.egressHosts !== undefined ? { egress_hosts: req.egressHosts } : {}),
+      https_only: req.https_only,
+      ...(req.egress_hosts !== undefined ? { egress_hosts: req.egress_hosts } : {}),
     });
   let url: URL;
   try {
@@ -144,15 +145,15 @@ function parseEgressUrl(req: CoreHttpRequest): UrlLike {
   }
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
-    (req.httpsOnly && url.protocol !== "https:") ||
+    (req.https_only && url.protocol !== "https:") ||
     url.username.length > 0 ||
     url.password.length > 0
   )
     throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `blocked egress protocol ${url.protocol}`, culprit: "caller" });
   const host = url.hostname.toLowerCase();
   if (
-    req.egressHosts !== undefined &&
-    !req.egressHosts.some((entry) => host === entry.toLowerCase() || host.endsWith(`.${entry.toLowerCase()}`))
+    req.egress_hosts !== undefined &&
+    !req.egress_hosts.some((entry) => host === entry.toLowerCase() || host.endsWith(`.${entry.toLowerCase()}`))
   )
     throw createCapcliError({
       code: DiagCode.E_IO_SSRF,
@@ -187,8 +188,8 @@ async function resolveTarget(req: CoreHttpRequest): Promise<ResolvedTarget> {
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
   const family = isIP(hostname);
   const addresses =
-    req.transport.lookupFn !== undefined
-      ? await req.transport.lookupFn(hostname)
+    req.transport.lookup_fn !== undefined
+      ? await req.transport.lookup_fn(hostname)
       : family !== 0
         ? [{ address: hostname, family }]
         : await lookup(hostname, { all: true, verbatim: true });
@@ -210,10 +211,10 @@ async function resolveTarget(req: CoreHttpRequest): Promise<ResolvedTarget> {
 const overflowError = (req: CoreHttpRequest, url: UrlLike, measured: number): Error =>
   createCapcliError({
     code: DiagCode.E_EGRESS_OVERFLOW,
-    remedy: req.overflowMessage ?? `response from ${url.origin} exceeded ${req.maxBytes} bytes`,
+    remedy: req.overflow_message ?? `response from ${url.origin} exceeded ${req.max_bytes} bytes`,
     culprit: "engine",
     measured,
-    ceiling: req.maxBytes,
+    ceiling: req.max_bytes,
   });
 
 function requestAtAddress(
@@ -229,11 +230,11 @@ function requestAtAddress(
     const requestFn = isHttps ? https.request : http.request;
     let phase: HttpErrorPhase = "request";
     let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: TimerHandle | undefined;
     const finish = (settle: () => void): void => {
       if (settled) return;
       settled = true;
-      if (timer !== undefined) clearTimeout(timer);
+      timer?.cancel();
       if (req.signal !== undefined) req.signal.removeEventListener("abort", onAbort);
       settle();
     };
@@ -266,7 +267,7 @@ function requestAtAddress(
           if (value !== undefined) headers[name.toLowerCase()] = Array.isArray(value) ? value.join(", ") : String(value);
         }
         const declared = Number(headers["content-length"]);
-        if (Number.isSafeInteger(declared) && declared > req.maxBytes) {
+        if (Number.isSafeInteger(declared) && declared > req.max_bytes) {
           client.destroy();
           fail(overflowError(req, url, declared));
           return;
@@ -275,7 +276,7 @@ function requestAtAddress(
         let total = 0;
         res.on("data", (chunk: Uint8Array) => {
           total += chunk.byteLength;
-          if (total > req.maxBytes) {
+          if (total > req.max_bytes) {
             client.destroy();
             fail(overflowError(req, url, total));
             return;
@@ -302,17 +303,14 @@ function requestAtAddress(
       else req.signal.addEventListener("abort", onAbort, { once: true });
     }
     if (deadlineMs !== undefined) {
-      timer = setTimeout(
-        () => {
-          const timeoutMs = req.timeoutMs ?? 0;
-          client.destroy(
-            req.policy === "operator"
-              ? namedError("TimeoutError", `operator http request timed out after ${timeoutMs}ms`)
-              : Object.assign(new Error(`egress request timed out after ${timeoutMs}ms`), { code: "ETIMEDOUT" }),
-          );
-        },
-        Math.max(0, deadlineMs - Date.now()),
-      );
+      timer = afterMs(Math.max(0, deadlineMs - Date.now()), () => {
+        const timeout_ms = req.timeout_ms ?? 0;
+        client.destroy(
+          req.policy === "operator"
+            ? namedError("TimeoutError", `operator http request timed out after ${timeout_ms}ms`)
+            : Object.assign(new Error(`egress request timed out after ${timeout_ms}ms`), { code: "ETIMEDOUT" }),
+        );
+      });
     }
     client.on("error", fail);
     if (req.body !== undefined && req.body.byteLength > 0) client.write(req.body);
@@ -365,7 +363,7 @@ const redirectRequest = (req: CoreHttpRequest, res: PinnedHttpResponse, location
 };
 
 async function executeHttp(req: CoreHttpRequest): Promise<PinnedHttpResponse> {
-  const deadlineMs = req.timeoutMs === undefined ? undefined : Date.now() + req.timeoutMs;
+  const deadlineMs = req.timeout_ms === undefined ? undefined : Date.now() + req.timeout_ms;
   let current = req;
   for (let hop = 0; ; hop += 1) {
     const res = await executeOnce(current, deadlineMs);
@@ -381,42 +379,42 @@ async function executeHttp(req: CoreHttpRequest): Promise<PinnedHttpResponse> {
 }
 
 export async function pinnedHttpRequest(req: PinnedHttpRequest, opts: PinnedTransportOptions = {}): Promise<PinnedHttpResponse> {
-  assertByteCapCore(req.maxBytes, "egress");
+  assertByteCapCore(req.max_bytes, "egress");
   return executeHttp({
     url: req.url,
     method: req.method,
     headers: req.headers,
     body: req.body,
-    maxBytes: req.maxBytes,
-    overflowMessage: undefined,
-    timeoutMs: Math.min(Math.max(req.timeoutMs, 1), EGRESS_TIMEOUT_CAP_MS),
+    max_bytes: req.max_bytes,
+    overflow_message: undefined,
+    timeout_ms: Math.min(Math.max(req.timeout_ms, 1), EGRESS_TIMEOUT_CAP_MS),
     signal: req.signal,
     tls: req.tls,
     redirect: req.redirect ?? "manual",
     policy: "egress",
-    httpsOnly: req.https_only,
-    egressHosts: req.egress_hosts,
+    https_only: req.https_only,
+    egress_hosts: req.egress_hosts,
     transport: opts,
   });
 }
 
 export async function operatorHttpRequest(req: OperatorHttpRequest): Promise<OperatorHttpResponse> {
-  assertByteCapCore(req.maxBytes, "operator http");
+  assertByteCapCore(req.max_bytes, "operator http");
   try {
     const res = await executeHttp({
       url: req.url,
       method: req.method,
       headers: req.headers ?? {},
       body: req.body === undefined ? undefined : typeof req.body === "string" ? utf8Bytes(req.body) : req.body,
-      maxBytes: req.maxBytes,
-      overflowMessage: req.overflowMessage,
-      timeoutMs: req.timeoutMs,
+      max_bytes: req.max_bytes,
+      overflow_message: req.overflow_message,
+      timeout_ms: req.timeout_ms,
       signal: req.signal,
       tls: req.tls,
       redirect: req.redirect ?? "error",
       policy: "operator",
-      httpsOnly: false,
-      egressHosts: undefined,
+      https_only: false,
+      egress_hosts: undefined,
       transport: {},
     });
     return { status: res.status, ok: res.status >= 200 && res.status < 300, headers: res.headers, body: res.body };

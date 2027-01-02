@@ -15,10 +15,11 @@ import {
   hasOwn,
   isNullableSchema,
   objectEntries,
+  resolveModuleFieldsCore,
   unwrapSchema,
 } from "@capcli/protocol";
 import { goldenFixtureMapCore } from "./graph.core.js";
-import { diagCore, stampOfRegistryCore } from "./modules.core.js";
+import { diagCore } from "./modules.core.js";
 
 type ChangeDirection = "tightening" | "loosening" | "same";
 
@@ -139,17 +140,17 @@ interface DeltaAcc {
   readonly egress: readonly string[];
   readonly loosening: boolean;
   readonly tightening: boolean;
-  readonly additiveSurface: boolean;
+  readonly additive_surface: boolean;
 }
 
-const EMPTY_DELTA: DeltaAcc = { authority: [], egress: [], loosening: false, tightening: false, additiveSurface: false };
+const EMPTY_DELTA: DeltaAcc = { authority: [], egress: [], loosening: false, tightening: false, additive_surface: false };
 const EMPTY_OBJ_SCHEMA: SchemaNode = { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} };
 const mergeDelta = (a: DeltaAcc, b: Partial<DeltaAcc>): DeltaAcc => ({
   authority: b.authority ? [...a.authority, ...b.authority] : a.authority,
   egress: b.egress ? [...a.egress, ...b.egress] : a.egress,
   loosening: a.loosening || b.loosening === true,
   tightening: a.tightening || b.tightening === true,
-  additiveSurface: a.additiveSurface || b.additiveSurface === true,
+  additive_surface: a.additive_surface || b.additive_surface === true,
 });
 
 const diffViews = (prev: RegistryJson | null, next: RegistryJson): DeltaAcc => {
@@ -159,28 +160,28 @@ const diffViews = (prev: RegistryJson | null, next: RegistryJson): DeltaAcc => {
       egress: Object.keys(next.resources).map((rid) => `+resource:${rid}`),
       loosening: false,
       tightening: false,
-      additiveSurface: Object.keys(next.cells).length > 0 || Object.keys(next.resources).length > 0,
+      additive_surface: Object.keys(next.cells).length > 0 || Object.keys(next.resources).length > 0,
     };
   }
-  let acc: DeltaAcc = { ...EMPTY_DELTA, additiveSurface: Object.keys(next.views).some((vid) => !hasOwn(prev.views, vid)) };
+  let acc: DeltaAcc = { ...EMPTY_DELTA, additive_surface: Object.keys(next.views).some((vid) => !hasOwn(prev.views, vid)) };
   for (const vid of Object.keys(prev.views)) {
     const nv = next.views[vid];
     if (nv === undefined) {
       acc = mergeDelta(acc, { tightening: true, authority: [`-view:${vid}`] });
       continue;
     }
-    const pv = stampOfRegistryCore(prev, "views", vid);
-    const nvStamp = stampOfRegistryCore(next, "views", vid);
-    if (pv?.module !== nvStamp?.module || pv?.visibility !== nvStamp?.visibility) {
+    const pv = resolveModuleFieldsCore(prev, "views", vid);
+    const nvFields = resolveModuleFieldsCore(next, "views", vid);
+    if (pv.module !== nvFields.module || pv.visibility !== nvFields.visibility) {
       acc = mergeDelta(acc, {
-        loosening: pv?.visibility === "private" && nvStamp?.visibility !== "private",
-        tightening: pv?.visibility !== "private" && nvStamp?.visibility === "private",
-        authority: [`view_visibility:${vid}:${pv?.visibility ?? "root"}->${nvStamp?.visibility ?? "root"}`],
+        loosening: pv.visibility === "private" && nvFields.visibility !== "private",
+        tightening: pv.visibility !== "private" && nvFields.visibility === "private",
+        authority: [`view_visibility:${vid}:${pv.visibility ?? "root"}->${nvFields.visibility ?? "root"}`],
       });
     }
     const vc = classifyViewChangeCore(prev.views[vid]?.columns ?? [], nv.columns);
     if (vc === "tightening") acc = mergeDelta(acc, { tightening: true, authority: [`view_tightened:${vid}`] });
-    else if (vc === "loosening") acc = mergeDelta(acc, { additiveSurface: true, authority: [`view_added_cols:${vid}`] });
+    else if (vc === "loosening") acc = mergeDelta(acc, { additive_surface: true, authority: [`view_added_cols:${vid}`] });
   }
   return acc;
 };
@@ -238,7 +239,7 @@ const cellSetDelta = (cid: string, pCell: RegistryCellEntry, nCell: RegistryCell
   return mergeDelta(EMPTY_DELTA, {
     tightening: md.removed.length > 0 || sd.removed.length > 0 || rd.removed.length > 0,
     loosening: rd.added.length > 0,
-    additiveSurface: md.added.length > 0 || sd.added.length > 0,
+    additive_surface: md.added.length > 0 || sd.added.length > 0,
     authority: taggedSetTags([
       [md, `+msg:${cid}.`, `-msg:${cid}.`],
       [sd, `+sub:${cid}.`, `-sub:${cid}.`],
@@ -258,17 +259,25 @@ const cellHandlerDelta = (cid: string, pCell: RegistryCellEntry, nCell: Registry
   return acc;
 };
 
-const diffCell = (cid: string, pCell: RegistryCellEntry | undefined, nCell: RegistryCellEntry): DeltaAcc => {
+const diffCell = (
+  cid: string,
+  pCell: RegistryCellEntry | undefined,
+  nCell: RegistryCellEntry,
+  prev: RegistryJson | null,
+  next: RegistryJson,
+): DeltaAcc => {
   if (pCell === undefined)
-    return { ...EMPTY_DELTA, additiveSurface: true, authority: nCell.required_rights.map((r) => `+right:${cid}:${r}`) };
-  let acc: DeltaAcc = { ...EMPTY_DELTA, additiveSurface: nCell.schema_ver > pCell.schema_ver };
+    return { ...EMPTY_DELTA, additive_surface: true, authority: nCell.required_rights.map((r) => `+right:${cid}:${r}`) };
+  let acc: DeltaAcc = { ...EMPTY_DELTA, additive_surface: nCell.schema_ver > pCell.schema_ver };
   if (nCell.schema_ver < pCell.schema_ver)
     acc = mergeDelta(acc, { tightening: true, authority: [`schema_ver_down:${cid}:${pCell.schema_ver}->${nCell.schema_ver}`] });
-  if (pCell.module !== nCell.module || pCell.visibility !== nCell.visibility)
+  const pFields = resolveModuleFieldsCore(prev, "cells", cid);
+  const nFields = resolveModuleFieldsCore(next, "cells", cid);
+  if (pFields.module !== nFields.module || pFields.visibility !== nFields.visibility)
     acc = mergeDelta(acc, {
-      loosening: pCell.visibility === "private" && nCell.visibility !== "private",
-      tightening: pCell.visibility !== "private" && nCell.visibility === "private",
-      authority: [`visibility:${cid}:${pCell.visibility ?? "root"}->${nCell.visibility ?? "root"}`],
+      loosening: pFields.visibility === "private" && nFields.visibility !== "private",
+      tightening: pFields.visibility !== "private" && nFields.visibility === "private",
+      authority: [`visibility:${cid}:${pFields.visibility ?? "root"}->${nFields.visibility ?? "root"}`],
     });
   if (canonicalizeJcs(pCell.concurrency) !== canonicalizeJcs(nCell.concurrency))
     acc = mergeDelta(acc, { tightening: true, authority: [`concurrency_changed:${cid}`] });
@@ -283,7 +292,7 @@ const resourceSetDelta = (rid: string, p: ResourceSpec, n: ResourceSpec): DeltaA
   const od = setDelta(Object.keys(p.operations), Object.keys(n.operations));
   const vd = setDelta(p.vault_refs, n.vault_refs);
   return mergeDelta(EMPTY_DELTA, {
-    additiveSurface: od.added.length > 0,
+    additive_surface: od.added.length > 0,
     tightening: od.removed.length > 0 || vd.removed.length > 0,
     loosening: vd.added.length > 0,
     egress: taggedSetTags([
@@ -303,7 +312,7 @@ const resourceWebhookDelta = (rid: string, p: ResourceSpec, n: ResourceSpec): Pa
 
 const diffResource = (rid: string, p: ResourceSpec | undefined, n: ResourceSpec | undefined): DeltaAcc => {
   if (p === undefined && n !== undefined)
-    return { ...EMPTY_DELTA, additiveSurface: true, egress: [`+resource:${rid}`, ...n.vault_refs.map((v) => `+vault:${v}`)] };
+    return { ...EMPTY_DELTA, additive_surface: true, egress: [`+resource:${rid}`, ...n.vault_refs.map((v) => `+vault:${v}`)] };
   if (p !== undefined && n === undefined)
     return { ...EMPTY_DELTA, tightening: true, egress: [`-resource:${rid}`, ...p.vault_refs.map((v) => `-vault:${v}`)] };
   if (p === undefined || n === undefined) return EMPTY_DELTA;
@@ -332,7 +341,7 @@ const diffSystemManifest = (prev: RegistryJson | null, next: RegistryJson): Delt
     loosening = !tightening;
     authority.push("blob_policy_changed");
   }
-  return { authority, egress: [], loosening, tightening, additiveSurface: false };
+  return { authority, egress: [], loosening, tightening, additive_surface: false };
 };
 
 const externalViewProviders = (registry: RegistryJson | null): readonly string[] =>
@@ -345,29 +354,29 @@ const diffExternalViewSpec = (
   prev: RegistryJson | null,
   next: RegistryJson,
 ): DeltaAcc => {
-  const pStamp = stampOfRegistryCore(prev, "external_views", key);
-  const nStamp = stampOfRegistryCore(next, "external_views", key);
-  const authorityShape = (spec: ExternalViewSpec, stamp: typeof pStamp): string =>
+  const pFields = resolveModuleFieldsCore(prev, "external_views", key);
+  const nFields = resolveModuleFieldsCore(next, "external_views", key);
+  const authorityShape = (spec: ExternalViewSpec, fields: typeof pFields): string =>
     canonicalizeJcs({
       provider: spec.provider,
       view: spec.view,
-      module: stamp?.module ?? null,
-      visibility: stamp?.visibility ?? null,
+      module: fields.module ?? null,
+      visibility: fields.visibility ?? null,
       taint_policy: spec.taint_policy,
       params: spec.params,
       row: spec.row,
     });
-  if (authorityShape(p, pStamp) === authorityShape(n, nStamp)) return EMPTY_DELTA;
+  if (authorityShape(p, pFields) === authorityShape(n, nFields)) return EMPTY_DELTA;
   const paramsChange = classifySchemaChangeCore(p.params, n.params);
   const rowChange = classifySchemaChangeCore(p.row, n.row);
   const loosening = paramsChange === "loosening" || rowChange === "loosening";
   return mergeDelta(EMPTY_DELTA, {
-    loosening: loosening || (pStamp?.visibility === "private" && nStamp?.visibility !== "private"),
+    loosening: loosening || (pFields.visibility === "private" && nFields.visibility !== "private"),
     tightening:
       paramsChange === "tightening" ||
       rowChange === "tightening" ||
       p.taint_policy !== n.taint_policy ||
-      (pStamp?.visibility !== "private" && nStamp?.visibility === "private"),
+      (pFields.visibility !== "private" && nFields.visibility === "private"),
     authority: [`external_view_changed:${key}`],
   });
 };
@@ -380,7 +389,7 @@ const diffExternalViews = (prev: RegistryJson | null, next: RegistryJson): Delta
   acc = mergeDelta(acc, {
     loosening: providerDelta.added.length > 0,
     tightening: providerDelta.removed.length > 0,
-    additiveSurface: providerDelta.added.length > 0,
+    additive_surface: providerDelta.added.length > 0,
     authority: [
       ...providerDelta.added.map((provider) => `+view_provider:${provider}`),
       ...providerDelta.removed.map((provider) => `-view_provider:${provider}`),
@@ -392,7 +401,7 @@ const diffExternalViews = (prev: RegistryJson | null, next: RegistryJson): Delta
     const p = prevViews[key];
     const n = nextViews[key];
     if (p === undefined && n !== undefined)
-      acc = mergeDelta(acc, { additiveSurface: true, loosening: true, authority: [`+external_view:${key}`] });
+      acc = mergeDelta(acc, { additive_surface: true, loosening: true, authority: [`+external_view:${key}`] });
     else if (p !== undefined && n === undefined) acc = mergeDelta(acc, { tightening: true, authority: [`-external_view:${key}`] });
     else if (p !== undefined && n !== undefined) acc = mergeDelta(acc, diffExternalViewSpec(key, p, n, prev, next));
   }
@@ -402,7 +411,7 @@ const diffExternalViews = (prev: RegistryJson | null, next: RegistryJson): Delta
 export function analyzeDeltaCore(prev: RegistryJson | null, next: RegistryJson): DeltaAcc {
   let acc = mergeDelta(mergeDelta(diffViews(prev, next), diffSystemManifest(prev, next)), diffExternalViews(prev, next));
   for (const [cid, nCell] of objectEntries(next.cells).sort(([a], [b]) => cmpLex(a, b))) {
-    acc = mergeDelta(acc, diffCell(cid, prev?.cells[cid], nCell));
+    acc = mergeDelta(acc, diffCell(cid, prev?.cells[cid], nCell, prev, next));
   }
   for (const rid of [...new Set([...Object.keys(prev?.resources ?? {}), ...Object.keys(next.resources)])].sort(cmpLex)) {
     acc = mergeDelta(acc, diffResource(rid, prev?.resources[rid], next.resources[rid]));
@@ -442,7 +451,7 @@ export function classifyBundleDiffCore(prevRegistry: RegistryJson | null, nextRe
   const delta = analyzeDeltaCore(prevRegistry, nextRegistry);
   if (delta.loosening) return "loosening";
   if (delta.tightening) return "tightening";
-  return delta.additiveSurface ? "additive_surface" : "additive_test";
+  return delta.additive_surface ? "additive_surface" : "additive_test";
 }
 
 export const computeChangedCellIdsCore = (prevRegistry: RegistryJson | null, nextRegistry: RegistryJson): readonly string[] => {
@@ -458,38 +467,24 @@ interface ModuleGroupingCore {
   readonly declared: boolean;
   readonly ids: ReadonlySet<string>;
   readonly entries: ReadonlyMap<string, ModuleManifestEntry>;
-  readonly inconsistent: ReadonlySet<string>;
 }
 
 const moduleGroupingOfRegistry = (registry: RegistryJson | null): ModuleGroupingCore => {
-  if (registry === null) return { declared: false, ids: new Set(), entries: new Map(), inconsistent: new Set() };
-  const cellStamps = objectEntries(registry.cells).flatMap(([id, cell]) =>
-    cell.module === undefined ? [] : [{ id, module: cell.module, visibility: cell.visibility }],
-  );
-  if (registry.modules === undefined)
-    return { declared: false, ids: new Set(cellStamps.map((stamp) => stamp.module)), entries: new Map(), inconsistent: new Set() };
+  if (registry?.modules === undefined) return { declared: false, ids: new Set(), entries: new Map() };
   const entries = new Map(registry.modules.map((entry) => [entry.id, entry]));
-  const inconsistent = new Set(
-    cellStamps
-      .filter((stamp) => {
-        const declared = entries.get(stamp.module);
-        return declared === undefined || (stamp.visibility === "public") !== declared.exports.cells.includes(stamp.id);
-      })
-      .map((stamp) => stamp.module),
-  );
-  return { declared: true, ids: new Set([...entries.keys(), ...inconsistent]), entries, inconsistent };
+  return { declared: true, ids: new Set(entries.keys()), entries };
 };
 
 const moduleSliceOfRegistry = (registry: RegistryJson | null, moduleId: string): string => {
   if (registry === null) return "null";
   const pick = <T>(kind: "cells" | "views" | "external_views", record: Readonly<Record<string, T>>) =>
-    objectEntries(record).filter(([id]) => stampOfRegistryCore(registry, kind, id)?.module === moduleId);
+    objectEntries(record).filter(([id]) => resolveModuleFieldsCore(registry, kind, id).module === moduleId);
   return canonicalizeJcs({
     cells: pick("cells", registry.cells),
     views: pick("views", registry.views),
     external_views: pick("external_views", registry.external_views ?? {}),
     resources: objectEntries(registry.resources).filter(
-      ([id]) => stampOfRegistryCore(registry, "resources", id)?.module === moduleId || id.startsWith(`${moduleId}__`),
+      ([id]) => resolveModuleFieldsCore(registry, "resources", id).module === moduleId || id.startsWith(`${moduleId}__`),
     ),
   });
 };
@@ -514,8 +509,6 @@ export const buildSemanticRiskCardCore = (
     (id) =>
       prevGrouping.ids.has(id) &&
       nextGrouping.ids.has(id) &&
-      !prevGrouping.inconsistent.has(id) &&
-      !nextGrouping.inconsistent.has(id) &&
       moduleEntryUnchangedCore(prevGrouping, nextGrouping, id) &&
       moduleSliceOfRegistry(prevRegistry, id) === moduleSliceOfRegistry(nextRegistry, id),
   );

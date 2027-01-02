@@ -35,14 +35,14 @@ import type { RpcCall } from "./xdr.wire.js";
 
 export interface NfsServerOptions extends FsNamespaceOptions {
   readonly port?: number | undefined;
-  readonly maxRecordSize?: number | undefined;
+  readonly max_record_size?: number | undefined;
   readonly invoker?: RpcInvoker | undefined;
-  readonly writePlane?: WritePlaneOptions | undefined;
-  readonly ownerUid?: number | undefined;
-  readonly ownerGid?: number | undefined;
-  readonly mountToken?: string | undefined;
-  readonly allowedUids?: readonly number[] | undefined;
-  readonly maxConnections?: number | undefined;
+  readonly write_plane?: WritePlaneOptions | undefined;
+  readonly owner_uid?: number | undefined;
+  readonly owner_gid?: number | undefined;
+  readonly mount_token?: string | undefined;
+  readonly allowed_uids?: readonly number[] | undefined;
+  readonly max_connections?: number | undefined;
 }
 
 export interface NfsServerAddress {
@@ -57,69 +57,69 @@ const ownerId = (override: number | undefined, fallback: number | undefined, nam
 
 function resolveServerConfig(index: FsStateIndex, options: NfsServerOptions) {
   const namespace = new FsNamespace(index, options);
-  let writePlane: FsWritePlane | null;
+  let write_plane: FsWritePlane | null;
   const mounts: MountConfig = options.mounts ?? {};
   if (Object.values(mounts).some((config) => config.mode === "rw")) {
     if (options.invoker === undefined)
       throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, "rw mount config requires an RpcInvoker for the emit write plane");
-    writePlane = new FsWritePlane(index, namespace, options.invoker, mounts, options.writePlane);
+    write_plane = new FsWritePlane(index, namespace, options.invoker, mounts, options.write_plane);
   } else {
-    writePlane = null;
+    write_plane = null;
   }
   const port = reqIntRange(options.port ?? 0, "port", 0, 65535);
-  const maxRecordSize =
-    options.maxRecordSize === undefined ? undefined : reqIntRange(options.maxRecordSize, "maxRecordSize", 65536, 16777216);
+  const max_record_size =
+    options.max_record_size === undefined ? undefined : reqIntRange(options.max_record_size, "max_record_size", 65536, 16777216);
   const ids = processIds();
-  if (options.ownerUid === undefined && options.allowedUids === undefined && ids?.uid === undefined)
+  if (options.owner_uid === undefined && options.allowed_uids === undefined && ids?.uid === undefined)
     throw new FsDiagError(
       DiagCode.E_CONTRACT_VIOLATION,
-      "allowedUids or ownerUid is required on a platform without a process uid: AUTH_UNIX uid admission fails closed",
+      "allowed_uids or owner_uid is required on a platform without a process uid: AUTH_UNIX uid admission fails closed",
     );
-  const ownerUid = ownerId(options.ownerUid, ids?.uid, "ownerUid");
-  const ownerGid = ownerId(options.ownerGid, ids?.gid, "ownerGid");
-  const allowedUids = options.allowedUids ?? [ownerUid];
-  if (allowedUids.length === 0) throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, "allowedUids must not be empty");
-  for (const uid of allowedUids) ownerId(uid, undefined, "allowedUids entry");
-  const allowedUidSet = new Set(allowedUids);
-  const mountToken = options.mountToken ?? hexOfBytesCore(randomBytes(24));
-  if (!/^[A-Za-z0-9_-]{32,128}$/.test(mountToken))
-    throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, "mountToken must be 32..128 path-safe characters");
-  const mountPath = `/${mountToken}`;
-  const maxConnections = reqIntRange(options.maxConnections ?? 64, "maxConnections", 1, 1024);
-  const maxBufferBytes = reqIntRange(
-    options.writePlane?.maxBufferBytes ?? DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES,
-    "maxBufferBytes",
+  const owner_uid = ownerId(options.owner_uid, ids?.uid, "owner_uid");
+  const owner_gid = ownerId(options.owner_gid, ids?.gid, "owner_gid");
+  const allowed_uids = options.allowed_uids ?? [owner_uid];
+  if (allowed_uids.length === 0) throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, "allowed_uids must not be empty");
+  for (const uid of allowed_uids) ownerId(uid, undefined, "allowed_uids entry");
+  const allowedUidSet = new Set(allowed_uids);
+  const mount_token = options.mount_token ?? hexOfBytesCore(randomBytes(24));
+  if (!/^[A-Za-z0-9_-]{32,128}$/.test(mount_token))
+    throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, "mount_token must be 32..128 path-safe characters");
+  const mount_path = `/${mount_token}`;
+  const max_connections = reqIntRange(options.max_connections ?? 64, "max_connections", 1, 1024);
+  const max_buffer_bytes = reqIntRange(
+    options.write_plane?.max_buffer_bytes ?? DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES,
+    "max_buffer_bytes",
     1,
     268435456,
   );
   return {
     namespace,
-    writePlane,
-    mountPath,
-    ownerUid,
-    ownerGid,
-    maxBufferBytes,
+    write_plane,
+    mount_path,
+    owner_uid,
+    owner_gid,
+    max_buffer_bytes,
     port,
-    maxRecordSize,
-    allowedUids: allowedUidSet,
-    maxConnections,
+    max_record_size,
+    allowed_uids: allowedUidSet,
+    max_connections,
   };
 }
 
 export class FsNfsServer extends FsNfsProcs {
   private readonly port: number;
-  private readonly maxRecordSize: number | undefined;
-  private readonly allowedUids: ReadonlySet<number>;
-  private readonly maxConnections: number;
+  private readonly max_record_size: number | undefined;
+  private readonly allowed_uids: ReadonlySet<number>;
+  private readonly max_connections: number;
   private server: RuntimeListener | null = null;
 
   constructor(index: FsStateIndex, options: NfsServerOptions = {}) {
     const config = resolveServerConfig(index, options);
-    super(config.namespace, config.writePlane, config.mountPath, config.ownerUid, config.ownerGid, config.maxBufferBytes);
+    super(config.namespace, config.write_plane, config.mount_path, config.owner_uid, config.owner_gid, config.max_buffer_bytes);
     this.port = config.port;
-    this.maxRecordSize = config.maxRecordSize;
-    this.allowedUids = config.allowedUids;
-    this.maxConnections = config.maxConnections;
+    this.max_record_size = config.max_record_size;
+    this.allowed_uids = config.allowed_uids;
+    this.max_connections = config.max_connections;
   }
 
   start(): NfsServerAddress {
@@ -132,16 +132,16 @@ export class FsNfsServer extends FsNfsProcs {
       port: this.port,
       socket: {
         open: (socket: RuntimeSocket) => {
-          if (openSockets.size >= this.maxConnections) {
+          if (openSockets.size >= this.max_connections) {
             socket.end();
             return;
           }
           openSockets.add(socket);
-          reassemblers.set(socket, new RecordReassembler(this.maxRecordSize));
+          reassemblers.set(socket, new RecordReassembler(this.max_record_size));
           queues.set(socket, Promise.resolve());
         },
         data: (socket: RuntimeSocket, chunk: Uint8Array) => {
-          const reassembler = reassemblers.get(socket) ?? new RecordReassembler(this.maxRecordSize);
+          const reassembler = reassemblers.get(socket) ?? new RecordReassembler(this.max_record_size);
           reassemblers.set(socket, reassembler);
           let records: Uint8Array[];
           try {
@@ -211,13 +211,13 @@ export class FsNfsServer extends FsNfsProcs {
       const uid = cred.uint32();
       cred.uint32();
       cred.array((item) => item.uint32(), 64);
-      if (!this.allowedUids.has(uid)) return { reply: reply.deniedAuth() };
+      if (!this.allowed_uids.has(uid)) return { reply: reply.deniedAuth() };
       const verifierFlavor = reader.uint32();
       reader.opaqueVariable(4096);
       if (verifierFlavor !== AUTH_NULL) return { reply: reply.deniedAuth() };
       return { call: { uid, xid, prog, vers, proc, args: reader } };
     } catch (error) {
-      if (error instanceof FsDiagError && error.garbageArgs) {
+      if (error instanceof FsDiagError && error.garbage_args) {
         const writer = reply.accepted(ACCEPT_GARBAGE_ARGS);
         return { reply: writer.build() };
       }
@@ -242,7 +242,7 @@ export class FsNfsServer extends FsNfsProcs {
       }
       return reply.accepted(ACCEPT_PROG_UNAVAIL).build();
     } catch (error) {
-      if (error instanceof FsDiagError && error.garbageArgs) return new RpcReply(call.xid).accepted(ACCEPT_GARBAGE_ARGS).build();
+      if (error instanceof FsDiagError && error.garbage_args) return new RpcReply(call.xid).accepted(ACCEPT_GARBAGE_ARGS).build();
       return new RpcReply(call.xid).accepted(ACCEPT_SYSTEM_ERR).build();
     }
   }
@@ -260,7 +260,7 @@ export class FsNfsServer extends FsNfsProcs {
         return writer.build();
       case 1: {
         const dirpath = call.args.string(1024);
-        if (dirpath !== this.mountPath) {
+        if (dirpath !== this.mount_path) {
           writer.uint32(2);
           return writer.build();
         }

@@ -131,7 +131,7 @@ describe("supervisor external view server", () => {
     const binSha = createHash("sha256").update(readFileSync(binPath)).digest("hex");
     const store = openStore(dir);
     const bus = createKernelBus(store, {
-      stateDir: dir,
+      state_dir: dir,
       profile: "embedded",
       servers: [
         {
@@ -144,11 +144,11 @@ describe("supervisor external view server", () => {
           max_restart_attempts: 5,
         },
       ],
-      requestTimeoutMs: 2_000,
+      request_timeout_ms: 2_000,
     });
     try {
       await bus.start();
-      await waitFor("registration", () => bus.servers()[0]?.registeredAtMs !== null);
+      await waitFor("registration", () => bus.servers()[0]?.registered_at_ms !== null);
       expect(bus.servers()[0]?.views).toEqual(["graph.nodes"]);
       const first = await bus.queryRoute({ provider: "graph", view: "nodes", scope_key: "tenant", params: {} });
       expect(first.items).toEqual([{ id: "n1" }]);
@@ -160,7 +160,7 @@ describe("supervisor external view server", () => {
       const pid = Number(readFileSync(pidPath, "utf8"));
       process.kill(pid, "SIGKILL");
 
-      const permitId = grantPermit(store, {
+      const permit_id = grantPermit(store, {
         root_id: "root",
         principal: "human",
         taint: "clean",
@@ -181,14 +181,14 @@ describe("supervisor external view server", () => {
           target: "starter.ping",
           payload: { id: "x" },
           schema,
-          permit_id: permitId,
+          permit_id: permit_id,
           signal_id: "sig_down",
           corr_id: "c1",
           taint: "clean",
           scope_key: "tenant",
         },
         Date.now(),
-        { mode: "isolated", mirror: null, vaultScan: async () => ({ leaked: false }), sqlViewQuery: null, requireVaultScan: false },
+        { mode: "isolated", mirror: null, vault_scan: async () => ({ leaked: false }), sql_view_query: null, require_vault_scan: false },
       );
       expect(admitted.deduplicated).toBe(false);
 
@@ -221,7 +221,7 @@ describe("supervisor external view server", () => {
     chmodSync(binPath, 0o755);
     const store = openStore(dir);
     const bus = createKernelBus(store, {
-      stateDir: dir,
+      state_dir: dir,
       profile: "embedded",
       servers: [
         {
@@ -268,10 +268,10 @@ describe("bus handle surface", () => {
       );
     });
     const bus = createKernelBus(store, {
-      stateDir: dir,
+      state_dir: dir,
       profile: "embedded",
       servers: [{ id: "graph", kind: "view", data_dir: "private/servers/graph", read_after_write: false, max_restart_attempts: 1 }],
-      vaultHandler: {
+      vault_handler: {
         health: async () => ({
           ok: true,
           status: "up",

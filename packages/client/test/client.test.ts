@@ -127,8 +127,8 @@ describe("rpc tls flags", () => {
       "ca.pem",
       "--rpc-allow-plaintext-nonloopback",
     ]);
-    expect(shell.wire_args["rpc_addr"]).toBe("https://127.0.0.1:9443");
-    expect(rpcTlsOptionsFromWire(shell.wire_args)).toEqual({
+    expect(shell.cli_args["rpc_addr"]).toBe("https://127.0.0.1:9443");
+    expect(rpcTlsOptionsFromWire(shell.cli_args)).toEqual({
       cert: "cert.pem",
       key: "key.pem",
       ca: "ca.pem",

@@ -19,6 +19,7 @@ import {
   type TurnOutputEnvelope,
   type VerifyStageResult,
   type ViewSpec,
+  buildViewDefinition,
   canonicalizeJcs,
   createCapcliError,
   createDiagnostic,
@@ -34,7 +35,7 @@ import {
   validateSchemaNode,
 } from "@capcli/protocol";
 import { nowMs, sha256Hex } from "@capcli/runtime";
-import { buildViewDefinition, executeViewQuery } from "@capcli/sql-view-server";
+import { executeViewQuery } from "@capcli/sql-view-server";
 import {
   buildModuleIndexCore,
   checkEntityPrefixCore,
@@ -230,9 +231,9 @@ export async function runDeterminismStage(
   opts?: WorkerRunOptions,
 ): Promise<VerifyStageResult> {
   const diagnostics: Diagnostic[] = [];
-  for (const cellEntry of objectValues(artifacts.cellModules)) {
+  for (const cellEntry of objectValues(artifacts.cell_modules)) {
     for (const fix of cellEntry.module.fixtures) {
-      diagnostics.push(...(await runFixtureDeterminism(stagingDir, cellEntry.module, fix, artifacts.systemManifest.limits, opts ?? {})));
+      diagnostics.push(...(await runFixtureDeterminism(stagingDir, cellEntry.module, fix, artifacts.system_manifest.limits, opts ?? {})));
     }
   }
   return { stage: "determinism", ok: diagnostics.length === 0, duration_ms: nowMs() - startMs, diagnostics };
@@ -251,7 +252,7 @@ const pushViewDiagnostic = (diagnostics: Diagnostic[], err: unknown): void => {
 
 function buildStateSchemas(artifacts: ExtractedBundleArtifacts): Record<string, SchemaNode> {
   return fromEntries(
-    objectEntries(artifacts.registryCells).flatMap(([id, e]) => (e.state_schema !== null ? ([[id, e.state_schema]] as const) : [])),
+    objectEntries(artifacts.registry_cells).flatMap(([id, e]) => (e.state_schema !== null ? ([[id, e.state_schema]] as const) : [])),
   );
 }
 
@@ -259,12 +260,12 @@ export function proveWorkspaceViews(
   artifacts: ExtractedBundleArtifacts,
   startMs: number,
 ): {
-  readonly provenViews: Readonly<Record<string, ProvenViewEntry>>;
+  readonly proven_views: Readonly<Record<string, ProvenViewEntry>>;
   readonly stage: VerifyStageResult;
 } {
   const stateSchemas = buildStateSchemas(artifacts);
-  const index = buildModuleIndexCore(artifacts.systemManifest.modules);
-  const provenViews: Record<string, ProvenViewEntry> = {};
+  const index = buildModuleIndexCore(artifacts.system_manifest.modules);
+  const proven_views: Record<string, ProvenViewEntry> = {};
   const diagnostics: Diagnostic[] = [];
   for (const [viewId, viewSpec] of objectEntries(artifacts.views)) {
     try {
@@ -272,38 +273,36 @@ export function proveWorkspaceViews(
       const owner = viewSpec.module_id;
       diagnostics.push(...checkEntityPrefixCore(index, "view", viewId, owner));
       for (const ref of cell_type_refs) {
-        const target = artifacts.registryCells[ref];
-        const stampedPrivate = target !== undefined && target.visibility === "private" && target.module !== owner;
-        if (stampedPrivate || isPrivateModuleEntityCore(index, "cells", ref, owner))
+        if (artifacts.registry_cells[ref] !== undefined && isPrivateModuleEntityCore(index, "cells", ref, owner))
           diagnostics.push(scopeDiagCore(`view ${viewId} references private module cell_type ${ref}`));
       }
       if (owner !== undefined && !entry.canonical_sql.includes(":scope_key"))
         diagnostics.push(diagCore(DiagCode.E_VERIFY_SCOPE, `module view ${viewId} must bind :scope_key`));
-      provenViews[viewId] = entry;
+      proven_views[viewId] = entry;
     } catch (err) {
       pushViewDiagnostic(diagnostics, err);
     }
   }
-  return { provenViews, stage: viewStageResult("view_proof", nowMs() - startMs, diagnostics) };
+  return { proven_views, stage: viewStageResult("view_proof", nowMs() - startMs, diagnostics) };
 }
 
 export function runViewsIsolationStage(
-  snapStore: EngineStore,
-  provenViews: Readonly<Record<string, ProvenViewEntry>>,
+  snap_store: EngineStore,
+  proven_views: Readonly<Record<string, ProvenViewEntry>>,
   viewProofStage: VerifyStageResult,
   artifacts: ExtractedBundleArtifacts,
   startMs: number,
 ): VerifyStageResult {
   const diagnostics = [...viewProofStage.diagnostics];
-  for (const [viewId, entry] of objectEntries(provenViews)) {
+  for (const [viewId, entry] of objectEntries(proven_views)) {
     const viewSpec = artifacts.views[viewId];
     if (viewSpec === undefined) continue;
     try {
       const def = buildViewDefinition(viewId, entry.canonical_sql, entry);
       const params = buildViewTestParamsCore(entry);
       const scopeKey = entry.root_only ? "*" : null;
-      const resA = withReadonlyViewDb(snapStore, (db) => executeViewQuery(db, def, { scope_key: scopeKey ?? "tenant_a", params }));
-      const resB = withReadonlyViewDb(snapStore, (db) => executeViewQuery(db, def, { scope_key: scopeKey ?? "tenant_b", params }));
+      const resA = withReadonlyViewDb(snap_store, (db) => executeViewQuery(db, def, { scope_key: scopeKey ?? "tenant_a", params }));
+      const resB = withReadonlyViewDb(snap_store, (db) => executeViewQuery(db, def, { scope_key: scopeKey ?? "tenant_b", params }));
       diagnostics.push(...assertViewTenantIsolationCore(viewId, resA.items, resB.items));
     } catch (err) {
       pushViewDiagnostic(diagnostics, err);

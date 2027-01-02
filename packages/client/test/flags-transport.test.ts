@@ -53,7 +53,7 @@ describe("flag and addr SSOT", () => {
     expect(remedy(() => runOf(["status", "--stat"]))).toContain("did you mean --state-dir?");
     expect(remedy(() => runOf([""]))).toContain("missing <verb>");
     expect(runOf(["--format", "json", "status"]).verb).toBe("status");
-    expect(runOf(["--format", "json", "status"]).format).toBe("json");
+    expect(runOf(["--format", "json", "status"]).transport.sync.format).toBe("json");
   });
 
   test("duplicate format rejects and error scan stays json single-stream", () => {

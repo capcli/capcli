@@ -1,4 +1,6 @@
-import { isJcsObject, s, viewExtension } from "@capcli/ext-sdk";
+import { viewExtension } from "@capcli/ext-sdk";
+import { isJcsObject } from "@capcli/protocol";
+import { s } from "@capcli/sdk";
 
 interface GraphNode {
   readonly id: string;

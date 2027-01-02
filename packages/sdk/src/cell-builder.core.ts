@@ -18,20 +18,15 @@ import {
   TAINT_VALUES,
   type TransitionPair,
   assertClosedKeys,
+  assertJcsObject,
   assertStrictJcs,
   contractFail,
   decodeStruct,
   fromEntries,
   isArrayOf,
-  isPlainRecord,
+  isJcsObject,
   objectEntries,
-  optBool,
-  optObj,
-  optStr,
-  reqEnum,
-  reqNum,
-  reqObjArr,
-  reqObjValue,
+  pickOneOf,
 } from "@capcli/protocol";
 import {
   type PhasedNext,
@@ -91,7 +86,7 @@ const normalizeTransitions = (pairs: unknown, label: string): readonly Transitio
 };
 
 export const normalizePrefetch = (views: unknown, label: string): Readonly<Record<string, PrefetchBindingSpec>> => {
-  if (!isPlainRecord(views)) return contractFail(`prefetch ${label} must be a record of [viewId, bind descriptors] slots`);
+  if (!isJcsObject(views)) return contractFail(`prefetch ${label} must be a record of [viewId, bind descriptors] slots`);
   return Object.freeze(
     fromEntries(
       objectEntries(views).map(([slot, entry]): readonly [string, PrefetchBindingSpec] => {
@@ -132,19 +127,19 @@ export const normalizeIndex = (fields: string | readonly string[]): string | rea
 };
 
 const narrowUpcastStep = (label: string, value: unknown): UpcastStep => {
-  const step = reqObjValue(value, `message ${label} upcast`, {
-    fail: () => contractFail(`message ${label} upcast must return u.from(...)`),
-  });
-  const upcastFn = step["upcast"];
+  if (!isJcsObject(value)) return contractFail(`message ${label} upcast must return u.from(...)`);
+  const upcastFn = value["upcast"];
   if (!isFn(upcastFn)) return contractFail(`message ${label} upcast must return u.from(...)`);
-  const from_ver = reqNum(step, "from_ver", { fail: () => contractFail(`message ${label} upcast must return u.from(...)`) });
+  const from_ver = value["from_ver"];
+  if (typeof from_ver !== "number" || !Number.isFinite(from_ver) || Object.is(from_ver, -0))
+    return contractFail(`message ${label} upcast must return u.from(...)`);
   return { from_ver: assertPosIntCore(from_ver, `${label} upcast from_ver`), upcast: (v) => assertStrictJcs(upcastFn(v)) };
 };
 
 const collectSignalUpcasts = (label: string, upcast: unknown): readonly UpcastStep[] => {
   if (!isFn(upcast)) return contractFail(`message ${label} upcast must be a function`);
   const finalStep: unknown = upcast(Object.freeze({ from: makeUpcastFrom([]) }));
-  if (!isPlainRecord(finalStep)) return contractFail(`message ${label} upcast must return u.from(...)`);
+  if (!isJcsObject(finalStep)) return contractFail(`message ${label} upcast must return u.from(...)`);
   const steps = finalStep["steps"];
   if (steps !== undefined && !isArrayOf(steps)) return contractFail(`message ${label} upcast steps must be an array`);
   return finalizeSteps(
@@ -152,9 +147,6 @@ const collectSignalUpcasts = (label: string, upcast: unknown): readonly UpcastSt
     label,
   );
 };
-
-const requireCleanOf = (spec: JcsObject, label: string): boolean =>
-  optBool(spec, "require_clean", { label: `${label} require_clean` }) ?? false;
 
 interface ManifestBase {
   readonly schema: SchemaNode;
@@ -164,9 +156,11 @@ interface ManifestBase {
 
 const manifestBaseOf = (specObj: JcsObject, label: string, schemaNode: SchemaNode): ManifestBase => {
   const transitions = normalizeTransitions(specObj["transitions"], label);
+  const require_clean = specObj["require_clean"];
+  if (require_clean !== undefined && typeof require_clean !== "boolean") return contractFail(`${label} require_clean must be a boolean`);
   return {
     schema: schemaNode,
-    require_clean: requireCleanOf(specObj, label),
+    require_clean: require_clean ?? false,
     ...(transitions !== undefined ? { transitions } : {}),
   };
 };
@@ -184,9 +178,9 @@ export const normalizeMessages = (
   const msgEntries: (readonly [string, CellMessageManifest])[] = [];
   for (const [name, spec] of entries) {
     assertSafeEntityIdCore(name, "message name");
-    if (!isPlainRecord(spec) || !isSchemaNodeCarrier(spec["schema"])) return contractFail(`message ${id}.${name} missing schema`);
+    if (!isJcsObject(spec) || !isSchemaNodeCarrier(spec["schema"])) return contractFail(`message ${id}.${name} missing schema`);
     const schema = spec["schema"];
-    const specObj = reqObjValue(spec, `message ${id}.${name}`);
+    const specObj = assertJcsObject(spec);
     assertClosedKeys(specObj, ["schema", "prefetch", "require_clean", "require_right", "transitions", "upcast"], `message ${id}.${name}`);
     if (specObj["upcast"] !== undefined) signalUpcasts.set(name, collectSignalUpcasts(`${id}.${name}`, specObj["upcast"]));
     msgEntries.push([
@@ -215,11 +209,11 @@ export const normalizeSubscribes = (
   const subEntries: (readonly [string, CellSubscribeManifest])[] = [];
   for (const [topic, spec] of entries) {
     if (!topic.startsWith("topic.") || topic.length <= 6) return contractFail(`invalid topic ${topic}`);
-    if (!isPlainRecord(spec) || !isSchemaNodeCarrier(spec["schema"]) || !isFn(spec["handle"]))
+    if (!isJcsObject(spec) || !isSchemaNodeCarrier(spec["schema"]) || !isFn(spec["handle"]))
       return contractFail(`invalid subscribe spec ${topic}`);
     const schema = spec["schema"];
     const handle = spec["handle"];
-    const specObj = reqObjValue(spec, `subscribe ${topic}`);
+    const specObj = assertJcsObject(spec);
     assertClosedKeys(specObj, ["schema", "require_clean", "transitions", "handle"], `subscribe ${topic}`);
     subHandlers.set(topic, (args) => handle(args));
     subEntries.push([topic, Object.freeze(manifestBaseOf(specObj, topic, schema.node))]);
@@ -231,13 +225,24 @@ const normalizeExpectEffects = (name: string, list: unknown): readonly ExpectedE
   if (!isArrayOf(list)) return contractFail(`fixture ${name} expect_effects must be array`);
   return Object.freeze(
     list.map((e): ExpectedEffectSpec => {
-      const effect = reqObjValue(e, `fixture ${name} effect`, { fail: () => contractFail(`fixture ${name} invalid effect kind`) });
-      assertClosedKeys(effect, ["kind", "target"], `fixture ${name} effect`);
-      const kind = reqEnum(effect, "kind", EFFECT_KINDS, { fail: () => contractFail(`fixture ${name} invalid effect kind`) });
-      const target = optStr(effect, "target", { label: `fixture ${name} target` });
+      if (!isJcsObject(e)) return contractFail(`fixture ${name} invalid effect kind`);
+      const effect = decodeStruct(
+        e,
+        {
+          kind: {
+            kind: "custom",
+            decode: (value) => {
+              const hit = typeof value === "string" ? pickOneOf(EFFECT_KINDS, value) : undefined;
+              return hit ?? contractFail(`fixture ${name} invalid effect kind`);
+            },
+          },
+          target: { kind: "string", optional: true, label: `fixture ${name} target` },
+        },
+        { label: `fixture ${name} effect` },
+      );
       return Object.freeze({
-        kind,
-        ...(target !== undefined ? { target: assertNonEmptyCore(target, `fixture ${name} target`) } : {}),
+        kind: effect.kind,
+        ...(effect.target !== undefined ? { target: assertNonEmptyCore(effect.target, `fixture ${name} target`) } : {}),
       });
     }),
   );
@@ -245,22 +250,19 @@ const normalizeExpectEffects = (name: string, list: unknown): readonly ExpectedE
 
 const normalizeFixturePrefetch = (
   name: string,
-  raw: JcsObject,
-): Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined => {
-  const prefetched = optObj(raw, "prefetched", { label: `fixture ${name} prefetched` });
-  if (prefetched === undefined) return undefined;
-  const strict = reqObjValue(assertStrictJcs(prefetched), `fixture ${name} prefetched`);
+  prefetched: JcsObject,
+): Readonly<Record<string, { readonly items: readonly JcsObject[] }>> => {
+  const strict = assertJcsObject(assertStrictJcs(prefetched));
   return Object.freeze(
     fromEntries(
       objectEntries(strict).map(([slot, v]): readonly [string, { readonly items: readonly JcsObject[] }] => {
-        const slotObj = reqObjValue(v, `fixture ${name}.${slot}`, {
-          fail: () => contractFail(`fixture ${name}.${slot} must be { items }`),
-        });
-        assertClosedKeys(slotObj, ["items"], `fixture ${name}.${slot}`);
-        return [
-          assertNonEmptyCore(slot, `fixture ${name} slot`),
-          Object.freeze({ items: Object.freeze(reqObjArr(slotObj, "items", { label: `fixture.${name}.${slot}.items` })) }),
-        ];
+        if (!isJcsObject(v)) return contractFail(`fixture ${name}.${slot} must be { items }`);
+        const slotObj = decodeStruct(
+          v,
+          { items: { kind: "array", items: { kind: "object" }, label: `fixture.${name}.${slot}.items` } },
+          { label: `fixture ${name}.${slot}` },
+        );
+        return [assertNonEmptyCore(slot, `fixture ${name} slot`), Object.freeze({ items: Object.freeze(slotObj.items) })];
       }),
     ),
   );
@@ -284,7 +286,7 @@ export const normalizeFixture = (raw: unknown): CellFixtureTurn => {
     { label: "fixture turn" },
   );
   const name = assertNonEmptyCore(fields.name, "fixture name");
-  const prefetched = fields.prefetched === undefined ? undefined : normalizeFixturePrefetch(name, { prefetched: fields.prefetched });
+  const prefetched = fields.prefetched === undefined ? undefined : normalizeFixturePrefetch(name, fields.prefetched);
   return Object.freeze({
     name,
     golden: fields.golden,
@@ -399,10 +401,10 @@ interface StateCfgEntry {
 const STATE_CFG_KEY: unique symbol = Symbol("capcli.stateCfg");
 
 const isStateCfgEntry = (value: unknown): value is StateCfgEntry =>
-  isPlainRecord(value) &&
+  isJcsObject(value) &&
   typeof value["owner"] === "object" &&
   value["owner"] !== null &&
-  isPlainRecord(value["cfg"]) &&
+  isJcsObject(value["cfg"]) &&
   isArrayOf(value["cfg"]["indexes"]) &&
   isArrayOf(value["cfg"]["upcasts"]);
 
@@ -465,7 +467,7 @@ const recordPhase = (
 ): CellBuilderCore => {
   if (!state.hasState) return contractFail(`call .state() before .${label}()`);
   if (configured) return contractFail(`${label} already configured`);
-  if (!isPlainRecord(value)) return contractFail(`${label} must be an object`);
+  if (!isJcsObject(value)) return contractFail(`${label} must be an object`);
   return next(normalize(value));
 };
 
@@ -517,7 +519,7 @@ const cellMethods =
     handlers: (handlers: unknown) => {
       if (state.messages === undefined) return contractFail("call .messages() before .handlers()");
       if (state.handlers !== undefined) return contractFail("handlers already configured");
-      if (!isPlainRecord(handlers)) return contractFail("handlers must be an object");
+      if (!isJcsObject(handlers)) return contractFail("handlers must be an object");
       const msgKeys = Object.keys(state.messages);
       const map = new Map<string, TurnHandlerFn>(
         objectEntries(handlers).map(([k, v]): readonly [string, TurnHandlerFn] =>

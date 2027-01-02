@@ -6,8 +6,8 @@ import {
   aes256GcmDecrypt,
   aes256GcmEncrypt,
   assertPrivateKeyFileMode,
+  bunExecutableOrThrow,
   connectSocket,
-  currentExecPath,
   decodeBase64,
   encodeBase64,
   hmacSha256Bytes,
@@ -92,8 +92,8 @@ describe("assertPrivateKeyFileMode", () => {
 });
 
 describe("spawn executable resolution", () => {
-  test("currentExecPath is spawnable; missing executable is a typed error, never raw ENOENT", () => {
-    const version = spawnSyncProcess([currentExecPath(), "--version"]);
+  test("bunExecutableOrThrow is spawnable; missing executable is a typed error, never raw ENOENT", () => {
+    const version = spawnSyncProcess([bunExecutableOrThrow(), "--version"]);
     expect(version.exitCode).toBe(0);
     expect(new TextDecoder().decode(version.stdout).trim().length).toBeGreaterThan(0);
     let caught: unknown;
@@ -205,10 +205,7 @@ describe("path confinement", () => {
 describe("socket peerUid honesty", () => {
   test("unix peerUid is the real uid or null, never spoofed", async () => {
     const sockPath = join(root, "peer.sock");
-    let resolvePeer: (uid: number | null) => void = () => undefined;
-    const peerSeen = new Promise<number | null>((resolvePromise) => {
-      resolvePeer = resolvePromise;
-    });
+    const { promise: peerSeen, resolve: resolvePeer } = Promise.withResolvers<number | null>();
     const listener = listenSocket({
       unix: sockPath,
       socket: {

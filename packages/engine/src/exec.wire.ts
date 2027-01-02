@@ -22,6 +22,7 @@ import {
   failCore,
   parseJcs,
   parseSignalTarget,
+  resolveModuleFieldsCore,
   resolvePartition,
   validateSchemaNode,
 } from "@capcli/protocol";
@@ -37,7 +38,8 @@ import {
   privateModuleDenialCore,
   resolveDryRunMessageMetaCore,
 } from "./admit.core.js";
-import { claimDispatchBatch, preDebitPermitBudget, readAdmissionRowsStore, readTurnRows } from "./admit.wire.js";
+import { readAdmissionRowsStore } from "./admit.wire.js";
+import { claimDispatchBatch, preDebitPermitBudget, readTurnRows } from "./claim.wire.js";
 import { planTurnCommitCore, planTurnFaultCore } from "./dispatch.core.js";
 import type {
   AdmissionContext,
@@ -61,7 +63,7 @@ import { readActiveRegistry } from "./instance.wire.js";
 import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
 import { commitTurnFaultPlan, commitTurnPlan, stageIoProbeOutbox } from "./outbox.wire.js";
 import { collectTurnSecretLeafStringsCore } from "./registry.core.js";
-import { moduleFieldsOfCore, redactSecrets, scrubSecretLeafStrings } from "./registry.core.js";
+import { redactSecrets, scrubSecretLeafStrings } from "./registry.core.js";
 import { beginInFlightTurn, endInFlightTurn, mirrorSyncEnabledForStore, readWriteSeq } from "./store.wire.js";
 import {
   type ExecutionContext,
@@ -137,7 +139,7 @@ export async function prepareLiveTurn(input: PrepareLiveTurnInput): Promise<Prep
   assertAdmissionTurnCeilingCore(turnCtx.corrTurnCount, turnCtx.turnBudgetCeiling);
   if (!sig.target.startsWith("io.")) {
     if (turnCtx.fenceSpec !== null) {
-      const fields = moduleFieldsOfCore(registry, "views", turnCtx.fenceSpec.view_id);
+      const fields = resolveModuleFieldsCore(registry, "views", turnCtx.fenceSpec.view_id);
       assertPrivateModuleTargetCore({
         entity: turnCtx.fenceSpec.view_id,
         target_module: fields.module,
@@ -150,7 +152,7 @@ export async function prepareLiveTurn(input: PrepareLiveTurnInput): Promise<Prep
     const fenceDenial =
       evaluateAdmissionFenceCore({
         kind: "epoch",
-        expectedEpoch: turnCtx.expectedEpoch,
+        expected_epoch: turnCtx.expected_epoch,
         liveEpoch: turnCtx.liveEpoch,
         targetKey: sig.target,
         fenceCols: [],
@@ -191,8 +193,8 @@ export async function prepareDryRunTurn(args: PrepareDryRunTurnInput): Promise<P
     "dry_run",
   );
   const cellId = resolved.cell_id ?? "";
-  const partitionKey = resolved.partition_key ?? "";
-  const rawAdm = readAdmissionRowsStore(store, cellId, partitionKey, input.scope_key, input.permit_id);
+  const partition_key = resolved.partition_key ?? "";
+  const rawAdm = readAdmissionRowsStore(store, cellId, partition_key, input.scope_key, input.permit_id);
   const adm = buildAdmissionContextCore(config.env, syntheticSig.target, input.payload, registry, rawAdm, args.caller_module);
   const rawTurn = readTurnRows(store, syntheticSig);
   const turnCtx = buildDryRunTurnContextCore({
@@ -220,7 +222,7 @@ export async function prepareDryRunTurn(args: PrepareDryRunTurnInput): Promise<P
   const prefetched =
     input.prefetched_override ??
     (await executeTurnPrefetches(deps, input.scope_key, turnCtx.prefetchDefs, effectiveLimits.max_prefetch_bytes));
-  const fenceFields = input.view_fence === undefined ? {} : moduleFieldsOfCore(registry, "views", input.view_fence.view_id);
+  const fenceFields = input.view_fence === undefined ? {} : resolveModuleFieldsCore(registry, "views", input.view_fence.view_id);
   const fenceDenied =
     input.view_fence !== undefined &&
     privateModuleDenialCore({
@@ -282,12 +284,12 @@ const ioDryRunWouldDeny = (args: {
           rootBudget: permit.turn_budget,
           continuation: false,
           permitScopeKey: adm.permitScopeKey,
-          scopeKey: input.scope_key,
-          requiredRight: deriveRequiredRightCore(adm.resolvedTarget),
+          scope_key: input.scope_key,
+          requiredRight: deriveRequiredRightCore(adm.resolved_target),
           permitRights: adm.permitRights,
           taint: input.taint,
           requireClean: true,
-          target: adm.resolvedTarget,
+          target: adm.resolved_target,
           liveEpoch: adm.liveEpoch,
           nowMs: now,
         }).map((d) => d.code);
@@ -335,7 +337,7 @@ export async function simulateTurn(
   const prep = await prepareDryRunTurn({ store, bundleDir, input, now, limits, deps, caller_module });
   if (prep.kind === "dry_run_io") return prep.result;
   const output = await runColdCellWorker(
-    coldWorkerArgs(prep, prep.workerFile, prep.turnInput, prep.effectiveLimits.timeout_ms, deps.vaultScan),
+    coldWorkerArgs(prep, prep.workerFile, prep.turnInput, prep.effectiveLimits.timeout_ms, deps.vault_scan),
   );
   return {
     pre_state: prep.preState,
@@ -382,7 +384,7 @@ async function executeSingleTurn(
     if (sig.target_cell !== null && sig.target_cell.length > 0) workerCellId = sig.target_cell;
     else if (parsedTarget.kind === "cell") workerCellId = parsedTarget.cell_id;
     const output = await runColdCellWorker(
-      coldWorkerArgs(prep, cellWorkerPath(bundleDir, workerCellId), prep.turnInput, limits.timeout_ms, deps.vaultScan),
+      coldWorkerArgs(prep, cellWorkerPath(bundleDir, workerCellId), prep.turnInput, limits.timeout_ms, deps.vault_scan),
     );
     return await finalizeTurnExecution({
       store,
@@ -539,7 +541,7 @@ async function recordTurnFailure(input: RecordTurnFailureInput): Promise<Dispatc
   }
   const plan = planTurnFaultCore({
     signal: sig,
-    errorCode: fault.code,
+    error_code: fault.code,
     culprit: fault.culprit,
     reason,
     nowMs: turnStart,

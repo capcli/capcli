@@ -7,7 +7,7 @@ import { runInitVerb } from "../src/init.wire.js";
 import type { LocalSurfaceContext, RemoteControlRpc } from "../src/surface.types.js";
 
 const noRpc: RemoteControlRpc = {
-  invokeControlVerb: async () => {
+  invoke_control_verb: async () => {
     throw new Error("rpc unavailable in test");
   },
 };
@@ -39,10 +39,10 @@ const spec = JSON.stringify({
 });
 const ctxFor = (workspaceDir: string): LocalSurfaceContext => ({
   mode: "local",
-  workspaceDir,
-  stateDir: join(workspaceDir, ".capcli"),
-  storePath: join(workspaceDir, ".capcli", "private", "capcli.db"),
-  isTty: false,
+  workspace_dir: workspaceDir,
+  state_dir: join(workspaceDir, ".capcli"),
+  store_path: join(workspaceDir, ".capcli", "private", "capcli.db"),
+  is_tty: false,
 });
 const codeOf = async <T>(promise: Promise<T>): Promise<string> => {
   try {

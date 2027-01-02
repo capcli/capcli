@@ -23,26 +23,26 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import { type SqliteSession, openSqliteDatabase } from "@capcli/runtime";
-import { renderSkillMd } from "../src/assets.wire.js";
+import { SKILL_MD_CARD } from "../src/assets.wire.js";
 import { buildApplyVerbResult } from "../src/bundle.wire.js";
 import { runDataVerb } from "../src/data.wire.js";
 import { runEmitVerb } from "../src/emit.wire.js";
 import { assertTemplateModulesCore } from "../src/init-template.wire.js";
 import { renderModuleTsconfig, renderWorktreeTsconfig } from "../src/init-template.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
+import { runInspectTargetProjection } from "../src/inspect.wire.js";
 import { assertGrantableRightsCore } from "../src/permit.wire.js";
 import { assertExternalViewQueryableCore } from "../src/policy.core.js";
 import { projectBundleSchemaCore } from "../src/projection.core.js";
 import { projectCaps, toCapsSyncEntitiesCore } from "../src/projection.core.js";
-import { runInspectTargetProjection } from "../src/projection.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
 import type { CapcliTransportDeps } from "../src/surface.types.js";
 import { runExternalQueryCycle } from "../src/sync-cycles.wire.js";
 import { runQueryCycle } from "../src/sync-cycles.wire.js";
 import { buildSyncDbConfig } from "../src/sync.core.js";
 
-const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
-  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+const inImmediateTxn = (store: { readonly db_path: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.db_path, { pragmas: { busyTimeoutMs: 500 } });
   try {
     db.session.transaction(() => fn(db.session));
   } finally {
@@ -142,10 +142,10 @@ const registry = (): RegistryJson => ({
   modules: [KB, WF],
   cells: {
     app: cellEntry(),
-    kb__node: cellEntry({ module: "kb", visibility: "public" }),
-    kb__secret: cellEntry({ module: "kb", visibility: "private" }),
-    wf__run: cellEntry({ module: "wf", visibility: "public" }),
-    wf__hidden: cellEntry({ module: "wf", visibility: "private" }),
+    kb__node: cellEntry(),
+    kb__secret: cellEntry(),
+    wf__run: cellEntry(),
+    wf__hidden: cellEntry(),
   },
   views: {
     app_view: viewEntry(),
@@ -183,22 +183,24 @@ const errorRemedyOf = (fn: () => unknown): string => {
 };
 
 describe("bundle.schema module projection", () => {
-  test("projects module and visibility verbatim for public and private cells and views", () => {
+  test("projects no module or visibility stamps on cells or views", () => {
     const schema = projectBundleSchemaCore({
       registry: registry(),
       bundle_sha256: "c".repeat(64),
-      scopeKey: "*",
+      scope_key: "*",
       filters: {},
-      matchRight: () => true,
+      match_right: () => true,
     });
-    expect(schema.cells["kb__node"]?.module).toBe("kb");
-    expect(schema.cells["kb__node"]?.visibility).toBe("public");
-    expect(schema.cells["kb__secret"]?.module).toBe("kb");
-    expect(schema.cells["kb__secret"]?.visibility).toBe("private");
-    expect(schema.cells["app"]?.module).toBeUndefined();
-    expect(schema.views["kb__nodes"]?.visibility).toBe("public");
-    expect(schema.views["kb__secret_view"]?.module).toBe("kb");
-    expect(schema.views["kb__secret_view"]?.visibility).toBe("private");
+    for (const cell of Object.values(schema.cells)) {
+      expect(Object.hasOwn(cell, "module")).toBe(false);
+      expect(Object.hasOwn(cell, "visibility")).toBe(false);
+    }
+    for (const view of Object.values(schema.views)) {
+      expect(Object.hasOwn(view, "module")).toBe(false);
+      expect(Object.hasOwn(view, "visibility")).toBe(false);
+    }
+    expect(schema.cells["kb__node"]?.concurrency.mode).toBe("partitioned");
+    expect(schema.views["kb__nodes"]?.key_col.length).toBeGreaterThan(0);
   });
 });
 
@@ -286,18 +288,18 @@ describe("caps module projection", () => {
     projectCaps({
       registry: registry(),
       permit,
-      liveCells: [
-        { cellType: "kb__secret", rows: 3, statusCounts: {}, quarantined: 2, dlq: 1 },
-        { cellType: "kb__node", rows: 5, statusCounts: {}, quarantined: 0, dlq: 0 },
+      live_cells: [
+        { cell_type: "kb__secret", rows: 3, status_counts: {}, quarantined: 2, dlq: 1 },
+        { cell_type: "kb__node", rows: 5, status_counts: {}, quarantined: 0, dlq: 0 },
       ],
-      ambiguousByResource: { kb__vault: 4, kb__api: 1, stripe: 0 },
-      pendingApplies: [],
+      ambiguous_by_resource: { kb__vault: 4, kb__api: 1, stripe: 0 },
+      pending_applies: [],
       servers: [
         { id: "kb__graph", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false },
         { id: "wf__hidden_srv", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false },
       ],
-      opts: { attentionOnly: opts.attentionOnly ?? false, module: opts.module, slice: opts.slice, scopeKey: "*" },
-      matchRight: matchPermitRightCore,
+      opts: { attention_only: opts.attentionOnly ?? false, module: opts.module, slice: opts.slice, scope_key: "*" },
+      match_right: matchPermitRightCore,
     });
 
   test("default collapses modules and omits private internals", () => {
@@ -355,16 +357,16 @@ describe("caps module projection", () => {
       return { id, source: `modules/${id}`, sha256: "d".repeat(64), exports: { cells: [], views: [], external_views: [], resources: [] } };
     });
     const cells: Record<string, RegistryCellEntry> = { app: cellEntry() };
-    for (const entry of modules) cells[`${entry.id}__hidden`] = cellEntry({ module: entry.id, visibility: "private" });
+    for (const entry of modules) cells[`${entry.id}__hidden`] = cellEntry();
     const caps = projectCaps({
       registry: { ...registry(), modules, cells, views: {}, resources: {}, external_views: {} },
       permit,
-      liveCells: [{ cellType: "m59__hidden", rows: 1, statusCounts: {}, quarantined: 9, dlq: 0 }],
-      ambiguousByResource: {},
-      pendingApplies: [],
+      live_cells: [{ cell_type: "m59__hidden", rows: 1, status_counts: {}, quarantined: 9, dlq: 0 }],
+      ambiguous_by_resource: {},
+      pending_applies: [],
       servers: [],
-      opts: { attentionOnly: false, scopeKey: "*" },
-      matchRight: matchPermitRightCore,
+      opts: { attention_only: false, scope_key: "*" },
+      match_right: matchPermitRightCore,
     });
     expect(caps.modules?.[0]?.id).toBe("m59");
     expect(caps.has_more).toBe(true);
@@ -376,7 +378,7 @@ describe("caps module projection", () => {
 
 describe("skill and scaffold surfaces", () => {
   test("SKILL.md fits cage with zero private internals", () => {
-    const md = renderSkillMd();
+    const md = SKILL_MD_CARD;
     expect(estimateTokenCountCore(utf8Bytes(md).byteLength)).toBeLessThanOrEqual(500);
     expect(md).not.toContain("kb__secret");
     expect(md).not.toContain("wf__hidden");
@@ -558,11 +560,11 @@ describe("private runtime surface gates", () => {
     };
     const ctx: SurfaceContext = {
       mode: "local",
-      workspaceDir: stateDir,
-      stateDir,
-      storePath: join(stateDir, "private", "capcli.db"),
-      isTty: false,
-      preAuth: auth,
+      workspace_dir: stateDir,
+      state_dir: stateDir,
+      store_path: join(stateDir, "private", "capcli.db"),
+      is_tty: false,
+      pre_auth: auth,
     };
     try {
       initRuntimeMeta(
@@ -615,16 +617,16 @@ describe("private runtime surface gates", () => {
 
       const deps: CapcliTransportDeps = {
         store,
-        workspaceDir: stateDir,
-        stateDir,
+        workspace_dir: stateDir,
+        state_dir: stateDir,
         endpoint: undefined,
         supervisor: undefined,
         mirror: undefined,
-        permitToken: undefined,
+        permit_token: undefined,
         headers: {},
-        isTty: false,
-        syncDb: buildSyncDbConfig(stateDir),
-        syncDbHandle: {
+        is_tty: false,
+        sync_db: buildSyncDbConfig(stateDir),
+        sync_db_handle: {
           consumeRebuildOutcome: () => null,
           hmacKey: async () => "test-hmac",
           getBaseline: () => null,
@@ -692,13 +694,13 @@ describe("private runtime surface gates", () => {
     );
     const ctx: SurfaceContext = {
       mode: "local",
-      workspaceDir: ws,
-      stateDir,
-      storePath: join(stateDir, "private", "capcli.db"),
-      isTty: false,
+      workspace_dir: ws,
+      state_dir: stateDir,
+      store_path: join(stateDir, "private", "capcli.db"),
+      is_tty: false,
     };
     const noRpc = {
-      invokeControlVerb: async (): Promise<never> => {
+      invoke_control_verb: async (): Promise<never> => {
         throw new Error("no rpc in composable surface test");
       },
     };

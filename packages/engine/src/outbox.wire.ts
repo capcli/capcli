@@ -21,13 +21,7 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import { type SqliteSession, hmacSha256Hex, zstdCompressBytes } from "@capcli/runtime";
-import {
-  cancelAwaitTimeoutsInTxn,
-  cancelQueuedSignalsForPermitInTxn,
-  detachSignalBlobs,
-  enqueueReplyInTxn,
-  insertSignalInTxn,
-} from "./cell.wire.js";
+import { detachSignalBlobs } from "./blob.wire.js";
 import type {
   EngineStore,
   IoOutboxInsert,
@@ -41,8 +35,9 @@ import type {
   TurnFaultPlan,
 } from "./engine.types.js";
 import { insertJournalInTxn } from "./journal.wire.js";
-import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
-import { revokePermitRowInTxn } from "./permit.wire.js";
+import { withMirrorWriteLease } from "./mirror.wire.js";
+import { revokePermitAndCancelQueuedInTxn } from "./permit.wire.js";
+import { cancelAwaitTimeoutsInTxn, enqueueReplyInTxn, insertSignalInTxn } from "./signal-queue.wire.js";
 import { decodeIoOutboxRow } from "./store-schema.core.js";
 import {
   assertMirrorNotFenced,
@@ -69,13 +64,13 @@ export const readOutboxReplyTargetInTxn = (db: SqliteSession, outboxId: string, 
     [outboxId],
   );
 
-export function insertIoOutboxRowInTxn(db: SqliteSession, item: IoOutboxInsert, permitId: string): void {
+export function insertIoOutboxRowInTxn(db: SqliteSession, item: IoOutboxInsert, permit_id: string): void {
   db.run(
     "INSERT OR IGNORE INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?)",
     [
       item.id,
       item.signal_id,
-      permitId,
+      permit_id,
       item.resource_id,
       item.op,
       item.scope_key,
@@ -126,13 +121,13 @@ export function readIoOutboxItem(store: EngineStore, outboxId: string, nowMs: nu
     const raw = db.get<IoOutboxSqlRow>("SELECT * FROM io_outbox WHERE id = ? LIMIT 1", [outboxId]);
     if (raw === null) throw contractError(`io_outbox ${outboxId} not found`);
     const row = decodeIoOutboxRow(raw);
-    const permitId =
+    const permit_id =
       row.permit_id.length > 0
         ? row.permit_id
         : (db.get<{ permit_id: string }>("SELECT permit_id FROM signals WHERE id = ? LIMIT 1", [row.signal_id])?.permit_id ?? "");
     return {
       row,
-      permit_id: permitId,
+      permit_id: permit_id,
       min_count: countRows(db, "SELECT COUNT(*) AS cnt FROM io_outbox WHERE resource_id = ? AND id != ? AND created_at >= ?", [
         row.resource_id,
         outboxId,
@@ -257,7 +252,7 @@ export async function claimOutboxLeases(
     const claimed: IpcOutboxLease[] = [];
     for (const row of candidates) {
       if (!quotaAllowsClaim(db, row.resource_id, nowMs, opts)) continue;
-      const leasedUntil = nowMs + IO_LEASE_MS;
+      const leased_until = nowMs + IO_LEASE_MS;
       if (!claimOutboxRowInTxn(db, row.id, nowMs)) continue;
       claimed.push({
         io_id: row.id,
@@ -269,7 +264,7 @@ export async function claimOutboxLeases(
         reply_to: row.reply_to,
         idempotency_key: row.idempotency_key,
         attempts: row.attempts + 1,
-        leased_until: leasedUntil,
+        leased_until: leased_until,
       });
     }
     return { changes: claimed.length, value: claimed };
@@ -290,18 +285,12 @@ const settleReplyOf = (settle: OutboxSettleFact): IoReply =>
   (settle.status === "done" ? { ok: true, data: null } : { ok: false, error_code: settle.error_code ?? DiagCode.E_IO_UPSTREAM });
 
 const revokeOutboxPermitInTxn = (db: SqliteSession, ioId: string, nowMs: number): void => {
-  const permitId = readOutboxPermitIdInTxn(db, ioId);
-  if (permitId !== undefined && permitId.length > 0 && revokePermitRowInTxn(db, permitId, nowMs))
-    cancelQueuedSignalsForPermitInTxn(db, permitId);
+  revokePermitAndCancelQueuedInTxn(db, readOutboxPermitIdInTxn(db, ioId), nowMs);
 };
-
-export function settleOutboxFromServer(store: EngineStore, settle: OutboxSettleFact, nowMs: number): boolean {
-  return settleOutboxInTxn(store, settle, nowMs);
-}
 
 function settleOutboxMirrorVerified(store: EngineStore, settle: OutboxSettleFact, nowMs: number): boolean {
   assertMirrorNotFenced(store);
-  return settleOutboxInTxn(store, settle, nowMs);
+  return settleOutbox(store, settle, nowMs);
 }
 
 const enqueueSettleReply = (
@@ -316,16 +305,16 @@ const enqueueSettleReply = (
     store,
     db,
     outboxId: settle.io_id,
-    scopeKey: raw.scope_key,
+    scope_key: raw.scope_key,
     replyTo: raw.reply_to,
-    signalId: raw.signal_id,
+    signal_id: raw.signal_id,
     reply: settleReplyOf(settle),
     dedupPrefix: "ioreply",
     nowMs,
   });
 };
 
-function settleOutboxInTxn(store: EngineStore, settle: OutboxSettleFact, nowMs: number): boolean {
+export function settleOutbox(store: EngineStore, settle: OutboxSettleFact, nowMs: number): boolean {
   return inImmediateTxn(store, (db) => {
     const raw = settleOutboxRowInTxn(db, settle);
     if (raw === null) return false;
@@ -349,12 +338,16 @@ export async function completeOutboxRequest(
   deps: OutboxCompleteDeps,
 ): Promise<OutboxCompleteResponse> {
   if (mirrorSyncEnabledForStore(store)) {
-    const lease = await assertMirrorFreshForWrite(store, deps.mirror, deps.nowMs);
-    const settled = settleOutboxMirrorVerified(store, settle, deps.nowMs);
-    if (settled) await shipMirrorForWrite(store, deps.mirror, deps.nowMs, lease);
+    const settled = await withMirrorWriteLease(
+      store,
+      deps.mirror,
+      deps.nowMs,
+      () => settleOutboxMirrorVerified(store, settle, deps.nowMs),
+      (done) => done,
+    );
     return { settled };
   }
-  const settled = settleOutboxFromServer(store, settle, deps.nowMs);
+  const settled = settleOutbox(store, settle, deps.nowMs);
   if (settled && deps.flushMirror !== undefined) await deps.flushMirror();
   return { settled };
 }
@@ -363,16 +356,16 @@ const applyCellWrite = (db: SqliteSession, cw: TurnCellWritePlan): void => {
   if (cw.mode === "delete") {
     db.run(
       "UPDATE cells SET deleted_at = ?, status = 'deleted', state_epoch = ?, last_ts = ? WHERE cell_type = ? AND scope_key = ? AND partition_key = ?",
-      [cw.lastTs, cw.nextEpoch, cw.lastTs, cw.cellType, cw.scopeKey, cw.partitionKey],
+      [cw.lastTs, cw.nextEpoch, cw.lastTs, cw.cell_type, cw.scope_key, cw.partition_key],
     );
     db.run("DELETE FROM blob_refs WHERE scope_key = ? AND ref_kind = 'cell' AND ref_id = ?", [
-      cw.scopeKey,
-      `${cw.cellType}:${cw.partitionKey}`,
+      cw.scope_key,
+      `${cw.cell_type}:${cw.partition_key}`,
     ]);
   } else {
     db.run(
       "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, paused_until, retired_at, deleted_at, last_ts) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', NULL, NULL, NULL, ?) ON CONFLICT(cell_type, scope_key, partition_key) DO UPDATE SET schema_ver=excluded.schema_ver, state_epoch=excluded.state_epoch, taint=excluded.taint, json_state=excluded.json_state, status='active', deleted_at=NULL, last_ts=excluded.last_ts",
-      [cw.cellType, cw.scopeKey, cw.partitionKey, cw.schemaVer, cw.nextEpoch, cw.nextTaint, cw.nextJsonState ?? "null", cw.lastTs],
+      [cw.cell_type, cw.scope_key, cw.partition_key, cw.schema_ver, cw.nextEpoch, cw.nextTaint, cw.nextJsonState ?? "null", cw.lastTs],
     );
   }
 };
@@ -387,7 +380,7 @@ export function commitTurnPlan(store: EngineStore, plan: TurnCommitPlan): Dispat
   return inImmediateTxn(store, (db) => {
     const claimed = db.run("UPDATE signals SET status = ?, leased_until = NULL WHERE id = ? AND status = 'leased'", [
       plan.terminalStatus,
-      plan.signalId,
+      plan.signal_id,
     ]);
     if (claimed.changes === 0) return { claimed: 0, committed: 0, failed: 0 };
     if (plan.cellWrite !== null) applyCellWrite(db, plan.cellWrite);
@@ -399,7 +392,7 @@ export function commitTurnPlan(store: EngineStore, plan: TurnCommitPlan): Dispat
     }
     for (const child of plan.childSignals) insertSignalInTxn(store, db, child);
     for (const item of plan.ioOutboxItems) insertIoOutboxRowInTxn(db, item, plan.journalRow.permit_id);
-    detachSignalBlobs(db, plan.journalRow.scope_key, plan.signalId);
+    detachSignalBlobs(db, plan.journalRow.scope_key, plan.signal_id);
     const commitSeq = plan.cellWrite !== null ? bumpMutationSeq(db, "state") : null;
     insertJournalInTxn(db, {
       ...plan.journalRow,
@@ -416,15 +409,15 @@ export function commitTurnFaultPlan(store: EngineStore, plan: TurnFaultPlan): Di
     const updated = db.run("UPDATE signals SET status = ?, deliver_at = ?, leased_until = NULL WHERE id = ? AND status = 'leased'", [
       plan.nextSignalStatus,
       plan.nextDeliverAt,
-      plan.signalId,
+      plan.signal_id,
     ]);
     if (updated.changes !== 1) return { claimed: 0, committed: 0, failed: 0 };
     if (plan.quarantineCell !== null) {
       db.run("UPDATE cells SET status = 'quarantined', paused_until = ? WHERE cell_type = ? AND scope_key = ? AND partition_key = ?", [
         plan.journalRow.ingest_ts,
-        plan.quarantineCell.cellType,
-        plan.quarantineCell.scopeKey,
-        plan.quarantineCell.partitionKey,
+        plan.quarantineCell.cell_type,
+        plan.quarantineCell.scope_key,
+        plan.quarantineCell.partition_key,
       ]);
     }
     if (plan.revokePermitId !== null) {
@@ -435,7 +428,7 @@ export function commitTurnFaultPlan(store: EngineStore, plan: TurnFaultPlan): Di
       ]);
     }
     for (const refundId of plan.refundBudgetPermitIds) db.run("UPDATE permits SET turn_budget = turn_budget + 1 WHERE id = ?", [refundId]);
-    if (plan.nextSignalStatus === "dlq") detachSignalBlobs(db, plan.journalRow.scope_key, plan.signalId);
+    if (plan.nextSignalStatus === "dlq") detachSignalBlobs(db, plan.journalRow.scope_key, plan.signal_id);
     insertJournalInTxn(db, plan.journalRow);
     bumpMutationSeq(db, "meta");
     return { claimed: 1, committed: 0, failed: 1 };
@@ -502,7 +495,7 @@ export function markIoOutboxResult(
   nowMs: number,
   generation: OutboxGeneration,
 ): boolean {
-  return settleOutboxFromServer(store, outboxCompleteRequestCore(outboxId, result, generation), nowMs);
+  return settleOutbox(store, outboxCompleteRequestCore(outboxId, result, generation), nowMs);
 }
 
 export function reconcileAmbiguousIoRow(store: EngineStore, input: ReconcileIoInput, normalizedReply: IoReply, nowMs: number): boolean {
@@ -519,9 +512,9 @@ export function reconcileAmbiguousIoRow(store: EngineStore, input: ReconcileIoIn
         store,
         db,
         outboxId: input.io_id,
-        scopeKey: raw.scope_key,
+        scope_key: raw.scope_key,
         replyTo: raw.reply_to,
-        signalId: raw.signal_id,
+        signal_id: raw.signal_id,
         reply: normalizedReply,
         dedupPrefix: "reconcile",
         nowMs,
@@ -553,9 +546,9 @@ export function settleScenarioOutboxItem(
         store,
         db,
         outboxId,
-        scopeKey: raw.scope_key,
+        scope_key: raw.scope_key,
         replyTo: raw.reply_to,
-        signalId: raw.signal_id,
+        signal_id: raw.signal_id,
         reply,
         dedupPrefix: "settle",
         nowMs,

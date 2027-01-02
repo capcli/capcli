@@ -48,24 +48,24 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   const state: RunnerState = {
     handle: undefined,
     cursor: { after_seq: 0, bundle_sha: null },
-    knownHighWater: 0,
+    known_high_water: 0,
     rebuilding: spec.kind === "view",
     degraded: false,
     ok: true,
     halted: false,
     stopped: false,
-    quarantinedCount: 0,
-    opsSinceCheckpoint: 0,
-    lastCheckpointAtMs: now(),
-    pollsSinceHeartbeat: 0,
-    lastSchemaHash: null,
-    seenClean: new Set(),
+    quarantined_count: 0,
+    ops_since_checkpoint: 0,
+    last_checkpoint_at_ms: now(),
+    polls_since_heartbeat: 0,
+    last_schema_hash: null,
+    seen_clean: new Set(),
     waiters: new Set(),
-    pendingRebuildReason: "bootstrap",
-    pendingBundleSchemaHash: undefined,
-    rebuildCompletePending: false,
-    sinkLatestExpired: false,
-    expirySnapshotEntries: 0,
+    pending_rebuild_reason: "bootstrap",
+    pending_bundle_schema_hash: undefined,
+    rebuild_complete_pending: false,
+    sink_latest_expired: false,
+    expiry_snapshot_entries: 0,
   };
   let serverHandle: { readonly stop: () => Promise<void> } | null = null;
   let poller: ChangefeedPoller | null = null;
@@ -85,8 +85,8 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
       {
         id: spec.id,
         high_water_commit_seq: state.cursor.after_seq,
-        lag_commit_seq: Math.max(0, state.knownHighWater - state.cursor.after_seq),
-        quarantined_count: state.quarantinedCount,
+        lag_commit_seq: Math.max(0, state.known_high_water - state.cursor.after_seq),
+        quarantined_count: state.quarantined_count,
       },
       { rebuilding: state.rebuilding, down: !state.ok || state.halted, degraded: state.degraded, rebuilding_ok: state.ok && !state.halted },
     );
@@ -96,25 +96,25 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   };
   const maybeCheckpoint = async (force: boolean): Promise<void> => {
     const on_checkpoint = spec.lifecycle.on_checkpoint;
-    if (on_checkpoint === undefined || state.opsSinceCheckpoint === 0) return;
-    const opsDue = spec.limits.checkpoint_every_ops !== undefined && state.opsSinceCheckpoint >= spec.limits.checkpoint_every_ops;
-    const msDue = spec.limits.checkpoint_every_ms !== undefined && now() - state.lastCheckpointAtMs >= spec.limits.checkpoint_every_ms;
+    if (on_checkpoint === undefined || state.ops_since_checkpoint === 0) return;
+    const opsDue = spec.limits.checkpoint_every_ops !== undefined && state.ops_since_checkpoint >= spec.limits.checkpoint_every_ops;
+    const msDue = spec.limits.checkpoint_every_ms !== undefined && now() - state.last_checkpoint_at_ms >= spec.limits.checkpoint_every_ms;
     if (!force && !opsDue && !msDue) return;
-    const ops = state.opsSinceCheckpoint;
+    const ops = state.ops_since_checkpoint;
     await on_checkpoint({ handle: state.handle, cursor: extCursorOf(state.cursor), ops, high_water_commit_seq: state.cursor.after_seq });
-    state.opsSinceCheckpoint = 0;
-    state.lastCheckpointAtMs = now();
+    state.ops_since_checkpoint = 0;
+    state.last_checkpoint_at_ms = now();
   };
   const flushCursor = async (): Promise<void> => {
     await maybeCheckpoint(true);
-    await client.saveCursorAtomic(state.cursor);
+    await client.save_cursor_atomic(state.cursor);
   };
   const completeRebuild = async (): Promise<void> => {
-    if (!state.rebuildCompletePending) return;
-    state.rebuildCompletePending = false;
+    if (!state.rebuild_complete_pending) return;
+    state.rebuild_complete_pending = false;
     await flushCursor();
     state.rebuilding = false;
-    state.degraded = state.quarantinedCount > 0 || state.cursor.after_seq < state.knownHighWater;
+    state.degraded = state.quarantined_count > 0 || state.cursor.after_seq < state.known_high_water;
     state.ok = true;
     wakeWaiters();
   };
@@ -125,7 +125,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     cleanOnly
       ? entries.flatMap((entry): readonly ChangefeedEntry[] =>
           isUntrustedLive(entry)
-            ? state.seenClean.has(seenKeyOf(entry))
+            ? state.seen_clean.has(seenKeyOf(entry))
               ? [{ ...entry, deleted_at: entry.ctx_ts, post_state: null }]
               : []
             : [entry],
@@ -136,8 +136,8 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     for (const entry of entries) {
       if (entry.kind !== "row") continue;
       const key = seenKeyOf(entry);
-      if (entry.deleted_at !== null || entry.taint === "untrusted") state.seenClean.delete(key);
-      else state.seenClean.add(key);
+      if (entry.deleted_at !== null || entry.taint === "untrusted") state.seen_clean.delete(key);
+      else state.seen_clean.add(key);
     }
   };
   const batchArg = (
@@ -154,7 +154,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     snapshot,
   });
   const hasEviction = (entries: readonly ChangefeedEntry[]): boolean =>
-    cleanOnly && entries.some((entry) => isUntrustedLive(entry) && state.seenClean.has(seenKeyOf(entry)));
+    cleanOnly && entries.some((entry) => isUntrustedLive(entry) && state.seen_clean.has(seenKeyOf(entry)));
   const haltForPoison = (entries: readonly ChangefeedEntry[]): false => {
     state.ok = false;
     state.halted = true;
@@ -164,7 +164,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   };
   const markBatchApplied = (entries: readonly ChangefeedEntry[]): void => {
     trackSeenClean(entries);
-    state.opsSinceCheckpoint += entries.length;
+    state.ops_since_checkpoint += entries.length;
   };
   const retryBatch = async (batch: {
     readonly entries: readonly ChangefeedEntry[];
@@ -187,7 +187,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     return haltForPoison(batch.entries);
   };
   const quarantineEntry = async (entry: ChangefeedEntry, singleErr: unknown): Promise<void> => {
-    await client.appendQuarantine(
+    await client.append_quarantine(
       entry.kind === "row"
         ? {
             commit_seq: entry.commit_seq,
@@ -198,7 +198,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
           }
         : { commit_seq: entry.commit_seq, reason: errorMessageOfCore(singleErr) },
     );
-    state.quarantinedCount += 1;
+    state.quarantined_count += 1;
     state.degraded = true;
   };
   const applyBatchPerEntry = async (entries: readonly ChangefeedEntry[], snapshot: boolean): Promise<boolean> => {
@@ -256,15 +256,15 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
         remedy: `extension ${spec.id} on_bundle_change must return rebuild or noop`,
         culprit: "caller",
       });
-    if (declared === "noop" && entry.schema_hash !== state.lastSchemaHash) return "rebuild";
+    if (declared === "noop" && entry.schema_hash !== state.last_schema_hash) return "rebuild";
     if (declared === "noop" && entry.from_sha !== null && cursor.bundle_sha !== null && entry.from_sha !== cursor.bundle_sha)
       return "rebuild";
     return declared;
   };
   const createPoller = (initial_cursor: CursorState): ChangefeedPoller =>
     createChangefeedPoller({
-      fetch_snapshot: (req) => client.logSnapshot(req),
-      fetch_tail: (req) => client.logTail(req),
+      fetch_snapshot: (req) => client.log_snapshot(req),
+      fetch_tail: (req) => client.log_tail(req),
       request: { ...sourceFilter(), outcomes: spec.source.outcomes },
       snapshot_request: sourceFilter(),
       tail_limit: spec.source.batch_size,
@@ -274,27 +274,27 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
       handlers: {
         on_snapshot: async (entries, ctx) => {
           state.rebuilding = true;
-          const reason = state.pendingRebuildReason;
+          const reason = state.pending_rebuild_reason;
           await spec.lifecycle.on_rebuild?.({ handle: state.handle, reason });
-          state.seenClean.clear();
+          state.seen_clean.clear();
           const applied = await applyBatch(entries, ctx.from_seq, ctx.to_seq, true);
           if (!applied) {
             state.rebuilding = true;
             return false;
           }
-          if (reason === "cursor_expired") state.expirySnapshotEntries += entries.length;
-          state.knownHighWater = Math.max(state.knownHighWater, ctx.to_seq);
-          if (state.pendingBundleSchemaHash !== undefined) {
-            state.lastSchemaHash = state.pendingBundleSchemaHash;
-            state.pendingBundleSchemaHash = undefined;
+          if (reason === "cursor_expired") state.expiry_snapshot_entries += entries.length;
+          state.known_high_water = Math.max(state.known_high_water, ctx.to_seq);
+          if (state.pending_bundle_schema_hash !== undefined) {
+            state.last_schema_hash = state.pending_bundle_schema_hash;
+            state.pending_bundle_schema_hash = undefined;
           }
-          state.rebuildCompletePending = true;
+          state.rebuild_complete_pending = true;
           return true;
         },
         on_entries: (entries, ctx) => applyBatch(entries, ctx.from_seq, ctx.to_seq, false),
         on_bundle_changed: async (entry, ctx) => {
           if (spec.kind === "sink") {
-            state.lastSchemaHash = entry.schema_hash;
+            state.last_schema_hash = entry.schema_hash;
             return "noop";
           }
           state.rebuilding = true;
@@ -308,28 +308,28 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
             return "halt";
           }
           if (decision === "noop") {
-            state.lastSchemaHash = entry.schema_hash;
-            state.rebuildCompletePending = true;
+            state.last_schema_hash = entry.schema_hash;
+            state.rebuild_complete_pending = true;
             return "noop";
           }
-          state.pendingRebuildReason = "bundle_changed";
-          state.pendingBundleSchemaHash = entry.schema_hash;
+          state.pending_rebuild_reason = "bundle_changed";
+          state.pending_bundle_schema_hash = entry.schema_hash;
           return "rebuild";
         },
         on_cursor: async (cursor) => {
           state.cursor = cursor;
-          state.knownHighWater = Math.max(state.knownHighWater, cursor.after_seq);
-          const completing = state.rebuildCompletePending;
+          state.known_high_water = Math.max(state.known_high_water, cursor.after_seq);
+          const completing = state.rebuild_complete_pending;
           await completeRebuild();
           if (!completing) await flushCursor();
           wakeWaiters();
         },
         on_cursor_expired: () => {
           if (spec.kind === "sink" && spec.source.start_from === "latest") {
-            state.sinkLatestExpired = true;
+            state.sink_latest_expired = true;
             return "halt";
           }
-          state.pendingRebuildReason = "cursor_expired";
+          state.pending_rebuild_reason = "cursor_expired";
           state.rebuilding = true;
           return "rebuild";
         },
@@ -341,7 +341,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     return poller;
   };
   const rebuild = async (reason: RebuildReason): Promise<boolean> => {
-    state.pendingRebuildReason = reason;
+    state.pending_rebuild_reason = reason;
     state.rebuilding = true;
     state.halted = false;
     const active = requirePoller();
@@ -353,12 +353,12 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   };
   const heartbeat = async (): Promise<void> => {
     if (spec.kind !== "sink") return;
-    state.pollsSinceHeartbeat += 1;
-    if (state.pollsSinceHeartbeat < heartbeatEveryPolls) return;
-    state.pollsSinceHeartbeat = 0;
+    state.polls_since_heartbeat += 1;
+    if (state.polls_since_heartbeat < heartbeatEveryPolls) return;
+    state.polls_since_heartbeat = 0;
     try {
-      const reg = await client.serverRegister({ id: spec.id, kind: "sink", health: health() });
-      state.knownHighWater = Math.max(state.knownHighWater, reg.commit_seq);
+      const reg = await client.server_register({ id: spec.id, kind: "sink", health: health() });
+      state.known_high_water = Math.max(state.known_high_water, reg.commit_seq);
     } catch {
       state.degraded = true;
     }
@@ -366,15 +366,15 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   const stepResult = (entries: number, rebuilt: boolean): StepResult => ({
     entries,
     after_seq: state.cursor.after_seq,
-    high_water_commit_seq: state.knownHighWater,
+    high_water_commit_seq: state.known_high_water,
     rebuilt,
     halted: state.halted,
   });
   const handleSinkLatestExpired = async (): Promise<boolean> => {
-    if (!state.sinkLatestExpired) return false;
-    state.sinkLatestExpired = false;
-    const reg = await client.serverRegister({ id: spec.id, kind: "sink", health: health() });
-    state.knownHighWater = Math.max(state.knownHighWater, reg.commit_seq);
+    if (!state.sink_latest_expired) return false;
+    state.sink_latest_expired = false;
+    const reg = await client.server_register({ id: spec.id, kind: "sink", health: health() });
+    state.known_high_water = Math.max(state.known_high_water, reg.commit_seq);
     const active = requirePoller();
     await active.reset({ after_seq: reg.commit_seq, bundle_sha: null });
     state.cursor = active.cursor();
@@ -384,13 +384,13 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   };
   const syncPoller = async (result: StepResult): Promise<void> => {
     state.cursor = requirePoller().cursor();
-    state.knownHighWater = Math.max(state.knownHighWater, result.high_water_commit_seq);
+    state.known_high_water = Math.max(state.known_high_water, result.high_water_commit_seq);
     await completeRebuild();
   };
   const finishPoll = async (entries: number, rebuilt: boolean, halted: boolean): Promise<StepResult> => {
     state.halted = state.halted || halted;
-    const adjusted = entries - state.expirySnapshotEntries;
-    state.expirySnapshotEntries = 0;
+    const adjusted = entries - state.expiry_snapshot_entries;
+    state.expiry_snapshot_entries = 0;
     await maybeCheckpoint(false);
     wakeWaiters();
     await heartbeat();
@@ -398,7 +398,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   };
   const stepInner = async (): Promise<StepResult> => {
     if (state.stopped || state.halted) return stepResult(0, false);
-    const result = await requirePoller().pollOnce();
+    const result = await requirePoller().poll_once();
     await syncPoller(result);
     if (await handleSinkLatestExpired()) return stepResult(0, true);
     return finishPoll(result.entries, result.rebuilt, result.halted);
@@ -406,13 +406,13 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   const step = (): Promise<StepResult> => enqueue(stepInner);
   const catchUpInner = async (): Promise<StepResult> => {
     if (state.stopped || state.halted) return stepResult(0, false);
-    let result = await requirePoller().catchUp();
+    let result = await requirePoller().catch_up();
     await syncPoller(result);
     let entries = result.entries;
     let rebuilt = result.rebuilt;
     if (await handleSinkLatestExpired()) {
       rebuilt = true;
-      result = await requirePoller().catchUp();
+      result = await requirePoller().catch_up();
       await syncPoller(result);
       entries += result.entries;
       rebuilt = rebuilt || result.rebuilt;
@@ -426,13 +426,13 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     let staleSnapshot = false;
     if (!state.rebuilding && req.min_commit_seq !== undefined && state.cursor.after_seq < req.min_commit_seq) {
       const minSeq = req.min_commit_seq;
-      let wake: () => void = () => undefined;
+      let wake: (() => void) | undefined;
       const parked = new Promise<void>((resolvePromise) => {
         wake = (): void => resolvePromise();
         state.waiters.add(wake);
       });
       await Promise.race([parked, transport.sleep(viewSpec.limits.max_query_ms), stopPromise]);
-      state.waiters.delete(wake);
+      if (wake !== undefined) state.waiters.delete(wake);
       staleSnapshot = state.cursor.after_seq < minSeq;
     }
     return executeQuery(
@@ -441,7 +441,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
         rebuilding: state.rebuilding,
         high_water_commit_seq: state.cursor.after_seq,
         degraded: state.degraded,
-        quarantined_count: state.quarantinedCount,
+        quarantined_count: state.quarantined_count,
         stale_snapshot: staleSnapshot,
       },
       state.handle,
@@ -452,24 +452,24 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   const repairInner = async (opts: { readonly drop_poison?: boolean | undefined } | undefined): Promise<RepairResponse> => {
     if (opts?.drop_poison === true) {
       if (options.clear_quarantine !== undefined) await options.clear_quarantine();
-      state.quarantinedCount = 0;
+      state.quarantined_count = 0;
       state.degraded = false;
     }
     state.halted = false;
     state.ok = true;
     if (spec.kind === "sink") {
-      state.opsSinceCheckpoint = 0;
-      state.seenClean.clear();
+      state.ops_since_checkpoint = 0;
+      state.seen_clean.clear();
       await requirePoller().reset({ after_seq: 0, bundle_sha: null });
       state.cursor = requirePoller().cursor();
       await flushCursor();
       await catchUpInner();
     } else {
       const rebuilt = await rebuild("repair");
-      if (!rebuilt) return { rebuilt: false, high_water_commit_seq: state.cursor.after_seq, quarantined_count: state.quarantinedCount };
+      if (!rebuilt) return { rebuilt: false, high_water_commit_seq: state.cursor.after_seq, quarantined_count: state.quarantined_count };
       await catchUpInner();
     }
-    return { rebuilt: true, high_water_commit_seq: state.cursor.after_seq, quarantined_count: state.quarantinedCount };
+    return { rebuilt: true, high_water_commit_seq: state.cursor.after_seq, quarantined_count: state.quarantined_count };
   };
   const repair = (opts?: { readonly drop_poison?: boolean | undefined }): Promise<RepairResponse> => enqueue(() => repairInner(opts));
   const stopInner = async (): Promise<void> => {
@@ -500,8 +500,8 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   const bootstrap = async (): Promise<void> => {
     state.handle = await spec.lifecycle.open();
     const views = spec.kind === "view" ? spec.view_names.map((name) => registeredViewKeyCore(spec.id, name)) : undefined;
-    const reg = await client.serverRegister({ id: spec.id, kind: spec.kind, ...(views !== undefined ? { views } : {}), health: health() });
-    state.knownHighWater = Math.max(state.knownHighWater, reg.commit_seq);
+    const reg = await client.server_register({ id: spec.id, kind: spec.kind, ...(views !== undefined ? { views } : {}), health: health() });
+    state.known_high_water = Math.max(state.known_high_water, reg.commit_seq);
     try {
       if (spec.kind === "view")
         serverHandle = await createWireServer(transport, {
@@ -509,12 +509,12 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
           repair: async (req) => repair({ drop_poison: req.drop_poison }),
           "query.route": async (req) => query(req),
         });
-      state.quarantinedCount = await client.countQuarantine();
-      if (state.quarantinedCount > 0) state.degraded = true;
+      state.quarantined_count = await client.count_quarantine();
+      if (state.quarantined_count > 0) state.degraded = true;
       let loaded: CursorState | null = null;
       let cursorExpired = false;
       try {
-        loaded = await client.loadCursor();
+        loaded = await client.load_cursor();
       } catch (err) {
         if (isCursorExpiredCore(err)) cursorExpired = true;
         else throw err;
@@ -569,7 +569,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     query,
     repair,
     step,
-    catchUp: (): Promise<StepResult> => enqueue(catchUpInner),
+    catch_up: (): Promise<StepResult> => enqueue(catchUpInner),
     stop,
   });
 }

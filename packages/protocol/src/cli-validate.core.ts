@@ -8,11 +8,11 @@ import {
   wireStr,
 } from "./cli-spec.core.js";
 import type { AxisFlagFields, CapcliVerb, CliComboRule, CliFlagSpec } from "./cli.types.js";
-import { parseJcs } from "./codec.core.js";
 import { INIT_PROFILES, TRANSPORT_HEADERS, suggestionSuffix } from "./constants.core.js";
 import { optField } from "./decode.core.js";
 import { contractError, needsInputError } from "./diagnostics.core.js";
-import { isArrayOf, pickOneOf } from "./primitives.core.js";
+import { parseJcs } from "./jcs.core.js";
+import { isArrayOf, pickOneOf } from "./record.core.js";
 import { isDataRepairTargetCore, isQueryTargetCore, parseSignalTarget } from "./target.core.js";
 import type { JcsObject, JcsValue, Principal } from "./wire.types.js";
 

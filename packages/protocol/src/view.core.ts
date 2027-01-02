@@ -1,13 +1,20 @@
 import type { ServerProjection } from "./cli.types.js";
-import { canonicalizeJcs } from "./codec.core.js";
 import { FROZEN_LIMITS, TAINT_VALUES, assertEntityId } from "./constants.core.js";
-import { assertClosedKeys, optBool, optEnum, optField, optInt, optStr, reqBool, reqNonEmptyStr, reqObj, reqStr } from "./decode.core.js";
-import { reqStrArr } from "./decode.core.js";
+import { NON_EMPTY_STRING_SPEC, OPTIONAL_STRING_SPEC, assertClosedKeys, decodeStruct, optField } from "./decode.core.js";
 import { DiagCode, contractFail, createCapcliError } from "./diagnostics.core.js";
 import type { ViewEnvelope } from "./engine.types.js";
-import { fromEntries, isArrayOf, isJcsObject, objectEntries, pickOneOf } from "./primitives.core.js";
+import { canonicalizeJcs } from "./jcs.core.js";
 import type { QueryRouteRequest, QueryRouteResult, ServerHealth, ServerHealthLive } from "./protocol.types.js";
-import type { RegistryColumnType, RegistryFieldClass, RegistryViewColumn, RegistryViewParam, ResolvedViewSpec } from "./system.types.js";
+import { fromEntries, isArrayOf, isJcsObject, objectEntries, pickOneOf } from "./record.core.js";
+import type {
+  RegistryColumnType,
+  RegistryFieldClass,
+  RegistryViewColumn,
+  RegistryViewParam,
+  ResolvedViewSpec,
+  ViewKeyFields,
+  ViewSpec,
+} from "./system.types.js";
 import type { ViewColOpts } from "./system.types.js";
 import type { JcsObject, JcsValue, TurnViewData } from "./wire.types.js";
 
@@ -27,24 +34,48 @@ export const VIEW_FIELD_CLASSES: readonly ["key", "identity", "semantic", "volat
   "noise",
 ] as const);
 
-export function viewKeyFieldsCore(
-  raw: JcsObject,
-  labelled: boolean,
-): {
-  readonly key_col: string;
-  readonly key_cell?: string;
-  readonly priority_col?: string;
-  readonly optional_params: readonly string[];
-} {
-  const strOpts = (key: string) => (labelled ? { label: `view def ${key}`, non_empty: true } : {});
-  return {
-    key_col: labelled ? reqNonEmptyStr(raw, "key_col", { label: "view def key_col" }) : reqStr(raw, "key_col"),
-    ...optField("key_cell", optStr(raw, "key_cell", strOpts("key_cell"))),
-    ...optField("priority_col", optStr(raw, "priority_col", strOpts("priority_col"))),
-    optional_params: labelled
-      ? reqStrArr(raw, "optional_params", { label: "view def optional_params" })
-      : reqStrArr(raw, "optional_params"),
-  };
+export const normalizeViewKeyFieldsCore = (fields: ViewKeyFields): ViewKeyFields => ({
+  key_col: fields.key_col,
+  ...optField("key_cell", fields.key_cell),
+  ...optField("priority_col", fields.priority_col),
+  optional_params: fields.optional_params,
+});
+
+export function viewKeyFieldsCore(raw: JcsObject, labelled: boolean): ViewKeyFields {
+  const obj = decodeStruct(
+    {
+      key_col: raw["key_col"],
+      key_cell: raw["key_cell"],
+      priority_col: raw["priority_col"],
+      optional_params: raw["optional_params"],
+    },
+    {
+      key_col: {
+        kind: "string",
+        non_empty: labelled,
+        label: labelled ? "view def key_col" : "key_col",
+      },
+      key_cell: {
+        kind: "string",
+        optional: true,
+        non_empty: labelled,
+        label: labelled ? "view def key_cell" : "key_cell",
+      },
+      priority_col: {
+        kind: "string",
+        optional: true,
+        non_empty: labelled,
+        label: labelled ? "view def priority_col" : "priority_col",
+      },
+      optional_params: {
+        kind: "array",
+        items: { kind: "string" },
+        label: labelled ? "view def optional_params" : "optional_params",
+      },
+    },
+    { label: "view def" },
+  );
+  return normalizeViewKeyFieldsCore(obj);
 }
 
 export function viewColCore(
@@ -81,12 +112,19 @@ const columnOf = (value: JcsValue): RegistryViewColumn => {
   if (!isJcsObject(value)) return failDef("column must be an object");
   assertClosedKeys(value, ["name", "type", "field_class", "nullable", "values"], "view def column");
   const type = typeof value["type"] === "string" ? pickOneOf(VIEW_COLUMN_TYPES, value["type"]) : undefined;
-  const fieldClass = typeof value["field_class"] === "string" ? pickOneOf(VIEW_FIELD_CLASSES, value["field_class"]) : undefined;
+  const field_class = typeof value["field_class"] === "string" ? pickOneOf(VIEW_FIELD_CLASSES, value["field_class"]) : undefined;
   if (type === undefined) return failDef("column type is invalid");
-  if (fieldClass === undefined) return failDef("column field_class is invalid");
-  const nullable = optBool(value, "nullable", { label: "view def column nullable" });
+  if (field_class === undefined) return failDef("column field_class is invalid");
+  const obj = decodeStruct(
+    { nullable: value["nullable"], name: value["name"] },
+    {
+      nullable: { kind: "boolean", optional: true, label: "view def column nullable" },
+      name: { kind: "string", non_empty: true, label: "view def column name" },
+    },
+    { label: "view def column" },
+  );
   const values = value["values"] === undefined ? undefined : scalarValuesOf(value["values"]);
-  return viewColCore(reqNonEmptyStr(value, "name", { label: "view def column name" }), type, fieldClass, { nullable, values });
+  return viewColCore(obj.name, type, field_class, { nullable: obj.nullable, values });
 };
 
 const paramOf = (value: JcsValue): RegistryViewParam => {
@@ -94,11 +132,15 @@ const paramOf = (value: JcsValue): RegistryViewParam => {
   assertClosedKeys(value, ["name", "type", "optional"], "view def param");
   const type = typeof value["type"] === "string" ? pickOneOf(VIEW_COLUMN_TYPES, value["type"]) : undefined;
   if (type === undefined) return failDef("param type is invalid");
-  return {
-    name: reqNonEmptyStr(value, "name", { label: "view def param name" }),
-    type,
-    optional: reqBool(value, "optional", { label: "view def param optional" }),
-  };
+  const obj = decodeStruct(
+    { name: value["name"], optional: value["optional"] },
+    {
+      name: { kind: "string", non_empty: true, label: "view def param name" },
+      optional: { kind: "boolean", label: "view def param optional" },
+    },
+    { label: "view def param" },
+  );
+  return { name: obj.name, type, optional: obj.optional };
 };
 
 const objArrOf = <T>(raw: JcsObject, key: string, decode: (entry: JcsValue) => T): readonly T[] => {
@@ -128,16 +170,40 @@ export const resolvedViewSpecOfJcsCore = (raw: JcsValue | undefined): ResolvedVi
     ],
     "view def",
   );
-  const id = reqNonEmptyStr(raw, "id", { label: "view def id" });
+  const head = decodeStruct(
+    { id: raw["id"], sql: raw["sql"] },
+    {
+      id: { kind: "string", non_empty: true },
+      sql: { kind: "string", non_empty: true },
+    },
+    { label: "view def" },
+  );
+  const keyFields = viewKeyFieldsCore(raw, true);
+  const params = raw["params"] !== undefined ? objArrOf(raw, "params", paramOf) : undefined;
+  const tail = decodeStruct(
+    {
+      fence_cols: raw["fence_cols"],
+      volatile_cols: raw["volatile_cols"],
+      secret_cols: raw["secret_cols"],
+      root_only: raw["root_only"],
+    },
+    {
+      fence_cols: { kind: "array", items: { kind: "string" } },
+      volatile_cols: { kind: "array", items: { kind: "string" } },
+      secret_cols: { kind: "array", items: { kind: "string" } },
+      root_only: { kind: "boolean" },
+    },
+    { label: "view def" },
+  );
   return {
-    id,
-    sql: reqNonEmptyStr(raw, "sql", { label: "view def sql" }),
-    ...viewKeyFieldsCore(raw, true),
-    ...(raw["params"] !== undefined ? { params: objArrOf(raw, "params", paramOf) } : {}),
-    fence_cols: reqStrArr(raw, "fence_cols", { label: "view def fence_cols" }),
-    volatile_cols: reqStrArr(raw, "volatile_cols", { label: "view def volatile_cols" }),
-    secret_cols: reqStrArr(raw, "secret_cols", { label: "view def secret_cols" }),
-    root_only: reqBool(raw, "root_only", { label: "view def root_only" }),
+    id: head.id,
+    sql: head.sql,
+    ...keyFields,
+    ...(params !== undefined ? { params } : {}),
+    fence_cols: tail.fence_cols,
+    volatile_cols: tail.volatile_cols,
+    secret_cols: tail.secret_cols,
+    root_only: tail.root_only,
     columns: objArrOf(raw, "columns", columnOf),
   };
 };
@@ -250,25 +316,45 @@ export const queryRouteRequestOfParamsCore = (params: JcsObject): QueryRouteRequ
     ["provider", "view", "scope_key", "params", "max_taint", "min_commit_seq", "limit", "cursor", "def", "after_key", "cut_key"],
     "query.route params",
   );
-  const maxTaint = optEnum(params, "max_taint", ["clean", "untrusted"] as const, { label: "query.route max_taint" });
-  const minCommitSeq = optInt(params, "min_commit_seq", { label: "query.route min_commit_seq", min: 0 });
-  const limit = optInt(params, "limit", { label: "query.route limit", min: 1 });
-  const cursor = optStr(params, "cursor", { label: "query.route cursor" });
-  const afterKey = optStr(params, "after_key", { label: "query.route after_key" });
-  const cutKey = optStr(params, "cut_key", { label: "query.route cut_key" });
+  const opts = decodeStruct(
+    {
+      max_taint: params["max_taint"],
+      min_commit_seq: params["min_commit_seq"],
+      limit: params["limit"],
+      cursor: params["cursor"],
+      after_key: params["after_key"],
+      cut_key: params["cut_key"],
+    },
+    {
+      max_taint: { kind: "enum", optional: true, values: ["clean", "untrusted"] as const },
+      min_commit_seq: { kind: "int", optional: true, min: 0 },
+      limit: { kind: "int", optional: true, min: 1 },
+      cursor: OPTIONAL_STRING_SPEC,
+      after_key: OPTIONAL_STRING_SPEC,
+      cut_key: OPTIONAL_STRING_SPEC,
+    },
+    { label: "query.route" },
+  );
   const def = resolvedViewSpecOfJcsCore(params["def"]);
+  const head = decodeStruct(
+    { provider: params["provider"], view: params["view"], scope_key: params["scope_key"], params: params["params"] },
+    {
+      provider: NON_EMPTY_STRING_SPEC,
+      view: NON_EMPTY_STRING_SPEC,
+      scope_key: NON_EMPTY_STRING_SPEC,
+      params: { kind: "object" },
+    },
+    { label: "query.route" },
+  );
   return {
-    provider: reqNonEmptyStr(params, "provider", { label: "query.route provider" }),
-    view: reqNonEmptyStr(params, "view", { label: "query.route view" }),
-    scope_key: reqNonEmptyStr(params, "scope_key", { label: "query.route scope_key" }),
-    params: reqObj(params, "params", { label: "query.route params" }),
-    ...(maxTaint !== undefined ? { max_taint: maxTaint } : {}),
-    ...(minCommitSeq !== undefined ? { min_commit_seq: minCommitSeq } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-    ...(cursor !== undefined ? { cursor } : {}),
-    ...(def !== undefined ? { def } : {}),
-    ...(afterKey !== undefined ? { after_key: afterKey } : {}),
-    ...(cutKey !== undefined ? { cut_key: cutKey } : {}),
+    ...head,
+    ...optField("max_taint", opts.max_taint),
+    ...optField("min_commit_seq", opts.min_commit_seq),
+    ...optField("limit", opts.limit),
+    ...optField("cursor", opts.cursor),
+    ...optField("def", def),
+    ...optField("after_key", opts.after_key),
+    ...optField("cut_key", opts.cut_key),
   };
 };
 
@@ -462,6 +548,29 @@ const scanSql = (sql: string, onParam: (lowerName: string) => string, strip: boo
 
 export function stripSqlLiteralsAndComments(sql: string): string {
   return scanSql(sql, (name) => `:${name}`, true);
+}
+
+const ROOT_ONLY_TABLE_RE = /\bpending_applies\b/i;
+
+export const viewSqlIsRootOnlyCore = (sql: string): boolean => ROOT_ONLY_TABLE_RE.test(stripSqlLiteralsAndComments(sql));
+
+export function buildViewDefinition(viewId: string, sql: string, entry: ViewSpec): ResolvedViewSpec {
+  if (viewId.length === 0 || sql.length === 0 || entry.key_col.length === 0)
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid view definition ${viewId}`, culprit: "engine" });
+  return {
+    id: viewId,
+    sql,
+    key_col: entry.key_col,
+    ...(entry.key_cell !== undefined ? { key_cell: entry.key_cell } : {}),
+    ...(entry.priority_col !== undefined ? { priority_col: entry.priority_col } : {}),
+    optional_params: entry.optional_params,
+    ...(entry.params !== undefined ? { params: entry.params } : {}),
+    fence_cols: entry.fence_cols,
+    volatile_cols: entry.volatile_cols,
+    secret_cols: entry.secret_cols,
+    root_only: entry.root_only || viewSqlIsRootOnlyCore(sql),
+    columns: entry.columns,
+  };
 }
 
 export function rewriteSqlParams(sql: string, replace: (lowerName: string) => string): string {

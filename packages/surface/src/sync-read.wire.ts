@@ -1,4 +1,3 @@
-import { isDefaultViewIdCore } from "@capcli/governance";
 import {
   type CapcliTransportVerb,
   DiagCode,
@@ -9,6 +8,7 @@ import {
   type ViewFenceSpec,
   type ViewSpec,
   hasRequestedOutFileCore,
+  isDefaultViewIdCore,
 } from "@capcli/protocol";
 import { type FrameResult, type ViewOptions, bindEntityPolicy, computeScope, createCodec, projectSync } from "@dyffr/codec";
 import {
@@ -54,7 +54,7 @@ export function buildSyncScopeMeta(input: {
   readonly params: JsonObject;
 }): SyncScopeMeta {
   const { session, entry, viewId, params } = input;
-  const { protocolVer, principal, scopeKey, crypto } = session;
+  const { protocol_ver: protocolVer, principal, scopeKey, crypto } = session;
   const policyConfig = compileEntityPolicyConfigCore(entry);
   const policy = bindEntityPolicy(viewId, policyConfig, policyConfig.knownPaths);
   const codec = createCodec(policy, { crypto, protocolVer });
@@ -79,7 +79,7 @@ interface SaveSyncStateInput {
 export function saveSyncState(input: SaveSyncStateInput): void {
   const { session, scopeMeta, fieldsEntry, state_digest, cas, entities, read_epoch } = input;
   const knownFields = mergeKnownFieldsCore(scopeMeta.known_fields, fieldsEntry);
-  session.syncDb.putState(
+  session.sync_db.putState(
     { ...scopeMeta, ...(knownFields !== undefined ? { known_fields: knownFields } : {}) },
     { scope: scopeMeta.scope, state_digest, cas, entities, read_epoch, bundle_sha: session.active_bundle_sha },
   );
@@ -100,7 +100,7 @@ async function assertSyncScopeCompatible(input: {
     expectedWriteScopeFilters: buildQueryFiltersCore(viewId, session.scopeKey, params),
     expectedAuthzIdentity: buildAuthzIdentityKeyCore(session.principal, session.scopeKey),
     expectedSchemaHash: schemaHash,
-    resolveScopeMeta: (scope: string) => session.syncDb.getScopeMeta(scope),
+    resolveScopeMeta: (scope: string) => session.sync_db.getScopeMeta(scope),
   });
 }
 
@@ -133,11 +133,11 @@ export async function runEntitySyncCycle(
   const cycle = await runSyncReadCycle(
     {
       session: {
-        protocolVer: deps.syncDb.protocolVer,
+        protocol_ver: deps.sync_db.protocol_ver,
         principal: cfg.principal,
         scopeKey: cfg.scopeKey,
-        crypto: await buildSyncCryptoProvider(deps.syncDbHandle),
-        syncDb: deps.syncDbHandle,
+        crypto: await buildSyncCryptoProvider(deps.sync_db_handle),
+        sync_db: deps.sync_db_handle,
         active_bundle_sha: cfg.activeBundleSha,
       },
       viewId: cfg.viewId,
@@ -216,7 +216,7 @@ function checkHaveAttestation(
   if (haveToken === undefined) return true;
   const expected = parseHaveAttestation(haveToken);
   const projected = entities.map((entity) => projectSync(meta.policy, entity, session.crypto));
-  const actual = computeAttestation(session.protocolVer, projected, meta.policy.keyField);
+  const actual = computeAttestation(session.protocol_ver, projected, meta.policy.keyField);
   return verifyHaveAttestation(expected, actual);
 }
 
@@ -263,7 +263,7 @@ interface SkipUnchangedInput {
   readonly haveVerified: boolean;
 }
 
-function trySkipUnchangedFrame(input: SkipUnchangedInput): ReturnType<SyncScopeMeta["codec"]["tryFrameUnchanged"]> {
+function trySkipUnchangedFrame(input: SkipUnchangedInput): FrameResult | null {
   const { meta, since, prevRecord, prevUsable, currState, cas, viewOpts, hasAttestation, haveVerified } = input;
   if (since === null || (prevRecord !== null && !prevUsable)) return null;
   return meta.codec.tryFrameUnchanged({
@@ -280,13 +280,13 @@ function buildPrevFrameState(
   since: ParsedToken | null,
   prevRecord: CachedBaselineRecord | null,
   prevUsable: boolean,
-  registry: ReturnType<typeof createFieldsRegistry>,
+  registry: FieldsRegistry,
 ): {
   readonly state: string;
   readonly cas: string;
   readonly entities: CachedBaselineRecord["entities"];
   readonly viewSig: ParsedToken["viewSig"];
-  readonly fieldsRegistry: ReturnType<typeof createFieldsRegistry>;
+  readonly fieldsRegistry: FieldsRegistry;
 } | null {
   if (since === null || !prevUsable || prevRecord === null) return null;
   return { state: since.state, cas: since.cas, entities: prevRecord.entities, viewSig: since.viewSig, fieldsRegistry: registry };
@@ -314,7 +314,7 @@ const sideDataOf = (snapshot: SyncSnapshotPayload): Omit<SyncReadCycleResult, "f
 async function runSyncReadCycle(input: SyncReadCycleInput, entry: ViewSpec): Promise<SyncReadCycleResult> {
   const session = input.session;
   const meta = buildSyncScopeMeta({ session, entry, viewId: input.viewId, params: input.params });
-  const existingScopeMeta = session.syncDb.getScopeMeta(meta.scope);
+  const existingScopeMeta = session.sync_db.getScopeMeta(meta.scope);
   const registry = createFieldsRegistry(existingScopeMeta?.known_fields);
   const viewOpts: ViewOptions = { ...input.view, fields: mergeFenceFieldsCore(input.view.fields, entry), fieldsRegistry: registry };
   const since = input.sinceToken !== undefined ? parseToken(input.sinceToken) : null;
@@ -326,7 +326,7 @@ async function runSyncReadCycle(input: SyncReadCycleInput, entry: ViewSpec): Pro
     params: input.params,
     schemaHash: meta.codec.schemaHash,
   });
-  const prevRecord = since !== null ? session.syncDb.getBaseline(meta.scope, since.state) : null;
+  const prevRecord = since !== null ? session.sync_db.getBaseline(meta.scope, since.state) : null;
   const prevUsable = prevRecord !== null && !isStaleBaseline(prevRecord, session.active_bundle_sha);
   const hasAttestation = input.haveToken !== undefined;
   const fast = tryUnchangedFastPath({
@@ -340,7 +340,7 @@ async function runSyncReadCycle(input: SyncReadCycleInput, entry: ViewSpec): Pro
   });
   if (fast !== null) return fast;
   const snapshot = await input.loadSnapshot();
-  const currState = meta.codec.hashState(session.protocolVer, snapshot.items);
+  const currState = meta.codec.hashState(session.protocol_ver, snapshot.items);
   const cas = String(snapshot.read_epoch);
   const haveVerified = checkHaveAttestation(meta, session, input.haveToken, snapshot.items);
   const unchanged = trySkipUnchangedFrame({ meta, since, prevRecord, prevUsable, currState, cas, viewOpts, hasAttestation, haveVerified });
@@ -504,7 +504,7 @@ interface CheckEmitIfStateInput {
 
 export async function checkEmitIfState(input: CheckEmitIfStateInput): Promise<EmitPreFlightResult> {
   const { session, tok, scopeMeta, entry, params, targetKey, requiredFields, currentCas, loadSnapshot } = input;
-  const { protocolVer, scopeKey, syncDb } = session;
+  const { protocol_ver: protocolVer, scopeKey, sync_db } = session;
   const meta = buildSyncScopeMeta({ session, entry, viewId: scopeMeta.command, params });
   await assertSyncScopeCompatible({
     session,
@@ -515,15 +515,15 @@ export async function checkEmitIfState(input: CheckEmitIfStateInput): Promise<Em
     schemaHash: meta.codec.schemaHash,
   });
   const fieldsRegistry = createFieldsRegistry(scopeMeta.known_fields);
-  const prevRecord = syncDb.getBaseline(scopeMeta.scope, tok.state);
+  const prevRecord = sync_db.getBaseline(scopeMeta.scope, tok.state);
   const snap = await loadSnapshot();
   const currState = meta.codec.hashState(protocolVer, snap.items);
   const inWindow = resolveWindowVisible(meta, tok, targetKey, fieldsRegistry, snap.items);
   const visErr = tryAssertVisible(meta.policy, tok.viewSig, { targetKey, requiredFields, fieldsRegistry, inWindow });
   const targetVisible = snap.items.some((item) => String(item[entry.key_col] ?? "") === targetKey);
   if (currState.startsWith(tok.state) && visErr === null && targetVisible) {
-    const viewFence = buildEmitViewFence(tok, scopeMeta, entry, params, snap.result_sha256);
-    return { ok: true, scopeKey, scopeMeta, ...(viewFence !== undefined ? { viewFence } : {}) };
+    const view_fence = buildEmitViewFence(tok, scopeMeta, entry, params, snap.result_sha256);
+    return { ok: true, scopeKey, scopeMeta, ...(view_fence !== undefined ? { view_fence: view_fence } : {}) };
   }
   const { code, message } = resolveDivergenceCodeMessage({ visErr, targetVisible, tok, currentCas, targetKey, command: scopeMeta.command });
   return buildDivergenceResult({

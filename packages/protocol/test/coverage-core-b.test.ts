@@ -8,19 +8,12 @@ import {
   assertVaultRef,
   buildDivergenceConflict,
   buildTransportOkResult,
+  decodeStruct,
   formatJsonHttpError,
   hostHeaderOk,
   httpRequireBearer,
   mapWaitFailure,
-  optBool,
-  optEnum,
-  optNum,
-  optObj,
-  optStr,
   parseManifestAnchorCore,
-  reqInt,
-  reqNonEmptyStr,
-  reqStrArr,
   rewriteSqlParams,
   stripSqlLiteralsAndComments,
   unwrapOptional,
@@ -30,30 +23,35 @@ import {
 import type { ResourceSpec, SchemaNode, VerbResult, WaitOutcome } from "../src/index.js";
 
 describe("decode helpers", () => {
-  test("optNum/reqInt/optEnum/optObj/assertJcsObject", () => {
-    expect(optNum({}, "n")).toBeUndefined();
-    expect(optNum({ n: 2.5 }, "n")).toBe(2.5);
-    expect(() => optNum({ n: "x" }, "n")).toThrow();
-    expect(reqInt({ n: 3 }, "n", { min: 1 })).toBe(3);
-    expect(() => reqInt({ n: 0 }, "n", { min: 1 })).toThrow("integer >= 1");
-    expect(() => reqInt({ n: 1.5 }, "n", { min: 1 })).toThrow("must be an integer");
-    expect(optEnum({}, "m", ["a", "b"] as const)).toBeUndefined();
-    expect(optEnum({ m: "b" }, "m", ["a", "b"] as const)).toBe("b");
-    expect(() => optEnum({ m: "z" }, "m", ["a", "b"] as const)).toThrow();
-    expect(optObj({}, "o")).toBeUndefined();
-    expect(optObj({ o: { x: 1 } }, "o")).toEqual({ x: 1 });
+  test("decodeStruct number/int/enum/object/assertJcsObject", () => {
+    expect(decodeStruct({}, { n: { kind: "number", optional: true } }, { label: "x" }).n).toBeUndefined();
+    expect(decodeStruct({ n: 2.5 }, { n: { kind: "number", optional: true } }, { label: "x" }).n).toBe(2.5);
+    expect(() => decodeStruct({ n: "x" }, { n: { kind: "number", optional: true } }, { label: "x" })).toThrow();
+    expect(decodeStruct({ n: 3 }, { n: { kind: "int", min: 1 } }, { label: "x" }).n).toBe(3);
+    expect(() => decodeStruct({ n: 0 }, { n: { kind: "int", min: 1 } }, { label: "x" })).toThrow("integer >= 1");
+    expect(() => decodeStruct({ n: 1.5 }, { n: { kind: "int", min: 1 } }, { label: "x" })).toThrow("must be an integer");
+    expect(decodeStruct({}, { m: { kind: "enum", optional: true, values: ["a", "b"] as const } }, { label: "x" }).m).toBeUndefined();
+    expect(decodeStruct({ m: "b" }, { m: { kind: "enum", optional: true, values: ["a", "b"] as const } }, { label: "x" }).m).toBe("b");
+    expect(() => decodeStruct({ m: "z" }, { m: { kind: "enum", optional: true, values: ["a", "b"] as const } }, { label: "x" })).toThrow();
+    expect(decodeStruct({}, { o: { kind: "object", optional: true } }, { label: "x" }).o).toBeUndefined();
+    expect(decodeStruct({ o: { x: 1 } }, { o: { kind: "object", optional: true } }, { label: "x" }).o).toEqual({ x: 1 });
     expect(assertJcsObject({ a: 1 })).toEqual({ a: 1 });
     expect(() => assertJcsObject([1])).toThrow("expected JCS object");
     expect(() => assertJcsObject(null)).toThrow("expected JCS object");
   });
-  test("reqStrArr/reqNonEmptyStr/optBool/assertJsonText failures", () => {
-    expect(reqStrArr({ a: ["x"] }, "a")).toEqual(["x"]);
-    expect(() => reqStrArr({ a: [1] }, "a")).toThrow("string array");
-    expect(() => reqStrArr({ a: "x" }, "a")).toThrow("string array");
-    expect(() => reqNonEmptyStr({ s: "" }, "s", { label: "label" })).toThrow("label must be a non-empty string");
-    expect(() => optStr({ s: 5 }, "s", { label: "label" })).toThrow("label must be a string");
-    expect(optBool({}, "b", { label: "label" })).toBeUndefined();
-    expect(optBool({ b: true }, "b", { label: "label" })).toBe(true);
+  test("decodeStruct string array/non-empty/boolean/assertJsonText failures", () => {
+    const spec = { a: { kind: "array", items: { kind: "string" } } } as const;
+    expect(decodeStruct({ a: ["x"] }, spec, { label: "x" }).a).toEqual(["x"]);
+    expect(() => decodeStruct({ a: [1] }, spec, { label: "x" })).toThrow("must be a string");
+    expect(() => decodeStruct({ a: "x" }, spec, { label: "x" })).toThrow("must be an array");
+    expect(() => decodeStruct({ s: "" }, { s: { kind: "string", non_empty: true, label: "label" } }, { label: "x" })).toThrow(
+      "label must be a non-empty string",
+    );
+    expect(() => decodeStruct({ s: 5 }, { s: { kind: "string", optional: true, label: "label" } }, { label: "x" })).toThrow(
+      "label must be a string",
+    );
+    expect(decodeStruct({}, { b: { kind: "boolean", optional: true, label: "label" } }, { label: "x" }).b).toBeUndefined();
+    expect(decodeStruct({ b: true }, { b: { kind: "boolean", optional: true, label: "label" } }, { label: "x" }).b).toBe(true);
     expect(() => assertJsonText('{"a":1}')).not.toThrow();
     expect(() => assertJsonText("{bad")).toThrow();
   });

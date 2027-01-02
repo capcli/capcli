@@ -2,7 +2,21 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeResourceSpecCore, initRuntimeMeta, openEngineStore } from "@capcli/engine";
+import {
+  type SignedStagedBundle,
+  decodeResourceSpecCore,
+  initRuntimeMeta,
+  loadStagedBundle,
+  localBundleSigningKeyPath,
+  openEngineStore,
+  pendingApplies,
+  readBundleSigText,
+  readBundleTrustEnv,
+  readStagedBundleDir,
+  signStagedBundle,
+  stateDirFromBundlesDir,
+  verifyStagedBundleSignature,
+} from "@capcli/engine";
 import {
   DEFAULT_SYSTEM_BLOBS,
   DEFAULT_SYSTEM_LIMITS,
@@ -16,28 +30,15 @@ import {
 } from "@capcli/protocol";
 import { type SqliteSession, generateEd25519KeyPairSync, openSqliteDatabase } from "@capcli/runtime";
 import { applyBundleCutover, assertBundleVaultSecretsResolvable, resolveQueuedApply } from "../src/apply.wire.js";
-import { insertPendingApply, listPendingApplies } from "../src/apply.wire.js";
 import { collectPendingUpcasts } from "../src/apply.wire.js";
-import { localBundleSigningKeyPath, readBundleTrustEnv } from "../src/bundle-trust.wire.js";
-import {
-  materializeBundleDir,
-  promotePublicSdkContracts,
-  readBundleDirFiles,
-  readBundleSigText,
-  readStagedBundleDir,
-  stateDirFromBundlesDir,
-  writeContractsDts,
-} from "../src/bundle.wire.js";
+import { materializeBundleDir, promotePublicSdkContracts, readBundleDirFiles, writeContractsDts } from "../src/bundle.wire.js";
 import {
   buildBundleMetadata,
   bundleArtifactsWithSig,
-  loadStagedBundle,
   materializeStagedBundle,
-  signStagedBundle,
   stageArchiveToDir,
   verifyAndSignBundle,
   verifyHydratedBundleDir,
-  verifyStagedBundleSignature,
 } from "../src/bundle.wire.js";
 import { bundleCellWorkers, loadStagedExports, runScenarioBundle } from "../src/bundler.wire.js";
 import {
@@ -57,10 +58,10 @@ import {
   resolveInstalledPkgRoot,
   resolveRepoPackagesDir,
 } from "../src/staging.wire.js";
-import type { ScenarioHarnessArtifacts, SignedStagedBundle } from "../src/verify.types.js";
+import type { ScenarioHarnessArtifacts } from "../src/verify.types.js";
 
-const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
-  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+const inImmediateTxn = (store: { readonly db_path: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.db_path, { pragmas: { busyTimeoutMs: 500 } });
   try {
     db.session.transaction(() => fn(db.session));
   } finally {
@@ -166,12 +167,12 @@ if (input.kind === "state" || input.kind === "signal") {
 `;
 
 const makeStaged = (stateDir: string, sha: string, schemaVer = 1): SignedStagedBundle => {
-  const bundleDir = join(stateDir, "private", "bundles", sha);
-  mkdirSync(join(bundleDir, "cells"), { recursive: true });
-  writeFileSync(join(bundleDir, "cells", "order.js"), WORKER_JS);
+  const bundle_dir = join(stateDir, "private", "bundles", sha);
+  mkdirSync(join(bundle_dir, "cells"), { recursive: true });
+  writeFileSync(join(bundle_dir, "cells", "order.js"), WORKER_JS);
   return {
     bundle_sha256: sha,
-    bundle_dir: bundleDir,
+    bundle_dir: bundle_dir,
     registry: registry(sha, schemaVer),
     contracts_dts: "export {};\n",
     cell_js_files: { "cells/order.js": utf8Bytes(WORKER_JS) },
@@ -198,7 +199,7 @@ describe("staging and bundle fs", () => {
       expect(existsSync(join(stagingDir, "cells", "order.ts"))).toBe(true);
       expect(readDirectoryTsFiles(join(stagingDir, "cells"))).toEqual({ "order.ts": "export default {};" });
       const sources = readStagedSourceTexts(stagingDir);
-      expect(sources.systemManifest.capcli_version).toBe("1.0.0");
+      expect(sources.system_manifest.capcli_version).toBe("1.0.0");
       expect(Object.keys(collectTypecheckSupportFiles(stagingDir, sources)).length).toBeGreaterThan(0);
     } finally {
       cleanupStagingDir(stagingDir);
@@ -215,11 +216,11 @@ describe("staging and bundle fs", () => {
     materializeBundleDir(bundlesDir, staged);
     materializeBundleDir(bundlesDir, staged);
     const read = readStagedBundleDir(bundlesDir, sha);
-    expect(read.contractsDts).toContain("export");
+    expect(read.contracts_dts).toContain("export");
     expect(readBundleDirFiles(join(bundlesDir, sha))["registry.json"]?.byteLength).toBeGreaterThan(0);
     promotePublicSdkContracts(bundlesDir, "export type X = 1;\n");
     writeContractsDts(join(stateDir, "contracts.d.ts"), "export {};\n");
-    expect(readBundleTrustEnv()).toMatchObject({ allowUnsigned: true });
+    expect(readBundleTrustEnv()).toMatchObject({ allow_unsigned: true });
     expect(localBundleSigningKeyPath(stateDir)).toContain("bundle-signing.key");
     expect(stateDirFromBundlesDir(bundlesDir)).toBe(stateDir);
     expect(readBundleSigText(join(bundlesDir, sha))).toBeNull();
@@ -349,7 +350,7 @@ describe("apply cutover and queued apply", () => {
           stage: true,
         }),
       ).rejects.toThrow(/mirror_sync is on but no mirror binding/);
-      expect(listPendingApplies(stageStore)).toEqual([]);
+      expect(pendingApplies(stageStore).list()).toEqual([]);
     } finally {
       stageStore.close();
     }
@@ -357,8 +358,7 @@ describe("apply cutover and queued apply", () => {
     const rejectDir = makeDir();
     const rejectStore = makeStore(rejectDir);
     try {
-      insertPendingApply(
-        rejectStore,
+      pendingApplies(rejectStore).insert(
         {
           id: "pending_mirror",
           root_id: "root",
@@ -384,7 +384,7 @@ describe("apply cutover and queued apply", () => {
           snapshot_dir: join(rejectDir, "private", "snapshots"),
         }),
       ).rejects.toThrow(/mirror_sync is on but no mirror binding/);
-      const rows = listPendingApplies(rejectStore);
+      const rows = pendingApplies(rejectStore).list();
       expect(rows.map((row) => row.status)).toEqual(["pending"]);
     } finally {
       rejectStore.close();
@@ -407,13 +407,13 @@ describe("scenario harness and upcast", () => {
         db.run("UPDATE runtime_meta SET active_bundle_sha = ? WHERE id = 1", [sha]);
       });
       const artifacts: ScenarioHarnessArtifacts = {
-        systemManifest: { capcli_version: "1.0.0", limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS },
-        registryCells: staged.registry.cells,
+        system_manifest: { capcli_version: "1.0.0", limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS },
+        registry_cells: staged.registry.cells,
         views: {},
         resources: staged.registry.resources,
-        externalViews: {},
-        resourceOwners: {},
-        cellManifests: {
+        external_views: {},
+        resource_owners: {},
+        cell_manifests: {
           order: {
             id: "order",
             retired: false,
@@ -553,45 +553,45 @@ describe("bundler wire and loaded cells", () => {
         [join(stagingDir, "resources", "probe.ts")],
         [],
       );
-      expect(loaded.rawCells.length).toBe(1);
-      expect(loaded.rawResources.length).toBe(1);
+      expect(loaded.raw_cells.length).toBe(1);
+      expect(loaded.raw_resources.length).toBe(1);
       expect(Object.keys(loaded.errors).length).toBe(1);
-      const cells = parseLoadedCellsCore(loaded.rawCells, (p) => p);
+      const cells = parseLoadedCellsCore(loaded.raw_cells, (p) => p);
       expect(cells["order"]?.manifest.id).toBe("order");
-      expect(() => parseLoadedCellsCore([...loaded.rawCells, ...loaded.rawCells], (p) => p)).toThrow("duplicate cell");
+      expect(() => parseLoadedCellsCore([...loaded.raw_cells, ...loaded.raw_cells], (p) => p)).toThrow("duplicate cell");
       expect(() => parseLoadedCellsCore([{ bad: true }], (p) => p)).toThrow("invalid staged cell");
-      const resources = parseLoadedResourcesCore(loaded.rawResources, (p) => p, decodeResourceSpecCore);
+      const resources = parseLoadedResourcesCore(loaded.raw_resources, (p) => p, decodeResourceSpecCore);
       expect(resources.resources["probe"]?.id).toBe("probe");
-      expect(() => parseLoadedResourcesCore([...loaded.rawResources, ...loaded.rawResources], (p) => p, decodeResourceSpecCore)).toThrow(
+      expect(() => parseLoadedResourcesCore([...loaded.raw_resources, ...loaded.raw_resources], (p) => p, decodeResourceSpecCore)).toThrow(
         "duplicate resource",
       );
       expect(() => parseLoadedResourcesCore([{ spec: {}, file_path: "x.ts" }], (p) => p, decodeResourceSpecCore)).toThrow(
         "invalid staged resource",
       );
-      expect(parseLoadedExternalViewsCore([], (p) => p).externalViews).toEqual({});
+      expect(parseLoadedExternalViewsCore([], (p) => p).external_views).toEqual({});
       expect(entryPathsForCore(cells, undefined)).toEqual({ order: cellPath });
       expect(entryPathsForCore(cells, new Set(["other"]))).toEqual({});
       const bundled = bundleCellWorkers(stagingDir, { order: cellPath });
       expect(bundled["order"]?.byteLength).toBeGreaterThan(0);
       const modules = buildCellModulesCore(cells, undefined, new Map([[cellPath, cellSource]]), bundled);
-      expect(modules.registryCells["order"]?.doc).toBe("order cell");
-      expect(modules.cellModules["order"]?.workerJsBytes.byteLength).toBeGreaterThan(0);
+      expect(modules.registry_cells["order"]?.doc).toBe("order cell");
+      expect(modules.cell_modules["order"]?.worker_js_bytes.byteLength).toBeGreaterThan(0);
       const snapDir = makeDir();
-      const snapStore = makeStore(snapDir);
-      snapStore.close();
+      const snap_store = makeStore(snapDir);
+      snap_store.close();
       const outcomes = await runScenarioBundle({
         stagingDir,
-        bundleDir: stagingDir,
-        snapPath: join(snapDir, "private", "capcli.db"),
-        scenarioFiles: [{ file_path: join(stagingDir, "scenarios", "basic.ts") }],
+        bundle_dir: stagingDir,
+        snap_path: join(snapDir, "private", "capcli.db"),
+        scenario_files: [{ file_path: join(stagingDir, "scenarios", "basic.ts") }],
         harnessArtifacts: {
-          systemManifest: { capcli_version: "1.0.0", limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS },
-          registryCells: {},
+          system_manifest: { capcli_version: "1.0.0", limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS },
+          registry_cells: {},
           views: {},
           resources: {},
-          externalViews: {},
-          resourceOwners: {},
-          cellManifests: {},
+          external_views: {},
+          resource_owners: {},
+          cell_manifests: {},
         },
         startMs: 100_000,
       });
@@ -599,17 +599,17 @@ describe("bundler wire and loaded cells", () => {
       expect(
         await runScenarioBundle({
           stagingDir,
-          bundleDir: stagingDir,
-          snapPath: join(snapDir, "private", "capcli.db"),
-          scenarioFiles: [],
+          bundle_dir: stagingDir,
+          snap_path: join(snapDir, "private", "capcli.db"),
+          scenario_files: [],
           harnessArtifacts: {
-            systemManifest: { capcli_version: "1.0.0", limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS },
-            registryCells: {},
+            system_manifest: { capcli_version: "1.0.0", limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS },
+            registry_cells: {},
             views: {},
             resources: {},
-            externalViews: {},
-            resourceOwners: {},
-            cellManifests: {},
+            external_views: {},
+            resource_owners: {},
+            cell_manifests: {},
           },
           startMs: 0,
         }),

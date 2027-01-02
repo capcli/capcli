@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadStagedBundle, signStagedBundle, verifyStagedBundleSignature } from "@capcli/engine";
 import {
   DiagCode,
   type JcsObject,
@@ -13,15 +14,8 @@ import {
   parseSystemManifest,
 } from "@capcli/protocol";
 import { generateEd25519KeyPairSync } from "@capcli/runtime";
-import {
-  buildBundleMetadata,
-  loadStagedBundle,
-  materializeStagedBundle,
-  signStagedBundle,
-  verifyHydratedBundleDir,
-  verifyStagedBundleSignature,
-} from "../src/bundle.wire.js";
-import { proveViewEntryCore } from "../src/sql-proof.core.js";
+import { buildBundleMetadata, materializeStagedBundle, verifyHydratedBundleDir } from "../src/bundle.wire.js";
+import { proveViewEntryWithRefsCore } from "../src/sql-proof.core.js";
 
 const enc = new TextEncoder();
 const IS_WIN32 = process.platform === "win32";
@@ -52,17 +46,17 @@ const makeFixture = (cellJs: string): Fixture => {
   const stateDir = mkdtempSync(join(tmpdir(), "capcli-bundle-sign-"));
   writeSigningKey(stateDir);
   const bundlesDir = join(stateDir, "public", "bundles");
-  const views = { v_signals: proveViewEntryCore("v_signals", VIEW_SQL, {}) };
+  const views = { v_signals: proveViewEntryWithRefsCore("v_signals", VIEW_SQL, {}).entry };
   const staged = buildBundleMetadata({
     archive: { entries: [{ path: "cells/order.ts", bytes: enc.encode(cellJs) }] },
-    bundleDir: bundlesDir,
-    systemManifest: parseSystemManifest(null),
+    bundle_dir: bundlesDir,
+    system_manifest: parseSystemManifest(null),
     cells: {},
     views: views,
     resources: {},
-    externalViews: {},
-    cellJsFiles: { "cells/order.js": enc.encode(cellJs), "views/v_signals.sql": enc.encode(VIEW_SQL) },
-    vaultRefs: [],
+    external_views: {},
+    cell_js_files: { "cells/order.js": enc.encode(cellJs), "views/v_signals.sql": enc.encode(VIEW_SQL) },
+    vault_refs: [],
   });
   materializeStagedBundle(bundlesDir, staged, "dev");
   return { state_dir: stateDir, bundles_dir: bundlesDir, staged, bundle_dir: join(bundlesDir, staged.bundle_sha256) };

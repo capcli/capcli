@@ -16,14 +16,14 @@ const base: PreTurnPolicyInput = {
   rootBudget: 5,
   continuation: false,
   permitScopeKey: "tenant_acme",
-  scopeKey: "tenant_acme",
+  scope_key: "tenant_acme",
   requiredRight: "emit:ledger.append",
   permitRights: ["emit:ledger.append"],
   taint: "clean",
   requireClean: true,
   target: "ledger.append",
   cellQuarantined: false,
-  expectedEpoch: 3,
+  expected_epoch: 3,
   liveEpoch: 3,
   fenceViewId: "ledger_queue",
   fenceMatch: true,
@@ -38,13 +38,13 @@ const scenarios: readonly { readonly label: string; readonly input: PreTurnPolic
   { label: "paused", input: { ...base, permitPausedUntil: NOW + 1 }, codes: [DiagCode.E_THRASH_COOLDOWN] },
   { label: "leaf budget", input: { ...base, permitBudget: 0 }, codes: [DiagCode.E_BUDGET_EXHAUSTED] },
   { label: "root budget", input: { ...base, rootBudget: 0 }, codes: [DiagCode.E_BUDGET_EXHAUSTED] },
-  { label: "scope escape", input: { ...base, scopeKey: "tenant_other" }, codes: [DiagCode.E_SCOPE_DENIED] },
+  { label: "scope escape", input: { ...base, scope_key: "tenant_other" }, codes: [DiagCode.E_SCOPE_DENIED] },
   { label: "empty permit scope", input: { ...base, permitScopeKey: "" }, codes: [DiagCode.E_SCOPE_DENIED] },
-  { label: "empty requested scope", input: { ...base, permitScopeKey: "*", scopeKey: "" }, codes: [DiagCode.E_SCOPE_DENIED] },
+  { label: "empty requested scope", input: { ...base, permitScopeKey: "*", scope_key: "" }, codes: [DiagCode.E_SCOPE_DENIED] },
   { label: "missing right", input: { ...base, permitRights: [] }, codes: [DiagCode.E_PERMISSION_DENIED] },
   { label: "taint", input: { ...base, taint: "untrusted" }, codes: [DiagCode.E_TAINT_REJECTED] },
   { label: "quarantined", input: { ...base, cellQuarantined: true }, codes: [DiagCode.E_CONTRACT_VIOLATION] },
-  { label: "epoch fence", input: { ...base, expectedEpoch: 2 }, codes: [DiagCode.E_STALE_FENCE] },
+  { label: "epoch fence", input: { ...base, expected_epoch: 2 }, codes: [DiagCode.E_STALE_FENCE] },
   { label: "view fence", input: { ...base, fenceMatch: false }, codes: [DiagCode.E_CAS_DRIFT] },
   {
     label: "continuation exempt from leaf expiry and budget",
@@ -64,11 +64,11 @@ const scenarios: readonly { readonly label: string; readonly input: PreTurnPolic
       permitExpiresAt: 1,
       permitPausedUntil: NOW + 1,
       permitBudget: 0,
-      scopeKey: "tenant_other",
+      scope_key: "tenant_other",
       permitRights: [],
       taint: "untrusted",
       cellQuarantined: true,
-      expectedEpoch: 2,
+      expected_epoch: 2,
       fenceMatch: false,
     },
     codes: [
@@ -117,7 +117,7 @@ describe("admission pre-turn policy parity", () => {
   });
 
   test("permit and fence stages partition the same ordered denial list", () => {
-    const input: PreTurnPolicyInput = { ...base, permitRevoked: true, expectedEpoch: 2, fenceMatch: false };
+    const input: PreTurnPolicyInput = { ...base, permitRevoked: true, expected_epoch: 2, fenceMatch: false };
     expect(collectPreTurnDenialsCore(input, "permit").map((d) => d.code)).toEqual([DiagCode.E_PERMIT_REVOKED]);
     expect(collectPreTurnDenialsCore(input, "fence").map((d) => d.code)).toEqual([DiagCode.E_STALE_FENCE, DiagCode.E_CAS_DRIFT]);
     expect(thrown(() => assertPreTurnPolicyCore(input, "fence")).code).toBe(DiagCode.E_STALE_FENCE);
@@ -185,16 +185,16 @@ const turnCtx = (patch: TurnCtxPatch): ClaimedTurnContext => {
 
 const admissionCtx = (ctx: ClaimedTurnContext): AdmissionContext => ({
   instanceEnv: "dev",
-  resolvedTarget: "ledger.append",
-  cellType: "ledger",
-  partitionKey: "",
+  resolved_target: "ledger.append",
+  cell_type: "ledger",
+  partition_key: "",
   liveEpoch: ctx.liveEpoch,
   fenceCols: [],
   targetKey: "ledger.append",
   permitScopeKey: ctx.permitScopeKey,
   permitRights: ctx.permitRights,
   requiredRight: ctx.inboundRequireRight ?? "emit:ledger.append",
-  rootId: "perm_root",
+  root_id: "perm_root",
   corrTurnCount: 0,
   turnBudgetCeiling: null,
   queueFull: false,
@@ -271,7 +271,7 @@ describe("live pre-turn and dry-run caller parity", () => {
     expect(dry).toEqual([DiagCode.E_STALE_FENCE, DiagCode.E_CAS_DRIFT]);
     const liveEpoch = evaluateAdmissionFenceCore({
       kind: "epoch",
-      expectedEpoch: 2,
+      expected_epoch: 2,
       liveEpoch: ctx.liveEpoch,
       targetKey: "ledger.append",
       fenceCols: [],
@@ -279,7 +279,7 @@ describe("live pre-turn and dry-run caller parity", () => {
     const liveView = evaluateAdmissionFenceCore({ kind: "view", viewFence, actualResultSha256: "actual_sha" });
     expect([liveEpoch?.code, liveView?.code]).toEqual([...dry]);
     expect(
-      evaluateAdmissionFenceCore({ kind: "epoch", expectedEpoch: 3, liveEpoch: 3, targetKey: "ledger.append", fenceCols: [] }),
+      evaluateAdmissionFenceCore({ kind: "epoch", expected_epoch: 3, liveEpoch: 3, targetKey: "ledger.append", fenceCols: [] }),
     ).toBeNull();
     expect(evaluateAdmissionFenceCore({ kind: "view", viewFence, actualResultSha256: "expected_sha" })).toBeNull();
     expect(evaluateAdmissionFenceCore({ kind: "view", viewFence: null, actualResultSha256: null })).toBeNull();

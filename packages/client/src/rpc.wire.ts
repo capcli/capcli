@@ -4,6 +4,7 @@ import {
   type DiagnosticCode,
   FROZEN_LIMITS,
   type JcsObject,
+  type JcsValue,
   type RpcRemoteResult,
   type TransportInvocationResult,
   assertClosedKeys,
@@ -163,7 +164,7 @@ function mapRpcHttpError(endpoint: string, err: unknown, opts: RpcInvokeOptions 
 }
 
 const framePermitToken = (lineJson: string): string | undefined => {
-  let parsed: ReturnType<typeof parseJcs>;
+  let parsed: JcsValue;
   try {
     parsed = parseJcs(lineJson);
   } catch {
@@ -181,7 +182,7 @@ const framePermitToken = (lineJson: string): string | undefined => {
 
 export async function invokeHttpRpc(endpoint: string, lineJson: string, opts?: RpcInvokeOptions): Promise<string> {
   const timeoutMs = resolveTimeoutMs(opts);
-  const permitToken = framePermitToken(lineJson);
+  const permit_token = framePermitToken(lineJson);
   const tls = endpoint.startsWith("https://")
     ? loadTlsEnv(
         readEnvMap(),
@@ -201,12 +202,12 @@ export async function invokeHttpRpc(endpoint: string, lineJson: string, opts?: R
     const res = await operatorHttpRequest({
       url: endpoint,
       method: "POST",
-      headers: { "content-type": "application/json", ...(permitToken !== undefined ? { authorization: `Bearer ${permitToken}` } : {}) },
+      headers: { "content-type": "application/json", ...(permit_token !== undefined ? { authorization: `Bearer ${permit_token}` } : {}) },
       body: lineJson,
       redirect: "error",
-      timeoutMs,
-      maxBytes: FROZEN_LIMITS.MAX_RPC_BYTES,
-      overflowMessage: "rpc response exceeds 16MB",
+      timeout_ms: timeoutMs,
+      max_bytes: FROZEN_LIMITS.MAX_RPC_BYTES,
+      overflow_message: "rpc response exceeds 16MB",
       ...(tls !== undefined ? { tls } : {}),
     });
     status = res.status;
@@ -285,7 +286,7 @@ export async function invokeRpcControlVerb(
   permit_token?: string,
 ): Promise<RpcRemoteResult> {
   const raw = await invokeRpcSocket(endpoint, canonicalizeJcs({ kind: "control", verb, payload, permit_token: permit_token ?? null }));
-  let record: ReturnType<typeof assertJcsObject>;
+  let record: JcsObject;
   try {
     record = assertJcsObject(parseJcs(raw));
   } catch {

@@ -2,11 +2,11 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encodeIpcFrame } from "@capcli/protocol";
+import { buildViewDefinition, encodeIpcFrame } from "@capcli/protocol";
 import { type SqlScalar, type SqliteSession, createIpcSocketTransport, openSqliteDatabase } from "@capcli/runtime";
 import { createIpcFrameCodec, createWireClient } from "@capcli/wire";
 import { openSqlViewHandle, startSqlViewServer } from "../src/server.wire.js";
-import { bindViewScopeParamsCore, buildViewDefinition, buildViewPaginationCore } from "../src/view.wire.js";
+import { bindViewScopeParamsCore, buildViewPaginationCore } from "../src/view.wire.js";
 import { sanitizeViewRow } from "../src/view.wire.js";
 
 const roots: string[] = [];
@@ -112,13 +112,13 @@ describe("socket wire transport", () => {
       const frame = encodeIpcFrame({ id: "1", method: "health", params: {} });
       const response = await transport.request(frame);
       expect(response).toEqual(frame);
-      expect(await transport.loadCursor()).toBeNull();
-      await transport.saveCursorAtomic('{"after_seq":1,"bundle_sha":"abc"}');
-      expect(await transport.loadCursor()).toContain("after_seq");
-      expect(await transport.countQuarantine()).toBe(0);
-      await transport.appendQuarantine('{"commit_seq":1,"reason":"x"}');
-      await transport.appendQuarantine('{"commit_seq":2,"reason":"y"}');
-      expect(await transport.countQuarantine()).toBe(2);
+      expect(await transport.load_cursor()).toBeNull();
+      await transport.save_cursor_atomic('{"after_seq":1,"bundle_sha":"abc"}');
+      expect(await transport.load_cursor()).toContain("after_seq");
+      expect(await transport.count_quarantine()).toBe(0);
+      await transport.append_quarantine('{"commit_seq":1,"reason":"x"}');
+      await transport.append_quarantine('{"commit_seq":2,"reason":"y"}');
+      expect(await transport.count_quarantine()).toBe(2);
       await transport.sleep(1);
     } finally {
       await server.stop();

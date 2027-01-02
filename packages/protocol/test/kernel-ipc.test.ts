@@ -29,7 +29,7 @@ import type { SchemaNode } from "../src/index.js";
 describe("E_CURSOR_EXPIRED", () => {
   test("44th code, store domain, exit 4, retryable false", () => {
     expect(DIAGNOSTIC_CODES).toHaveLength(44);
-    expect(DIAGNOSTIC_META[DiagCode.E_CURSOR_EXPIRED]).toEqual(["store", EXIT_CODES.CONFLICT]);
+    expect(DIAGNOSTIC_META[DiagCode.E_CURSOR_EXPIRED]).toEqual({ domain: "store", exit_code: EXIT_CODES.CONFLICT });
     expect(getDiagnosticExitCode(DiagCode.E_CURSOR_EXPIRED)).toBe(4);
     const diag = createDiagnostic({ code: DiagCode.E_CURSOR_EXPIRED, remedy: "cursor expired; re-snapshot" });
     expect(diag.domain).toBe("store");

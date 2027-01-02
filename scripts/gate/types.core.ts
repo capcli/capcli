@@ -252,8 +252,8 @@ export const SINGLE_OWNER_IMPORTS: Readonly<Record<string, readonly string[]>> =
 
 export const SINGLE_OWNER_CALLS: Readonly<Record<string, readonly string[]>> = {
   "JSON.parse": ["packages/protocol/src/decode.core.ts"],
-  "new TextEncoder": ["packages/protocol/src/primitives.core.ts"],
-  "new TextDecoder": ["packages/protocol/src/primitives.core.ts"],
+  "new TextEncoder": ["packages/protocol/src/bytes.core.ts"],
+  "new TextDecoder": ["packages/protocol/src/bytes.core.ts"],
   "Bun.serve": ["packages/runtime/src/http-server.adapter.ts"],
   "Date.now": ["packages/runtime/src/process.adapter.ts"],
   setTimeout: ["packages/runtime/src/process.adapter.ts"],

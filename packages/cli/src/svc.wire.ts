@@ -1,5 +1,4 @@
-import { renderReadonlySvcMetrics } from "@capcli/engine";
-import { type RuntimeSnapshot, loadRuntimeSnapshotFromStateDir } from "@capcli/governance";
+import { type RuntimeSnapshot, loadRuntimeSnapshotFromStateDir, renderReadonlySvcMetrics } from "@capcli/engine";
 import { createIoVaultContext, createIsolatedWebhookHost, resolveVaultSecrets, startIoServer } from "@capcli/io-server";
 import { EXIT_CODES, type ExitCode, FROZEN_LIMITS, WEBHOOK_ALLOW_PLAINTEXT_ENV } from "@capcli/protocol";
 import { awaitShutdownStop, createIpcSocketTransport, readEnvVar, writeStderrText } from "@capcli/runtime";
@@ -9,22 +8,22 @@ import { type WireClient, createIpcFrameCodec, createWireClient } from "@capcli/
 export const SVC_NAMES: readonly string[] = ["io", "view"];
 
 interface SvcEnv {
-  readonly chanSocket: string;
-  readonly chanToken: string;
-  readonly dataDir: string;
-  readonly kernelSocket: string;
-  readonly stateDir: string;
-  readonly serverId: string;
+  readonly chan_socket: string;
+  readonly chan_token: string;
+  readonly data_dir: string;
+  readonly kernel_socket: string;
+  readonly state_dir: string;
+  readonly server_id: string;
 }
 
 export function readSvcEnv(stateDir: string): SvcEnv {
   return {
-    chanSocket: readEnvVar("CAPCLI_CHAN_SOCKET") ?? "",
-    chanToken: readEnvVar("CAPCLI_CHAN_TOKEN") ?? "",
-    dataDir: readEnvVar("CAPCLI_SERVER_DATA_DIR") ?? "",
-    kernelSocket: readEnvVar("CAPCLI_KERNEL_SOCKET") ?? "",
-    stateDir: readEnvVar("CAPCLI_STATE_DIR") ?? stateDir,
-    serverId: readEnvVar("CAPCLI_SERVER_ID") ?? "",
+    chan_socket: readEnvVar("CAPCLI_CHAN_SOCKET") ?? "",
+    chan_token: readEnvVar("CAPCLI_CHAN_TOKEN") ?? "",
+    data_dir: readEnvVar("CAPCLI_SERVER_DATA_DIR") ?? "",
+    kernel_socket: readEnvVar("CAPCLI_KERNEL_SOCKET") ?? "",
+    state_dir: readEnvVar("CAPCLI_STATE_DIR") ?? stateDir,
+    server_id: readEnvVar("CAPCLI_SERVER_ID") ?? "",
   };
 }
 
@@ -35,31 +34,31 @@ interface SvcHandle {
 const loadSvc = (env: SvcEnv) => {
   const chan = createIpcSocketTransport({
     codec: createIpcFrameCodec(),
-    kernelSocketPath: env.kernelSocket,
-    ...(env.chanSocket.length > 0 ? { chanSocketPath: env.chanSocket } : {}),
-    dataDir: env.dataDir,
-    ...(env.chanToken.length > 0 ? { token: env.chanToken } : {}),
+    kernelSocketPath: env.kernel_socket,
+    ...(env.chan_socket.length > 0 ? { chanSocketPath: env.chan_socket } : {}),
+    dataDir: env.data_dir,
+    ...(env.chan_token.length > 0 ? { token: env.chan_token } : {}),
   });
   const client: WireClient = createWireClient(chan);
-  const runtime: RuntimeSnapshot = loadRuntimeSnapshotFromStateDir(env.stateDir);
+  const runtime: RuntimeSnapshot = loadRuntimeSnapshotFromStateDir(env.state_dir);
   return { runtime, client, chan };
 };
 
 async function startIoSvc(env: SvcEnv): Promise<SvcHandle> {
   const { runtime, client, chan } = loadSvc(env);
   const vault = createIoVaultContext({
-    stateDir: env.stateDir,
-    backend: runtime.vaultBackend,
-    vaultRefs: () => runtime.vaultRefs,
+    state_dir: env.state_dir,
+    backend: runtime.vault_backend,
+    vaultRefs: () => runtime.vault_refs,
   });
   const server = await startIoServer({
     vault,
     resourcesOf: () => runtime.resources,
     endpointsOf: () => runtime.endpoints,
-    simModeOf: () => runtime.simMode,
+    simModeOf: () => runtime.sim_mode,
     limitsOf: () => runtime.limits,
     envOf: () => runtime.env,
-    maxWorkersOf: () => runtime.maxWorkers,
+    maxWorkersOf: () => runtime.max_workers,
     client,
     chan,
     webhook: {
@@ -67,19 +66,19 @@ async function startIoSvc(env: SvcEnv): Promise<SvcHandle> {
       entries: () => runtime.webhooks,
       host: createIsolatedWebhookHost({
         client,
-        vaultSecrets: (refs) => resolveVaultSecrets(refs, env.stateDir, { backend: runtime.vaultBackend }, vault.cache),
+        vaultSecrets: (refs) => resolveVaultSecrets(refs, env.state_dir, { backend: runtime.vault_backend }, vault.cache),
         maxWebhookBytes: () => runtime.limits.max_webhook_payload_bytes,
       }),
       options: {
-        maxWebhookBytes: runtime.limits.max_webhook_payload_bytes,
-        renderMetrics: () => renderReadonlySvcMetrics(runtime.dbPath),
+        max_webhook_bytes: runtime.limits.max_webhook_payload_bytes,
+        render_metrics: () => renderReadonlySvcMetrics(runtime.db_path),
         ...(readEnvVar("CAPCLI_METRICS_TOKEN") !== undefined ? { metrics_token: readEnvVar("CAPCLI_METRICS_TOKEN") } : {}),
         ...(readEnvVar(WEBHOOK_ALLOW_PLAINTEXT_ENV) === "1" ? { allow_plaintext_non_loopback: true } : {}),
       },
     },
   });
   try {
-    await client.serverRegister({ id: env.serverId || "io", kind: "io" }).catch(() => undefined);
+    await client.server_register({ id: env.server_id || "io", kind: "io" }).catch(() => undefined);
   } catch (err) {
     await server.stop().catch(() => undefined);
     throw err;
@@ -90,10 +89,10 @@ async function startIoSvc(env: SvcEnv): Promise<SvcHandle> {
 async function startViewSvc(env: SvcEnv): Promise<SvcHandle> {
   const { runtime, client, chan } = loadSvc(env);
   const server = await startSqlViewServer({
-    dbPath: runtime.dbPath,
-    defs: () => runtime.viewDefs,
+    dbPath: runtime.db_path,
+    defs: () => runtime.view_defs,
     client,
-    serverId: env.serverId || "view",
+    serverId: env.server_id || "view",
     chan,
   });
   return { stop: () => server.stop() };
@@ -101,7 +100,7 @@ async function startViewSvc(env: SvcEnv): Promise<SvcHandle> {
 
 export async function startSvcMain(
   argv: readonly string[],
-  ctx: { readonly stateDir: string },
+  ctx: { readonly state_dir: string },
 ): Promise<{ readonly stop: () => Promise<void> } | null> {
   const name = argv[1] ?? "";
   if (!SVC_NAMES.includes(name)) {
@@ -110,12 +109,12 @@ export async function startSvcMain(
     );
     return null;
   }
-  const env = readSvcEnv(ctx.stateDir);
+  const env = readSvcEnv(ctx.state_dir);
   if (name === "io") return startIoSvc(env);
   return startViewSvc(env);
 }
 
-export async function runSvcMain(argv: readonly string[], ctx: { readonly stateDir: string }): Promise<ExitCode> {
+export async function runSvcMain(argv: readonly string[], ctx: { readonly state_dir: string }): Promise<ExitCode> {
   const handle = await startSvcMain(argv, ctx);
   if (handle === null) return EXIT_CODES.ERROR;
   await awaitShutdownStop(handle);

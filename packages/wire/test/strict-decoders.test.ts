@@ -11,41 +11,41 @@ const transportOf = (result: JcsValue): WireTransport => ({
     return encodeIpcFrame({ id: req.id, ok: true, result });
   },
   serve: async () => ({ stop: async () => undefined }),
-  loadCursor: async () => null,
-  saveCursorAtomic: async () => undefined,
-  appendQuarantine: async () => undefined,
-  countQuarantine: async () => 0,
+  load_cursor: async () => null,
+  save_cursor_atomic: async () => undefined,
+  append_quarantine: async () => undefined,
+  count_quarantine: async () => 0,
   sleep: async () => undefined,
 });
 
 describe("wire client strict closed decoders", () => {
   test("empty result object fails for every method", async () => {
     const client = createWireClient(transportOf({}));
-    await expect(client.logSnapshot({ mode: "state" })).rejects.toThrow();
-    await expect(client.logTail({ after_seq: 0, limit: 1, mode: "state" })).rejects.toThrow();
-    await expect(client.outboxClaim({ resource_ids: ["r"], limit: 1 })).rejects.toThrow();
-    await expect(client.outboxComplete({ io_id: "io1", attempts: 1, leased_until: 5000, status: "done" })).rejects.toThrow();
-    await expect(client.outboxAuthorize({ io_id: "io1" })).rejects.toThrow();
-    await expect(client.serverRegister({ id: "graph", kind: "view" })).rejects.toThrow();
-    await expect(client.queryRoute({ provider: "p", view: "v", scope_key: "s", params: {} })).rejects.toThrow();
+    await expect(client.log_snapshot({ mode: "state" })).rejects.toThrow();
+    await expect(client.log_tail({ after_seq: 0, limit: 1, mode: "state" })).rejects.toThrow();
+    await expect(client.outbox_claim({ resource_ids: ["r"], limit: 1 })).rejects.toThrow();
+    await expect(client.outbox_complete({ io_id: "io1", attempts: 1, leased_until: 5000, status: "done" })).rejects.toThrow();
+    await expect(client.outbox_authorize({ io_id: "io1" })).rejects.toThrow();
+    await expect(client.server_register({ id: "graph", kind: "view" })).rejects.toThrow();
+    await expect(client.query_route({ provider: "p", view: "v", scope_key: "s", params: {} })).rejects.toThrow();
     await expect(client.health()).rejects.toThrow();
     await expect(client.repair({ provider: "p" })).rejects.toThrow();
-    await expect(client.vaultScan({ text: "x" })).rejects.toThrow();
-    await expect(client.vaultSecretSet({ vault_ref: "vault://a/b", secret: "s" })).rejects.toThrow();
-    await expect(client.vaultReload({ vault_refs: [] })).rejects.toThrow();
-    await expect(client.vaultCheck({ vault_refs: [] })).rejects.toThrow();
+    await expect(client.vault_scan({ text: "x" })).rejects.toThrow();
+    await expect(client.vault_secret_set({ vault_ref: "vault://a/b", secret: "s" })).rejects.toThrow();
+    await expect(client.vault_reload({ vault_refs: [] })).rejects.toThrow();
+    await expect(client.vault_check({ vault_refs: [] })).rejects.toThrow();
     await expect(
-      client.webhookAdmit({ resource_id: "r", target: "cell.msg", payload: {}, scope_key: "s", signal_id: "sig", now_ms: 1 }),
+      client.webhook_admit({ resource_id: "r", target: "cell.msg", payload: {}, scope_key: "s", signal_id: "sig", now_ms: 1 }),
     ).rejects.toThrow();
   });
 
   test("taint and vault ok are never fabricated", async () => {
     const query = createWireClient(transportOf({ items: [], pagination: { has_more: false, next_cursor: null }, read_epoch: 1 }));
-    await expect(query.queryRoute({ provider: "p", view: "v", scope_key: "s", params: {} })).rejects.toThrow("taint");
+    await expect(query.query_route({ provider: "p", view: "v", scope_key: "s", params: {} })).rejects.toThrow("taint");
     const vault = createWireClient(transportOf({ checked_count: 0 }));
-    await expect(vault.vaultCheck({ vault_refs: [] })).rejects.toThrow("ok is required");
+    await expect(vault.vault_check({ vault_refs: [] })).rejects.toThrow("ok is required");
     const mismatched = createWireClient(transportOf({ ok: true, checked_count: 2 }));
-    await expect(mismatched.vaultCheck({ vault_refs: ["vault://a/b"] })).rejects.toThrow("checked_count");
+    await expect(mismatched.vault_check({ vault_refs: ["vault://a/b"] })).rejects.toThrow("checked_count");
   });
 
   test("unknown result keys reject", async () => {
@@ -69,7 +69,7 @@ describe("wire client strict closed decoders", () => {
 
   test("malformed upstream result maps to E_IO_UPSTREAM, invalid local request stays contract violation", async () => {
     const client = createWireClient(transportOf({ leaked: true }));
-    const upstream: unknown = await client.vaultScan({ text: "x" }).catch((err: unknown) => err);
+    const upstream: unknown = await client.vault_scan({ text: "x" }).catch((err: unknown) => err);
     expect(upstream instanceof CapcliDomainError).toBe(true);
     if (upstream instanceof CapcliDomainError) {
       expect(upstream.diagnostic.code).toBe(DiagCode.E_IO_UPSTREAM);
@@ -90,7 +90,7 @@ describe("wire client strict closed decoders", () => {
         throw new Error("secret path /private/keys/root.key exploded");
       },
     });
-    const out = decodeIpcFrame(await router.handleFrame(frame));
+    const out = decodeIpcFrame(await router.handle_frame(frame));
     const text = JSON.stringify(out?.value);
     expect(text).not.toContain("root.key");
     expect(text).toContain("ipc handler failed");

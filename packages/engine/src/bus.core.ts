@@ -25,8 +25,6 @@ import { matchPermitRightCore } from "./permit.wire.js";
 
 export type EmbeddedServerHandler = Partial<IpcHandlerTable<IpcMethod>>;
 
-export type KernelBusHandler = IpcHandlerTable<VaultMethod>;
-
 export type VaultMethodCaller = <M extends VaultMethod>(
   method: M,
   req: IpcRequestMap[M],
@@ -35,10 +33,10 @@ export type VaultMethodCaller = <M extends VaultMethod>(
 
 export interface BusLifecycle {
   readonly queryRoute: (req: QueryRouteRequest) => Promise<QueryRouteResult>;
-  readonly health: (serverId?: string) => Promise<ServerHealth>;
+  readonly health: (server_id?: string) => Promise<ServerHealth>;
   readonly repair: (req: RepairRequest) => Promise<RepairResponse>;
-  readonly registerEmbedded: (serverId: string, handler: EmbeddedServerHandler) => void;
-  readonly restartServer: (serverId: string) => Promise<void>;
+  readonly registerEmbedded: (server_id: string, handler: EmbeddedServerHandler) => void;
+  readonly restartServer: (server_id: string) => Promise<void>;
   readonly stop: () => Promise<void>;
 }
 
@@ -51,8 +49,8 @@ const RIGHTS_BY_KIND: Readonly<Record<ServerKind, readonly string[]>> = {
 
 export const rightsForServerKindCore = (kind: ServerKind): readonly string[] => RIGHTS_BY_KIND[kind];
 
-export const normalizeRegisteredViewsCore = (serverId: string, views: readonly string[]): readonly string[] => [
-  ...new Set(views.map((view) => (view.includes(".") ? view : registeredViewKeyCore(serverId, view)))),
+export const normalizeRegisteredViewsCore = (server_id: string, views: readonly string[]): readonly string[] => [
+  ...new Set(views.map((view) => (view.includes(".") ? view : registeredViewKeyCore(server_id, view)))),
 ];
 
 type RightResolver = (params: Readonly<Record<string, unknown>>) => string | null;
@@ -134,26 +132,26 @@ export const initialServerEntryCore = (config: ServerConfig): ServerEntry => ({
   config,
   status: "down",
   health: null,
-  registeredAtMs: null,
-  restartAttempts: 0,
+  registered_at_ms: null,
+  restart_attempts: 0,
   views: [],
-  lastExitCode: null,
-  lastCrashAt: null,
+  last_exit_code: null,
+  last_crash_at: null,
 });
 
 export const markServerRegisteredCore = (entry: ServerEntry, views: readonly string[] | undefined, nowMs: number): ServerEntry => ({
   ...entry,
   status: "up",
-  registeredAtMs: nowMs,
+  registered_at_ms: nowMs,
   views: views === undefined ? entry.views : normalizeRegisteredViewsCore(entry.config.id, views),
 });
 
 const crashFieldsCore = (
-  lastExitCode: number | null | undefined,
-  lastCrashAt: number | null | undefined,
+  last_exit_code: number | null | undefined,
+  last_crash_at: number | null | undefined,
 ): { readonly last_exit_code?: number; readonly last_crash_at?: number } => ({
-  ...optField("last_exit_code", lastExitCode ?? undefined),
-  ...optField("last_crash_at", lastCrashAt ?? undefined),
+  ...optField("last_exit_code", last_exit_code ?? undefined),
+  ...optField("last_crash_at", last_crash_at ?? undefined),
 });
 
 export const downHealthOfCore = (entry: ServerEntry, kernelCommitSeq: number): ServerHealth => {
@@ -167,13 +165,13 @@ export const downHealthOfCore = (entry: ServerEntry, kernelCommitSeq: number): S
     ...optField("quarantined_count", entry.health?.quarantined_count),
     degraded: true,
     rebuilding: false,
-    ...crashFieldsCore(entry.lastExitCode, entry.lastCrashAt),
+    ...crashFieldsCore(entry.last_exit_code, entry.last_crash_at),
   };
 };
 
 export const healthAtKernelSeqCore = (
   health: ServerHealth,
-  serverId: string,
+  server_id: string,
   kernelCommitSeq: number,
   entry: ServerEntry,
 ): ServerHealth => {
@@ -181,13 +179,13 @@ export const healthAtKernelSeqCore = (
   if (health.status === "down")
     return {
       ...health,
-      id: serverId,
+      id: server_id,
       lag_commit_seq: lag,
       degraded: true,
       rebuilding: false,
-      ...crashFieldsCore(entry.lastExitCode ?? health.last_exit_code, entry.lastCrashAt ?? health.last_crash_at),
+      ...crashFieldsCore(entry.last_exit_code ?? health.last_exit_code, entry.last_crash_at ?? health.last_crash_at),
     };
-  return { ...health, id: serverId, lag_commit_seq: lag };
+  return { ...health, id: server_id, lag_commit_seq: lag };
 };
 
 export const aggregateHealthCore = (all: readonly ServerHealth[], kernelCommitSeq: number): ServerHealth => {
@@ -231,8 +229,8 @@ export const aggregateHealthCore = (all: readonly ServerHealth[], kernelCommitSe
 
 export const markServerDownCore = (entry: ServerEntry, exitCode?: number, crashAtMs?: number): ServerEntry => {
   const crashed = exitCode !== undefined && exitCode !== 0;
-  const lastExitCode = crashed ? exitCode : entry.lastExitCode;
-  const lastCrashAt = crashed ? (crashAtMs ?? entry.lastCrashAt) : entry.lastCrashAt;
+  const last_exit_code = crashed ? exitCode : entry.last_exit_code;
+  const last_crash_at = crashed ? (crashAtMs ?? entry.last_crash_at) : entry.last_crash_at;
   const prior = entry.health;
   const health: ServerHealth | null =
     prior === null
@@ -247,23 +245,23 @@ export const markServerDownCore = (entry: ServerEntry, exitCode?: number, crashA
           degraded: true,
           rebuilding: false,
           ...crashFieldsCore(
-            lastExitCode ?? (prior.status === "down" ? prior.last_exit_code : undefined),
-            lastCrashAt ?? (prior.status === "down" ? prior.last_crash_at : undefined),
+            last_exit_code ?? (prior.status === "down" ? prior.last_exit_code : undefined),
+            last_crash_at ?? (prior.status === "down" ? prior.last_crash_at : undefined),
           ),
         };
   return {
     ...entry,
     status: "down",
     health,
-    ...(crashed ? { lastExitCode, lastCrashAt } : {}),
+    ...(crashed ? { last_exit_code, last_crash_at } : {}),
   };
 };
 
-export const busSocketPath = (stateDir: string): string => `${stateDir}/private/bus.sock`;
+export const busSocketPath = (state_dir: string): string => `${state_dir}/private/bus.sock`;
 
-export const busTokenPath = (stateDir: string): string => `${stateDir}/private/bus.token`;
+export const busTokenPath = (state_dir: string): string => `${state_dir}/private/bus.token`;
 
-export const chanSocketPath = (stateDir: string, serverId: string): string => `${stateDir}/private/servers/${serverId}/chan.sock`;
+export const chanSocketPath = (state_dir: string, server_id: string): string => `${state_dir}/private/servers/${server_id}/chan.sock`;
 
 export const assertSocketPathFitsCore = (path: string, capBytes: number): void => {
   const bytes = utf8Bytes(path).byteLength;
@@ -281,33 +279,34 @@ const dataDirSegmentViolationCore = (segment: string): string | null => {
   return null;
 };
 
-const dataDirShapeViolationCore = (dataDir: string): string | null => {
-  if (dataDir.length === 0) return "is empty";
-  if (dataDir.startsWith("/") || dataDir.startsWith("\\") || /^[a-zA-Z]:/.test(dataDir)) return "is absolute";
-  if (dataDir.includes("\\")) return "contains backslash separators";
-  if (dataDir.includes("\0")) return "contains NUL";
+const dataDirShapeViolationCore = (data_dir: string): string | null => {
+  if (data_dir.length === 0) return "is empty";
+  if (data_dir.startsWith("/") || data_dir.startsWith("\\") || /^[a-zA-Z]:/.test(data_dir)) return "is absolute";
+  if (data_dir.includes("\\")) return "contains backslash separators";
+  if (data_dir.includes("\0")) return "contains NUL";
   return null;
 };
 
-const dataDirViolationCore = (serverId: string, dataDir: string, segments: readonly string[]): string | null => {
-  const shapeViolation = dataDirShapeViolationCore(dataDir);
+const dataDirViolationCore = (server_id: string, data_dir: string, segments: readonly string[]): string | null => {
+  const shapeViolation = dataDirShapeViolationCore(data_dir);
   if (shapeViolation !== null) return shapeViolation;
   for (const segment of segments) {
     const violation = dataDirSegmentViolationCore(segment);
     if (violation !== null) return violation;
   }
-  if (segments[0] !== "private" || segments[1] !== "servers" || segments[2] !== serverId) return `is outside private/servers/${serverId}/`;
-  if (segments.length !== 3) return `must equal private/servers/${serverId} exactly`;
+  if (segments[0] !== "private" || segments[1] !== "servers" || segments[2] !== server_id)
+    return `is outside private/servers/${server_id}/`;
+  if (segments.length !== 3) return `must equal private/servers/${server_id} exactly`;
   return null;
 };
 
-export const assertServerDataDirCore = (serverId: string, dataDir: string): readonly string[] => {
-  const segments = dataDir.split("/");
-  const why = dataDirViolationCore(serverId, dataDir, segments);
+export const assertServerDataDirCore = (server_id: string, data_dir: string): readonly string[] => {
+  const segments = data_dir.split("/");
+  const why = dataDirViolationCore(server_id, data_dir, segments);
   if (why !== null)
     failCore(
       DiagCode.E_CONTRACT_VIOLATION,
-      `servers[${serverId}].data_dir ${JSON.stringify(dataDir)} ${why}; must be private/servers/${serverId}`,
+      `servers[${server_id}].data_dir ${JSON.stringify(data_dir)} ${why}; must be private/servers/${server_id}`,
       "caller",
     );
   return segments;
@@ -320,46 +319,46 @@ export interface ServerBinStat {
 }
 
 export interface ServerBinCmdInput {
-  readonly binPath: string;
-  readonly selfExe: string;
+  readonly bin_path: string;
+  readonly self_exe: string;
   readonly platform: string;
   readonly comspec?: string | undefined;
-  readonly serverId?: string | undefined;
+  readonly server_id?: string | undefined;
   readonly stat?: ServerBinStat | null | undefined;
 }
 
 const assertServerBinStatCore = (input: ServerBinCmdInput): void => {
-  const { binPath, stat } = input;
+  const { bin_path, stat } = input;
   if (stat === undefined) return;
-  const label = input.serverId === undefined ? "server" : `server ${input.serverId}`;
-  if (stat === null) failCore(DiagCode.E_IO_UPSTREAM, `${label} bin not found: ${binPath}`, "caller", { retryable: true });
+  const label = input.server_id === undefined ? "server" : `server ${input.server_id}`;
+  if (stat === null) failCore(DiagCode.E_IO_UPSTREAM, `${label} bin not found: ${bin_path}`, "caller", { retryable: true });
   if (stat.isSymbolicLink || !stat.isFile)
-    failCore(DiagCode.E_CONTRACT_VIOLATION, `${label} bin must be a regular non-symlink file: ${binPath}`, "caller");
+    failCore(DiagCode.E_CONTRACT_VIOLATION, `${label} bin must be a regular non-symlink file: ${bin_path}`, "caller");
 };
 
-const isJsBinCore = (binPath: string): boolean => binPath.endsWith(".js") || binPath.endsWith(".mjs");
+const isJsBinCore = (bin_path: string): boolean => bin_path.endsWith(".js") || bin_path.endsWith(".mjs");
 
 const posixServerBinCmdCore = (input: ServerBinCmdInput): readonly string[] => {
-  const { binPath, selfExe } = input;
-  if (isJsBinCore(binPath)) return [selfExe, binPath];
+  const { bin_path, self_exe } = input;
+  if (isJsBinCore(bin_path)) return [self_exe, bin_path];
   if (input.stat !== undefined && input.stat !== null && (input.stat.mode & 0o111) === 0)
     failCore(
       DiagCode.E_CONTRACT_VIOLATION,
-      `server bin ${JSON.stringify(binPath)} is not executable; chmod +x it or use a .js or .mjs bin`,
+      `server bin ${JSON.stringify(bin_path)} is not executable; chmod +x it or use a .js or .mjs bin`,
       "caller",
     );
-  return [binPath];
+  return [bin_path];
 };
 
 const winServerBinCmdCore = (input: ServerBinCmdInput): readonly string[] => {
-  const { binPath, selfExe } = input;
-  const lower = binPath.toLowerCase();
-  if (isJsBinCore(lower)) return [selfExe, binPath];
-  if (lower.endsWith(".exe") || lower.endsWith(".com")) return [binPath];
-  if (lower.endsWith(".cmd") || lower.endsWith(".bat")) return [input.comspec ?? "cmd.exe", "/c", binPath];
+  const { bin_path, self_exe } = input;
+  const lower = bin_path.toLowerCase();
+  if (isJsBinCore(lower)) return [self_exe, bin_path];
+  if (lower.endsWith(".exe") || lower.endsWith(".com")) return [bin_path];
+  if (lower.endsWith(".cmd") || lower.endsWith(".bat")) return [input.comspec ?? "cmd.exe", "/c", bin_path];
   failCore(
     DiagCode.E_CONTRACT_VIOLATION,
-    `server bin ${JSON.stringify(binPath)} is not executable on win32; use a .exe, .com, .cmd, .bat, .js, or .mjs bin`,
+    `server bin ${JSON.stringify(bin_path)} is not executable on win32; use a .exe, .com, .cmd, .bat, .js, or .mjs bin`,
     "caller",
   );
 };
@@ -369,8 +368,8 @@ export const serverBinCmdCore = (input: ServerBinCmdInput): readonly string[] =>
   return input.platform === "win32" ? winServerBinCmdCore(input) : posixServerBinCmdCore(input);
 };
 
-export const serverDataDirCore = (stateDir: string, config: ServerConfig): string =>
-  `${stateDir}/${assertServerDataDirCore(config.id, config.data_dir).join("/")}`;
+export const serverDataDirCore = (state_dir: string, config: ServerConfig): string =>
+  `${state_dir}/${assertServerDataDirCore(config.id, config.data_dir).join("/")}`;
 
 const IO_ENV_KEYS: readonly string[] = ["CAPCLI_WEBHOOK_ADDR", "CAPCLI_METRICS_TOKEN", WEBHOOK_ALLOW_PLAINTEXT_ENV];
 const SVC_ENV_KEYS: readonly string[] = ["CAPCLI_BUNDLE_PUBKEY"];
@@ -403,15 +402,15 @@ interface ServerSpawnPolicy {
   readonly network: "none" | "host";
 }
 
-export function spawnPolicyForServerKind(kind: ServerConfig["kind"], stateDir: string, serverId: string): ServerSpawnPolicy {
-  const priv = `${stateDir}/private`;
+export function spawnPolicyForServerKind(kind: ServerConfig["kind"], state_dir: string, server_id: string): ServerSpawnPolicy {
+  const priv = `${state_dir}/private`;
   const db = `${priv}/capcli.db`;
-  const stateReads: readonly string[] = [db, `${db}-wal`, `${db}-shm`, `${priv}/instance.json`, `${stateDir}/public/bundles`];
+  const stateReads: readonly string[] = [db, `${db}-wal`, `${db}-shm`, `${priv}/instance.json`, `${state_dir}/public/bundles`];
   if (kind === "io") return { readOnlyPaths: stateReads, writePaths: [`${priv}/keys/vault.key`, `${priv}/vault`], network: "host" };
   if (kind === "sql_view") return { readOnlyPaths: stateReads, writePaths: [], network: "none" };
   const extensionPaths = {
-    readOnlyPaths: [`${priv}/extensions/${serverId}`],
-    writePaths: [`${priv}/servers/${serverId}`],
+    readOnlyPaths: [`${priv}/extensions/${server_id}`],
+    writePaths: [`${priv}/servers/${server_id}`],
   };
   if (kind === "sink") return { ...extensionPaths, network: "host" };
   return { ...extensionPaths, network: "none" };

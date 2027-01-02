@@ -191,7 +191,7 @@ describe("worker sandbox modes", () => {
         input: turnInput(),
         timeoutMs: 5_000,
         maxEgressBytes: 1_048_576,
-        vaultScan: async (text: string) => {
+        vault_scan: async (text: string) => {
           const hit = findVaultLeak(text, [buildSecretLeakFormsCore(secret)]);
           return hit === null ? { leaked: false } : { leaked: true, confidence: hit.confidence, kind: hit.kind };
         },
@@ -330,7 +330,7 @@ describe("hydrate bundle signature verification", () => {
       public_key: pair.publicKeyBase64,
     });
     const insertBundle = (bundleSha: string, artifacts: Record<string, Uint8Array>): void => {
-      const db = new Database(store.dbPath);
+      const db = new Database(store.db_path);
       try {
         db.run(
           "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, ?, ?, 1)",

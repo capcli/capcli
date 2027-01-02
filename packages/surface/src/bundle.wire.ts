@@ -11,19 +11,17 @@ import {
   recordVerifiedBundleSha,
   shipMirrorForWrite,
 } from "@capcli/engine";
+import { type SignedStagedBundle, loadStagedBundle } from "@capcli/engine";
 import {
-  type SignedStagedBundle,
   applyBundleCutover,
-  archivePathModule,
   bundleArtifactsWithSig,
-  filterArchiveEntries,
-  loadStagedBundle,
   materializeStagedBundle,
   resolveQueuedApply,
   verifySystemArchive,
 } from "@capcli/governance";
 import {
   type ApplyCommandOptions,
+  type ApplyResult,
   CapcliDomainError,
   DiagCode,
   EXIT_CODES,
@@ -39,11 +37,13 @@ import {
   type VerbResult,
   type VerifyCommandOptions,
   type VerifyReport,
+  archivePathModule,
   assertSafeRelativePath,
   assertTokenCage,
   bannedFlagsInText,
   createDiagnostic,
   decodeUtf8,
+  filterArchiveEntries,
   fromEntries,
   normalizeArchiveEntries,
   objectEntries,
@@ -52,46 +52,46 @@ import {
 } from "@capcli/protocol";
 import { collectArchiveEntries, createSemaphore, encodeBase64, fileExists, joinPath, nowMs, readOptionalTextFile } from "@capcli/runtime";
 import {
-  assertSurfaceAssetsIntegrity,
+  SKILL_MD_CARD,
   checkSkillDriftCore,
   embeddedAssetsDir,
   readSkillMdFile,
-  renderSkillMd,
+  surfaceAssetsRootDir,
   syncSkillMd,
   writeBundleFiles,
 } from "./assets.wire.js";
-import { BUNDLE_ENTRY_RE, readExportedBundleDir, readLatestBundleSha, validateBundleExportFilesCore } from "./data.wire.js";
+import { BUNDLE_ENTRY_RE, readExportedBundleDir, readLatestBundleSha, validateBundleExportFilesCore } from "./bundle-export.wire.js";
+import { createBusVaultCheck, resolveRequestPermit } from "./bus.wire.js";
 import { assertKnownSliceOrModuleCore, fail, moduleIdsOfRegistryCore, verbOk } from "./policy.core.js";
 import { projectCaps } from "./projection.core.js";
-import { createBusVaultCheck, resolveRequestPermit } from "./rpc.wire.js";
 import type { SurfaceContext } from "./surface.types.js";
 
 async function resolvePendingApplyVerb(input: {
   readonly store: EngineStore;
   readonly opts: ApplyCommandOptions;
   readonly principal: Principal;
-  readonly stateDir: string;
+  readonly state_dir: string;
   readonly bundlesDir: string;
   readonly snapshotDir: string;
-  readonly workspaceDir: string;
-  readonly vaultCheck: (refs: readonly VaultRef[]) => Promise<void>;
+  readonly workspace_dir: string;
+  readonly vault_check: (refs: readonly VaultRef[]) => Promise<void>;
   readonly mirror?: MirrorBinding | undefined;
 }): Promise<VerbResult | undefined> {
-  const { store, opts, principal, stateDir, bundlesDir, snapshotDir, workspaceDir, vaultCheck, mirror } = input;
+  const { store, opts, principal, state_dir, bundlesDir, snapshotDir, workspace_dir, vault_check, mirror } = input;
   if (opts.approve !== undefined) {
     const resolved = await resolveQueuedApply({
       store,
       pending_id: opts.approve,
       action: "approve",
       principal,
-      state_dir: stateDir,
+      state_dir: state_dir,
       bundles_dir: bundlesDir,
       snapshot_dir: snapshotDir,
-      vaultCheck,
+      vault_check,
       mirror,
     });
     if (resolved.outcome === "applied") {
-      syncSkillMd(workspaceDir);
+      syncSkillMd(workspace_dir);
     }
     return verbOk("apply", { outcome: resolved.outcome }, "capcli status", { state_modified: true });
   }
@@ -105,10 +105,10 @@ async function resolvePendingApplyVerb(input: {
             pending_id: opts.reject,
             action: "reject",
             principal,
-            state_dir: stateDir,
+            state_dir: state_dir,
             bundles_dir: bundlesDir,
             snapshot_dir: snapshotDir,
-            vaultCheck,
+            vault_check,
             mirror,
           })
         ).outcome,
@@ -123,13 +123,13 @@ function resolveApplyTargetBundle(
   target: string,
   bundlesDir: string,
   remote: boolean,
-  stateDir: string,
+  state_dir: string,
   runtimeEnv: RuntimeEnv,
   verifiedBundleSha: string | null,
 ): StagedBundleArtifact {
   if (target.length > 0 && !SHA256_HEX_RE.test(target)) {
     if (!remote && fileExists(`${target}/registry.json`))
-      return readExportedBundleDir(target, (name) => BUNDLE_ENTRY_RE.test(name), { stateDir, runtimeEnv });
+      return readExportedBundleDir(target, (name) => BUNDLE_ENTRY_RE.test(name), { state_dir: state_dir, runtimeEnv });
     fail(DiagCode.E_CONTRACT_VIOLATION, `invalid bundle sha or missing bundle_dir ${target}`);
   }
   const bundleSha = target.length > 0 ? target : (verifiedBundleSha ?? readLatestBundleSha(bundlesDir));
@@ -147,22 +147,22 @@ export async function runApplyVerb(store: EngineStore, ctx: SurfaceContext, opts
   }
   if ((opts.approve !== undefined || opts.reject !== undefined) && auth.scope_key !== "*")
     fail(DiagCode.E_SCOPE_DENIED, "pending apply approval/rejection requires root scope");
-  const bundlesDir = `${ctx.stateDir}/public/bundles`;
-  const snapshotDir = `${ctx.stateDir}/private/snapshots`;
+  const bundlesDir = `${ctx.state_dir}/public/bundles`;
+  const snapshotDir = `${ctx.state_dir}/private/snapshots`;
   const supervisor = ctx.supervisor;
-  const vaultCheck =
+  const vault_check =
     supervisor !== undefined
-      ? async (refs: readonly VaultRef[]): Promise<void> => void (await supervisor.vaultCheck(refs))
-      : createBusVaultCheck(ctx.stateDir);
+      ? async (refs: readonly VaultRef[]): Promise<void> => void (await supervisor.vault_check(refs))
+      : createBusVaultCheck(ctx.state_dir);
   const pending = await resolvePendingApplyVerb({
     store,
     opts,
     principal: auth.principal,
-    stateDir: ctx.stateDir,
+    state_dir: ctx.state_dir,
     bundlesDir,
     snapshotDir,
-    workspaceDir: ctx.workspaceDir,
-    vaultCheck,
+    workspace_dir: ctx.workspace_dir,
+    vault_check,
     mirror: ctx.mirror,
   });
   if (pending !== undefined) return pending;
@@ -170,12 +170,12 @@ export async function runApplyVerb(store: EngineStore, ctx: SurfaceContext, opts
     target,
     bundlesDir,
     ctx.mode === "remote",
-    ctx.stateDir,
+    ctx.state_dir,
     readInstanceConfig(store).env,
     readRuntimeMeta(store).verified_bundle_sha,
   );
   const prevRegistry = readActiveRegistry(store);
-  const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
+  const worktreeDir = `${ctx.workspace_dir}/.capcli/worktree`;
   const res = await applyBundleCutover(
     store,
     stagedBundle,
@@ -188,13 +188,13 @@ export async function runApplyVerb(store: EngineStore, ctx: SurfaceContext, opts
       intent: opts.intent,
       base_bundle_sha: prevRegistry?.bundle_sha256 ?? null,
       stage: opts.stage === true || opts.dry_run === true,
-      state_dir: ctx.stateDir,
+      state_dir: ctx.state_dir,
       bundles_dir: bundlesDir,
       snapshot_dir: snapshotDir,
       worktree_dir: fileExists(worktreeDir) ? worktreeDir : undefined,
     },
     undefined,
-    { vaultCheck, mirror: ctx.mirror },
+    { vault_check, mirror: ctx.mirror },
   );
   if (res.outcome === "pending_approval")
     fail(DiagCode.E_APPROVAL_REQUIRED, `Human steward must run: capcli apply --approve ${res.pending_id ?? ""}`, {
@@ -205,12 +205,12 @@ export async function runApplyVerb(store: EngineStore, ctx: SurfaceContext, opts
       op_id: res.pending_id,
     });
   if (res.outcome === "applied") {
-    syncSkillMd(ctx.workspaceDir);
+    syncSkillMd(ctx.workspace_dir);
   }
   return buildApplyVerbResult(res);
 }
 
-export function buildApplyVerbResult(res: Awaited<ReturnType<typeof applyBundleCutover>>): VerbResult {
+export function buildApplyVerbResult(res: ApplyResult): VerbResult {
   return verbOk(
     "apply",
     {
@@ -236,15 +236,15 @@ export function buildApplyVerbResult(res: Awaited<ReturnType<typeof applyBundleC
 const verifyGate = createSemaphore(2);
 
 function verifySurfaceConformance(
-  workspaceDir: string,
+  workspace_dir: string,
   report: VerifyReport,
   actualSkillMd?: string,
   prevRegistry?: RegistryJson | null,
 ): readonly string[] {
-  const expected = renderSkillMd();
-  const activeExpected = prevRegistry !== undefined ? renderSkillMd() : null;
+  const expected = SKILL_MD_CARD;
+  const activeExpected = prevRegistry !== undefined ? SKILL_MD_CARD : null;
   assertTokenCage("skill", utf8Bytes(expected).byteLength);
-  const onDisk = actualSkillMd ?? readSkillMdFile(workspaceDir) ?? "";
+  const onDisk = actualSkillMd ?? readSkillMdFile(workspace_dir) ?? "";
   assertTokenCage("skill", utf8Bytes(onDisk).byteLength);
   const drift = resolveSkillDrift(onDisk, expected, activeExpected);
   appendBannedFlagDrift(onDisk, expected, drift);
@@ -294,12 +294,12 @@ function appendCageDrift(report: VerifyReport, drift: string[]): void {
   const caps = projectCaps({
     registry: report.registry,
     permit: rootPermit,
-    liveCells: [],
-    ambiguousByResource: {},
-    pendingApplies: [],
+    live_cells: [],
+    ambiguous_by_resource: {},
+    pending_applies: [],
     servers: [],
-    opts: { attentionOnly: false },
-    matchRight: matchPermitRightCore,
+    opts: { attention_only: false },
+    match_right: matchPermitRightCore,
   });
   if (utf8Bytes(JSON.stringify(caps)).byteLength > TOKEN_CAGE.ENVELOPE_MAX_BYTES)
     drift.push("status --caps exceeds JSON envelope byte cage");
@@ -318,7 +318,7 @@ function assertNoSurfaceDrift(
   remoteArchive: SourceArchive | undefined,
 ): void {
   const prevReg = readActiveRegistry(store);
-  const drift = verifySurfaceConformance(ctx.workspaceDir, report, resolveRemoteSkillText(remoteArchive), prevReg);
+  const drift = verifySurfaceConformance(ctx.workspace_dir, report, resolveRemoteSkillText(remoteArchive), prevReg);
   if (drift.length === 0) return;
   const first = drift[0] ?? "SKILL.md drift";
   if (first.startsWith("cell ")) fail(DiagCode.E_VERIFY_COMPILE, first, { culprit: "cell" });
@@ -358,7 +358,7 @@ export async function runVerifyVerb(
   remoteArchive?: SourceArchive,
 ): Promise<VerbResult> {
   assertRuntimeEnvConfig();
-  if (remoteArchive === undefined) assertWorkspaceSystemManifest(ctx.workspaceDir);
+  if (remoteArchive === undefined) assertWorkspaceSystemManifest(ctx.workspace_dir);
   const auth = resolveRequestPermit(store, ctx, opts);
   if (!matchPermitRightCore(auth.rights, "verify")) {
     fail(DiagCode.E_PERMISSION_DENIED, "missing right verify");
@@ -388,7 +388,7 @@ async function materializeVerifiedBundle(
   report: VerifyReport,
 ): Promise<SignedStagedBundle | undefined> {
   if (report.staged_bundle === undefined || (opts.slice !== undefined && opts.slice.length > 0)) return report.staged_bundle;
-  const stagedBundle = materializeStagedBundle(`${ctx.stateDir}/public/bundles`, report.staged_bundle, readInstanceConfig(store).env);
+  const stagedBundle = materializeStagedBundle(`${ctx.state_dir}/public/bundles`, report.staged_bundle, readInstanceConfig(store).env);
   const lease = await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
   recordVerifiedBundleSha(store, stagedBundle.bundle_sha256);
   await shipMirrorForWrite(store, ctx.mirror, nowMs(), lease);
@@ -404,12 +404,12 @@ async function executeVerifyArchive(
   const release = verifyGate.tryAcquire();
   if (release === null) fail(DiagCode.E_IO_RATE_LIMIT, "verify concurrency limit reached; retry shortly", { culprit: "engine" });
   try {
-    assertSurfaceAssetsIntegrity();
+    surfaceAssetsRootDir();
     const archive =
       remoteArchive ??
       normalizeArchiveEntries(
         filterArchiveEntries(
-          collectArchiveEntries(ctx.workspaceDir, { hardlinkOwner: (path) => archivePathModule(path) ?? "" }),
+          collectArchiveEntries(ctx.workspace_dir, { hardlinkOwner: (path) => archivePathModule(path) ?? "" }),
           opts.slice,
         ),
         opts.slice,
@@ -434,7 +434,7 @@ async function executeVerifyArchive(
       contracts_only: opts.contracts_only,
       infer_rights: opts.infer_rights,
       slice: opts.slice,
-      worktree_dir: remoteArchive === undefined ? `${ctx.workspaceDir}/.capcli/worktree` : undefined,
+      worktree_dir: remoteArchive === undefined ? `${ctx.workspace_dir}/.capcli/worktree` : undefined,
       bundles_dir: undefined,
     });
   } finally {

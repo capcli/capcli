@@ -7,8 +7,10 @@ import {
   type OutputFormat,
   type RawHttpRequest,
   type RawHttpResponse,
+  type RpcErrorPayload,
   type TlsLabels,
   type TlsOptions,
+  type TransportApp,
   type TransportCommandSpec,
   type TransportInvocationResult,
   allowedSyncWireKeysCore,
@@ -16,14 +18,12 @@ import {
   assertJsonText,
   canonicalizeJcs,
   contractError,
+  decodeStruct,
   decodeUtf8Lossy,
   httpRequireBearer,
   isArrayOf,
   isJcsObject,
-  optObjValue,
-  optStr,
   parseJcs,
-  reqNonEmptyStr,
   resolveCommandSpec,
   suggestionSuffix,
   toErrorPayload,
@@ -39,9 +39,9 @@ import {
   startPolicyHttpServer,
   writeStdoutText,
 } from "@capcli/runtime";
-import type { AxisFlags } from "@dyffr/contracts";
+import type { AxisFlags, TransportInvocationInput, TransportProgressEvent } from "@dyffr/contracts";
 import { HELP_ENV_LINES, helpPageJsonCore, pageHelpTextCore, renderHelpTextCore } from "./cli-help.core.js";
-import type { McpHttpOptions, McpHttpServerHandle, ServeMcpOptions, TransportApp } from "./client.types.js";
+import type { McpHttpOptions, McpHttpServerHandle, ServeMcpOptions } from "./client.types.js";
 
 interface PreparedMcpCall {
   readonly args: JcsObject;
@@ -113,14 +113,24 @@ export function prepareMcpToolCall(cmd: TransportCommandSpec, raw_args: JcsObjec
 type McpId = string | number | null;
 type Reply = (resultJson: string) => string;
 
-const mcpPayload = (err: unknown): ReturnType<typeof toErrorPayload> =>
+const mcpPayload = (err: unknown): RpcErrorPayload =>
   toErrorPayload(err, err instanceof CapcliDomainError ? {} : { message: "mcp tool call failed" });
 
 const mcpErrorLine = (id: McpId, code: number, message: string): string =>
   canonicalizeJcs({ jsonrpc: "2.0", id, error: { code, message, data: { code: DiagCode.E_CONTRACT_VIOLATION, retryable: false } } });
 
+const optObjectField = (label: string) =>
+  ({
+    kind: "custom",
+    optional: true,
+    decode: (raw: JcsValue): JcsObject => {
+      if (!isJcsObject(raw)) throw contractError(`${label} must be an object`);
+      return raw;
+    },
+  }) as const;
+
 const assertMetaObject = (params: JcsObject): void => {
-  optObjValue(params["_meta"], "_meta");
+  decodeStruct(params, { _meta: optObjectField("_meta") }, { label: "params" });
 };
 
 function toolErrorReply(reply: Reply, err: unknown): string {
@@ -174,15 +184,22 @@ function helpResultReply(reply: Reply, verb_name: string, prepared: PreparedMcpC
 }
 
 async function handleMcpToolCall(
-  app: TransportApp,
+  app: TransportApp<TransportInvocationInput, TransportProgressEvent>,
   options: ServeMcpOptions | undefined,
   params: JcsObject,
   reply: Reply,
 ): Promise<string> {
   try {
-    assertClosedKeys(params, ["name", "arguments", "_meta"], "tools/call params", { code: DiagCode.E_CONTRACT_VIOLATION });
-    assertMetaObject(params);
-    const name = reqNonEmptyStr(params, "name", { label: "tools/call name" });
+    const decoded = decodeStruct(
+      params,
+      {
+        name: { kind: "string", non_empty: true, label: "tools/call name" },
+        arguments: optObjectField("tools/call arguments"),
+        _meta: optObjectField("_meta"),
+      },
+      { label: "tools/call params" },
+    );
+    const name = decoded.name;
     const cmd = app.commands.find((candidate) => candidate.name === name);
     if (cmd === undefined)
       throw contractError(
@@ -191,7 +208,7 @@ async function handleMcpToolCall(
           app.commands.map((candidate) => candidate.name),
         )}`,
       );
-    const prepared = prepareMcpToolCall(cmd, optObjValue(params["arguments"], "tools/call arguments") ?? {});
+    const prepared = prepareMcpToolCall(cmd, decoded.arguments ?? {});
     if (prepared.help) return helpResultReply(reply, name, prepared);
     const result = await app.invoke({
       command: name,
@@ -210,26 +227,37 @@ async function handleMcpToolCall(
 const MCP_PROTOCOL_VERSIONS: readonly string[] = ["2024-11-05", "2025-03-26", "2025-06-18"];
 
 function assertInitializeParams(params: JcsObject): string {
-  assertClosedKeys(params, ["protocolVersion", "capabilities", "clientInfo", "_meta"], "initialize params", {
-    code: DiagCode.E_CONTRACT_VIOLATION,
-  });
-  assertMetaObject(params);
-  const protocol_version = reqNonEmptyStr(params, "protocolVersion", { label: "initialize protocolVersion" });
+  const decoded = decodeStruct(
+    params,
+    {
+      protocolVersion: { kind: "string", non_empty: true, label: "initialize protocolVersion" },
+      capabilities: optObjectField("initialize capabilities"),
+      clientInfo: optObjectField("initialize clientInfo"),
+      _meta: optObjectField("_meta"),
+    },
+    { label: "initialize params" },
+  );
+  const protocol_version = decoded.protocolVersion;
   if (!MCP_PROTOCOL_VERSIONS.includes(protocol_version))
     throw contractError(
       `unsupported initialize protocolVersion ${JSON.stringify(protocol_version)}; supported: ${MCP_PROTOCOL_VERSIONS.join(", ")}`,
     );
-  optObjValue(params["capabilities"], "initialize capabilities");
-  const client_info = optObjValue(params["clientInfo"], "initialize clientInfo");
-  if (client_info !== undefined) {
-    assertClosedKeys(client_info, ["name", "version", "title"], "initialize clientInfo", { code: DiagCode.E_CONTRACT_VIOLATION });
-    for (const key of ["name", "version", "title"]) optStr(client_info, key, { label: `initialize clientInfo.${key}`, non_empty: true });
+  if (decoded.clientInfo !== undefined) {
+    decodeStruct(
+      decoded.clientInfo,
+      {
+        name: { kind: "string", optional: true, non_empty: true, label: "initialize clientInfo.name" },
+        version: { kind: "string", optional: true, non_empty: true, label: "initialize clientInfo.version" },
+        title: { kind: "string", optional: true, non_empty: true, label: "initialize clientInfo.title" },
+      },
+      { label: "initialize clientInfo" },
+    );
   }
   return protocol_version;
 }
 
 async function dispatchMcpMethod(
-  app: TransportApp,
+  app: TransportApp<TransportInvocationInput, TransportProgressEvent>,
   options: ServeMcpOptions | undefined,
   method: string,
   params: JcsObject,
@@ -263,8 +291,12 @@ async function dispatchMcpMethod(
   }
 }
 
-export async function handleMcpLine(app: TransportApp, options: ServeMcpOptions | undefined, line: string): Promise<string | null> {
-  let raw: ReturnType<typeof parseJcs>;
+export async function handleMcpLine(
+  app: TransportApp<TransportInvocationInput, TransportProgressEvent>,
+  options: ServeMcpOptions | undefined,
+  line: string,
+): Promise<string | null> {
+  let raw: JcsValue;
   try {
     raw = parseJcs(line);
   } catch {
@@ -291,7 +323,10 @@ export async function handleMcpLine(app: TransportApp, options: ServeMcpOptions 
   return dispatchMcpMethod(app, options, String(raw["method"]), params, id, reply);
 }
 
-export async function serveMcpStdio(app: TransportApp, options?: ServeMcpOptions): Promise<void> {
+export async function serveMcpStdio(
+  app: TransportApp<TransportInvocationInput, TransportProgressEvent>,
+  options?: ServeMcpOptions,
+): Promise<void> {
   for await (const line of readStdinLines()) {
     const out = await handleMcpLine(app, options, line);
     if (out !== null && out.length > 0) writeStdoutText(`${out}\n`);
@@ -311,7 +346,10 @@ const mcpJsonRpcError = (status: number, message: string): RawHttpResponse => {
   return status === 401 ? { ...base, headers: { ...base.headers, "www-authenticate": "Bearer" } } : base;
 };
 
-export async function serveMcpHttp(app: TransportApp, options: McpHttpServeOptions): Promise<McpHttpServerHandle> {
+export async function serveMcpHttp(
+  app: TransportApp<TransportInvocationInput, TransportProgressEvent>,
+  options: McpHttpServeOptions,
+): Promise<McpHttpServerHandle> {
   const hostname = options.hostname ?? "127.0.0.1";
   const path = options.path ?? "/mcp";
   const loaded_tls =
@@ -332,9 +370,9 @@ export async function serveMcpHttp(app: TransportApp, options: McpHttpServeOptio
     {
       hostname,
       port: options.port ?? 0,
-      ...(tls !== undefined ? { tls, tlsLabels: TLS_LABELS, requestCertWhenCa: true } : {}),
-      permitToken: permit_token,
-      requireBearer: httpRequireBearer(hostname, tls !== undefined),
+      ...(tls !== undefined ? { tls, tls_labels: TLS_LABELS, request_cert_when_ca: true } : {}),
+      permit_token: permit_token,
+      require_bearer: httpRequireBearer(hostname, tls !== undefined),
       allow_plaintext_non_loopback:
         options.allow_plaintext_non_loopback === true ||
         readEnvVar("CAPCLI_MCP_ALLOW_PLAINTEXT_NONLOOPBACK") === "1" ||
@@ -356,7 +394,7 @@ export async function serveMcpHttp(app: TransportApp, options: McpHttpServeOptio
       } catch {
         parseable = false;
       }
-      const out = await handleMcpLine(app, ctx.bearerToken !== null ? { auth_header: `Bearer ${ctx.bearerToken}` } : undefined, body);
+      const out = await handleMcpLine(app, ctx.bearer_token !== null ? { auth_header: `Bearer ${ctx.bearer_token}` } : undefined, body);
       if (out === null) return { status: 202 };
       return { status: parseable ? 200 : 400, headers: { "content-type": "application/json; charset=utf-8" }, body: out };
     },

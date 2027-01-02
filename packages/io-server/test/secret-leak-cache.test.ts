@@ -73,7 +73,7 @@ describe("secret leak form cache", () => {
     resolveVaultSecrets(["vault://probe/key"], dir, { backend: "plaintext" }, cache);
     expect(cache.leakForms.size).toBe(1);
     const resolved = [...cache.leakForms.values()][0];
-    const ctx = createIoVaultContext({ stateDir: dir, backend: "plaintext", vaultRefs: () => ["vault://probe/key"], cache });
+    const ctx = createIoVaultContext({ state_dir: dir, backend: "plaintext", vaultRefs: () => ["vault://probe/key"], cache });
     expect(vaultScanText(ctx, "echo first-secret-value-123 done").leaked).toBe(true);
     expect(vaultScanText(ctx, "clean").leaked).toBe(false);
     expect(cache.leakForms.size).toBe(1);

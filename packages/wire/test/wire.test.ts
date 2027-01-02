@@ -42,14 +42,14 @@ const memoryTransport = (
     }
   },
   serve: async () => ({ stop: async () => undefined }),
-  loadCursor: async () => state.cursor,
-  saveCursorAtomic: async (text) => {
+  load_cursor: async () => state.cursor,
+  save_cursor_atomic: async (text) => {
     state.cursor = text;
   },
-  appendQuarantine: async (line) => {
+  append_quarantine: async (line) => {
     state.quarantine += line;
   },
-  countQuarantine: async () => countQuarantineEntries(state.quarantine),
+  count_quarantine: async () => countQuarantineEntries(state.quarantine),
   sleep: async () => undefined,
   ...(token !== undefined ? { token } : {}),
 });
@@ -95,19 +95,19 @@ describe("wire client", () => {
         "chan-token",
       ),
     );
-    const snap = await client.logSnapshot({ cell_types: ["item"], mode: "state" });
+    const snap = await client.log_snapshot({ cell_types: ["item"], mode: "state" });
     expect(snap.snapshot_commit_seq).toBe(5);
-    const page = await client.logTail({ after_seq: 5, limit: 128, outcomes: ["committed"], meta_tags: { role: "node" }, mode: "state" });
+    const page = await client.log_tail({ after_seq: 5, limit: 128, outcomes: ["committed"], meta_tags: { role: "node" }, mode: "state" });
     expect(page.high_water_commit_seq).toBe(9);
-    expect((await client.serverRegister({ id: "graph", kind: "view", views: ["impact"] })).registered).toBe(true);
-    expect((await client.vaultScan({ text: "hello" })).leaked).toBe(false);
+    expect((await client.server_register({ id: "graph", kind: "view", views: ["impact"] })).registered).toBe(true);
+    expect((await client.vault_scan({ text: "hello" })).leaked).toBe(false);
     expect(state.requests.map((r) => r.method)).toEqual(["log.snapshot", "log.tail", "server.register", "vault.scan"]);
     expect(state.requests.every((r) => r.token === "chan-token")).toBe(true);
-    expect(await client.loadCursor()).toBeNull();
-    await client.saveCursorAtomic({ after_seq: 9, bundle_sha: "sha1" });
-    expect(await client.loadCursor()).toEqual({ after_seq: 9, bundle_sha: "sha1" });
-    await client.appendQuarantine({ commit_seq: 9, reason: "bad_row" });
-    expect(await client.countQuarantine()).toBe(1);
+    expect(await client.load_cursor()).toBeNull();
+    await client.save_cursor_atomic({ after_seq: 9, bundle_sha: "sha1" });
+    expect(await client.load_cursor()).toEqual({ after_seq: 9, bundle_sha: "sha1" });
+    await client.append_quarantine({ commit_seq: 9, reason: "bad_row" });
+    expect(await client.count_quarantine()).toBe(1);
   });
 
   test("error frames surface as WireRpcError with preserved code", async () => {
@@ -117,7 +117,7 @@ describe("wire client", () => {
         throw new WireRpcError({ code: "E_CURSOR_EXPIRED", message: "cursor expired", retryable: false });
       }),
     );
-    const err: unknown = await client.logTail({ after_seq: 1, limit: 1, mode: "state" }).catch((e: unknown) => e);
+    const err: unknown = await client.log_tail({ after_seq: 1, limit: 1, mode: "state" }).catch((e: unknown) => e);
     expect(err instanceof WireRpcError).toBe(true);
     if (err instanceof WireRpcError) {
       expect(err.payload.code).toBe("E_CURSOR_EXPIRED");
@@ -152,15 +152,15 @@ describe("wire server", () => {
       token: "tok",
       params: { provider: "graph", view: "impact", scope_key: "*", params: { root: "n1" }, min_commit_seq: 9 },
     });
-    const ok = decodeIpcFrame(await createIpcServerRouter(handlers, { token: "tok" }).handleFrame(queryFrame));
+    const ok = decodeIpcFrame(await createIpcServerRouter(handlers, { token: "tok" }).handle_frame(queryFrame));
     expect(ok?.value).toMatchObject({ id: "q1", ok: true });
-    const denied = decodeIpcFrame(await createIpcServerRouter(handlers, { token: "wrong" }).handleFrame(queryFrame));
+    const denied = decodeIpcFrame(await createIpcServerRouter(handlers, { token: "wrong" }).handle_frame(queryFrame));
     expect(denied?.value).toMatchObject({ id: "q1", ok: false, error: { code: "E_PERMISSION_DENIED" } });
     const router = createIpcServerRouter(handlers);
-    const health = decodeIpcFrame(await router.handleFrame(encodeIpcFrame({ id: "h1", method: "health", params: {} })));
+    const health = decodeIpcFrame(await router.handle_frame(encodeIpcFrame({ id: "h1", method: "health", params: {} })));
     expect(health?.value).toMatchObject({ ok: true, result: { ok: true, high_water_commit_seq: 9 } });
     const unsupported = decodeIpcFrame(
-      await router.handleFrame(encodeIpcFrame({ id: "x1", method: "log.tail", params: { after_seq: 0, limit: 1, mode: "state" } })),
+      await router.handle_frame(encodeIpcFrame({ id: "x1", method: "log.tail", params: { after_seq: 0, limit: 1, mode: "state" } })),
     );
     expect(unsupported?.value).toMatchObject({ ok: false, error: { code: "E_CONTRACT_VIOLATION" } });
     expect(router.methods).toEqual(["query.route", "health", "repair"]);
@@ -220,16 +220,16 @@ describe("wire client method surface", () => {
       "vault.check": { ok: true, checked_count: 1 },
     };
     const client = createWireClient(memoryTransport(state, (method) => results[method] ?? {}));
-    await client.outboxClaim({ resource_ids: ["stripe"], limit: 1 });
-    await client.outboxComplete({ io_id: "io1", attempts: 1, leased_until: 5000, status: "done", http_status: 200 });
-    await client.outboxAuthorize({ io_id: "io1" });
-    await client.queryRoute({ provider: "graph", view: "impact", scope_key: "*", params: { root: "n1" }, min_commit_seq: 3 });
+    await client.outbox_claim({ resource_ids: ["stripe"], limit: 1 });
+    await client.outbox_complete({ io_id: "io1", attempts: 1, leased_until: 5000, status: "done", http_status: 200 });
+    await client.outbox_authorize({ io_id: "io1" });
+    await client.query_route({ provider: "graph", view: "impact", scope_key: "*", params: { root: "n1" }, min_commit_seq: 3 });
     await client.health();
     await client.health({ server_id: "graph" });
     await client.repair({ provider: "graph" });
-    await client.vaultSecretSet({ vault_ref: "vault://stripe/key", secret: "s3cr3t" });
-    await client.vaultReload({ vault_refs: ["vault://stripe/key"] });
-    await client.vaultCheck({ vault_refs: ["vault://stripe/key"] });
+    await client.vault_secret_set({ vault_ref: "vault://stripe/key", secret: "s3cr3t" });
+    await client.vault_reload({ vault_refs: ["vault://stripe/key"] });
+    await client.vault_check({ vault_refs: ["vault://stripe/key"] });
     await client.sleep(1);
     expect(state.requests.map((r) => r.method)).toEqual([
       "outbox.claim",
@@ -259,13 +259,13 @@ describe("wire client method surface", () => {
       }),
     });
     const repair = decodeIpcFrame(
-      await router.handleFrame(encodeIpcFrame({ id: "r", method: "repair", params: { provider: "graph", drop_poison: true } })),
+      await router.handle_frame(encodeIpcFrame({ id: "r", method: "repair", params: { provider: "graph", drop_poison: true } })),
     );
     expect(repair?.value).toMatchObject({ ok: true, result: { rebuilt: true } });
-    const boom = decodeIpcFrame(await router.handleFrame(encodeIpcFrame({ id: "h", method: "health", params: {} })));
+    const boom = decodeIpcFrame(await router.handle_frame(encodeIpcFrame({ id: "h", method: "health", params: {} })));
     expect(boom?.value).toMatchObject({ ok: false, error: { code: "E_IO_UPSTREAM", retryable: true } });
     const badTaint = decodeIpcFrame(
-      await router.handleFrame(
+      await router.handle_frame(
         encodeIpcFrame({
           id: "q",
           method: "query.route",

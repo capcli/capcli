@@ -39,7 +39,7 @@ const makeHarness = (): Harness => {
   initRuntimeMeta(store, "inst_fs_ext_rights", CONFIG);
   return {
     store,
-    ctx: { mode: "local", workspaceDir: dir, stateDir, storePath, isTty: false, hostUid: process.getuid?.() },
+    ctx: { mode: "local", workspace_dir: dir, state_dir: stateDir, store_path: storePath, is_tty: false, host_uid: process.getuid?.() },
   };
 };
 

@@ -231,7 +231,7 @@ describe("createChangefeedPoller", () => {
     });
     const boot = await poller.bootstrap();
     expect(boot).toMatchObject({ entries: 1, after_seq: 10, rebuilt: true, halted: false });
-    const first = await poller.pollOnce();
+    const first = await poller.poll_once();
     expect(first).toMatchObject({ entries: 2, after_seq: 20, high_water_commit_seq: 20, rebuilt: false });
     expect(h.applied).toEqual(["snapshot:0->10:10", "entries:10->11:11", "bundle:12", "entries:12->13:13"]);
     expect(poller.cursor()).toEqual({ after_seq: 20, bundle_sha: "b".repeat(64) });
@@ -242,7 +242,7 @@ describe("createChangefeedPoller", () => {
       tail_limit: 2,
       handlers: harness().handlers,
     });
-    expect((await full.pollOnce()).after_seq).toBe(2);
+    expect((await full.poll_once()).after_seq).toBe(2);
   });
 
   test("bundle rebuild re-bootstraps and skips already-covered tail entries", async () => {
@@ -264,7 +264,7 @@ describe("createChangefeedPoller", () => {
       handlers: h.handlers,
     });
     await poller.bootstrap();
-    const result = await poller.pollOnce();
+    const result = await poller.poll_once();
     expect(result).toMatchObject({ entries: 2, after_seq: 9, rebuilt: true, halted: false });
     expect(h.applied).toEqual(["snapshot:0->5:5", "entries:5->6:6", "bundle:7", "snapshot:6->8:8", "entries:8->9:9"]);
     expect(poller.cursor()).toEqual({ after_seq: 9, bundle_sha: "b".repeat(64) });
@@ -280,10 +280,10 @@ describe("createChangefeedPoller", () => {
       initial_cursor: { after_seq: 4, bundle_sha: null },
       handlers: h.handlers,
     });
-    const result = await poller.pollOnce();
+    const result = await poller.poll_once();
     expect(result).toMatchObject({ entries: 0, after_seq: 4, halted: true });
     expect(poller.halted()).toBe(true);
-    expect((await poller.pollOnce()).steps).toBe(0);
+    expect((await poller.poll_once()).steps).toBe(0);
     await poller.reset({ after_seq: 4, bundle_sha: null });
     expect(poller.halted()).toBe(false);
     const bundleHalt = createChangefeedPoller({
@@ -294,7 +294,7 @@ describe("createChangefeedPoller", () => {
       initial_cursor: { after_seq: 2, bundle_sha: "a".repeat(64) },
       handlers: harness({ on_bundle_changed: () => "halt" }).handlers,
     });
-    expect(await bundleHalt.pollOnce()).toMatchObject({ after_seq: 2, halted: true });
+    expect(await bundleHalt.poll_once()).toMatchObject({ after_seq: 2, halted: true });
     const snapshotHalt = createChangefeedPoller({
       fetch_snapshot: async () => page([row(1)], 1, null, false, null),
       fetch_tail: async () => tail([], 0),
@@ -317,7 +317,7 @@ describe("createChangefeedPoller", () => {
       initial_cursor: { after_seq: 3, bundle_sha: null },
       handlers: h.handlers,
     });
-    expect(await poller.pollOnce()).toMatchObject({ entries: 1, after_seq: 30, rebuilt: true });
+    expect(await poller.poll_once()).toMatchObject({ entries: 1, after_seq: 30, rebuilt: true });
     const halting = createChangefeedPoller({
       fetch_snapshot: async () => page([], 0, null, false, null),
       fetch_tail: async () => {
@@ -327,7 +327,7 @@ describe("createChangefeedPoller", () => {
       tail_limit: 10,
       handlers: harness({ on_cursor_expired: () => "halt" }).handlers,
     });
-    expect(await halting.pollOnce()).toMatchObject({ halted: true, rebuilt: false });
+    expect(await halting.poll_once()).toMatchObject({ halted: true, rebuilt: false });
   });
 
   test("duplicate-covered entries skip, out-of-order and regressed high water reject", async () => {
@@ -340,7 +340,7 @@ describe("createChangefeedPoller", () => {
       initial_cursor: { after_seq: 5, bundle_sha: null },
       handlers: h.handlers,
     });
-    expect((await poller.pollOnce()).entries).toBe(1);
+    expect((await poller.poll_once()).entries).toBe(1);
     expect(h.applied).toEqual(["entries:5->6:6"]);
     const outOfOrder = createChangefeedPoller({
       fetch_snapshot: async () => page([], 0, null, false, null),
@@ -350,7 +350,7 @@ describe("createChangefeedPoller", () => {
       initial_cursor: { after_seq: 5, bundle_sha: null },
       handlers: harness().handlers,
     });
-    await expect(outOfOrder.pollOnce()).rejects.toThrow("out of order");
+    await expect(outOfOrder.poll_once()).rejects.toThrow("out of order");
     const regressed = createChangefeedPoller({
       fetch_snapshot: async () => page([], 0, null, false, null),
       fetch_tail: async () => tail([], 4),
@@ -359,10 +359,10 @@ describe("createChangefeedPoller", () => {
       initial_cursor: { after_seq: 5, bundle_sha: null },
       handlers: harness().handlers,
     });
-    await expect(regressed.pollOnce()).rejects.toThrow("regressed below cursor");
+    await expect(regressed.poll_once()).rejects.toThrow("regressed below cursor");
   });
 
-  test("catchUp totals applied entries across full pages until a short page", async () => {
+  test("catch_up totals applied entries across full pages until a short page", async () => {
     const tails = [tail([row(1), row(2)], 5), tail([row(3), row(4)], 5), tail([row(5)], 5), tail([], 5)];
     const poller = createChangefeedPoller({
       fetch_snapshot: async () => page([], 0, null, false, null),
@@ -375,7 +375,7 @@ describe("createChangefeedPoller", () => {
       tail_limit: 2,
       handlers: harness().handlers,
     });
-    expect(await poller.catchUp()).toMatchObject({ entries: 5, after_seq: 5, steps: 4, halted: false });
+    expect(await poller.catch_up()).toMatchObject({ entries: 5, after_seq: 5, steps: 4, halted: false });
   });
 
   test("start polls with injected sleep, reports errors, and stop interrupts the sleep", async () => {

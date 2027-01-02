@@ -395,10 +395,10 @@ export function enforceVerifyCeilingsCore(
   ];
 }
 
-export function enforceLibCeilingsCore(libFileLocs: readonly number[], label = "lib"): readonly Diagnostic[] {
-  const total = libFileLocs.reduce((sum, n) => sum + n, 0);
+export function enforceLibCeilingsCore(lib_file_locs: readonly number[], label = "lib"): readonly Diagnostic[] {
+  const total = lib_file_locs.reduce((sum, n) => sum + n, 0);
   return [
-    ...libFileLocs.flatMap((loc, i) =>
+    ...lib_file_locs.flatMap((loc, i) =>
       loc > FROZEN_LIMITS.MAX_LIB_FILE_LOC
         ? [
             diagCore(DiagCode.E_VERIFY_AST, `${label} file[${i}] ${loc} LOC exceeds ${FROZEN_LIMITS.MAX_LIB_FILE_LOC}`, {
@@ -419,10 +419,10 @@ export function enforceLibCeilingsCore(libFileLocs: readonly number[], label = "
   ];
 }
 
-export function enforceModuleLibCeilingsCore(moduleLibFileLocs: Readonly<Record<string, readonly number[]>>): readonly Diagnostic[] {
-  return Object.keys(moduleLibFileLocs)
+export function enforceModuleLibCeilingsCore(module_lib_file_locs: Readonly<Record<string, readonly number[]>>): readonly Diagnostic[] {
+  return Object.keys(module_lib_file_locs)
     .sort()
-    .flatMap((moduleId) => enforceLibCeilingsCore(moduleLibFileLocs[moduleId] ?? [], `module ${moduleId} lib`));
+    .flatMap((moduleId) => enforceLibCeilingsCore(module_lib_file_locs[moduleId] ?? [], `module ${moduleId} lib`));
 }
 
 const propNameText = (name: ts.PropertyName): string | null =>

@@ -1,7 +1,7 @@
 import { ENTITY_ID_RE, TOPIC_RE, isPartitionKeyCore } from "./constants.core.js";
 import { createCapcliError } from "./diagnostics.core.js";
 import type { CellConcurrency, CellMode } from "./engine.types.js";
-import { hasOwn, isJcsObject } from "./primitives.core.js";
+import { hasOwn, isJcsObject } from "./record.core.js";
 import type { JcsObject, JcsValue, ParsedSignalTarget } from "./wire.types.js";
 
 export function parseCellRef(cellRef: string): { readonly cell_id: string; readonly partition_key?: string | undefined } {

@@ -9,8 +9,9 @@ import {
   HTTP_METHODS,
   type HmacFn,
   type JcsValue,
-  type ModuleFields,
+  type ModuleEntityKind,
   type ModuleManifestEntry,
+  OPTIONAL_STRING_SPEC,
   RESOURCE_AUTH_SPEC,
   type RegistryCellEntry,
   type RegistryJson,
@@ -41,9 +42,9 @@ import {
   isArrayOf,
   isEndpointRef,
   isJcsObject,
-  isModuleIdQualifiedCore,
   isVaultRef,
   mapValueWithSchemaCore,
+  normalizeViewKeyFieldsCore,
   objectEntries,
   objectFields,
   objectValues,
@@ -88,7 +89,12 @@ export function parseRegistryJsonCore(rawJson: string): RegistryJson {
     top.external_views === undefined
       ? undefined
       : fromEntries(objectEntries(top.external_views).map(([id, spec]) => [id, decodeRegistryExternalView(id, spec)]));
-  assertCellModuleStampsCore(top.modules, cells);
+  assertModuleCoverageCore(top.modules, {
+    cells: Object.keys(cells),
+    views: Object.keys(views),
+    external_views: Object.keys(externalViews ?? {}),
+    resources: Object.keys(top.resources),
+  });
   return {
     bundle_sha256: top.bundle_sha256,
     limits: sys.limits,
@@ -101,45 +107,37 @@ export function parseRegistryJsonCore(rawJson: string): RegistryJson {
   };
 }
 
-const assertCellModuleStampsCore = (
+const assertModuleCoverageCore = (
   modules: readonly ModuleManifestEntry[] | undefined,
-  cells: Readonly<Record<string, RegistryCellEntry>>,
+  sections: Readonly<Record<ModuleEntityKind, readonly string[]>>,
 ): void => {
   if (modules === undefined) return;
-  const byId = new Map(modules.map((entry) => [entry.id, entry]));
-  for (const [id, entry] of objectEntries(cells)) {
-    if (entry.module === undefined) continue;
-    const declared = byId.get(entry.module);
-    if (declared === undefined)
-      failCore(DiagCode.E_CONTRACT_VIOLATION, `registry cells ${id} stamps module ${entry.module} absent from registry modules`, "engine");
-    if ((entry.visibility === "public") !== declared.exports.cells.includes(id))
-      failCore(
-        DiagCode.E_CONTRACT_VIOLATION,
-        `registry cells ${id} visibility ${entry.visibility ?? "none"} contradicts registry modules.${entry.module}.exports.cells`,
-        "engine",
-      );
+  const declared = new Set(modules.map((entry) => entry.id));
+  for (const [kind, keys] of objectEntries(sections)) {
+    for (const key of keys) {
+      const head = kind === "external_views" ? (key.split(".")[0] ?? key) : key;
+      const sep = head.indexOf("__");
+      if (sep > 0 && !declared.has(head.slice(0, sep)))
+        failCore(
+          DiagCode.E_CONTRACT_VIOLATION,
+          `registry ${kind} ${key} is qualified by module ${head.slice(0, sep)} absent from registry modules`,
+          "engine",
+        );
+    }
+  }
+  for (const entry of modules) {
+    for (const [kind, exported] of objectEntries(entry.exports)) {
+      for (const key of exported) {
+        if (!sections[kind].includes(key))
+          failCore(
+            DiagCode.E_CONTRACT_VIOLATION,
+            `registry modules.${entry.id}.exports.${kind} names ${key} absent from registry ${kind}`,
+            "engine",
+          );
+      }
+    }
   }
 };
-
-export type ModuleEntityKind = "cells" | "views" | "external_views" | "resources";
-
-export function moduleFieldsOfCore(registry: RegistryJson | null, kind: ModuleEntityKind, entityKey: string): ModuleFields {
-  const modules = registry?.modules;
-  if (registry === null || modules === undefined || modules.length === 0) {
-    if (kind === "cells") {
-      const cell = registry?.cells[entityKey];
-      if (cell?.module !== undefined) return { module: cell.module, visibility: cell.visibility };
-    }
-    return {};
-  }
-  const head = kind === "external_views" ? (entityKey.split(".")[0] ?? entityKey) : entityKey;
-  const sep = head.indexOf("__");
-  if (sep <= 0) return {};
-  const owner = head.slice(0, sep);
-  const declared = modules.find((entry) => entry.id === owner);
-  if (declared === undefined) return {};
-  return { module: owner, visibility: declared.exports[kind].includes(entityKey) ? "public" : "private" };
-}
 
 const decodeRegistryExternalView = (id: string, raw: JcsValue): ExternalViewSpec => {
   if (!isJcsObject(raw)) failCore(DiagCode.E_CONTRACT_VIOLATION, `external_views.${id} must be object`, "engine");
@@ -159,8 +157,6 @@ const decodeRegistryCell = (cellId: string, raw: JcsValue): RegistryCellEntry =>
     raw,
     {
       doc: { kind: "string", optional: true },
-      module: { kind: "string", optional: true },
-      visibility: { kind: "enum", values: ["public", "private"] as const, optional: true },
       ...CELL_IDENTITY_SPEC,
       retired: { kind: "boolean", optional: true },
       turn_budget_ceiling: { kind: "int", min: 1, optional: true },
@@ -189,13 +185,7 @@ const decodeRegistryCell = (cellId: string, raw: JcsValue): RegistryCellEntry =>
     },
     { label: `cell ${cellId}` },
   );
-  if ((obj.module === undefined) !== (obj.visibility === undefined))
-    failCore(DiagCode.E_CONTRACT_VIOLATION, `cell ${cellId} module and visibility stamps must appear together`, "engine");
-  if (obj.module !== undefined && !isModuleIdQualifiedCore(cellId, obj.module))
-    failCore(DiagCode.E_CONTRACT_VIOLATION, `cell ${cellId} is not qualified by stamped module ${obj.module}`, "engine");
   return {
-    ...optField("module", obj.module),
-    ...optField("visibility", obj.visibility),
     doc: obj.doc ?? "",
     schema_ver: obj.schema_ver,
     concurrency: obj.concurrency,
@@ -222,22 +212,19 @@ export const decodeRegistryView = (raw: JcsValue, viewId: string): ViewSpec => {
     raw,
     {
       key_col: { kind: "string" },
-      key_cell: { kind: "string", optional: true },
-      priority_col: { kind: "string", optional: true },
+      key_cell: OPTIONAL_STRING_SPEC,
+      priority_col: OPTIONAL_STRING_SPEC,
       ...VIEW_DEF_SPEC_BASE,
       volatile_cols: { kind: "array", optional: true, items: { kind: "string" } },
       secret_cols: { kind: "array", optional: true, items: { kind: "string" } },
       root_only: { kind: "boolean", optional: true },
-      sql: { kind: "string", optional: true },
+      sql: OPTIONAL_STRING_SPEC,
     },
     { label: `view ${viewId}` },
   );
   const params: readonly RegistryViewParam[] | undefined = obj.params;
   return {
-    key_col: obj.key_col,
-    ...optField("key_cell", obj.key_cell),
-    ...optField("priority_col", obj.priority_col),
-    optional_params: obj.optional_params,
+    ...normalizeViewKeyFieldsCore(obj),
     ...optField("params", params),
     fence_cols: obj.fence_cols,
     volatile_cols: obj.volatile_cols ?? obj.columns.filter((col) => col.field_class === "volatile").map((col) => col.name),

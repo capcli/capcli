@@ -71,19 +71,19 @@ const bundleSchema = (): unknown => ({
   },
 });
 
-const row = (pk: string, name: string, deletedAt: number | null = null): unknown => ({
+const row = (pk: string, name: string, deleted_at: number | null = null): unknown => ({
   kind: "row",
   commit_seq: 10,
   seq: 10,
-  state_epoch: deletedAt === null ? 1 : 3,
+  state_epoch: deleted_at === null ? 1 : 3,
   schema_ver: 1,
   cell_type: "buyer",
   partition_key: pk,
   scope_key: "tenant_a",
   taint: "clean",
-  deleted_at: deletedAt,
+  deleted_at: deleted_at,
   ctx_ts: 1000,
-  post_state: deletedAt === null ? { id: pk, name, secret_key: "shh" } : null,
+  post_state: deleted_at === null ? { id: pk, name, secret_key: "shh" } : null,
 });
 
 const policyRow = (): unknown => ({
@@ -261,7 +261,7 @@ async function withNfs(
   const invoker = makeInvoker();
   const index = new FsStateIndex(invoker, { scope_key: "tenant_a" });
   await index.bootstrap();
-  const server = new FsNfsServer(index, { port: 0, startTimeMs: 1700000000000, invoker, ...options });
+  const server = new FsNfsServer(index, { port: 0, start_time_ms: 1700000000000, invoker, ...options });
   const client = new NfsClient(server.start().port);
   await client.connect();
   try {
@@ -275,7 +275,7 @@ async function withNfs(
 describe("nfs mount and lookup", () => {
   test("mount mnt export and root getattr", async () => {
     await withNfs(async (client, _rootHandle, _server) => {
-      const mnt = await client.mount(1, new XdrWriter().string(_server.mountPath));
+      const mnt = await client.mount(1, new XdrWriter().string(_server.mount_path));
       expect(mnt.uint32()).toBe(0);
       const rootHandle = mnt.opaqueVariable();
       expect(rootHandle.length).toBeGreaterThan(0);
@@ -455,7 +455,7 @@ describe("nfs read plane", () => {
       expect(text).toContain('"code":"E_STALE_FENCE"');
       expect(text).toContain('"exit_code":4');
       expect(text).toContain('"seq":1');
-      expect(server.namespace.lastError?.seq).toBe(1);
+      expect(server.namespace.last_error?.seq).toBe(1);
       server.namespace.clearLastError();
       expect(new TextDecoder().decode((await readFile(client, node.handle)).data)).toBe("{}\n");
       server.namespace.setLastError({
@@ -465,7 +465,7 @@ describe("nfs read plane", () => {
         remedy: "retry",
         next_command: "cat acct_2.json",
       });
-      expect(server.namespace.lastError?.seq).toBe(2);
+      expect(server.namespace.last_error?.seq).toBe(2);
       expect(new TextDecoder().decode((await readFile(client, node.handle)).data)).toContain('"seq":2');
     });
   });
@@ -582,7 +582,7 @@ describe("nfs owner ids and readdir stat count", () => {
         expect(attr.uid).toBe(1234);
         expect(attr.gid).toBe(5678);
       },
-      { ownerUid: 1234, ownerGid: 5678, allowedUids: [processUid] },
+      { owner_uid: 1234, owner_gid: 5678, allowed_uids: [processUid] },
     );
   });
 
@@ -629,10 +629,10 @@ describe("nfs owner ids and readdir stat count", () => {
         };
         expect(await writeAt(65n)).toBe(27);
         expect(await writeAt(9223372036854775807n)).toBe(27);
-        expect(server.namespace.lastError?.code).toBe("E_TOO_LARGE");
+        expect(server.namespace.last_error?.code).toBe("E_TOO_LARGE");
         expect(await writeAt(64n)).toBe(27);
       },
-      { mounts: { policy: { mode: "rw" } }, writePlane: { maxBufferBytes: 64 } },
+      { mounts: { policy: { mode: "rw" } }, write_plane: { max_buffer_bytes: 64 } },
     );
   });
 });
@@ -645,15 +645,15 @@ describe("fs cli", () => {
     const running = runFsCli(["--config", "fs.json", "--mountpoint", "/mnt/capcli"], {
       env: { CAPCLI_FS_PERMIT: "permit-token" },
       platform: "linux",
-      readConfigText: () => '{"endpoint":"/state/public/capcli.sock","port":0,"scope_key":"tenant_a"}',
-      createInvoker: () => makeInvoker(),
-      writeStdout: (text) => {
+      read_config_text: () => '{"endpoint":"/state/public/capcli.sock","port":0,"scope_key":"tenant_a"}',
+      create_invoker: () => makeInvoker(),
+      write_stdout: (text) => {
         stdout += text;
       },
-      writeStderr: (text) => {
+      write_stderr: (text) => {
         stderr += text;
       },
-      registerShutdown: (onSignal) => {
+      register_shutdown: (onSignal) => {
         shutdownRef.current = onSignal;
         return () => {};
       },
@@ -678,14 +678,14 @@ describe("fs cli", () => {
       const shutdownRef: { current: (() => Promise<void>) | null } = { current: null };
       const running = runFsCli(["--config", "fs.json"], {
         env: { CAPCLI_FS_PERMIT: "permit-token", CAPCLI_FS_ENDPOINT: "/state/public/capcli.sock" },
-        readConfigText: () => '{"scope_key":"tenant_a"}',
+        read_config_text: () => '{"scope_key":"tenant_a"}',
         platform,
-        createInvoker: () => makeInvoker(),
-        writeStdout: (text) => {
+        create_invoker: () => makeInvoker(),
+        write_stdout: (text) => {
           stdout += text;
         },
-        writeStderr: () => {},
-        registerShutdown: (onSignal) => {
+        write_stderr: () => {},
+        register_shutdown: (onSignal) => {
           shutdownRef.current = onSignal;
           return () => {};
         },
@@ -711,16 +711,16 @@ describe("fs cli", () => {
     let stderr = "";
     const code = await runFsCli(["--config", "fs.json"], {
       env: { CAPCLI_FS_ENDPOINT: "/nonexistent/capcli.sock", CAPCLI_FS_PERMIT: "permit-token" },
-      readConfigText: () => '{"scope_key":"tenant_a"}',
-      createInvoker: () => ({
+      read_config_text: () => '{"scope_key":"tenant_a"}',
+      create_invoker: () => ({
         invoke: async () => {
-          throw new FsDiagError("E_IO_UPSTREAM", "rpc endpoint unreachable", { exitCode: 5 });
+          throw new FsDiagError("E_IO_UPSTREAM", "rpc endpoint unreachable", { exit_code: 5 });
         },
       }),
-      writeStdout: (text) => {
+      write_stdout: (text) => {
         stdout += text;
       },
-      writeStderr: (text) => {
+      write_stderr: (text) => {
         stderr += text;
       },
     });
@@ -731,11 +731,11 @@ describe("fs cli", () => {
     let badStderr = "";
     const badCode = await runFsCli(["--config", "fs.json"], {
       env: {},
-      readConfigText: () => '{"endpoint":"/state/public/capcli.sock","bogus":true}',
-      writeStdout: (text) => {
+      read_config_text: () => '{"endpoint":"/state/public/capcli.sock","bogus":true}',
+      write_stdout: (text) => {
         badStdout += text;
       },
-      writeStderr: (text) => {
+      write_stderr: (text) => {
         badStderr += text;
       },
     });
@@ -749,12 +749,12 @@ describe("fs cli", () => {
     let stderr = "";
     const code = await runFsCli(["--config", "fs.json"], {
       env: { CAPCLI_FS_PERMIT: "permit-token" },
-      readConfigText: () => '{"endpoint":"/state/public/capcli.sock","scope_key":"tenant_a","max_taint":"untrusted"}',
-      createInvoker: () => makeInvoker(),
-      writeStdout: (text) => {
+      read_config_text: () => '{"endpoint":"/state/public/capcli.sock","scope_key":"tenant_a","max_taint":"untrusted"}',
+      create_invoker: () => makeInvoker(),
+      write_stdout: (text) => {
         stdout += text;
       },
-      writeStderr: (text) => {
+      write_stderr: (text) => {
         stderr += text;
       },
     });
@@ -793,7 +793,7 @@ describe("trust boundary", () => {
       client.uid = processUid;
       const wrongToken = await client.mount(1, new XdrWriter().string("/wrong-token-wrong-token-wrong-token"));
       expect(wrongToken.uint32()).toBe(2);
-      const rightToken = await client.mount(1, new XdrWriter().string(server.mountPath));
+      const rightToken = await client.mount(1, new XdrWriter().string(server.mount_path));
       expect(rightToken.uint32()).toBe(0);
     });
   });

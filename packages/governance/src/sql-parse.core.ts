@@ -1,11 +1,11 @@
-import { DiagCode, failCore, fromEntries, hasOwn, stripSqlLiteralsAndComments } from "@capcli/protocol";
-import type { ColType, Expr, OrderItem, Proj, ProvenSelect, SelectAst, TableSrc, Tok } from "./verify.types.js";
+import { DiagCode, type RegistryColumnType, failCore, fromEntries, hasOwn, stripSqlLiteralsAndComments } from "@capcli/protocol";
+import type { Expr, OrderItem, ParseStep, Proj, ProvenSelect, SelectAst, TableSrc, Tok } from "./verify.types.js";
 
-const TYPE_OF: Readonly<Record<string, ColType>> = { s: "string", i: "int", n: "number", j: "json" };
-const tableCols = (spec: string): Readonly<Record<string, ColType>> =>
+const TYPE_OF: Readonly<Record<string, RegistryColumnType>> = { s: "string", i: "int", n: "number", j: "json" };
+const tableCols = (spec: string): Readonly<Record<string, RegistryColumnType>> =>
   fromEntries(spec.split(" ").map((pair) => [pair.slice(0, -2), TYPE_OF[pair.slice(-1)] ?? "json"]));
 
-export const SQL_TABLES: Readonly<Record<string, Readonly<Record<string, ColType>>>> = {
+export const SQL_TABLES: Readonly<Record<string, Readonly<Record<string, RegistryColumnType>>>> = {
   cells: tableCols(
     "cell_type:s scope_key:s partition_key:s schema_ver:i state_epoch:i taint:s json_state:j status:s paused_until:i retired_at:i deleted_at:i last_ts:i",
   ),
@@ -21,7 +21,7 @@ export const SQL_TABLES: Readonly<Record<string, Readonly<Record<string, ColType
   pending_applies: tableCols("id:s root_id:s bundle_sha256:s base_bundle_sha:s env:s change_class:s proposed_by:s created_at:i status:s"),
 };
 
-const FUNC_SPEC: Readonly<Record<string, readonly [ColType | "arg0", number, number]>> = {
+const FUNC_SPEC: Readonly<Record<string, readonly [RegistryColumnType | "arg0", number, number]>> = {
   count: ["int", 1, 1],
   sum: ["number", 1, 1],
   avg: ["number", 1, 1],
@@ -37,12 +37,6 @@ const FUNC_SPEC: Readonly<Record<string, readonly [ColType | "arg0", number, num
   json_extract: ["json", 2, 2],
   abs: ["number", 1, 1],
 };
-const ALLOWED_FUNCS: Readonly<Record<string, ColType | "arg0">> = fromEntries(
-  Object.entries(FUNC_SPEC).map(([name, spec]) => [name, spec[0]]),
-);
-const FUNC_ARITY: Readonly<Record<string, readonly [number, number]>> = fromEntries(
-  Object.entries(FUNC_SPEC).map(([name, spec]) => [name, [spec[1], spec[2]] as const]),
-);
 export const IDENTITY_COLS: readonly string[] = Object.freeze(
   "scope_key corr_id signal_id permit_id cell_type partition_key root_id causation_id".split(" "),
 );
@@ -56,41 +50,40 @@ export const WHOLE_JSON_COLS: readonly string[] = Object.freeze(
 );
 const CLAUSE_KWS: readonly string[] = Object.freeze("from where group having order limit inner join on union intersect except".split(" "));
 
-const fail = (viewId: string, remedy: string): never => {
+export const failViewCore: (viewId: string, remedy: string) => never = (viewId, remedy) =>
   failCore(DiagCode.E_VERIFY_VIEW, `view ${viewId}: ${remedy}`, "cell");
-};
 
 const TOKEN_RE =
   /\s+|-- @(?:cell|key|priority|optional|fence-cols) [A-Za-z0-9_,]+(?=\n|$)|'(?:[^']|'')*'|(--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|\*\/)|:([A-Za-z_][A-Za-z0-9_]*)|(\d+(?:\.\d*)?)|([A-Za-z_][A-Za-z0-9_]*)|(<=|>=|!=|<>|\|\|)|([=<>+\-*/(),.])|(.)/gsy;
 
 export function tokenizeSql(viewId: string, sql: string): readonly Tok[] {
-  if (/[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]/.test(sql)) fail(viewId, "unicode whitespace forbidden in view SQL");
+  if (/[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]/.test(sql)) failViewCore(viewId, "unicode whitespace forbidden in view SQL");
   const stripped = stripSqlLiteralsAndComments(sql).replace(/;\s*$/, "");
   const forbidden = stripped.match(/[;`\["?@$]/);
-  if (forbidden !== null) fail(viewId, `forbidden token '${forbidden[0]}'`);
+  if (forbidden !== null) failViewCore(viewId, `forbidden token '${forbidden[0]}'`);
   const toks: Tok[] = [];
   let i = 0;
   while (i < sql.length) {
     if (sql[i] === ";" && sql.slice(i + 1).trim().length === 0) break;
     TOKEN_RE.lastIndex = i;
     const m = TOKEN_RE.exec(sql);
-    if (m === null) return fail(viewId, `unexpected character '${sql[i] ?? ""}'`);
+    if (m === null) return failViewCore(viewId, `unexpected character '${sql[i] ?? ""}'`);
     const raw = m[0];
     i = TOKEN_RE.lastIndex;
     if (/^\s+$/.test(raw) || raw.startsWith("-- @")) continue;
     if (raw.startsWith("'")) {
       toks.push({ kind: "str", raw: raw.slice(1, -1).replaceAll("''", "'"), norm: raw.slice(1, -1).replaceAll("''", "'") });
-    } else if (m[1] !== undefined) fail(viewId, "SQL comments forbidden");
+    } else if (m[1] !== undefined) failViewCore(viewId, "SQL comments forbidden");
     else if (m[2] !== undefined) toks.push({ kind: "param", raw: m[2], norm: m[2].toLowerCase() });
     else if (m[3] !== undefined) {
-      if (/[A-Za-z_]/.test(sql[i] ?? "")) fail(viewId, "invalid numeric literal");
+      if (/[A-Za-z_]/.test(sql[i] ?? "")) failViewCore(viewId, "invalid numeric literal");
       toks.push({ kind: "num", raw: m[3], norm: m[3] });
     } else if (m[4] !== undefined) toks.push({ kind: "ident", raw: m[4], norm: m[4].toLowerCase() });
     else if (m[5] !== undefined) toks.push({ kind: "op", raw: m[5], norm: m[5] });
     else if (m[6] !== undefined) toks.push({ kind: "(),.".includes(m[6]) ? "punct" : "op", raw: m[6], norm: m[6] });
-    else if (raw === "'") fail(viewId, "unterminated string literal");
-    else if (raw === ":") fail(viewId, "invalid named parameter");
-    else fail(viewId, `forbidden token '${raw}'`);
+    else if (raw === "'") failViewCore(viewId, "unterminated string literal");
+    else if (raw === ":") failViewCore(viewId, "invalid named parameter");
+    else failViewCore(viewId, `forbidden token '${raw}'`);
   }
   return toks;
 }
@@ -121,16 +114,16 @@ class Parser {
   }
   eat(): Tok {
     const t = this.at();
-    if (t === undefined) return fail(this.viewId, "unexpected end of SQL");
+    if (t === undefined) return failViewCore(this.viewId, "unexpected end of SQL");
     this.pos += 1;
     return t;
   }
   expectKw(word: string): void {
-    if (!this.kw(word)) fail(this.viewId, `expected ${word.toUpperCase()}`);
+    if (!this.kw(word)) failViewCore(this.viewId, `expected ${word.toUpperCase()}`);
     this.pos += 1;
   }
   expectPunct(p: string): void {
-    if (!this.tok("punct", p)) fail(this.viewId, `expected '${p}'`);
+    if (!this.tok("punct", p)) failViewCore(this.viewId, `expected '${p}'`);
     this.pos += 1;
   }
   optKw(word: string): boolean {
@@ -175,13 +168,13 @@ class Parser {
     const negated = this.optKw("not");
     if (this.optKw("in")) {
       this.expectPunct("(");
-      if (this.kw("select")) fail(this.viewId, "IN subquery forbidden");
+      if (this.kw("select")) failViewCore(this.viewId, "IN subquery forbidden");
       const items = this.list(() => this.or());
       this.expectPunct(")");
       return { k: "in", expr: lhs, items, negated };
     }
     if (this.optKw("like")) return { k: "bin", op: negated ? "not_like" : "like", left: lhs, right: this.concat() };
-    if (negated) fail(this.viewId, "unexpected NOT");
+    if (negated) failViewCore(this.viewId, "unexpected NOT");
     const t = this.at();
     if (t !== undefined && t.kind === "op" && ["=", "!=", "<>", "<", "<=", ">", ">="].includes(t.norm)) {
       this.pos += 1;
@@ -200,10 +193,10 @@ class Parser {
   }
   primary(): Expr {
     const t = this.at();
-    if (t === undefined) return fail(this.viewId, "expected expression");
+    if (t === undefined) return failViewCore(this.viewId, "expected expression");
     if (t.kind === "punct" && t.norm === "(") {
       this.pos += 1;
-      if (this.kw("select")) fail(this.viewId, "scalar/expression subqueries forbidden");
+      if (this.kw("select")) failViewCore(this.viewId, "scalar/expression subqueries forbidden");
       const expr = this.or();
       this.expectPunct(")");
       return { k: "paren", expr };
@@ -216,29 +209,29 @@ class Parser {
     if (t.kind === "param") return { k: "param", name: t.norm };
     if (t.kind === "str") return { k: "str", val: t.raw };
     if (t.kind === "num") return { k: "num", val: Number(t.raw) };
-    if (t.kind !== "ident") return fail(this.viewId, `unexpected token '${t.raw}'`);
+    if (t.kind !== "ident") return failViewCore(this.viewId, `unexpected token '${t.raw}'`);
     if (t.norm === "null") return { k: "null" };
     if (t.norm === "case") return this.caseExpr();
     if (this.tok("punct", "(")) return this.callExpr(t);
     if (this.tok("punct", ".")) {
       this.pos += 1;
       const col = this.eat();
-      if (col.kind !== "ident") fail(this.viewId, "expected column name after '.'");
+      if (col.kind !== "ident") failViewCore(this.viewId, "expected column name after '.'");
       return { k: "col", tbl: t.norm, name: col.norm };
     }
     return { k: "col", tbl: null, name: t.norm };
   }
   caseExpr(): Expr {
-    const branches: { readonly when: Expr; readonly thenExpr: Expr }[] = [];
+    const branches: { readonly when: Expr; readonly then_expr: Expr }[] = [];
     while (this.optKw("when")) {
       const when = this.or();
       this.expectKw("then");
-      branches.push({ when, thenExpr: this.or() });
+      branches.push({ when, then_expr: this.or() });
     }
-    if (branches.length === 0) fail(this.viewId, "CASE requires at least one WHEN branch");
-    const elseExpr = this.optKw("else") ? this.or() : null;
+    if (branches.length === 0) failViewCore(this.viewId, "CASE requires at least one WHEN branch");
+    const else_expr = this.optKw("else") ? this.or() : null;
     this.expectKw("end");
-    return { k: "case", branches, elseExpr };
+    return { k: "case", branches, else_expr };
   }
   callExpr(t: Tok): Expr {
     this.expectPunct("(");
@@ -246,19 +239,19 @@ class Parser {
       const expr = this.or();
       this.expectKw("as");
       const typeTok = this.eat();
-      const castTypes: Readonly<Record<string, ColType>> = {
+      const castTypes: Readonly<Record<string, RegistryColumnType>> = {
         integer: "int",
         int: "int",
         real: "number",
         numeric: "number",
         text: "string",
       };
-      const toType = typeTok.kind === "ident" ? castTypes[typeTok.norm] : undefined;
-      if (toType === undefined) return fail(this.viewId, `forbidden CAST target ${typeTok.raw}`);
+      const to_type = typeTok.kind === "ident" ? castTypes[typeTok.norm] : undefined;
+      if (to_type === undefined) return failViewCore(this.viewId, `forbidden CAST target ${typeTok.raw}`);
       this.expectPunct(")");
-      return { k: "cast", expr, toType };
+      return { k: "cast", expr, to_type };
     }
-    if (!hasOwn(ALLOWED_FUNCS, t.norm)) fail(this.viewId, `forbidden function ${t.raw}`);
+    if (!hasOwn(FUNC_SPEC, t.norm)) failViewCore(this.viewId, `forbidden function ${t.raw}`);
     const args: Expr[] = [];
     if (!this.tok("punct", ")")) {
       if (t.norm === "count" && this.tok("op", "*")) {
@@ -272,7 +265,7 @@ class Parser {
   alias(): string | null {
     if (this.optKw("as")) {
       const id = this.eat();
-      if (id.kind !== "ident") fail(this.viewId, "expected alias identifier");
+      if (id.kind !== "ident") failViewCore(this.viewId, "expected alias identifier");
       return id.norm;
     }
     const t = this.at();
@@ -286,14 +279,14 @@ class Parser {
     const expr = this.or();
     if (this.optKw("as")) {
       const id = this.eat();
-      if (id.kind !== "ident") fail(this.viewId, "expected column alias");
+      if (id.kind !== "ident") failViewCore(this.viewId, "expected column alias");
       return { expr, alias: id.norm };
     }
     const u = expr.k === "paren" ? expr.expr : expr;
     if (u.k === "col") return { expr, alias: u.name };
-    return fail(this.viewId, `projection #${idx + 1} requires explicit AS alias`);
+    return failViewCore(this.viewId, `projection #${idx + 1} requires explicit AS alias`);
   }
-  parenSubquery(ctes: CteMap): ReturnType<ProveSubquery> {
+  parenSubquery(ctes: CteMap): ParseStep<ProvenSelect> {
     this.expectPunct("(");
     const sub = this.proveSubquery(this.pos, ctes);
     this.pos = sub.pos;
@@ -311,7 +304,7 @@ class Parser {
       };
     }
     const tbl = this.eat();
-    if (tbl.kind !== "ident") fail(this.viewId, "expected table name");
+    if (tbl.kind !== "ident") failViewCore(this.viewId, "expected table name");
     const cte = ctes[tbl.norm];
     if (cte !== undefined)
       return {
@@ -322,7 +315,7 @@ class Parser {
         sub: cte,
       };
     const cols = SQL_TABLES[tbl.norm];
-    if (cols === undefined) return fail(this.viewId, `forbidden or unknown table ${tbl.raw}`);
+    if (cols === undefined) return failViewCore(this.viewId, `forbidden or unknown table ${tbl.raw}`);
     return { kind: "table", alias: this.alias(), table: tbl.norm, cols };
   }
   withCtes(initial: CteMap): { readonly ctes: CteMap; readonly ownCtes: CteMap } {
@@ -331,8 +324,8 @@ class Parser {
     let ownCtes: CteMap = {};
     for (;;) {
       const nameTok = this.eat();
-      if (nameTok.kind !== "ident") fail(this.viewId, "expected CTE name");
-      if (Object.hasOwn(ctes, nameTok.norm)) fail(this.viewId, `duplicate CTE ${nameTok.raw}`);
+      if (nameTok.kind !== "ident") failViewCore(this.viewId, "expected CTE name");
+      if (Object.hasOwn(ctes, nameTok.norm)) failViewCore(this.viewId, `duplicate CTE ${nameTok.raw}`);
       this.expectKw("as");
       const sub = this.parenSubquery(ctes);
       ctes = { ...ctes, [nameTok.norm]: sub.value };
@@ -348,26 +341,26 @@ class Parser {
     const projs = this.list((idx) => this.projection(idx));
     this.expectKw("from");
     const sources: TableSrc[] = [this.source(ctes)];
-    const onExprs: Expr[] = [];
+    const on_exprs: Expr[] = [];
     while (this.kw("inner") || this.kw("join")) {
       this.optKw("inner");
       this.expectKw("join");
       sources.push(this.source(ctes));
       this.expectKw("on");
-      onExprs.push(this.or());
+      on_exprs.push(this.or());
     }
-    if (["left", "right", "full", "cross", "natural"].some((kw) => this.kw(kw))) fail(this.viewId, "only INNER JOIN permitted");
+    if (["left", "right", "full", "cross", "natural"].some((kw) => this.kw(kw))) failViewCore(this.viewId, "only INNER JOIN permitted");
     const where = this.optKw("where") ? this.or() : null;
-    let groupBy: readonly Expr[] = [];
+    let group_by: readonly Expr[] = [];
     if (this.optKw("group")) {
       this.expectKw("by");
-      groupBy = this.list(() => this.or());
+      group_by = this.list(() => this.or());
     }
     const having = this.optKw("having") ? this.or() : null;
-    let orderBy: readonly OrderItem[] = [];
+    let order_by: readonly OrderItem[] = [];
     if (this.optKw("order")) {
       this.expectKw("by");
-      orderBy = this.list(() => {
+      order_by = this.list(() => {
         const expr = this.or();
         const dir = this.optKw("desc") ? "desc" : "asc";
         if (dir === "asc") this.optKw("asc");
@@ -375,8 +368,8 @@ class Parser {
       });
     }
     const limit = this.optKw("limit") ? this.primary() : null;
-    if (["union", "intersect", "except"].some((kw) => this.kw(kw))) fail(this.viewId, "set operations forbidden");
-    return { value: { distinct, projs, sources, onExprs, where, groupBy, having, orderBy, limit }, ctes, ownCtes };
+    if (["union", "intersect", "except"].some((kw) => this.kw(kw))) failViewCore(this.viewId, "set operations forbidden");
+    return { value: { distinct, projs, sources, on_exprs, where, group_by, having, order_by, limit }, ctes, ownCtes };
   }
 }
 
@@ -402,68 +395,67 @@ export const parseViewDirectivesCore = (sqlText: string): Readonly<Record<string
 };
 
 export interface CheckEnv {
-  readonly viewId: string;
-  readonly srcMap: ReadonlyMap<string | null, Readonly<Record<string, ColType>>>;
-  readonly allCols: Readonly<Record<string, ColType>>;
+  readonly view_id: string;
+  readonly src_map: ReadonlyMap<string | null, Readonly<Record<string, RegistryColumnType>>>;
+  readonly all_cols: Readonly<Record<string, RegistryColumnType>>;
   readonly single: boolean;
-  readonly aliases?: Readonly<Record<string, ColType>> | undefined;
+  readonly aliases?: Readonly<Record<string, RegistryColumnType>> | undefined;
 }
 
-const isNum = (t: ColType): boolean => t === "int" || t === "number";
+const isNum = (t: RegistryColumnType): boolean => t === "int" || t === "number";
 
-function binaryType(viewId: string, op: string, lt: ColType, rt: ColType): ColType {
+function binaryType(viewId: string, op: string, lt: RegistryColumnType, rt: RegistryColumnType): RegistryColumnType {
   if (["+", "-", "*", "/"].includes(op)) {
-    if (!isNum(lt) || !isNum(rt)) fail(viewId, `arithmetic operator '${op}' requires numeric operands`);
+    if (!isNum(lt) || !isNum(rt)) failViewCore(viewId, `arithmetic operator '${op}' requires numeric operands`);
     return "number";
   }
   if (op === "and" || op === "or") {
-    if (lt !== "boolean" || rt !== "boolean") fail(viewId, `logical operator '${op}' requires boolean operands`);
+    if (lt !== "boolean" || rt !== "boolean") failViewCore(viewId, `logical operator '${op}' requires boolean operands`);
     return "boolean";
   }
   if (CMP_OPS.includes(op)) {
     if (lt !== "json" && rt !== "json") {
-      if (!(isNum(lt) && isNum(rt)) && lt !== rt) fail(viewId, `incompatible operand types '${lt}' ${op} '${rt}'`);
+      if (!(isNum(lt) && isNum(rt)) && lt !== rt) failViewCore(viewId, `incompatible operand types '${lt}' ${op} '${rt}'`);
       if ((op === "like" || op === "not_like") && (lt !== "string" || rt !== "string"))
-        fail(viewId, `LIKE requires string operands, got '${lt}' and '${rt}'`);
+        failViewCore(viewId, `LIKE requires string operands, got '${lt}' and '${rt}'`);
     }
     return "boolean";
   }
   return op === "||" ? "string" : lt;
 }
 
-function colType(expr: Extract<Expr, { readonly k: "col" }>, env: CheckEnv): ColType {
+function colType(expr: Extract<Expr, { readonly k: "col" }>, env: CheckEnv): RegistryColumnType {
   if (expr.tbl !== null) {
-    const cols = env.srcMap.get(expr.tbl);
-    if (cols === undefined) return fail(env.viewId, `unknown table alias ${expr.tbl}`);
+    const cols = env.src_map.get(expr.tbl);
+    if (cols === undefined) return failViewCore(env.view_id, `unknown table alias ${expr.tbl}`);
     const t = cols[expr.name];
-    if (t === undefined) return fail(env.viewId, `unknown column ${expr.tbl}.${expr.name}`);
+    if (t === undefined) return failViewCore(env.view_id, `unknown column ${expr.tbl}.${expr.name}`);
     return t;
   }
   const alias = env.aliases?.[expr.name];
   if (alias !== undefined) return alias;
-  if (!env.single && [...env.srcMap.values()].filter((cols) => hasOwn(cols, expr.name)).length > 1)
-    fail(env.viewId, `ambiguous column ${expr.name}`);
-  const t = env.allCols[expr.name];
-  if (t === undefined) return fail(env.viewId, `unknown column ${expr.name}`);
+  if (!env.single && [...env.src_map.values()].filter((cols) => hasOwn(cols, expr.name)).length > 1)
+    failViewCore(env.view_id, `ambiguous column ${expr.name}`);
+  const t = env.all_cols[expr.name];
+  if (t === undefined) return failViewCore(env.view_id, `unknown column ${expr.name}`);
   return t;
 }
 
-function callType(expr: Extract<Expr, { readonly k: "call" }>, env: CheckEnv): ColType {
-  const ret = ALLOWED_FUNCS[expr.name];
-  if (ret === undefined) return fail(env.viewId, `forbidden function ${expr.name}`);
-  const arity = FUNC_ARITY[expr.name];
-  if (arity !== undefined && (expr.args.length < arity[0] || expr.args.length > arity[1]))
-    fail(env.viewId, `function ${expr.name} expects ${arity[0]}..${arity[1]} args`);
+function callType(expr: Extract<Expr, { readonly k: "call" }>, env: CheckEnv): RegistryColumnType {
+  const spec = FUNC_SPEC[expr.name];
+  if (spec === undefined) return failViewCore(env.view_id, `forbidden function ${expr.name}`);
+  if (expr.args.length < spec[1] || expr.args.length > spec[2])
+    failViewCore(env.view_id, `function ${expr.name} expects ${spec[1]}..${spec[2]} args`);
   if (expr.name === "json_extract") {
     const path = expr.args[1];
     if (path === undefined || path.k !== "str" || !path.val.startsWith("$."))
-      fail(env.viewId, "json_extract path must be static '$.*' literal");
+      failViewCore(env.view_id, "json_extract path must be static '$.*' literal");
   }
   const argTypes = expr.args.map((arg) => checkExprType(arg, env));
-  return ret === "arg0" ? (argTypes[0] ?? "json") : ret;
+  return spec[0] === "arg0" ? (argTypes[0] ?? "json") : spec[0];
 }
 
-export function checkExprType(expr: Expr, env: CheckEnv): ColType {
+export function checkExprType(expr: Expr, env: CheckEnv): RegistryColumnType {
   switch (expr.k) {
     case "null":
     case "param":
@@ -477,7 +469,7 @@ export function checkExprType(expr: Expr, env: CheckEnv): ColType {
     case "paren":
       return checkExprType(expr.expr, env);
     case "neg":
-      if (!isNum(checkExprType(expr.expr, env))) fail(env.viewId, "unary '-' requires a numeric operand");
+      if (!isNum(checkExprType(expr.expr, env))) failViewCore(env.view_id, "unary '-' requires a numeric operand");
       return "number";
     case "not":
     case "is_null":
@@ -488,21 +480,75 @@ export function checkExprType(expr: Expr, env: CheckEnv): ColType {
       for (const item of expr.items) checkExprType(item, env);
       return "boolean";
     case "bin":
-      return binaryType(env.viewId, expr.op, checkExprType(expr.left, env), checkExprType(expr.right, env));
+      return binaryType(env.view_id, expr.op, checkExprType(expr.left, env), checkExprType(expr.right, env));
     case "col":
       return colType(expr, env);
     case "cast":
       checkExprType(expr.expr, env);
-      return expr.toType;
+      return expr.to_type;
     case "case": {
       const types = expr.branches.map((branch) => {
         checkExprType(branch.when, env);
-        return checkExprType(branch.thenExpr, env);
+        return checkExprType(branch.then_expr, env);
       });
-      if (expr.elseExpr !== null) types.push(checkExprType(expr.elseExpr, env));
+      if (expr.else_expr !== null) types.push(checkExprType(expr.else_expr, env));
       return types.includes("number") ? "number" : (types[0] ?? "json");
     }
     case "call":
       return callType(expr, env);
+  }
+}
+
+const CAST_SQL: Readonly<Record<RegistryColumnType, string>> = {
+  int: "INTEGER",
+  number: "REAL",
+  string: "TEXT",
+  boolean: "INTEGER",
+  json: "TEXT",
+};
+
+const BIN_SQL: Readonly<Record<string, string>> = {
+  and: "AND",
+  or: "OR",
+  like: "LIKE",
+  not_like: "NOT LIKE",
+};
+
+export function emitSqlExprCore(expr: Expr): string {
+  switch (expr.k) {
+    case "col":
+      return expr.tbl !== null ? `${expr.tbl}.${expr.name}` : expr.name;
+    case "param":
+      return `:${expr.name.toLowerCase()}`;
+    case "str":
+      return `'${expr.val.replaceAll("'", "''")}'`;
+    case "num":
+      if (!Number.isFinite(expr.val))
+        failCore(DiagCode.E_VERIFY_VIEW, `non-finite numeric literal in proven view SQL: ${expr.val}`, "cell");
+      return String(expr.val);
+    case "null":
+      return "NULL";
+    case "star":
+      return "*";
+    case "paren":
+      return emitSqlExprCore(expr.expr);
+    case "not":
+      return `(NOT ${emitSqlExprCore(expr.expr)})`;
+    case "neg":
+      return `(-${emitSqlExprCore(expr.expr)})`;
+    case "bin":
+      return `(${emitSqlExprCore(expr.left)} ${BIN_SQL[expr.op] ?? expr.op} ${emitSqlExprCore(expr.right)})`;
+    case "is_null":
+      return `(${emitSqlExprCore(expr.expr)} IS ${expr.negated ? "NOT " : ""}NULL)`;
+    case "in":
+      return `(${emitSqlExprCore(expr.expr)} ${expr.negated ? "NOT " : ""}IN (${expr.items.map(emitSqlExprCore).join(", ")}))`;
+    case "call":
+      return `${expr.name}(${expr.args.map(emitSqlExprCore).join(", ")})`;
+    case "cast":
+      return `CAST(${emitSqlExprCore(expr.expr)} AS ${CAST_SQL[expr.to_type]})`;
+    case "case": {
+      const branches = expr.branches.map((b) => `WHEN ${emitSqlExprCore(b.when)} THEN ${emitSqlExprCore(b.then_expr)}`).join(" ");
+      return `(CASE ${branches}${expr.else_expr !== null ? ` ELSE ${emitSqlExprCore(expr.else_expr)}` : ""} END)`;
+    }
   }
 }

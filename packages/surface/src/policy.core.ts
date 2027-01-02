@@ -1,4 +1,3 @@
-import { type ModuleEntityKind, moduleFieldsOfCore } from "@capcli/engine";
 import {
   type CapcliVerb,
   type CliCommandSpec,
@@ -11,16 +10,15 @@ import {
   type JcsObject,
   type JcsValue,
   type ParsedCommand,
+  type ParsedSignalTarget,
   type RegistryJson,
   type RpcErrorPayload,
   type VerbResult,
   type ViewPagination,
   type ViewSpec,
-  assertClosedKeys,
   assertStrictJcs,
   canonicalizeJcs,
   cmpLex,
-  contractFail,
   createCapcliError,
   errorMessageOfCore,
   findCliFlagSpec,
@@ -29,15 +27,13 @@ import {
   isJcsObject,
   isModuleIdQualifiedCore,
   normalizeDotPath,
-  optInt,
-  optStr,
-  optStrArr,
   parseJcs,
   parseKeysetCursor,
   parseRootConfig,
   parseSignalTarget,
   parseTargetPrefix,
   resolveCommandSpec,
+  resolveModuleFieldsCore,
   resolvePartition,
   stripBearerPrefix,
   stripUndefined,
@@ -184,26 +180,21 @@ export function moduleIdsOfRegistryCore(registry: RegistryJson | null): readonly
 
 export function qualifiedModuleOwnerCore(registry: RegistryJson | null, entityId: string): string | undefined {
   if (!isModuleIdQualifiedCore(entityId)) return undefined;
-  const owner = entityId.slice(0, entityId.indexOf("__"));
-  return moduleIdsOfRegistryCore(registry).includes(owner) ? owner : undefined;
+  return resolveModuleFieldsCore(registry, "resources", entityId).module;
 }
 
-export const entityModuleOwnerCore = (registry: RegistryJson | null, kind: ModuleEntityKind, entityId: string): string | undefined =>
-  moduleFieldsOfCore(registry, kind, entityId).module;
-
-const isPrivateEntityCore = (registry: RegistryJson | null, kind: ModuleEntityKind, entityId: string, exists: boolean): boolean =>
-  exists && moduleFieldsOfCore(registry, kind, entityId).visibility === "private";
-
 export const isPrivateCellCore = (registry: RegistryJson | null, cellId: string): boolean =>
-  isPrivateEntityCore(registry, "cells", cellId, registry?.cells[cellId] !== undefined);
+  registry?.cells[cellId] !== undefined && resolveModuleFieldsCore(registry, "cells", cellId).visibility === "private";
 
 export function isPrivateViewCore(registry: RegistryJson | null, viewId: string): boolean {
-  if (registry?.views[viewId] !== undefined) return isPrivateEntityCore(registry, "views", viewId, true);
-  return isPrivateEntityCore(registry, "external_views", viewId, registry?.external_views?.[viewId] !== undefined);
+  if (registry?.views[viewId] !== undefined) return resolveModuleFieldsCore(registry, "views", viewId).visibility === "private";
+  return (
+    registry?.external_views?.[viewId] !== undefined && resolveModuleFieldsCore(registry, "external_views", viewId).visibility === "private"
+  );
 }
 
 export const isPrivateResourceCore = (registry: RegistryJson | null, resourceId: string): boolean =>
-  isPrivateEntityCore(registry, "resources", resourceId, registry?.resources[resourceId] !== undefined);
+  registry?.resources[resourceId] !== undefined && resolveModuleFieldsCore(registry, "resources", resourceId).visibility === "private";
 
 const assertExternalCallableCore = (kind: string, entityId: string, isPrivate: boolean): void => {
   if (isPrivate)
@@ -356,7 +347,7 @@ function resolvePayloadStringPath(payload: JcsObject, pathExpr: string): string 
 }
 
 type CellEntry = RegistryJson["cells"][string];
-type ParsedCellTarget = Extract<ReturnType<typeof parseTargetPrefix>, { readonly kind: "cell" }>;
+type ParsedCellTarget = Extract<ParsedSignalTarget, { readonly kind: "cell" }>;
 
 function resolveRefEdgeKey(payload: JcsObject, cell: CellEntry, keyCell: string, msg_name: string): string | undefined {
   const msgPrefix = msg_name.length > 0 ? `$.${msg_name}.` : "";
@@ -382,7 +373,7 @@ function resolveKeyCellRefKey(
 
 export function extractFenceTargetKeyCore(target: string, payload: JcsObject, viewEntry: ViewSpec, registry: RegistryJson | null): string {
   if (target.length === 0) return target;
-  let parsed: ReturnType<typeof parseTargetPrefix>;
+  let parsed: ParsedSignalTarget;
   try {
     parsed = parseSignalTarget(target);
   } catch {
@@ -393,68 +384,6 @@ export function extractFenceTargetKeyCore(target: string, payload: JcsObject, vi
   const refKey = resolveKeyCellRefKey(payload, parsed, viewEntry, cell);
   if (refKey !== undefined) return refKey;
   return resolvePartition({ parsed, concurrency: cell?.concurrency, payload }, "fence").partition_key ?? target;
-}
-
-interface LogControlParams {
-  readonly scopeKey?: string | undefined;
-  readonly cellTypes?: readonly string[] | undefined;
-  readonly limit: number;
-  readonly maxTaint: "clean" | "untrusted";
-}
-
-interface LogSnapshotControlParams extends LogControlParams {
-  readonly afterKey?: string | undefined;
-}
-
-interface LogTailControlParams extends LogControlParams {
-  readonly afterSeq: number;
-}
-
-const MAX_LOG_LIMIT = 200;
-
-const assertLogMode = (verb: string, payload: JcsObject): void => {
-  const mode = optStr(payload, "mode", { label: `${verb} payload mode` });
-  if (mode === "history")
-    fail(DiagCode.E_PERMISSION_DENIED, `${verb} mode history is not available on the control RPC; use mode state`, { culprit: "caller" });
-  if (mode !== undefined && mode !== "state") contractFail(`${verb} payload mode must be "state"`);
-};
-
-const parseCellTypes = (verb: string, payload: JcsObject): readonly string[] | undefined => {
-  const cellTypes = optStrArr(payload, "cell_types", { label: `${verb} payload cell_types` });
-  if (cellTypes !== undefined && (cellTypes.length === 0 || cellTypes.some((item) => item.length === 0)))
-    contractFail(`${verb} payload cell_types must be a non-empty array of non-empty strings`);
-  return cellTypes;
-};
-
-const parseMaxTaint = (verb: string, payload: JcsObject): "clean" | "untrusted" => {
-  const raw = optStr(payload, "max_taint", { label: `${verb} payload max_taint` });
-  if (raw !== undefined && raw !== "clean" && raw !== "untrusted") contractFail(`${verb} payload max_taint must be "clean" or "untrusted"`);
-  return raw === "untrusted" ? "untrusted" : "clean";
-};
-
-const commonFields = (verb: string, payload: JcsObject): LogControlParams => {
-  assertLogMode(verb, payload);
-  const scopeKey = optStr(payload, "scope_key", { label: `${verb} payload scope_key`, non_empty: true });
-  const cellTypes = parseCellTypes(verb, payload);
-  return {
-    ...(scopeKey !== undefined ? { scopeKey } : {}),
-    ...(cellTypes !== undefined ? { cellTypes } : {}),
-    limit: optInt(payload, "limit", { label: `${verb} payload limit`, min: 1, max: MAX_LOG_LIMIT }) ?? MAX_LOG_LIMIT,
-    maxTaint: parseMaxTaint(verb, payload),
-  };
-};
-
-export function parseLogSnapshotPayloadCore(payload: JcsObject): LogSnapshotControlParams {
-  const verb = "log.snapshot";
-  assertClosedKeys(payload, ["mode", "scope_key", "cell_types", "limit", "max_taint", "after_key"], `${verb} payload`, {});
-  const afterKey = optStr(payload, "after_key", { label: `${verb} payload after_key`, non_empty: true });
-  return { ...commonFields(verb, payload), ...(afterKey !== undefined ? { afterKey } : {}) };
-}
-
-export function parseLogTailPayloadCore(payload: JcsObject): LogTailControlParams {
-  const verb = "log.tail";
-  assertClosedKeys(payload, ["mode", "scope_key", "cell_types", "limit", "max_taint", "after_seq"], `${verb} payload`, {});
-  return { ...commonFields(verb, payload), afterSeq: optInt(payload, "after_seq", { label: `${verb} payload after_seq`, min: 0 }) ?? 0 };
 }
 
 export function toJcsObjectCore<T extends Partial<Record<keyof T, unknown>>>(value: T): JcsObject {

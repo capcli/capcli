@@ -1,26 +1,25 @@
 import {
   DiagCode,
   RESERVED_VIEW_PARAMS,
+  type RegistryColumnType,
   type RegistryViewParam,
   type SchemaNode,
-  classifySchemaField,
   cmpLex,
   failCore,
   objectEntries,
   schemaColumnType,
   schemaContainsOpaque,
   schemaLookupAtPath,
+  secretPathsCore,
 } from "@capcli/protocol";
-import { type CheckEnv, WHOLE_JSON_COLS } from "./sql-parse.core.js";
-import type { ColType, Expr, Proj, SelectAst } from "./verify.types.js";
+import { type CheckEnv, WHOLE_JSON_COLS, emitSqlExprCore, failViewCore } from "./sql-parse.core.js";
+import type { Expr, Proj, SelectAst } from "./verify.types.js";
 
 export interface ProjEntry {
   readonly proj: Proj;
-  readonly type: ColType;
+  readonly col_type: RegistryColumnType;
 }
 
-export const failViewCore: (viewId: string, remedy: string) => never = (viewId, remedy) =>
-  failCore(DiagCode.E_VERIFY_VIEW, `view ${viewId}: ${remedy}`, "cell");
 export const unwrapSqlExpr = (e: Expr): Expr => (e.k === "paren" ? unwrapSqlExpr(e.expr) : e);
 export const unwrapCast = (e: Expr): Expr => {
   const u = unwrapSqlExpr(e);
@@ -30,46 +29,12 @@ export const eqOperands = (e: Expr): readonly [Expr, Expr] | null => {
   const u = unwrapSqlExpr(e);
   return u.k === "bin" && u.op === "=" ? [unwrapSqlExpr(u.left), unwrapSqlExpr(u.right)] : null;
 };
-export const conjuncts = (e: Expr): readonly Expr[] => {
+const flattenBin = (op: string, e: Expr): readonly Expr[] => {
   const u = unwrapSqlExpr(e);
-  return u.k === "bin" && u.op === "and" ? [...conjuncts(u.left), ...conjuncts(u.right)] : [u];
+  return u.k === "bin" && u.op === op ? [...flattenBin(op, u.left), ...flattenBin(op, u.right)] : [u];
 };
 
-const exprSig = (e: Expr): string => {
-  const u = unwrapSqlExpr(e);
-  switch (u.k) {
-    case "col":
-      return `c:${u.tbl ?? ""}.${u.name}`;
-    case "param":
-      return `p:${u.name}`;
-    case "str":
-      return `s:${JSON.stringify(u.val)}`;
-    case "num":
-      return `n:${u.val}`;
-    case "null":
-      return "null";
-    case "star":
-      return "*";
-    case "not":
-      return `!(${exprSig(u.expr)})`;
-    case "neg":
-      return `-(${exprSig(u.expr)})`;
-    case "bin":
-      return `(${exprSig(u.left)}${u.op}${exprSig(u.right)})`;
-    case "is_null":
-      return `(${exprSig(u.expr)}is${u.negated ? "n" : ""}null)`;
-    case "in":
-      return `(${exprSig(u.expr)}${u.negated ? "n" : ""}in[${u.items.map(exprSig).join(",")}])`;
-    case "cast":
-      return `cast(${exprSig(u.expr)}:${u.toType})`;
-    case "case":
-      return `case(${u.branches.map((b) => `${exprSig(b.when)}->${exprSig(b.thenExpr)}`).join("|")}:${u.elseExpr ? exprSig(u.elseExpr) : ""})`;
-    case "call":
-      return `${u.name}(${u.args.map(exprSig).join(",")})`;
-    case "paren":
-      return exprSig(u.expr);
-  }
-};
+export const conjuncts = (e: Expr): readonly Expr[] => flattenBin("and", e);
 
 const isParam = (e: Expr, name: string): boolean => {
   const u = unwrapSqlExpr(e);
@@ -109,10 +74,7 @@ const optOtherMatches = (other: Expr, paramName: string): boolean => {
   return (isParamSide(lu, paramName) || isParamSide(ru, paramName)) && (isColSide(lu) || isColSide(ru));
 };
 
-const orLeaves = (e: Expr): readonly Expr[] => {
-  const u = unwrapSqlExpr(e);
-  return u.k === "bin" && u.op === "or" ? [...orLeaves(u.left), ...orLeaves(u.right)] : [u];
-};
+const orLeaves = (e: Expr): readonly Expr[] => flattenBin("or", e);
 
 const isOptNullParam = (e: Expr): string | null => {
   const u = unwrapSqlExpr(e);
@@ -142,7 +104,7 @@ const childExprs = (e: Expr): readonly Expr[] => {
   if (u.k === "not" || u.k === "neg" || u.k === "is_null" || u.k === "cast") return [u.expr];
   if (u.k === "in") return [u.expr, ...u.items];
   if (u.k === "call") return u.args;
-  if (u.k === "case") return [...u.branches.flatMap((b) => [b.when, b.thenExpr]), ...(u.elseExpr !== null ? [u.elseExpr] : [])];
+  if (u.k === "case") return [...u.branches.flatMap((b) => [b.when, b.then_expr]), ...(u.else_expr !== null ? [u.else_expr] : [])];
   return [];
 };
 
@@ -152,11 +114,11 @@ export const astNodes = (ast: SelectAst): readonly Expr[] => astExprs(ast).flatM
 
 const astExprs = (ast: SelectAst): readonly Expr[] => [
   ...ast.projs.map((p) => p.expr),
-  ...ast.onExprs,
+  ...ast.on_exprs,
   ...(ast.where !== null ? [ast.where] : []),
-  ...ast.groupBy,
+  ...ast.group_by,
   ...(ast.having !== null ? [ast.having] : []),
-  ...ast.orderBy.map((o) => o.expr),
+  ...ast.order_by.map((o) => o.expr),
   ...(ast.limit !== null ? [ast.limit] : []),
 ];
 
@@ -189,7 +151,7 @@ export function assertJsonExtractPathsCore(
     const secretHit = segments.some(
       (_, i) => schemaLookupAtPath(cellSchema, `$.${segments.slice(0, i + 1).join(".")}`)?.meta.secret === true,
     );
-    if (secretHit || classifySchemaField({ ...lookup.node, meta: lookup.meta }) === "secret") {
+    if (secretHit || secretPathsCore(lookup.node, path).length > 0) {
       failCore(
         DiagCode.E_VERIFY_VIEW,
         `view ${viewId}: json_extract path '${path}' touches @secret field; secret fields are banned from SQL`,
@@ -249,10 +211,14 @@ export function assertProjectionsCore(viewId: string, ast: SelectAst, keyDirecti
   }
 }
 
-const paramSideType = (e: Expr, allCols: Readonly<Record<string, ColType>>, cellSchema: SchemaNode | undefined): ColType | null => {
+const paramSideType = (
+  e: Expr,
+  all_cols: Readonly<Record<string, RegistryColumnType>>,
+  cellSchema: SchemaNode | undefined,
+): RegistryColumnType | null => {
   const u = unwrapSqlExpr(e);
-  if (u.k === "col") return allCols[u.name] ?? null;
-  if (u.k === "cast") return u.toType;
+  if (u.k === "col") return all_cols[u.name] ?? null;
+  if (u.k === "cast") return u.to_type;
   const path = jsonExtractPath(u);
   if (path !== null && cellSchema !== undefined) {
     const hit = schemaLookupAtPath(cellSchema, path);
@@ -265,9 +231,9 @@ const paramSideType = (e: Expr, allCols: Readonly<Record<string, ColType>>, cell
 
 const paramTypeEntries = (
   ast: SelectAst,
-  allCols: Readonly<Record<string, ColType>>,
+  all_cols: Readonly<Record<string, RegistryColumnType>>,
   cellSchema: SchemaNode | undefined,
-): readonly (readonly [string, ColType])[] =>
+): readonly (readonly [string, RegistryColumnType])[] =>
   astNodes(ast).flatMap((node) => {
     if (node.k !== "bin") return [];
     const sides = [
@@ -276,7 +242,7 @@ const paramTypeEntries = (
     ] as const;
     return sides.flatMap(([paramSide, otherSide]) => {
       if (paramSide.k !== "param") return [];
-      const t = paramSideType(otherSide, allCols, cellSchema);
+      const t = paramSideType(otherSide, all_cols, cellSchema);
       return t !== null && t !== "json" ? [[paramSide.name, t] as const] : [];
     });
   });
@@ -284,13 +250,13 @@ const paramTypeEntries = (
 export function collectViewParamsCore(
   ast: SelectAst,
   optionalParams: readonly string[],
-  allCols: Readonly<Record<string, ColType>>,
+  all_cols: Readonly<Record<string, RegistryColumnType>>,
   cellSchema: SchemaNode | undefined,
 ): readonly RegistryViewParam[] {
   const names = new Set(
     astNodes(ast).flatMap((node) => (node.k === "param" && !RESERVED_VIEW_PARAMS.includes(node.name) ? [node.name] : [])),
   );
-  const types = new Map(paramTypeEntries(ast, allCols, cellSchema));
+  const types = new Map(paramTypeEntries(ast, all_cols, cellSchema));
   const optional = new Set(optionalParams);
   return [...names]
     .sort(cmpLex)
@@ -322,28 +288,28 @@ export function assertNoWholeJsonColsCore(viewId: string, ast: SelectAst): void 
   for (const expr of astExprs(ast)) assertNoWholeJsonCol(viewId, expr, null);
 }
 
-type SourceEnv = Omit<CheckEnv, "viewId" | "aliases">;
+type SourceEnv = Omit<CheckEnv, "view_id" | "aliases">;
 
 export const buildSourceEnv = (viewId: string, ast: SelectAst): SourceEnv => {
   const single = ast.sources.length === 1;
-  const srcMap = new Map<string | null, Readonly<Record<string, ColType>>>();
-  const allCols: Record<string, ColType> = {};
+  const src_map = new Map<string | null, Readonly<Record<string, RegistryColumnType>>>();
+  const all_cols: Record<string, RegistryColumnType> = {};
   for (const s of ast.sources) {
     const srcKey = s.alias ?? (s.kind === "subquery" ? null : s.table);
-    if (!single && (srcKey === null || srcMap.has(srcKey)))
+    if (!single && (srcKey === null || src_map.has(srcKey)))
       failViewCore(viewId, `duplicate or missing table alias ${srcKey ?? "<subquery>"}`);
-    srcMap.set(srcKey, s.cols);
-    if (single) srcMap.set(null, s.cols);
-    for (const [k, v] of objectEntries(s.cols)) allCols[k] = v;
+    src_map.set(srcKey, s.cols);
+    if (single) src_map.set(null, s.cols);
+    for (const [k, v] of objectEntries(s.cols)) all_cols[k] = v;
   }
-  return { single, srcMap, allCols };
+  return { single, src_map, all_cols };
 };
 
 const hasCursorGtKey = (e: Expr, keyCol: string, keyExprSig: string): boolean => {
   const u = unwrapSqlExpr(e);
   if (u.k === "bin" && u.op === ">") {
     const lhs = unwrapSqlExpr(u.left);
-    return isParam(u.right, "cursor") && ((lhs.k === "col" && lhs.name === keyCol) || exprSig(lhs) === keyExprSig);
+    return isParam(u.right, "cursor") && ((lhs.k === "col" && lhs.name === keyCol) || emitSqlExprCore(lhs) === keyExprSig);
   }
   if (u.k === "bin" && (u.op === "and" || u.op === "or"))
     return hasCursorGtKey(u.left, keyCol, keyExprSig) || hasCursorGtKey(u.right, keyCol, keyExprSig);
@@ -357,40 +323,40 @@ const hasCursorNullCheck = (e: Expr): boolean => {
 };
 
 interface OrderTerms {
-  readonly keyCol: string;
-  readonly priorityCol: string | undefined;
+  readonly key_col: string;
+  readonly priority_col: string | undefined;
 }
 
 const parseOrderTerms = (viewId: string, ast: SelectAst): OrderTerms => {
-  const isTwoCol = ast.orderBy.length === 2;
-  const prioOrd = isTwoCol ? ast.orderBy[0] : undefined;
-  const keyOrd = isTwoCol ? ast.orderBy[1] : ast.orderBy[0];
+  const isTwoCol = ast.order_by.length === 2;
+  const prioOrd = isTwoCol ? ast.order_by[0] : undefined;
+  const keyOrd = isTwoCol ? ast.order_by[1] : ast.order_by[0];
   if (keyOrd === undefined || keyOrd.dir !== "asc" || unwrapSqlExpr(keyOrd.expr).k !== "col")
     failViewCore(viewId, "outer view requires ORDER BY [priority_col (ASC|DESC), ]<key_col> ASC");
   const prioExpr = prioOrd !== undefined ? unwrapSqlExpr(prioOrd.expr) : undefined;
   if (prioOrd !== undefined && prioExpr?.k !== "col") failViewCore(viewId, "priority ORDER BY term must be column");
-  const priorityCol = prioExpr?.k === "col" ? prioExpr.name : undefined;
+  const priority_col = prioExpr?.k === "col" ? prioExpr.name : undefined;
   const ordCol = unwrapSqlExpr(keyOrd.expr);
-  return { keyCol: ordCol.k === "col" ? ordCol.name : "", priorityCol };
+  return { key_col: ordCol.k === "col" ? ordCol.name : "", priority_col };
 };
 
 export const assertOuterCursor = (
   viewId: string,
   ast: SelectAst,
-  projEntries: readonly { readonly proj: Proj; readonly type: ColType }[],
+  projEntries: readonly ProjEntry[],
   whereConj: readonly Expr[],
-): { readonly keyCol: string; readonly priorityCol?: string | undefined } => {
-  const { keyCol, priorityCol } = parseOrderTerms(viewId, ast);
-  if (priorityCol !== undefined && !projEntries.some((e) => e.proj.alias === priorityCol))
-    failViewCore(viewId, `ORDER BY priority column ${priorityCol} must be projected`);
-  const keyProj = projEntries.find((e) => e.proj.alias === keyCol);
-  if (keyProj === undefined) failViewCore(viewId, `ORDER BY key column ${keyCol} must be projected`);
+): { readonly key_col: string; readonly priority_col?: string | undefined } => {
+  const { key_col, priority_col } = parseOrderTerms(viewId, ast);
+  if (priority_col !== undefined && !projEntries.some((e) => e.proj.alias === priority_col))
+    failViewCore(viewId, `ORDER BY priority column ${priority_col} must be projected`);
+  const keyProj = projEntries.find((e) => e.proj.alias === key_col);
+  if (keyProj === undefined) failViewCore(viewId, `ORDER BY key column ${key_col} must be projected`);
   if (ast.limit === null || !isParam(ast.limit, "limit")) failViewCore(viewId, "outer view requires LIMIT :limit");
-  const keyExprSig = exprSig(keyProj.proj.expr);
+  const keyExprSig = emitSqlExprCore(keyProj.proj.expr);
   const hasCursor = whereConj.some((c) => {
     const u = unwrapSqlExpr(c);
-    return u.k === "bin" && u.op === "or" && hasCursorNullCheck(c) && hasCursorGtKey(c, keyCol, keyExprSig);
+    return u.k === "bin" && u.op === "or" && hasCursorNullCheck(c) && hasCursorGtKey(c, key_col, keyExprSig);
   });
-  if (!hasCursor) failViewCore(viewId, `outer view requires (:cursor IS NULL OR ${keyCol} > :cursor)`);
-  return { keyCol, ...(priorityCol !== undefined ? { priorityCol } : {}) };
+  if (!hasCursor) failViewCore(viewId, `outer view requires (:cursor IS NULL OR ${key_col} > :cursor)`);
+  return { key_col, ...(priority_col !== undefined ? { priority_col } : {}) };
 };

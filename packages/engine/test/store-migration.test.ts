@@ -5,11 +5,11 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs } from "@capcli/protocol";
-import { claimNextSignals } from "../src/admit.wire.js";
+import { claimNextSignals } from "../src/claim.wire.js";
 
-import { restoreFromSnapshot } from "../src/cutover.wire.js";
+import { restoreFromSnapshot } from "../src/backup.wire.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
-import { deleteArchivedJournalRows } from "../src/journal.wire.js";
+import { deleteArchivedJournalRows } from "../src/journal-sweep.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
 import { withReadonlyViewDb } from "../src/store.wire.js";
 import { runColdCellWorker } from "../src/worker.wire.js";

@@ -37,7 +37,7 @@ interface PurityCtx {
   readonly normFile: string;
   readonly isCell: boolean;
   readonly cellName: string | undefined;
-  readonly sliceCell: string | undefined;
+  readonly slice_cell: string | undefined;
   readonly aliases: ReadonlyMap<string, AliasEntry>;
   readonly sdkNamespaces: ReadonlySet<string>;
   readonly owner: string | undefined;
@@ -80,8 +80,8 @@ const checkModuleSpec = (ctx: PurityCtx, node: ts.Node, spec: string): readonly 
       ),
     );
   }
-  if (ctx.sliceCell !== undefined && ctx.sliceCell.length > 0 && targetCell !== undefined && targetCell !== ctx.sliceCell) {
-    out.push(purityDiag(ctx.sf, node, `slice ${ctx.sliceCell} cannot import cell ${targetCell}`, DiagCode.E_VERIFY_SCOPE));
+  if (ctx.slice_cell !== undefined && ctx.slice_cell.length > 0 && targetCell !== undefined && targetCell !== ctx.slice_cell) {
+    out.push(purityDiag(ctx.sf, node, `slice ${ctx.slice_cell} cannot import cell ${targetCell}`, DiagCode.E_VERIFY_SCOPE));
   }
   if (ctx.isCell && /(?:^|\/)(?:cells|resources|scenarios|contracts)\//.test(resolved) && targetCell !== ctx.cellName) {
     out.push(purityDiag(ctx.sf, node, `cell cannot import ${spec}`));
@@ -415,7 +415,7 @@ const checkNode = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
   return [...out, ...node.getChildren(ctx.sf).flatMap((child) => checkNode(ctx, child))];
 };
 
-export function checkCellAstPurityCore(sf: ts.SourceFile, sliceCell?: string, opts?: PurityModuleOptions): readonly Diagnostic[] {
+export function checkCellAstPurityCore(sf: ts.SourceFile, slice_cell?: string, opts?: PurityModuleOptions): readonly Diagnostic[] {
   const file_path = sf.fileName;
   const normFile = normPosix(file_path);
   const cellHit = CELL_PATH_RE.exec(normFile);
@@ -438,19 +438,19 @@ export function checkCellAstPurityCore(sf: ts.SourceFile, sliceCell?: string, op
     normFile,
     isCell: !NON_CELL_RE.test(normFile),
     cellName: cellHit?.[1],
-    sliceCell,
+    slice_cell,
     aliases: collectAliasEntries(sf),
     sdkNamespaces,
     owner,
     index,
     ctxAliases: collectCtxAliasesCore(sf),
   };
-  const sliceIsModule = sliceCell !== undefined && index.by_id.has(sliceCell);
+  const sliceIsModule = slice_cell !== undefined && index.by_id.has(slice_cell);
   const sliceExcluded =
-    sliceCell !== undefined &&
-    sliceCell.length > 0 &&
-    ((sliceIsModule && owner !== sliceCell) || (!sliceIsModule && cellHit !== null && cellHit[1] !== sliceCell));
-  const sliceDiags = sliceExcluded ? [purityDiag(sf, sf, `slice ${sliceCell ?? ""} excludes ${file_path}`, DiagCode.E_VERIFY_SCOPE)] : [];
+    slice_cell !== undefined &&
+    slice_cell.length > 0 &&
+    ((sliceIsModule && owner !== slice_cell) || (!sliceIsModule && cellHit !== null && cellHit[1] !== slice_cell));
+  const sliceDiags = sliceExcluded ? [purityDiag(sf, sf, `slice ${slice_cell ?? ""} excludes ${file_path}`, DiagCode.E_VERIFY_SCOPE)] : [];
   const aliasDiags = [...ctx.aliases.entries()]
     .filter(([, entry]) => entry.member === null && FORBIDDEN_GLOBALS.includes(entry.ns))
     .map(([name, entry]) =>

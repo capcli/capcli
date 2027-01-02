@@ -20,7 +20,7 @@ import {
   resolveIoTargetUrlCore,
   resolveOutboxEndpointCore,
 } from "../src/io.core.js";
-import { executeIoOutboxRecord } from "../src/io.wire.js";
+import { executeIoOutboxItem } from "../src/io.wire.js";
 import {
   buildWebhookSignaturePayloadCore,
   deriveWebhookDedupKeyCore,
@@ -428,19 +428,19 @@ describe("io sim call", () => {
     const opSpec = resource.operations["echo"];
     if (opSpec === undefined) throw new Error("echo operation missing");
     const binding = { base_url: "https://mock.invalid", egress_hosts: [] };
-    const mock = await executeIoOutboxRecord({ host: host(settled), record, binding, spec: resource, simMode: "mock", nowMs: 1000 });
-    expect(mock.result.status).toBe("done");
-    const dry = await executeIoOutboxRecord({ host: host(settled), record, binding, spec: resource, simMode: "dry-run", nowMs: 1000 });
-    expect(dry.result.status).toBe("done");
+    const mock = await executeIoOutboxItem({ host: host(settled), record, binding, spec: resource, simMode: "mock", nowMs: 1000 });
+    expect(mock.status).toBe("done");
+    const dry = await executeIoOutboxItem({ host: host(settled), record, binding, spec: resource, simMode: "dry-run", nowMs: 1000 });
+    expect(dry.status).toBe("done");
     expect(settled.length).toBe(2);
     const { sim_mock: _omit, ...noMock } = opSpec;
     const noMockSpec = { ...resource, operations: { echo: noMock } };
-    await expect(
-      executeIoOutboxRecord({ host: host([]), record, binding, spec: noMockSpec, simMode: "mock", nowMs: 1000 }),
-    ).rejects.toThrow("missing sim_mock");
+    await expect(executeIoOutboxItem({ host: host([]), record, binding, spec: noMockSpec, simMode: "mock", nowMs: 1000 })).rejects.toThrow(
+      "missing sim_mock",
+    );
     const badMockSpec = { ...resource, operations: { echo: { ...opSpec, sim_mock: { id: 5 } } } };
     await expect(
-      executeIoOutboxRecord({ host: host([]), record, binding, spec: badMockSpec, simMode: "mock", nowMs: 1000 }),
+      executeIoOutboxItem({ host: host([]), record, binding, spec: badMockSpec, simMode: "mock", nowMs: 1000 }),
     ).rejects.toThrow();
   });
 });

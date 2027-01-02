@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openEngineStore, readRuntimeMeta } from "@capcli/engine";
-import { readLatestBundleSha } from "../src/data.wire.js";
+import { readLatestBundleSha } from "../src/bundle-export.wire.js";
 import { dispatchVerb } from "../src/dispatch.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
 import type { LocalSurfaceContext } from "../src/surface.types.js";
@@ -37,7 +37,7 @@ export default cell("note").doc("Tenant note cell.").summary("Notes").partitione
 `;
 
 const noRpc = {
-  invokeControlVerb: async (): Promise<never> => {
+  invoke_control_verb: async (): Promise<never> => {
     throw new Error("no rpc in grant verified bundle test");
   },
 };
@@ -65,11 +65,11 @@ describe("permit grant against latest verified staged bundle", () => {
     roots.push(ws);
     const ctx: LocalSurfaceContext = {
       mode: "local",
-      workspaceDir: ws,
-      stateDir: join(ws, ".capcli"),
-      storePath: join(ws, ".capcli", "private", "capcli.db"),
-      isTty: false,
-      hostUid: process.getuid?.(),
+      workspace_dir: ws,
+      state_dir: join(ws, ".capcli"),
+      store_path: join(ws, ".capcli", "private", "capcli.db"),
+      is_tty: false,
+      host_uid: process.getuid?.(),
     };
     const init = await runInitVerb(ctx, { seed: true }, [], noRpc);
     expect(init.ok).toBe(true);
@@ -95,7 +95,7 @@ describe("permit grant against latest verified staged bundle", () => {
       return sha;
     };
     const meta = () => {
-      const store = openEngineStore(ctx.storePath, { kind: "existing", workspaceDir: ws, stateDir: ctx.stateDir });
+      const store = openEngineStore(ctx.store_path, { kind: "existing", workspace_dir: ws, state_dir: ctx.state_dir });
       try {
         return readRuntimeMeta(store);
       } finally {
@@ -115,7 +115,7 @@ describe("permit grant against latest verified staged bundle", () => {
     rmSync(join(ws, "cells", "doc.ts"));
     const sha2 = await verify();
     expect(sha2).not.toBe(sha1);
-    const bundlesDir = join(ctx.stateDir, "public", "bundles");
+    const bundlesDir = join(ctx.state_dir, "public", "bundles");
     expect(
       readdirSync(bundlesDir)
         .filter((name) => /^[0-9a-f]{64}$/.test(name))

@@ -134,7 +134,7 @@ describe("store open integrity", () => {
   test("eager must-exist open creates no files and throws typed uninitialized at open", () => {
     const dir = makeDir("lazy");
     const dbPath = join(dir, "private", "capcli.db");
-    expect(codeOf(() => openEngineStore(dbPath, { kind: "bootstrap", mustExist: true }))).toBe(DiagCode.E_NEEDS_INPUT);
+    expect(codeOf(() => openEngineStore(dbPath, { kind: "bootstrap", must_exist: true }))).toBe(DiagCode.E_NEEDS_INPUT);
     expect(existsSync(dbPath)).toBe(false);
     expect(existsSync(join(dir, "private"))).toBe(false);
   });

@@ -29,6 +29,7 @@ import {
 import { readPayloadText, sha256Hex } from "@capcli/runtime";
 import { type JsonObject, type ScopeMetadata, type TransportInvocationInput, ViewSigError } from "@dyffr/contracts";
 import { parseToken } from "@dyffr/viewsig";
+import { createSurfaceBusClient } from "./bus.wire.js";
 import {
   assertExternalViewQueryableCore,
   assertFieldsKnownCore,
@@ -38,8 +39,7 @@ import {
   toJcsObjectCore,
 } from "./policy.core.js";
 import { CAPS_VIEW_ENTRY, computeSnapshotSha, toCapsSyncEntitiesCore } from "./projection.core.js";
-import { buildCapsSnapshot, loadWorkspaceSnapshot } from "./projection.wire.js";
-import { createSurfaceBusClient } from "./rpc.wire.js";
+import { buildCapsSnapshot } from "./projection.wire.js";
 import type { CapcliTransportDeps, EmitPreFlightResult, SyncCycleActor } from "./surface.types.js";
 import { buildSyncCryptoProvider } from "./sync-cache.wire.js";
 import { checkEmitIfState, runEntitySyncCycle, runQueryEntitySyncCycle } from "./sync-read.wire.js";
@@ -50,6 +50,7 @@ import {
   resolveRegisteredViewEntryCore,
   scalarFenceColsCore,
 } from "./sync.core.js";
+import { loadWorkspaceSnapshot } from "./workspace-snapshot.wire.js";
 
 export async function runCapsSyncCycle(args: {
   readonly deps: CapcliTransportDeps;
@@ -185,7 +186,7 @@ export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult>
     loadSnapshot: () =>
       loadWorkspaceSnapshot({
         store: deps.store,
-        stateDir: deps.stateDir,
+        state_dir: deps.state_dir,
         viewId,
         scopeKey,
         params,
@@ -205,9 +206,9 @@ interface ExternalQueryInput extends SyncCycleActor {
 }
 
 async function routeQuery(deps: CapcliTransportDeps, req: QueryRouteRequest): Promise<QueryRouteResult> {
-  if (deps.supervisor !== undefined) return deps.supervisor.queryRoute(req);
+  if (deps.supervisor !== undefined) return deps.supervisor.query_route(req);
   try {
-    return await createSurfaceBusClient(deps.stateDir).queryRoute(req);
+    return await createSurfaceBusClient(deps.state_dir).query_route(req);
   } catch (err) {
     const code = extractErrCode(err);
     if (code !== undefined && code !== DiagCode.E_IO_UPSTREAM) throw err;
@@ -222,8 +223,8 @@ async function routeQuery(deps: CapcliTransportDeps, req: QueryRouteRequest): Pr
 async function assertNoVaultLeakViaIoServer(deps: CapcliTransportDeps, text: string): Promise<void> {
   const leaked =
     deps.supervisor !== undefined
-      ? (await deps.supervisor.vaultScan(text)).leaked
-      : (await createSurfaceBusClient(deps.stateDir).vaultScan({ text })).leaked;
+      ? (await deps.supervisor.vault_scan(text)).leaked
+      : (await createSurfaceBusClient(deps.state_dir).vault_scan({ text })).leaked;
   if (leaked)
     fail(DiagCode.E_SECRET_LEAK, "external view rows contain a vault secret literal; quarantined by surface leak scan", {
       culprit: "engine",
@@ -298,16 +299,16 @@ function resolveEmitFencePayload(input: {
   readonly rawPayload: JcsObject[string] | undefined;
   readonly fixtureName: JcsObject[string] | undefined;
   readonly target: string;
-  readonly workspaceDir: string;
+  readonly workspace_dir: string;
   readonly registry: RegistryJson | null;
   readonly remote: boolean;
 }): JcsObject {
-  const { rawPayload, fixtureName, target, workspaceDir, registry, remote } = input;
+  const { rawPayload, fixtureName, target, workspace_dir, registry, remote } = input;
   if (typeof rawPayload === "string" && rawPayload.length > 0) {
     if (remote && rawPayload.startsWith("@")) {
       fail(DiagCode.E_CONTRACT_VIOLATION, "remote emit cannot reference server @file payloads", { culprit: "caller" });
     }
-    const text = rawPayload.startsWith("@") ? readPayloadText(rawPayload.slice(1), workspaceDir) : rawPayload;
+    const text = rawPayload.startsWith("@") ? readPayloadText(rawPayload.slice(1), workspace_dir) : rawPayload;
     return assertJcsObject(parseJcs(text));
   }
   if (isJcsObject(rawPayload)) return rawPayload;
@@ -336,7 +337,7 @@ export async function checkEmitPreFlight(
     rawPayload: input.args["payload"],
     fixtureName: input.args["fixture"],
     target,
-    workspaceDir: deps.workspaceDir,
+    workspace_dir: deps.workspace_dir,
     registry,
     remote: deps.mode === "remote",
   });
@@ -346,8 +347,8 @@ export async function checkEmitPreFlight(
   if (scope === null || scope.length === 0) {
     throw new ViewSigError("INVALID_TOKEN", "--if-state token missing scope");
   }
-  const syncDb = deps.syncDbHandle;
-  const scopeMeta = syncDb.getScopeMeta(scope);
+  const sync_db = deps.sync_db_handle;
+  const scopeMeta = sync_db.getScopeMeta(scope);
   if (scopeMeta === null) {
     throw new ViewSigError("SCOPE_MISMATCH", `unknown scope ${scope}`);
   }
@@ -360,11 +361,11 @@ export async function checkEmitPreFlight(
   const scopedParams = extractScopeParamsCore(scopeMeta);
   return checkEmitIfState({
     session: {
-      protocolVer: deps.syncDb.protocolVer,
+      protocol_ver: deps.sync_db.protocol_ver,
       principal,
       scopeKey,
-      crypto: await buildSyncCryptoProvider(deps.syncDbHandle),
-      syncDb,
+      crypto: await buildSyncCryptoProvider(deps.sync_db_handle),
+      sync_db: sync_db,
       active_bundle_sha: meta.active_bundle_sha ?? "",
     },
     tok,
@@ -377,7 +378,7 @@ export async function checkEmitPreFlight(
     loadSnapshot: () =>
       loadWorkspaceSnapshot({
         store: deps.store,
-        stateDir: deps.stateDir,
+        state_dir: deps.state_dir,
         viewId: scopeMeta.command,
         scopeKey,
         params: scopedParams,

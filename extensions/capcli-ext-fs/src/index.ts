@@ -30,7 +30,6 @@ export type {
 export { asFsDiagError, type RpcInvoker, type RpcVerb } from "./transport.core.js";
 export { FsDiagError, type FsDiagErrorOptions } from "./errno.core.js";
 export { decodeBundleSchema, isPickFieldClass, isSnakeName, isStripFieldClass, projectDoc, projectViewRow } from "./schema.core.js";
-export type { BundleCellSchema, BundleMessageSchema, BundleSchema, BundleViewSchema } from "@capcli/protocol";
 export {
   DEFAULT_MAX_INDEX_ROWS,
   FsStateIndex,

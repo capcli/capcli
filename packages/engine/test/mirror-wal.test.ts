@@ -13,7 +13,7 @@ import { checkpointSqliteTruncate } from "../src/mirror.wire.js";
 import { claimMirrorOnBoot, initMirrorSeed, readS3CredentialsFromEnv, shipWalChunks } from "../src/mirror.wire.js";
 import { disableWalAutocheckpoint, withStoreDb } from "../src/store.wire.js";
 
-const s3Deps = (): S3Deps => ({ credentials: readS3CredentialsFromEnv(), nowMs: () => 1_700_000_000_000 });
+const s3Deps = (): S3Deps => ({ credentials: readS3CredentialsFromEnv(), now_ms: () => 1_700_000_000_000 });
 
 const tmpRoots: string[] = [];
 const makeDir = (label: string): string => {

@@ -23,7 +23,7 @@ export {
   readOptionalTextFile,
   readTextFile,
   removeTree,
-  rename,
+  renameWithRetry,
   resolveCanonicalPath,
   stat,
   unlinkFile,
@@ -36,6 +36,7 @@ export {
   writePrivateKeyFileAtomic,
   writeTextFile,
 } from "./fs.adapter.js";
+export type { FileStat } from "./fs.adapter.js";
 
 export {
   isAbsolutePath,
@@ -124,8 +125,8 @@ export type { ServerSpawnDeps, ServerSpawnInput, ServerSpawnPlan } from "./serve
 export {
   afterMs,
   awaitShutdownStop,
+  bunExecutableOrThrow,
   currentCwd,
-  currentExecPath,
   currentPid,
   currentPlatform,
   everyMs,

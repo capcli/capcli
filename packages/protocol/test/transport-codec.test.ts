@@ -42,7 +42,7 @@ describe("diagnostic ABI", () => {
     expect(DIAGNOSTIC_CODES).toHaveLength(44);
     expect(new Set(DIAGNOSTIC_CODES).size).toBe(44);
     expect(DIAGNOSTIC_CODES).toContain(DiagCode.E_SANDBOX_UNAVAILABLE);
-    expect(DIAGNOSTIC_META[DiagCode.E_SANDBOX_UNAVAILABLE][0]).toBe("worker");
+    expect(DIAGNOSTIC_META[DiagCode.E_SANDBOX_UNAVAILABLE].domain).toBe("worker");
     expect(getDiagnosticExitCode(DiagCode.E_SCOPE_DENIED)).toBe(1);
     for (const code of [DiagCode.E_STALE_FENCE, DiagCode.E_CAS_DRIFT, DiagCode.E_HIDDEN_TARGET, DiagCode.E_FIELD_MASKED])
       expect(getDiagnosticExitCode(code), code).toBe(EXIT_CODES.CONFLICT);

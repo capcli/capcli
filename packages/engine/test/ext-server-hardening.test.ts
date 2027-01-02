@@ -285,10 +285,10 @@ describe("sink spawn, heartbeat health, and routing", () => {
     const binPath = writeSinkBin(dir, SINK_SCRIPT);
     const store = openStore(dir);
     const bus = createKernelBus(store, {
-      stateDir: dir,
+      state_dir: dir,
       profile: "embedded",
       servers: [sinkConfig(binPath, { env: { OTEL_ENDPOINT: "https://example.invalid" }, max_mem_mb: 4096 })],
-      requestTimeoutMs: 2_000,
+      request_timeout_ms: 2_000,
     });
     try {
       await bus.start();
@@ -329,18 +329,18 @@ describe("sink spawn, heartbeat health, and routing", () => {
     const binPath = writeSinkBin(dir, script);
     const store = openStore(dir);
     const bus = createKernelBus(store, {
-      stateDir: dir,
+      state_dir: dir,
       profile: "embedded",
       servers: [sinkConfig(binPath, { max_restart_attempts: 1 })],
     });
     try {
       await bus.start();
-      await waitFor("restart exhausted", () => (bus.servers()[0]?.restartAttempts ?? 0) >= 2);
+      await waitFor("restart exhausted", () => (bus.servers()[0]?.restart_attempts ?? 0) >= 2);
       await sleepMs(300);
       const entry = bus.servers()[0];
       expect(entry?.status).toBe("down");
-      expect(entry?.lastExitCode).toBe(7);
-      expect(typeof entry?.lastCrashAt).toBe("number");
+      expect(entry?.last_exit_code).toBe(7);
+      expect(typeof entry?.last_crash_at).toBe("number");
       const spawns = readFileSync(join(dir, "private", "servers", "audit", "spawns"), "utf8")
         .trim()
         .split("\n");
@@ -363,7 +363,7 @@ describe("sink spawn, heartbeat health, and routing", () => {
       const linkPath = join(dir, "audit-link.js");
       symlinkSync(binPath, linkPath);
       const symlinkBus = createKernelBus(store, {
-        stateDir: dir,
+        state_dir: dir,
         profile: "embedded",
         servers: [sinkConfig(binPath, { bin: linkPath })],
       });
@@ -371,7 +371,7 @@ describe("sink spawn, heartbeat health, and routing", () => {
       await symlinkBus.stop();
 
       const bareBus = createKernelBus(store, {
-        stateDir: dir,
+        state_dir: dir,
         profile: "embedded",
         servers: [sinkConfig(binPath, { bin: "@capcli/ext-audit" })],
       });
@@ -379,7 +379,7 @@ describe("sink spawn, heartbeat health, and routing", () => {
       await bareBus.stop();
 
       const shaBus = createKernelBus(store, {
-        stateDir: dir,
+        state_dir: dir,
         profile: "embedded",
         servers: [sinkConfig(binPath, { bin_sha256: "0".repeat(64) })],
       });
@@ -395,19 +395,19 @@ describe("sink spawn, heartbeat health, and routing", () => {
     const binPath = writeSinkBin(dir, SINK_SCRIPT);
     const store = openStore(dir);
     const supervisor = await startServerSupervisor({
-      stateDir: dir,
-      workspaceDir: dir,
+      state_dir: dir,
+      workspace_dir: dir,
       profile: "embedded",
       servers: [sinkConfig(binPath)],
-      spawnDefaults: false,
+      spawn_defaults: false,
       store,
-      commitSeq: () => 0,
+      commit_seq: () => 0,
     });
     try {
       await waitFor("supervisor sink projection", async () => (await supervisor.projections())[0]?.status === "degraded");
       const projections = await supervisor.projections();
       expect(projections[0]).toMatchObject({ id: "audit", quarantined_count: 2, degraded: true });
-      const routed = await supervisor.queryRoute({ provider: "audit", view: "x", scope_key: "tenant", params: {} }).then(
+      const routed = await supervisor.query_route({ provider: "audit", view: "x", scope_key: "tenant", params: {} }).then(
         () => "NO_ERROR",
         (err: unknown) => (err instanceof CapcliDomainError ? err.diagnostic.code : "RAW"),
       );
@@ -430,26 +430,26 @@ describe("sink spawn, heartbeat health, and routing", () => {
     const store = openStore(dir);
     try {
       const linked = await startServerSupervisor({
-        stateDir: dir,
-        workspaceDir: dir,
+        state_dir: dir,
+        workspace_dir: dir,
         profile: "embedded",
         servers: [sinkConfig(realPath)],
-        spawnDefaults: false,
+        spawn_defaults: false,
         store,
-        commitSeq: () => 0,
+        commit_seq: () => 0,
       }).then(
         () => "NO_ERROR",
         (err: unknown) => (err instanceof Error ? err.message : String(err)),
       );
       expect(linked).toContain("symlink");
       const bare = await startServerSupervisor({
-        stateDir: dir,
-        workspaceDir: dir,
+        state_dir: dir,
+        workspace_dir: dir,
         profile: "embedded",
         servers: [sinkConfig(realPath, { bin: "@capcli/ext-audit" })],
-        spawnDefaults: false,
+        spawn_defaults: false,
         store,
-        commitSeq: () => 0,
+        commit_seq: () => 0,
       }).then(
         () => "NO_ERROR",
         (err: unknown) => (err instanceof Error ? err.message : String(err)),
@@ -468,13 +468,13 @@ describe("supervisor bin resolution rejections", () => {
     const store = openStore(dir);
     const attempt = async (servers: readonly ServerConfig[]): Promise<string> =>
       startServerSupervisor({
-        stateDir: dir,
-        workspaceDir: dir,
+        state_dir: dir,
+        workspace_dir: dir,
         profile: "embedded",
         servers,
-        spawnDefaults: false,
+        spawn_defaults: false,
         store,
-        commitSeq: () => 0,
+        commit_seq: () => 0,
       }).then(
         async (supervisor) => {
           await supervisor.stop();
@@ -501,7 +501,7 @@ describe("log tail and view registration contracts", () => {
   test("log.tail validates outcomes, mode, and meta_tags; valid filters pass", async () => {
     const dir = makeDir();
     const store = openStore(dir);
-    const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers: [] });
+    const bus = createKernelBus(store, { state_dir: dir, profile: "embedded", servers: [] });
     try {
       await expect(bus.handle("log.tail", { after_seq: 0, limit: 5, mode: "state", outcomes: ["bogus"] })).rejects.toThrow(
         "must be one of",
@@ -541,7 +541,7 @@ describe("log tail and view registration contracts", () => {
       read_after_write: false,
       max_restart_attempts: 1,
     };
-    const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers: [view] });
+    const bus = createKernelBus(store, { state_dir: dir, profile: "embedded", servers: [view] });
     try {
       bus.registerEmbedded("graph", {
         "query.route": async () => ({
@@ -572,12 +572,12 @@ describe("log tail and view registration contracts", () => {
       return frameValue(await ipcSocketRequest(busSocketPath(dir), frame, createIpcFrameCodec(), 2_000));
     };
     const first = await startServerSupervisor({
-      stateDir: dir,
-      workspaceDir: dir,
+      state_dir: dir,
+      workspace_dir: dir,
       profile: "embedded",
       servers: [],
-      spawnDefaults: false,
-      commitSeq: () => 0,
+      spawn_defaults: false,
+      commit_seq: () => 0,
     });
     try {
       expect(await claimViaSocket(first.token)).toMatchObject({ id: "claim1", ok: true, result: { leases: [] } });
@@ -585,12 +585,12 @@ describe("log tail and view registration contracts", () => {
       await first.stop();
     }
     const second = await startServerSupervisor({
-      stateDir: dir,
-      workspaceDir: dir,
+      state_dir: dir,
+      workspace_dir: dir,
       profile: "embedded",
       servers: [],
-      spawnDefaults: false,
-      commitSeq: () => 0,
+      spawn_defaults: false,
+      commit_seq: () => 0,
     });
     try {
       expect(await claimViaSocket(second.token)).toMatchObject({ id: "claim1", ok: true, result: { leases: [] } });

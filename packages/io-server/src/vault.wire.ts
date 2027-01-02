@@ -51,11 +51,11 @@ export const decodeVaultKey = (raw: string, label: string): Uint8Array => {
   return out;
 };
 
-const vaultKeyFilePath = (stateDir: string): string => `${stateDir}/private/keys/vault.key`;
-const vaultRootOf = (stateDir: string): string => `${stateDir}/private/vault`;
+const vaultKeyFilePath = (state_dir: string): string => `${state_dir}/private/keys/vault.key`;
+const vaultRootOf = (state_dir: string): string => `${state_dir}/private/vault`;
 
-export const readVaultKeyFile = (stateDir: string): Uint8Array | null => {
-  const keyPath = vaultKeyFilePath(stateDir);
+export const readVaultKeyFile = (state_dir: string): Uint8Array | null => {
+  const keyPath = vaultKeyFilePath(state_dir);
   if (!pathExists(keyPath)) return null;
   assertPrivateKeyFileMode(keyPath, "vault key file");
   let text = "";
@@ -67,11 +67,11 @@ export const readVaultKeyFile = (stateDir: string): Uint8Array | null => {
   return decodeVaultKey(text, "vault key file");
 };
 
-export function ensureVaultKeyFile(stateDir: string): string {
-  const keyPath = vaultKeyFilePath(stateDir);
+export function ensureVaultKeyFile(state_dir: string): string {
+  const keyPath = vaultKeyFilePath(state_dir);
   if (pathExists(keyPath)) {
     assertPrivateKeyFileMode(keyPath, "vault key file");
-    readVaultKeyFile(stateDir);
+    readVaultKeyFile(state_dir);
     return keyPath;
   }
   ensureDir(parentDir(keyPath), { mode: 0o700 });
@@ -80,13 +80,13 @@ export function ensureVaultKeyFile(stateDir: string): string {
   } catch (err) {
     if (extractErrCode(err) !== "EEXIST") throw err;
     assertPrivateKeyFileMode(keyPath, "vault key file");
-    readVaultKeyFile(stateDir);
+    readVaultKeyFile(state_dir);
   }
   return keyPath;
 }
 
-export function listVaultFileRefs(stateDir: string): readonly string[] {
-  const root = vaultRootOf(stateDir);
+export function listVaultFileRefs(state_dir: string): readonly string[] {
+  const root = vaultRootOf(state_dir);
   if (!pathExists(root)) return [];
   const files: string[] = [];
   walkDir(root, (entry) => {
@@ -176,7 +176,7 @@ const resolveEnvSecret = (rel: string, ref: VaultRef): string | undefined => {
   return raw;
 };
 
-function loadVaultKeys(stateDir: string): VaultKeys | null {
+function loadVaultKeys(state_dir: string): VaultKeys | null {
   const envKey = readEnvVarStrict(
     "CAPCLI_VAULT_KEY",
     "set it to base64-encoded 32 bytes, point at <state>/private/keys/vault.key, or unset it",
@@ -185,7 +185,7 @@ function loadVaultKeys(stateDir: string): VaultKeys | null {
     "CAPCLI_VAULT_KEY_PREVIOUS",
     "set it to the previous base64-encoded 32-byte key during rotation, or unset it",
   );
-  const currentBytes = envKey !== undefined ? decodeVaultKey(envKey, "CAPCLI_VAULT_KEY") : readVaultKeyFile(stateDir);
+  const currentBytes = envKey !== undefined ? decodeVaultKey(envKey, "CAPCLI_VAULT_KEY") : readVaultKeyFile(state_dir);
   if (currentBytes === null) {
     if (previousRaw !== undefined)
       throw fail(
@@ -218,28 +218,27 @@ const assertVaultBackendKeyReady = (backend: VaultBackend, keys: VaultKeys | nul
     );
 };
 
-const vaultContextOf = (stateDir: string, opts: VaultOptions): { readonly keys: VaultKeys | null; readonly backend: VaultBackend } => {
-  const keys = loadVaultKeys(stateDir);
+type VaultContext = { readonly keys: VaultKeys | null; readonly backend: VaultBackend };
+
+const vaultContextOf = (state_dir: string, opts: VaultOptions): VaultContext => {
+  const keys = loadVaultKeys(state_dir);
   const backend = resolveVaultBackend(opts, keys);
   assertVaultBackendKeyReady(backend, keys);
   return { keys, backend };
 };
 
-const aesContextOf = (
-  stateDir: string,
-  opts: VaultOptions,
-): { readonly context: ReturnType<typeof vaultContextOf>; readonly aesKeys: VaultKeys | null } => {
-  const context = vaultContextOf(stateDir, opts);
+const aesContextOf = (state_dir: string, opts: VaultOptions): { readonly context: VaultContext; readonly aesKeys: VaultKeys | null } => {
+  const context = vaultContextOf(state_dir, opts);
   return { context, aesKeys: context.backend === "aes256gcm" ? context.keys : null };
 };
 
-type VaultRefsArgs = readonly [vaultRefs: readonly VaultRef[], stateDir: string, opts: VaultOptions, cache: VaultCache];
+type VaultRefsArgs = readonly [vaultRefs: readonly VaultRef[], state_dir: string, opts: VaultOptions, cache: VaultCache];
 
-const vaultCacheKeyOf = (stateDir: string, ref: VaultRef, backend: VaultBackend, keys: VaultKeys | null): string =>
-  `${stateDir}\0${ref}\0${backend}\0${keys?.current.id ?? "nokey"}\0${keys?.previous?.id ?? ""}`;
+const vaultCacheKeyOf = (state_dir: string, ref: VaultRef, backend: VaultBackend, keys: VaultKeys | null): string =>
+  `${state_dir}\0${ref}\0${backend}\0${keys?.current.id ?? "nokey"}\0${keys?.previous?.id ?? ""}`;
 
 type RewriteVaultSecretInput = {
-  readonly stateDir: string;
+  readonly state_dir: string;
   readonly rel: string;
   readonly value: string;
   readonly keys: VaultKeys;
@@ -248,16 +247,16 @@ type RewriteVaultSecretInput = {
 };
 
 const rewriteEncryptedVaultSecret = (input: RewriteVaultSecretInput): string => {
-  const { stateDir, rel, value, keys, cacheKey, cache } = input;
+  const { state_dir, rel, value, keys, cacheKey, cache } = input;
   const encrypted = encryptVaultSecret(value, rel, keys);
-  writeConfinedFile(vaultRootOf(stateDir), rel, encrypted, { mode: 0o600, dirMode: 0o700 });
-  cache.secrets.set(cacheKey, { value, fingerprint: fingerprintVaultFile(`${vaultRootOf(stateDir)}/${rel}`, encrypted) });
+  writeConfinedFile(vaultRootOf(state_dir), rel, encrypted, { mode: 0o600, dirMode: 0o700 });
+  cache.secrets.set(cacheKey, { value, fingerprint: fingerprintVaultFile(`${vaultRootOf(state_dir)}/${rel}`, encrypted) });
   leakFormsOf(cache.leakForms, value);
   return value;
 };
 
 type ResolveVaultFileSecretInput = {
-  readonly stateDir: string;
+  readonly state_dir: string;
   readonly ref: VaultRef;
   readonly rel: string;
   readonly backend: VaultBackend;
@@ -265,9 +264,9 @@ type ResolveVaultFileSecretInput = {
   readonly cache: VaultCache;
 };
 
-const readVaultFileBytesOrNull = (stateDir: string, rel: string): Uint8Array | null => {
+const readVaultFileBytesOrNull = (state_dir: string, rel: string): Uint8Array | null => {
   try {
-    return readConfinedBytes(vaultRootOf(stateDir), rel, MAX_VAULT_FILE_BYTES);
+    return readConfinedBytes(vaultRootOf(state_dir), rel, MAX_VAULT_FILE_BYTES);
   } catch (err) {
     if (isEnoent(err)) return null;
     throw err;
@@ -275,16 +274,16 @@ const readVaultFileBytesOrNull = (stateDir: string, rel: string): Uint8Array | n
 };
 
 const resolveVaultFileSecret = (input: ResolveVaultFileSecretInput): string => {
-  const { stateDir, ref, rel, backend, keys, cache } = input;
+  const { state_dir, ref, rel, backend, keys, cache } = input;
   assertVaultBackendKeyReady(backend, keys);
-  const bytes = readVaultFileBytesOrNull(stateDir, rel);
+  const bytes = readVaultFileBytesOrNull(state_dir, rel);
   if (bytes === null)
     throw fail(
       DiagCode.E_MISSING_SECRET,
       `missing vault secret ${ref}; provision it with: capcli permit secret-set ${ref} < secret_file, or set ${primaryVaultEnvKeyCore(rel)}`,
     );
-  const cacheKey = vaultCacheKeyOf(stateDir, ref, backend, keys);
-  const fingerprint = fingerprintVaultFile(`${vaultRootOf(stateDir)}/${rel}`, bytes);
+  const cacheKey = vaultCacheKeyOf(state_dir, ref, backend, keys);
+  const fingerprint = fingerprintVaultFile(`${vaultRootOf(state_dir)}/${rel}`, bytes);
   const cached = readVaultCacheCore(cache, cacheKey, fingerprint);
   if (cached !== null) {
     leakFormsOf(cache.leakForms, cached);
@@ -294,7 +293,7 @@ const resolveVaultFileSecret = (input: ResolveVaultFileSecretInput): string => {
     const decrypted = decryptVaultSecret(bytes, rel, keys);
     if (decrypted.value.length === 0) throw fail(DiagCode.E_MISSING_SECRET, `missing vault secret ${ref}`);
     if (decrypted.usedPreviousKey && keys !== null)
-      return rewriteEncryptedVaultSecret({ stateDir, rel, value: decrypted.value, keys, cacheKey, cache });
+      return rewriteEncryptedVaultSecret({ state_dir, rel, value: decrypted.value, keys, cacheKey, cache });
     cache.secrets.set(cacheKey, { value: decrypted.value, fingerprint });
     leakFormsOf(cache.leakForms, decrypted.value);
     return decrypted.value;
@@ -317,8 +316,8 @@ const resolveVaultFileSecret = (input: ResolveVaultFileSecretInput): string => {
   return value;
 };
 
-const assertNoEnvVaultFileCollision = (stateDir: string, ref: VaultRef, rel: string): void => {
-  if (readVaultFileBytesOrNull(stateDir, rel) === null) return;
+const assertNoEnvVaultFileCollision = (state_dir: string, ref: VaultRef, rel: string): void => {
+  if (readVaultFileBytesOrNull(state_dir, rel) === null) return;
   throw fail(
     DiagCode.E_CONTRACT_VIOLATION,
     `${primaryVaultEnvKeyCore(rel)} collides with existing vault_file for ${ref}; unset the env secret or remove the vault file, never shadow one with the other`,
@@ -326,23 +325,23 @@ const assertNoEnvVaultFileCollision = (stateDir: string, ref: VaultRef, rel: str
 };
 
 export function resolveVaultSecretsWithSources(...args: VaultRefsArgs): ResolvedVaultSecrets {
-  const [vaultRefs, stateDir, opts, cache] = args;
+  const [vaultRefs, state_dir, opts, cache] = args;
   const rels = vaultRefs.map((ref) => vaultRelPathOf(ref));
-  const { keys, backend } = vaultContextOf(stateDir, opts);
+  const { keys, backend } = vaultContextOf(state_dir, opts);
   const values: Record<string, string> = {};
   const sources: Record<string, VaultSecretSource> = {};
   vaultRefs.forEach((ref, i) => {
     const rel = rels[i] ?? vaultRelPathOf(ref);
     const envValue = resolveEnvSecret(rel, ref);
     if (envValue !== undefined) {
-      assertNoEnvVaultFileCollision(stateDir, ref, rel);
+      assertNoEnvVaultFileCollision(state_dir, ref, rel);
       values[ref] = envValue;
       sources[ref] = "env";
       leakFormsOf(cache.leakForms, envValue);
       logEnvSecretSourceOnce(cache, ref, backend);
       return;
     }
-    values[ref] = resolveVaultFileSecret({ stateDir, ref, rel, backend, keys, cache });
+    values[ref] = resolveVaultFileSecret({ state_dir, ref, rel, backend, keys, cache });
     sources[ref] = "vault_file";
   });
   return { values, sources };
@@ -352,9 +351,9 @@ export function resolveVaultSecrets(...args: VaultRefsArgs): Readonly<Record<str
   return resolveVaultSecretsWithSources(...args).values;
 }
 
-function assertVaultKeyMatchesExisting(stateDir: string, keys: VaultKeys): void {
-  for (const rel of listVaultFileRefs(stateDir)) {
-    const bytes = readVaultFileBytesOrNull(stateDir, rel);
+function assertVaultKeyMatchesExisting(state_dir: string, keys: VaultKeys): void {
+  for (const rel of listVaultFileRefs(state_dir)) {
+    const bytes = readVaultFileBytesOrNull(state_dir, rel);
     if (bytes === null || !isEncryptedVaultBytesCore(bytes)) continue;
     try {
       decryptVaultSecret(bytes, rel, keys);
@@ -369,8 +368,8 @@ function assertVaultKeyMatchesExisting(stateDir: string, keys: VaultKeys): void 
   }
 }
 
-export function writeVaultSecret(stateDir: string, vaultRef: VaultRef, secretValue: string, opts: VaultOptions, cache: VaultCache): void {
-  const lock = acquireExclusiveFileLock(joinPath(stateDir, "private", "vault-write.lock"));
+export function writeVaultSecret(state_dir: string, vaultRef: VaultRef, secretValue: string, opts: VaultOptions, cache: VaultCache): void {
+  const lock = acquireExclusiveFileLock(joinPath(state_dir, "private", "vault-write.lock"));
   try {
     if (secretValue.length === 0) throw fail(DiagCode.E_CONTRACT_VIOLATION, `empty secret for ${vaultRef}`);
     if (utf8Bytes(secretValue).byteLength > MAX_SECRET_BYTES)
@@ -381,19 +380,19 @@ export function writeVaultSecret(stateDir: string, vaultRef: VaultRef, secretVal
         DiagCode.E_CONTRACT_VIOLATION,
         `${primaryVaultEnvKeyCore(rel)} is set for ${vaultRef}; unset the env secret before writing a vault_file for the same ref`,
       );
-    const { context, aesKeys } = aesContextOf(stateDir, opts);
-    if (aesKeys !== null) assertVaultKeyMatchesExisting(stateDir, aesKeys);
+    const { context, aesKeys } = aesContextOf(state_dir, opts);
+    if (aesKeys !== null) assertVaultKeyMatchesExisting(state_dir, aesKeys);
     const bytes = aesKeys !== null ? encryptVaultSecret(secretValue, rel, aesKeys) : utf8Bytes(secretValue);
-    writeConfinedFile(vaultRootOf(stateDir), rel, bytes, { mode: 0o600, dirMode: 0o700 });
-    cache.secrets.delete(vaultCacheKeyOf(stateDir, vaultRef, context.backend, context.keys));
+    writeConfinedFile(vaultRootOf(state_dir), rel, bytes, { mode: 0o600, dirMode: 0o700 });
+    cache.secrets.delete(vaultCacheKeyOf(state_dir, vaultRef, context.backend, context.keys));
     cache.leakForms.clear();
   } finally {
     lock.release();
   }
 }
 
-export function assertVaultBackendReady(stateDir: string, backend?: VaultBackend): VaultBackend {
-  return vaultContextOf(stateDir, { backend }).backend;
+export function assertVaultBackendReady(state_dir: string, backend?: VaultBackend): VaultBackend {
+  return vaultContextOf(state_dir, { backend }).backend;
 }
 
 export function reloadVaultCache(...args: VaultRefsArgs): {
@@ -401,14 +400,14 @@ export function reloadVaultCache(...args: VaultRefsArgs): {
   readonly envSourcedRefs: readonly string[];
   readonly backend: VaultBackend;
 } {
-  const [vaultRefs, stateDir, opts, cache] = args;
+  const [vaultRefs, state_dir, opts, cache] = args;
   cache.secrets.clear();
   cache.leakForms.clear();
-  const { context, aesKeys } = aesContextOf(stateDir, opts);
+  const { context, aesKeys } = aesContextOf(state_dir, opts);
   if (aesKeys !== null)
-    for (const rel of listVaultFileRefs(stateDir))
-      resolveVaultFileSecret({ stateDir, ref: `vault://${rel}`, rel, backend: context.backend, keys: aesKeys, cache });
-  const resolved = resolveVaultSecretsWithSources(vaultRefs, stateDir, opts, cache);
+    for (const rel of listVaultFileRefs(state_dir))
+      resolveVaultFileSecret({ state_dir, ref: `vault://${rel}`, rel, backend: context.backend, keys: aesKeys, cache });
+  const resolved = resolveVaultSecretsWithSources(vaultRefs, state_dir, opts, cache);
   return {
     reloadedCount: vaultRefs.length,
     envSourcedRefs: vaultRefs.filter((ref) => resolved.sources[ref] === "env"),
@@ -418,31 +417,31 @@ export function reloadVaultCache(...args: VaultRefsArgs): {
 
 export function rotateVaultSecrets(
   vaultRefs: readonly VaultRef[] | null,
-  stateDir: string,
+  state_dir: string,
   opts: VaultOptions,
   cache: VaultCache,
 ): { readonly rotatedCount: number; readonly backend: VaultBackend } {
-  const { context, aesKeys: keys } = aesContextOf(stateDir, opts);
+  const { context, aesKeys: keys } = aesContextOf(state_dir, opts);
   const { backend } = context;
   if (keys === null) return { rotatedCount: 0, backend };
-  const refs = vaultRefs ?? listVaultFileRefs(stateDir).map((rel): VaultRef => `vault://${rel}`);
+  const refs = vaultRefs ?? listVaultFileRefs(state_dir).map((rel): VaultRef => `vault://${rel}`);
   let rotatedCount = 0;
   for (const ref of refs) {
     const rel = vaultRelPathOf(ref);
-    const bytes = readVaultFileBytesOrNull(stateDir, rel);
+    const bytes = readVaultFileBytesOrNull(state_dir, rel);
     if (bytes === null) continue;
     if (!isEncryptedVaultBytesCore(bytes)) {
-      resolveVaultFileSecret({ stateDir, ref, rel, backend, keys, cache });
+      resolveVaultFileSecret({ state_dir, ref, rel, backend, keys, cache });
       continue;
     }
     const decrypted = decryptVaultSecret(bytes, rel, keys);
     if (decrypted.usedPreviousKey) {
       rewriteEncryptedVaultSecret({
-        stateDir,
+        state_dir,
         rel,
         value: decrypted.value,
         keys,
-        cacheKey: vaultCacheKeyOf(stateDir, ref, backend, keys),
+        cacheKey: vaultCacheKeyOf(state_dir, ref, backend, keys),
         cache,
       });
       rotatedCount += 1;
@@ -452,13 +451,13 @@ export function rotateVaultSecrets(
 }
 
 export function resolveAllVaultLeakForms(
-  stateDir: string,
+  state_dir: string,
   extraRefs: readonly VaultRef[],
   opts: VaultOptions,
   cache: VaultCache,
 ): readonly SecretLeakForms[] {
-  const { keys, backend } = vaultContextOf(stateDir, opts);
-  const fileRels = listVaultFileRefs(stateDir);
+  const { keys, backend } = vaultContextOf(state_dir, opts);
+  const fileRels = listVaultFileRefs(state_dir);
   const bundles: SecretLeakForms[] = [];
   const push = (value: string | undefined): void => {
     if (value === undefined || value.length === 0) return;
@@ -467,15 +466,15 @@ export function resolveAllVaultLeakForms(
   };
   for (const rel of fileRels) {
     const envValue = resolveEnvSecret(rel, `vault://${rel}`);
-    if (envValue !== undefined) assertNoEnvVaultFileCollision(stateDir, `vault://${rel}`, rel);
+    if (envValue !== undefined) assertNoEnvVaultFileCollision(state_dir, `vault://${rel}`, rel);
     push(envValue);
-    push(resolveVaultFileSecret({ stateDir, ref: `vault://${rel}`, rel, backend, keys, cache }));
+    push(resolveVaultFileSecret({ state_dir, ref: `vault://${rel}`, rel, backend, keys, cache }));
   }
   const fileRefSet = new Set<string>(fileRels.map((rel) => `vault://${rel}`));
   for (const ref of extraRefs) {
     if (fileRefSet.has(ref)) continue;
     try {
-      push(resolveVaultSecrets([ref], stateDir, opts, cache)[ref]);
+      push(resolveVaultSecrets([ref], state_dir, opts, cache)[ref]);
     } catch (err) {
       if (err instanceof CapcliDomainError && err.diagnostic.code === DiagCode.E_MISSING_SECRET) continue;
       throw err;
