@@ -2,9 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { win32 } from "node:path";
 import { DiagCode, canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/protocol";
 import { generateEd25519KeyPairSync, sha256Bytes, signEd25519Sync } from "@capcli/runtime";
-import { parseBundleSigFileCore } from "../src/bundle-manifest.core.js";
-import { assertBundleManifestMatchesCore, buildBundleManifestCore, buildBundleManifestFromFilesCore } from "../src/bundle-manifest.core.js";
-import type { BundleManifestV2 } from "../src/bundle-manifest.core.js";
+import {
+  type BundleManifestV2,
+  assertBundleManifestMatchesCore,
+  buildBundleManifestCore,
+  buildBundleManifestFromFilesCore,
+  parseBundleSigFileCore,
+} from "../src/bundle.wire.js";
 
 const enc = new TextEncoder();
 const BUNDLE_SHA = "a".repeat(64);
@@ -19,7 +23,7 @@ const baseFiles = (): Record<string, Uint8Array> => ({
 });
 
 const manifestOf = (files: Record<string, Uint8Array>): BundleManifestV2 =>
-  buildBundleManifestFromFilesCore({ bundleSha256: BUNDLE_SHA, files }, sha256Bytes);
+  buildBundleManifestFromFilesCore({ bundle_sha256: BUNDLE_SHA, files }, sha256Bytes);
 
 const sigTextOf = (manifest: BundleManifestV2, publicKey = pair.publicKeyBase64): string =>
   canonicalizeJcs({

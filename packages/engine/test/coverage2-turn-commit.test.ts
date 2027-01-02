@@ -2,13 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SqlScalar } from "@capcli/protocol";
-import type { TurnCommitPlan, TurnFaultPlan } from "../src/driver.types.js";
-import { grantPermit } from "../src/permit.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { withReadonlyViewDb, withStoreDb } from "../src/store-txn.wire.js";
-import type { EngineStore, JournalInsert, SignalInsert, SignalRow } from "../src/store.types.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
+import type { SqlScalar } from "@capcli/runtime";
+import type { EngineStore, JournalInsert, SignalInsert, SignalRow, TurnCommitPlan, TurnFaultPlan } from "../src/engine.types.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import {
   commitTurnFaultPlan,
   commitTurnPlan,
@@ -16,7 +12,9 @@ import {
   reconcileAmbiguousIoRow,
   settleScenarioOutboxItem,
   stageIoProbeOutbox,
-} from "../src/turn-commit.wire.js";
+} from "../src/outbox.wire.js";
+import { grantPermit } from "../src/permit.wire.js";
+import { withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
 
 const CONFIG = JSON.stringify({
   env: "sim",

@@ -1,32 +1,10 @@
-import type {
-  AdmissionEmitInput,
-  AdmissionEmitResult,
-  EndpointBinding,
-  IoExecutionResult,
-  IoOutboxQuotaRecord,
-  OutboxAuthorizeResponse,
-  OutboxGeneration,
-  ResourceSpec,
-  RuntimeEnv,
-  SimMode,
-  SystemLimits,
-  VaultBackend,
-  VaultRef,
-} from "@capcli/protocol";
+import type { AdmissionEmitInput, AdmissionEmitResult, EndpointBinding, IoExecutionResult, IoOutboxQuotaRecord } from "@capcli/protocol";
+import type { OutboxAuthorizeResponse, OutboxGeneration, ResourceSpec, RuntimeEnv, SimMode, SystemLimits } from "@capcli/protocol";
+import type { VaultBackend, VaultRef } from "@capcli/protocol";
 import type { PinnedHttpRequest } from "@capcli/runtime";
 
-export interface VaultFileFingerprint {
-  readonly ino: number;
-  readonly size: number;
-  readonly mtimeNs: string;
-  readonly sha256: string;
-}
-
-export interface VaultCachedSecret {
-  readonly value: string;
-  readonly fingerprint: VaultFileFingerprint;
-}
-
+export type VaultFileFingerprint = { readonly ino: number; readonly size: number; readonly mtimeNs: string; readonly sha256: string };
+export type VaultCachedSecret = { readonly value: string; readonly fingerprint: VaultFileFingerprint };
 export type SecretLeakKind =
   | "raw"
   | "reversed"
@@ -42,46 +20,32 @@ export type SecretLeakKind =
   | "html_entity"
   | "utf16le_hex"
   | "utf16le_base64";
-
-export interface SecretLeakForm {
-  readonly kind: SecretLeakKind;
-  readonly text: string;
-}
-
-export interface SecretLeakForms {
+export type SecretLeakForm = { readonly kind: SecretLeakKind; readonly text: string };
+export type SecretLeakForms = {
   readonly secret: string;
   readonly forms: readonly SecretLeakForm[];
   readonly strippedSecret: string;
   readonly wrappedForms: readonly SecretLeakForm[];
-}
-
-export interface VaultCache {
+};
+export type VaultCache = {
   readonly secrets: Map<string, VaultCachedSecret>;
   readonly envSourceLogged: Set<string>;
   readonly leakForms: Map<string, SecretLeakForms>;
-}
-
-export interface VaultOptions {
-  readonly backend?: VaultBackend | undefined;
-}
-
+};
+export type VaultOptions = { readonly backend?: VaultBackend | undefined };
 export type VaultSecretSource = "env" | "vault_file";
-
-export interface ResolvedVaultSecrets {
+export type ResolvedVaultSecrets = {
   readonly values: Readonly<Record<string, string>>;
   readonly sources: Readonly<Record<string, VaultSecretSource>>;
-}
-
-export type EgressFetchRequest = Omit<PinnedHttpRequest, "body"> & {
+};
+export type EgressFetchRequest = Omit<PinnedHttpRequest, "body" | "redirect"> & {
   readonly body?: string | undefined;
   readonly maxRedirects?: number | undefined;
 };
-
 export type RedirectState = Pick<PinnedHttpRequest, "url" | "method"> & {
   readonly headers: Record<string, string>;
   readonly body: string | undefined;
 };
-
 export interface IoHost {
   readonly settle: (outboxId: string, result: IoExecutionResult, nowMs: number, generation: OutboxGeneration) => void | Promise<void>;
   readonly authorizeOutbox?: ((outboxId: string) => Promise<OutboxAuthorizeResponse>) | undefined;
@@ -92,19 +56,17 @@ export interface IoHost {
   readonly limits: () => SystemLimits;
   readonly env: () => RuntimeEnv;
 }
-
 export interface WebhookHost {
   readonly resolveWebhookPermit: (resourceId: string, nowMs: number) => Promise<string>;
   readonly admit: (input: AdmissionEmitInput, nowMs: number) => Promise<AdmissionEmitResult>;
   readonly vaultSecrets: (refs: readonly VaultRef[]) => Readonly<Record<string, string>>;
   readonly maxWebhookBytes: () => number;
 }
-
-export interface IoOutboxRecordInput {
+export type IoOutboxRecordInput = {
   readonly host: IoHost;
   readonly record: IoOutboxQuotaRecord;
   readonly binding: EndpointBinding;
   readonly spec: ResourceSpec;
   readonly simMode: SimMode;
   readonly nowMs: number;
-}
+};

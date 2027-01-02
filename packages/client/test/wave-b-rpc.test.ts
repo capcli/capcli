@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
-import { invokeRpcSocket } from "../src/rpc-client.wire.js";
+import { invokeRpcSocket } from "../src/rpc.wire.js";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -25,7 +25,7 @@ describe("client wait deadline", () => {
     });
     try {
       const started = Date.now();
-      const err = await invokeRpcSocket(sockPath, "{}", { timeoutMs: 300, waitDeadline: true }).catch((e: Error) => e);
+      const err = await invokeRpcSocket(sockPath, "{}", { timeout_ms: 300, wait_deadline: true }).catch((e: Error) => e);
       expect(Date.now() - started).toBeLessThan(3_000);
       expect(err).toBeInstanceOf(CapcliDomainError);
       expect(err instanceof CapcliDomainError ? err.diagnostic.code : "").toBe(DiagCode.E_TXN_TIMEOUT);

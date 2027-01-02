@@ -4,11 +4,11 @@ import { join, resolve } from "node:path";
 import { createE2eHarness, isRecord, makeE2eWork } from "./e2e-harness.wire.js";
 
 const h = createE2eHarness({ label: "escrow", exampleDir: import.meta.dir, workPrefix: "capcli-escrow-e2e-" });
-const scriptDir = h.scriptDir;
+const scriptDir = h.script_dir;
 const work = h.work;
 const seedWork = makeE2eWork("capcli-escrow-seed-");
-const stateDir = h.stateDir;
-const daemonLog = h.daemonLog;
+const stateDir = h.state_dir;
+const daemonLog = h.daemon_log;
 const daemon2Log = join(work, ".e2e.daemon2.log");
 
 const webhookAddr = async (): Promise<string> => {
@@ -70,9 +70,9 @@ const pollOrderStatus = async (orderId: string, want: string): Promise<void> => 
 const main = async (): Promise<void> => {
   h.step("seed_verify");
   const seedState = join(seedWork, ".capcli");
-  h.must(["init", "--seed"], { cwd: seedWork, stateDir: seedState, permit: "" });
+  h.must(["init", "--seed"], { cwd: seedWork, state_dir: seedState, permit: "" });
   const seedPermit = readFileSync(join(seedState, "private", "keys", "root.key"), "utf8").trim();
-  h.must(["verify"], { cwd: seedWork, stateDir: seedState, permit: seedPermit });
+  h.must(["verify"], { cwd: seedWork, state_dir: seedState, permit: seedPermit });
 
   h.step("copy_workspace");
   h.copyExample(["lib", "resources", "views", "cells", "scenarios"], ["system.manifest", "tsconfig.json"]);
@@ -99,13 +99,13 @@ const main = async (): Promise<void> => {
   h.step("secrets");
   h.expectRc(6, "E_NEEDS_INPUT", ["permit", "secret", "set", "vault://stripe_sk", "--format", "json"]);
   h.must(["permit", "secret", "set", "vault://stripe_sk"], { input: "sk_live_xxx" });
-  h.baseEnv["CAPCLI_SECRET_V2_7374726970655F7768736563"] = "whsec_xxx";
-  h.baseEnv["CAPCLI_SECRET_V2_7374726970655F77687365635F6E657874"] = "whsec_next_xxx";
-  h.baseEnv["CAPCLI_SECRET_V2_736C61636B5F626F745F746F6B656E"] = "xoxb_xxx";
+  h.base_env["CAPCLI_SECRET_V2_7374726970655F7768736563"] = "whsec_xxx";
+  h.base_env["CAPCLI_SECRET_V2_7374726970655F77687365635F6E657874"] = "whsec_next_xxx";
+  h.base_env["CAPCLI_SECRET_V2_736C61636B5F626F745F746F6B656E"] = "xoxb_xxx";
   h.expectRc(5, "E_IO_UPSTREAM", ["permit", "secret", "reload", "--format", "json"]);
 
   const grantReject = (rights: string): void => {
-    h.expectRc(1, "E_CONTRACT_VIOLATION", h.grantArgs({ principal: "agent", scopeKey: "tenant_acme", turnBudget: 10, rights }));
+    h.expectRc(1, "E_CONTRACT_VIOLATION", h.grantArgs({ principal: "agent", scope_key: "tenant_acme", turn_budget: 10, rights }));
   };
   h.step("grants_pre_apply_unknown_right");
   grantReject("emit:nosuch.msg");
@@ -118,23 +118,23 @@ const main = async (): Promise<void> => {
   grantReject("emit:nosuch.msg");
   const agentGrant = h.grant({
     principal: "agent",
-    scopeKey: "tenant_acme",
-    turnBudget: 500,
+    scope_key: "tenant_acme",
+    turn_budget: 500,
     rights:
       "verify,apply,blob:put,emit:escrow_order.*,emit:buyer_profile.*,emit:ledger.commit,io:stripe.create_intent,view:drift,view:resource:stripe,view:escrow_order,view:subsequences,view:buyer_risk_profile,view:escrow_queue,view:risk_policy_current,view:inbox,view:dlq,view:quarantined,view:ambiguous,view:cell_state,view:turns",
   });
-  const agentPermitId = agentGrant.permitId;
+  const agentPermitId = agentGrant.permit_id;
   const agentPermit = agentGrant.token;
   h.grant({
     principal: "service",
-    scopeKey: "*",
+    scope_key: "*",
     rights: "emit:escrow_order.stripe_webhook_captured",
     extra: ["--taint", "untrusted", "--webhook", "stripe"],
   });
   h.must(["permit", "list", "--format", "json"]);
   h.must(["permit", "inspect", agentPermitId, "--format", "json"]);
-  h.expectRc(1, "E_CONTRACT_VIOLATION", h.grantArgs({ principal: "agent", scopeKey: "tenant_acme", turnBudget: 10, rights: "*" }));
-  h.expectRc(1, "E_CONTRACT_VIOLATION", h.grantArgs({ principal: "agent", scopeKey: "tenant_acme", turnBudget: 10, rights: "" }));
+  h.expectRc(1, "E_CONTRACT_VIOLATION", h.grantArgs({ principal: "agent", scope_key: "tenant_acme", turn_budget: 10, rights: "*" }));
+  h.expectRc(1, "E_CONTRACT_VIOLATION", h.grantArgs({ principal: "agent", scope_key: "tenant_acme", turn_budget: 10, rights: "" }));
 
   h.step("daemon_up");
   h.startDaemon(daemonLog, ["up", "--env", "sim", "--webhook-addr", "127.0.0.1:0"]);
@@ -349,14 +349,14 @@ const main = async (): Promise<void> => {
   h.state.permit = rootPermit;
   const policyAgentPermit = h.grant({
     principal: "agent",
-    scopeKey: "tenant_acme",
-    turnBudget: 50,
+    scope_key: "tenant_acme",
+    turn_budget: 50,
     rights: "emit:risk_policy.*,view:risk_policy_current",
   }).token;
   const stewardPermit = h.grant({
     principal: "human",
-    scopeKey: "tenant_acme",
-    turnBudget: 50,
+    scope_key: "tenant_acme",
+    turn_budget: 50,
     rights: "approve:escrow.policy,view:risk_policy_current",
   }).token;
   const policyDenied = h.expectRc(
@@ -431,7 +431,7 @@ const main = async (): Promise<void> => {
 
   h.step("budget_and_input_law");
   h.state.permit = rootPermit;
-  const budgetPermit = h.grant({ principal: "agent", scopeKey: "tenant_acme", turnBudget: 1, rights: "emit:escrow_order.*" }).token;
+  const budgetPermit = h.grant({ principal: "agent", scope_key: "tenant_acme", turn_budget: 1, rights: "emit:escrow_order.*" }).token;
   const budgetCheckoutJson = h.must(
     [
       "emit",
@@ -564,7 +564,7 @@ const main = async (): Promise<void> => {
   ]);
   h.state.permit = rootPermit;
   const grantThrash = (): string =>
-    h.grant({ principal: "agent", scopeKey: "tenant_acme", turnBudget: 50, rights: "emit:escrow_order.*" }).token;
+    h.grant({ principal: "agent", scope_key: "tenant_acme", turn_budget: 50, rights: "emit:escrow_order.*" }).token;
   h.state.permit = grantThrash();
   const thrashStart = Date.now();
   for (let n = 0; n < 4; n += 1) h.expectRc(1, "E_PERMISSION_DENIED", stewardApproveArgs);

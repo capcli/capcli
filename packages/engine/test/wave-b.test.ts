@@ -4,11 +4,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { readRuntimeMeta } from "../src/store-meta.wire.js";
-import { clearHeartbeat, touchHeartbeat } from "../src/store-meta.wire.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
-import { waitCorrSettled } from "../src/wait.wire.js";
+import { clearHeartbeat, touchHeartbeat } from "../src/instance.wire.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
+import { waitCorrSettled } from "../src/log.wire.js";
+import { readRuntimeMeta } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (label: string): string => {

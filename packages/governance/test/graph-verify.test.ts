@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type RegistryCellEntry, type RegistryJson, type SchemaNode } from "@capcli/protocol";
-import { inferCellRightsCore } from "../src/ast-rights.core.js";
-import { parseTsSource } from "../src/ast-util.core.js";
-import { emitContractsDtsCore } from "../src/contracts-dts.core.js";
-import { checkFixturesCore, checkPartitionAndIndexesCore } from "../src/graph-fixtures.core.js";
-import { checkPrefetchParamsCore } from "../src/graph-refs.core.js";
-import { checkInternalSendersCore, checkRightsVsSendsCore } from "../src/graph-security.core.js";
+import { inferCellRightsCore } from "../src/ast.core.js";
+import { parseTsSource } from "../src/ast.core.js";
+import { emitContractsDtsCore } from "../src/bundle.core.js";
+import { checkFixturesCore, checkPartitionAndIndexesCore } from "../src/graph.core.js";
+import { checkPrefetchParamsCore } from "../src/graph.core.js";
+import { checkInternalSendersCore, checkRightsVsSendsCore } from "../src/graph.core.js";
 import { proveViewEntryCore } from "../src/sql-proof.core.js";
-import { readTsLibBundle, resolveTsLibDir } from "../src/ts-lib-cache.wire.js";
-import { runTypecheckFilesCore } from "../src/ts-typecheck.core.js";
+import { readTsLibBundle, resolveTsLibDir } from "../src/verify-compile.wire.js";
+import { runTypecheckFilesCore } from "../src/verify-compile.wire.js";
 
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
 const int: SchemaNode = { kind: "primitive", primitive: "int", meta: {} };

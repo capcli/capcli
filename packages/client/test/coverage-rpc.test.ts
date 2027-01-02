@@ -6,14 +6,14 @@ import { join } from "node:path";
 import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "@capcli/protocol";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import type { TransportApp } from "../src/client.types.js";
-import { serveMcpHttp } from "../src/mcp-http.wire.js";
-import { serveMcpStdio } from "../src/mcp-stdio.wire.js";
-import { createRemoteTransportApp } from "../src/remote-app.wire.js";
-import { runRemoteMain } from "../src/remote-main.wire.js";
-import { buildTransportRpcLine } from "../src/rpc-arg-resolve.wire.js";
-import { invokeRpcControlVerb, invokeRpcSocket, uploadBlob } from "../src/rpc-client.wire.js";
-import { invokeHttpRpc } from "../src/rpc-http-client.wire.js";
-import { invokeRpcUnixSocket } from "../src/rpc-socket-client.wire.js";
+import { serveMcpHttp } from "../src/mcp.wire.js";
+import { serveMcpStdio } from "../src/mcp.wire.js";
+import { buildTransportRpcLine } from "../src/rpc-args.wire.js";
+import { invokeRpcControlVerb, invokeRpcSocket, uploadBlob } from "../src/rpc.wire.js";
+import { invokeHttpRpc } from "../src/rpc.wire.js";
+import { invokeRpcUnixSocket } from "../src/rpc.wire.js";
+import { createRemoteTransportApp } from "../src/shell.wire.js";
+import { runRemoteMain } from "../src/shell.wire.js";
 
 const roots: string[] = [];
 const servers: Server[] = [];
@@ -67,7 +67,7 @@ const stubUnix = async (handler: (line: string) => string | null): Promise<strin
 };
 const okTransport = JSON.stringify({
   outcome: "OK",
-  exitCode: 0,
+  exit_code: 0,
   frame: { kind: "snapshot", token: "tok", text: "rows", json: '{"rows":1}' },
 });
 const input = (over: Partial<TransportInvocationInput> = {}): TransportInvocationInput => ({
@@ -85,7 +85,7 @@ const fakeApp = (): TransportApp => ({
   commands: buildTransportCommands(),
   invoke: async (inv) => ({
     outcome: "OK" as const,
-    exitCode: 0 as const,
+    exit_code: 0 as const,
     frame: { kind: "snapshot" as const, token: null, text: `ran ${inv.command}`, json: "{}" },
   }),
 });
@@ -138,12 +138,12 @@ describe("unix rpc client", () => {
     const errSock = await stubUnix(() =>
       JSON.stringify({
         outcome: "ERROR",
-        exitCode: 1,
+        exit_code: 1,
         error: { code: "E_PERMISSION_DENIED", message: "denied here", retryable: false, trace_id: "t1" },
       }),
     );
     expect(await codeOf(invokeRpcControlVerb(errSock, "down", {}, "tok"))).toContain("denied here");
-    const okSock = await stubUnix(() => JSON.stringify({ outcome: "OK", exitCode: 0 }));
+    const okSock = await stubUnix(() => JSON.stringify({ outcome: "OK", exit_code: 0 }));
     expect(await codeOf(invokeRpcControlVerb(okSock, "down", {}, "tok"))).toContain("without control payload");
     const junkSock = await stubUnix(() => "not json at all");
     expect(await codeOf(invokeRpcControlVerb(junkSock, "down", {}, "tok"))).toContain("not a JSON object");
@@ -155,9 +155,9 @@ describe("unix rpc client", () => {
 
   test("connect refused, empty close, timeout", async () => {
     const dir = tempDir();
-    expect(await codeOf(invokeRpcUnixSocket(join(dir, "missing.sock"), "{}", { timeoutMs: 1000 }))).toContain("E_");
+    expect(await codeOf(invokeRpcUnixSocket(join(dir, "missing.sock"), "{}", { timeout_ms: 1000 }))).toContain("E_");
     const hangup = await stubUnix(() => null);
-    expect(await codeOf(invokeRpcUnixSocket(hangup, "{}", { timeoutMs: 2000 }))).toContain("E_");
+    expect(await codeOf(invokeRpcUnixSocket(hangup, "{}", { timeout_ms: 2000 }))).toContain("E_");
     const silentDir = tempDir();
     const silentPath = join(silentDir, "silent.sock");
     const silent = createServer((socket: Socket) => {
@@ -165,7 +165,7 @@ describe("unix rpc client", () => {
     });
     servers.push(silent);
     await new Promise<void>((resolve) => silent.listen(silentPath, resolve));
-    expect(await codeOf(invokeRpcUnixSocket(silentPath, "{}", { timeoutMs: 150 }))).toContain("E_");
+    expect(await codeOf(invokeRpcUnixSocket(silentPath, "{}", { timeout_ms: 150 }))).toContain("E_");
   }, 15_000);
 });
 
@@ -179,7 +179,7 @@ describe("http rpc client", () => {
         seen.push(req.headers.get("authorization") ?? "");
         const body = await req.text();
         if (body.includes("typed-error")) {
-          return new Response(JSON.stringify({ outcome: "ERROR", exitCode: 1, error: { code: "E_PERMISSION_DENIED", message: "no" } }), {
+          return new Response(JSON.stringify({ outcome: "ERROR", exit_code: 1, error: { code: "E_PERMISSION_DENIED", message: "no" } }), {
             status: 403,
             headers: { "content-type": "application/json" },
           });
@@ -192,7 +192,7 @@ describe("http rpc client", () => {
       const endpoint = `http://127.0.0.1:${server.port}`;
       const line = JSON.stringify({
         kind: "transport",
-        input: { command: "status", args: {}, sync: { format: "json" }, headers: {}, traceId: "t", authHeader: "Bearer secret-token" },
+        input: { command: "status", args: {}, sync: { format: "json" }, headers: {}, trace_id: "t", auth_header: "Bearer secret-token" },
       });
       expect(await invokeHttpRpc(endpoint, line)).toContain("OK");
       expect(seen[0]).toContain("secret-token");
@@ -205,7 +205,7 @@ describe("http rpc client", () => {
     } finally {
       await server.stop(true);
     }
-    expect(await codeOf(invokeHttpRpc("http://127.0.0.1:1", "{}", { timeoutMs: 1000 }))).toContain("E_");
+    expect(await codeOf(invokeHttpRpc("http://127.0.0.1:1", "{}", { timeout_ms: 1000 }))).toContain("E_");
   }, 15_000);
 });
 
@@ -225,14 +225,14 @@ describe("remote app + arg resolve + remote main", () => {
       if (line.includes("ghost")) {
         return JSON.stringify({
           outcome: "ERROR",
-          exitCode: 1,
+          exit_code: 1,
           error: { code: "E_CONTRACT_VIOLATION", message: "unknown view", retryable: false, trace_id: "t" },
           frame: { kind: "snapshot", token: null, text: "! err", json: "{}" },
         });
       }
       return JSON.stringify({
         outcome: "OK",
-        exitCode: 0,
+        exit_code: 0,
         frame: { kind: "snapshot", token: "tok", text: "ok", json: JSON.stringify({ bundle_sha256: "a".repeat(64) }) },
       });
     });
@@ -280,7 +280,7 @@ describe("remote app + arg resolve + remote main", () => {
 
   test("runRemoteMain init/up rejected, missing endpoint, down, status", async () => {
     const dir = tempDir();
-    const ctx = { workspaceDir: dir, isTty: false, env: {} };
+    const ctx = { workspace_dir: dir, is_tty: false, env: {} };
     const init = await capture(() => runRemoteMain(["init"], ctx));
     expect(init.code).not.toBe(0);
     const up = await capture(() => runRemoteMain(["up"], ctx));
@@ -293,10 +293,10 @@ describe("remote app + arg resolve + remote main", () => {
       if (frame.kind === "control") return JSON.stringify({ state_modified: false, data: { stopped: true } });
       return okTransport;
     });
-    const down = await capture(() => runRemoteMain(["down", "--rpc-addr", sock], { ...ctx, permitToken: "tok" }));
+    const down = await capture(() => runRemoteMain(["down", "--rpc-addr", sock], { ...ctx, permit_token: "tok" }));
     expect(down.code).toBe(0);
     const status = await capture(() =>
-      runRemoteMain(["status", "--caps", "--rpc-addr", sock, "--format", "json"], { ...ctx, permitToken: "tok" }),
+      runRemoteMain(["status", "--caps", "--rpc-addr", sock, "--format", "json"], { ...ctx, permit_token: "tok" }),
     );
     expect(status.code).toBe(0);
     const help = await capture(() => runRemoteMain(["--help"], ctx));
@@ -307,7 +307,7 @@ describe("remote app + arg resolve + remote main", () => {
 
 describe("mcp http + stdio", () => {
   test("serveMcpHttp tools call, auth rejection, stop", async () => {
-    const handle = await serveMcpHttp(fakeApp(), { hostname: "127.0.0.1", port: 0, permitToken: "mcp-token" });
+    const handle = await serveMcpHttp(fakeApp(), { hostname: "127.0.0.1", port: 0, permit_token: "mcp-token" });
     try {
       const endpoint = handle.url;
       const call = await fetch(endpoint, {

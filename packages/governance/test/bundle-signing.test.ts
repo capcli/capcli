@@ -42,10 +42,10 @@ const VIEW_SQL =
   "SELECT id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key ORDER BY id ASC LIMIT :limit";
 
 interface Fixture {
-  readonly stateDir: string;
-  readonly bundlesDir: string;
+  readonly state_dir: string;
+  readonly bundles_dir: string;
   readonly staged: StagedBundleArtifact;
-  readonly bundleDir: string;
+  readonly bundle_dir: string;
 }
 
 const makeFixture = (cellJs: string): Fixture => {
@@ -65,7 +65,7 @@ const makeFixture = (cellJs: string): Fixture => {
     vaultRefs: [],
   });
   materializeStagedBundle(bundlesDir, staged, "dev");
-  return { stateDir, bundlesDir, staged, bundleDir: join(bundlesDir, staged.bundle_sha256) };
+  return { state_dir: stateDir, bundles_dir: bundlesDir, staged, bundle_dir: join(bundlesDir, staged.bundle_sha256) };
 };
 
 const flipByte = (path: string): void => {
@@ -106,14 +106,14 @@ describe("bundle signing", () => {
   test("materialize signs with a local key (0600 on POSIX) and staged load verifies", () => {
     const fx = makeFixture("export const order = 1;\n");
     try {
-      expect(existsSync(join(fx.bundleDir, "bundle.sig.json"))).toBe(true);
-      const keyPath = join(fx.stateDir, "private", "keys", "bundle-signing.key");
+      expect(existsSync(join(fx.bundle_dir, "bundle.sig.json"))).toBe(true);
+      const keyPath = join(fx.state_dir, "private", "keys", "bundle-signing.key");
       expectSigningKeyMode(keyPath);
-      const loaded = loadBundle(fx.bundlesDir, fx.staged.bundle_sha256);
+      const loaded = loadBundle(fx.bundles_dir, fx.staged.bundle_sha256);
       expect(loaded.bundle_sha256).toBe(fx.staged.bundle_sha256);
       expect(Object.getOwnPropertyDescriptor(loaded, "bundle_unsigned")?.value).toBe(false);
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -122,11 +122,11 @@ describe("bundle signing", () => {
     const marker = join(markerDir, "executed.txt");
     const fx = makeFixture(`import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "ran");\n`);
     try {
-      flipByte(join(fx.bundleDir, "cells", "order.js"));
-      expect(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).toThrow("bundle signature");
+      flipByte(join(fx.bundle_dir, "cells", "order.js"));
+      expect(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256)).toThrow("bundle signature");
       expect(existsSync(marker)).toBe(false);
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       rmSync(markerDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
@@ -136,16 +136,16 @@ describe("bundle signing", () => {
       {
         label: "registry",
         mutate: (fx) => {
-          const path = join(fx.bundleDir, "registry.json");
+          const path = join(fx.bundle_dir, "registry.json");
           writeFileSync(path, readFileSync(path, "utf8").replace('"timeout_ms":10000', '"timeout_ms":10001'));
         },
       },
-      { label: "contracts", mutate: (fx) => flipByte(join(fx.bundleDir, "contracts.d.ts")) },
-      { label: "view sql", mutate: (fx) => flipByte(join(fx.bundleDir, "views", "v_signals.sql")) },
+      { label: "contracts", mutate: (fx) => flipByte(join(fx.bundle_dir, "contracts.d.ts")) },
+      { label: "view sql", mutate: (fx) => flipByte(join(fx.bundle_dir, "views", "v_signals.sql")) },
       {
         label: "manifest",
         mutate: (fx) => {
-          const path = join(fx.bundleDir, "bundle.sig.json");
+          const path = join(fx.bundle_dir, "bundle.sig.json");
           const text = readFileSync(path, "utf8");
           writeFileSync(
             path,
@@ -156,7 +156,7 @@ describe("bundle signing", () => {
       {
         label: "signature",
         mutate: (fx) => {
-          const path = join(fx.bundleDir, "bundle.sig.json");
+          const path = join(fx.bundle_dir, "bundle.sig.json");
           const text = readFileSync(path, "utf8");
           writeFileSync(
             path,
@@ -169,9 +169,9 @@ describe("bundle signing", () => {
       const fx = makeFixture(`export const order = ${label.length};\n`);
       try {
         mutate(fx);
-        expect(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).toThrow("bundle signature");
+        expect(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256)).toThrow("bundle signature");
       } finally {
-        rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     }
   });
@@ -180,29 +180,29 @@ describe("bundle signing", () => {
     const a = makeFixture("export const order = 'a';\n");
     const b = makeFixture("export const order = 'b';\n");
     try {
-      const aCell = readFileSync(join(a.bundleDir, "cells", "order.js"));
-      const bCell = readFileSync(join(b.bundleDir, "cells", "order.js"));
-      writeFileSync(join(a.bundleDir, "cells", "order.js"), bCell);
-      writeFileSync(join(b.bundleDir, "cells", "order.js"), aCell);
-      expect(() => loadBundle(a.bundlesDir, a.staged.bundle_sha256)).toThrow("bundle signature");
-      expect(() => loadBundle(b.bundlesDir, b.staged.bundle_sha256)).toThrow("bundle signature");
+      const aCell = readFileSync(join(a.bundle_dir, "cells", "order.js"));
+      const bCell = readFileSync(join(b.bundle_dir, "cells", "order.js"));
+      writeFileSync(join(a.bundle_dir, "cells", "order.js"), bCell);
+      writeFileSync(join(b.bundle_dir, "cells", "order.js"), aCell);
+      expect(() => loadBundle(a.bundles_dir, a.staged.bundle_sha256)).toThrow("bundle signature");
+      expect(() => loadBundle(b.bundles_dir, b.staged.bundle_sha256)).toThrow("bundle signature");
     } finally {
-      rmSync(a.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-      rmSync(b.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(a.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(b.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
   test("unsigned bundle is rejected by default and accepted only with explicit opt-in", () => {
     const fx = makeFixture("export const order = 2;\n");
     try {
-      unlinkSync(join(fx.bundleDir, "bundle.sig.json"));
-      expect(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).toThrow("unsigned bundle rejected");
+      unlinkSync(join(fx.bundle_dir, "bundle.sig.json"));
+      expect(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256)).toThrow("unsigned bundle rejected");
       withEnv("CAPCLI_ALLOW_UNSIGNED_BUNDLE", "1", () => {
-        const loaded = loadBundle(fx.bundlesDir, fx.staged.bundle_sha256);
+        const loaded = loadBundle(fx.bundles_dir, fx.staged.bundle_sha256);
         expect(Object.getOwnPropertyDescriptor(loaded, "bundle_unsigned")?.value).toBe(true);
       });
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -211,15 +211,15 @@ describe("bundle signing", () => {
     try {
       const other = generateEd25519KeyPairSync();
       withEnv("CAPCLI_BUNDLE_PUBKEY", other.publicKeyBase64, () => {
-        expect(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).toThrow("unpinned key");
+        expect(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256)).toThrow("unpinned key");
       });
       withEnv("CAPCLI_ALLOW_UNSIGNED_BUNDLE", "1", () => {
         withEnv("CAPCLI_BUNDLE_PUBKEY", other.publicKeyBase64, () => {
-          expect(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).toThrow("unpinned key");
+          expect(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256)).toThrow("unpinned key");
         });
       });
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });
@@ -229,48 +229,48 @@ describe("bundle signing key custody and closed schema", () => {
     if (IS_WIN32) {
       const fx = makeFixture("export const order = 4;\n");
       try {
-        const keyPath = join(fx.stateDir, "private", "keys", "bundle-signing.key");
+        const keyPath = join(fx.state_dir, "private", "keys", "bundle-signing.key");
         chmodSync(keyPath, 0o666);
         expectSigningKeyMode(keyPath);
-        expect(loadBundle(fx.bundlesDir, fx.staged.bundle_sha256).bundle_sha256).toBe(fx.staged.bundle_sha256);
-        expect(signStagedBundle(fx.stateDir, fx.staged, "dev").length).toBeGreaterThan(0);
-        const alt = join(fx.stateDir, "alt-signing.key");
+        expect(loadBundle(fx.bundles_dir, fx.staged.bundle_sha256).bundle_sha256).toBe(fx.staged.bundle_sha256);
+        expect(signStagedBundle(fx.state_dir, fx.staged, "dev").length).toBeGreaterThan(0);
+        const alt = join(fx.state_dir, "alt-signing.key");
         writeFileSync(alt, readFileSync(keyPath));
         chmodSync(alt, 0o666);
         withEnv("CAPCLI_BUNDLE_SIGNING_KEY", alt, () => {
-          expect(loadBundle(fx.bundlesDir, fx.staged.bundle_sha256).bundle_sha256).toBe(fx.staged.bundle_sha256);
-          expect(signStagedBundle(fx.stateDir, fx.staged, "dev").length).toBeGreaterThan(0);
+          expect(loadBundle(fx.bundles_dir, fx.staged.bundle_sha256).bundle_sha256).toBe(fx.staged.bundle_sha256);
+          expect(signStagedBundle(fx.state_dir, fx.staged, "dev").length).toBeGreaterThan(0);
         });
       } finally {
-        rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
       return;
     }
     for (const mode of [0o644, 0o666, 0o640]) {
       const fx = makeFixture("export const order = 4;\n");
       try {
-        const keyPath = join(fx.stateDir, "private", "keys", "bundle-signing.key");
+        const keyPath = join(fx.state_dir, "private", "keys", "bundle-signing.key");
         chmodSync(keyPath, mode);
-        expect(errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_PERMISSION_DENIED);
-        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged, "dev")).code).toBe(DiagCode.E_PERMISSION_DENIED);
+        expect(errorInfo(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_PERMISSION_DENIED);
+        expect(errorInfo(() => signStagedBundle(fx.state_dir, fx.staged, "dev")).code).toBe(DiagCode.E_PERMISSION_DENIED);
         chmodSync(keyPath, 0o400);
-        expect(loadBundle(fx.bundlesDir, fx.staged.bundle_sha256).bundle_sha256).toBe(fx.staged.bundle_sha256);
-        expect(signStagedBundle(fx.stateDir, fx.staged, "dev").length).toBeGreaterThan(0);
+        expect(loadBundle(fx.bundles_dir, fx.staged.bundle_sha256).bundle_sha256).toBe(fx.staged.bundle_sha256);
+        expect(signStagedBundle(fx.state_dir, fx.staged, "dev").length).toBeGreaterThan(0);
       } finally {
-        rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     }
     const fx = makeFixture("export const order = 5;\n");
     try {
-      const alt = join(fx.stateDir, "alt-signing.key");
-      writeFileSync(alt, readFileSync(join(fx.stateDir, "private", "keys", "bundle-signing.key")));
+      const alt = join(fx.state_dir, "alt-signing.key");
+      writeFileSync(alt, readFileSync(join(fx.state_dir, "private", "keys", "bundle-signing.key")));
       chmodSync(alt, 0o666);
       withEnv("CAPCLI_BUNDLE_SIGNING_KEY", alt, () => {
-        expect(errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_PERMISSION_DENIED);
-        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged, "dev")).code).toBe(DiagCode.E_PERMISSION_DENIED);
+        expect(errorInfo(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_PERMISSION_DENIED);
+        expect(errorInfo(() => signStagedBundle(fx.state_dir, fx.staged, "dev")).code).toBe(DiagCode.E_PERMISSION_DENIED);
       });
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -293,16 +293,16 @@ describe("bundle signing key custody and closed schema", () => {
     for (const label of ["top", "manifest", "file entry"]) {
       const fx = makeFixture("export const order = 6;\n");
       try {
-        const path = join(fx.bundleDir, "bundle.sig.json");
+        const path = join(fx.bundle_dir, "bundle.sig.json");
         const sig = parseJcs(readFileSync(path, "utf8"));
         if (!isJcsObject(sig)) throw new Error("sig fixture must be object");
         writeFileSync(path, JSON.stringify(mutateSig(label, sig)));
-        const info = errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256));
+        const info = errorInfo(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256));
         expect(`${label}:${info.code}`).toBe(`${label}:E_CONTRACT_VIOLATION`);
         expect(info.remedy.includes("unknown")).toBe(true);
         expect(info.remedy.includes('"evil"')).toBe(true);
       } finally {
-        rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     }
   });
@@ -312,16 +312,16 @@ describe("bundle signing key custody and closed schema", () => {
     try {
       for (const name of ["CAPCLI_BUNDLE_PUBKEY", "CAPCLI_BUNDLE_SIGNING_KEY", "CAPCLI_ALLOW_UNSIGNED_BUNDLE"]) {
         withEnv(name, "", () => {
-          const info = errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256));
+          const info = errorInfo(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256));
           expect(`${name}:${info.code}`).toBe(`${name}:E_CONTRACT_VIOLATION`);
           expect(info.remedy.includes(name)).toBe(true);
         });
       }
       withEnv("CAPCLI_ALLOW_UNSIGNED_BUNDLE", "yes", () => {
-        expect(errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
+        expect(errorInfo(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       });
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -329,44 +329,44 @@ describe("bundle signing key custody and closed schema", () => {
     const fx = makeFixture("export const order = 8;\n");
     try {
       withEnv("CAPCLI_BUNDLE_PUBKEY", "!!!not-a-key!!!", () => {
-        const info = errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256));
+        const info = errorInfo(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256));
         expect(info.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
         expect(info.remedy.includes("CAPCLI_BUNDLE_PUBKEY")).toBe(true);
         expect(info.remedy.includes("OPENSSL")).toBe(false);
       });
-      const keyPath = join(fx.stateDir, "private", "keys", "bundle-signing.key");
+      const keyPath = join(fx.state_dir, "private", "keys", "bundle-signing.key");
       writeFileSync(keyPath, "garbage pem\n");
       chmodSync(keyPath, 0o600);
-      const corrupt = errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256));
+      const corrupt = errorInfo(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256));
       expect(corrupt.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       expect(corrupt.remedy.includes("OPENSSL")).toBe(false);
-      expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged, "dev")).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
+      expect(errorInfo(() => signStagedBundle(fx.state_dir, fx.staged, "dev")).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       unlinkSync(keyPath);
-      expect(errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-      withEnv("CAPCLI_BUNDLE_SIGNING_KEY", join(fx.stateDir, "missing.key"), () => {
-        const missing = errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256));
+      expect(errorInfo(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
+      withEnv("CAPCLI_BUNDLE_SIGNING_KEY", join(fx.state_dir, "missing.key"), () => {
+        const missing = errorInfo(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256));
         expect(missing.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
         expect(missing.remedy.includes("missing.key")).toBe(true);
-        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged, "dev")).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
+        expect(errorInfo(() => signStagedBundle(fx.state_dir, fx.staged, "dev")).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       });
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
   test("unsigned bundle is refused in prod even with CAPCLI_ALLOW_UNSIGNED_BUNDLE=1", () => {
     const fx = makeFixture("export const order = 9;\n");
     try {
-      mkdirSync(join(fx.stateDir, "private"), { recursive: true });
-      writeFileSync(join(fx.stateDir, "private", "instance.json"), JSON.stringify({ env: "dev" }));
-      unlinkSync(join(fx.bundleDir, "bundle.sig.json"));
+      mkdirSync(join(fx.state_dir, "private"), { recursive: true });
+      writeFileSync(join(fx.state_dir, "private", "instance.json"), JSON.stringify({ env: "dev" }));
+      unlinkSync(join(fx.bundle_dir, "bundle.sig.json"));
       withEnv("CAPCLI_ALLOW_UNSIGNED_BUNDLE", "1", () => {
-        const info = errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256, "prod"));
+        const info = errorInfo(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256, "prod"));
         expect(info.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
         expect(info.remedy.includes("prod")).toBe(true);
       });
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -374,12 +374,12 @@ describe("bundle signing key custody and closed schema", () => {
     for (const name of ["contracts.d.ts", "registry.json"]) {
       const fx = makeFixture("export const order = 10;\n");
       try {
-        unlinkSync(join(fx.bundleDir, name));
-        const info = errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256));
+        unlinkSync(join(fx.bundle_dir, name));
+        const info = errorInfo(() => loadBundle(fx.bundles_dir, fx.staged.bundle_sha256));
         expect(info.code).toBe(DiagCode.E_NEEDS_INPUT);
         expect(info.remedy.includes(name)).toBe(true);
       } finally {
-        rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     }
   });
@@ -389,20 +389,20 @@ describe("canonical staged bytes are the only verified bytes", () => {
   test("disk bundle-dir files cannot override in-memory staged bytes, either direction", () => {
     const fx = makeFixture("export const order = 11;\n");
     try {
-      const sigText = readFileSync(join(fx.bundleDir, "bundle.sig.json"), "utf8");
+      const sigText = readFileSync(join(fx.bundle_dir, "bundle.sig.json"), "utf8");
       const signed = { ...fx.staged, bundle_sig_json: sigText };
-      const registryPath = join(fx.bundleDir, "registry.json");
+      const registryPath = join(fx.bundle_dir, "registry.json");
       const originalRegistry = readFileSync(registryPath, "utf8");
       writeFileSync(registryPath, originalRegistry.replace('"timeout_ms":10000', '"timeout_ms":10001'));
-      expect(verifyStagedBundleSignature(signed, fx.stateDir, "dev").unsigned).toBe(false);
+      expect(verifyStagedBundleSignature(signed, fx.state_dir, "dev").unsigned).toBe(false);
       writeFileSync(registryPath, originalRegistry);
       const tamperedStaged = {
         ...signed,
         registry: { ...fx.staged.registry, limits: { ...fx.staged.registry.limits, timeout_ms: 10001 } },
       };
-      expect(errorInfo(() => verifyStagedBundleSignature(tamperedStaged, fx.stateDir, "dev")).code).toBe(DiagCode.E_SCHEMA_DRIFT);
+      expect(errorInfo(() => verifyStagedBundleSignature(tamperedStaged, fx.state_dir, "dev")).code).toBe(DiagCode.E_SCHEMA_DRIFT);
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -410,13 +410,13 @@ describe("canonical staged bytes are the only verified bytes", () => {
     const fx = makeFixture("export const order = 12;\n");
     try {
       const registryText = canonicalizeJcs(fx.staged.registry);
-      writeFileSync(join(fx.bundleDir, "registry.json"), registryText.replace('"timeout_ms":10000', '"timeout_ms":10001'));
-      writeFileSync(join(fx.bundleDir, "contracts.d.ts"), "export type Tampered = 1;\n");
-      writeFileSync(join(fx.bundleDir, "vault_refs.json"), '["vault://tampered"]');
-      verifyHydratedBundleDir(fx.bundlesDir, fx.staged.bundle_sha256, registryText, fx.staged.contracts_dts, fx.staged.vault_refs, "dev");
+      writeFileSync(join(fx.bundle_dir, "registry.json"), registryText.replace('"timeout_ms":10000', '"timeout_ms":10001'));
+      writeFileSync(join(fx.bundle_dir, "contracts.d.ts"), "export type Tampered = 1;\n");
+      writeFileSync(join(fx.bundle_dir, "vault_refs.json"), '["vault://tampered"]');
+      verifyHydratedBundleDir(fx.bundles_dir, fx.staged.bundle_sha256, registryText, fx.staged.contracts_dts, fx.staged.vault_refs, "dev");
       const info = errorInfo(() =>
         verifyHydratedBundleDir(
-          fx.bundlesDir,
+          fx.bundles_dir,
           fx.staged.bundle_sha256,
           registryText.replace('"timeout_ms":10000', '"timeout_ms":10001'),
           fx.staged.contracts_dts,
@@ -426,7 +426,7 @@ describe("canonical staged bytes are the only verified bytes", () => {
       );
       expect(info.code).toBe(DiagCode.E_SCHEMA_DRIFT);
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(fx.state_dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

@@ -38,7 +38,7 @@ const kvIndex: ViewExtensionSpec<"kv_index", KvStore> = viewExtension("kv_index"
   })
   .lifecycle({
     open: createKvStore,
-    onBatch: ({ handle, entries }) => {
+    on_batch: ({ handle, entries }) => {
       for (const entry of entries) {
         if (entry.kind !== "row") continue;
         if (entry.deleted_at !== null || entry.post_state === null) {
@@ -51,11 +51,11 @@ const kvIndex: ViewExtensionSpec<"kv_index", KvStore> = viewExtension("kv_index"
         }
       }
     },
-    onRebuild: ({ handle }) => {
+    on_rebuild: ({ handle }) => {
       handle.rows.clear();
     },
-    onBundleChange: ({ change }) => (change.direction === "rollback" ? "rebuild" : "noop"),
-    onCheckpoint: () => undefined,
+    on_bundle_change: ({ change }) => (change.direction === "rollback" ? "rebuild" : "noop"),
+    on_checkpoint: () => undefined,
     shutdown: ({ handle }) => {
       handle.rows.clear();
     },

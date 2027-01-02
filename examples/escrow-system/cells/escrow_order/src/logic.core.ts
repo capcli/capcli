@@ -22,58 +22,48 @@ export interface RiskPolicyRow {
   readonly freeze_captures: boolean;
 }
 
-export function readBuyerRisk(row: JcsObject | undefined): BuyerRiskRow | undefined {
+const readRow = <T>(row: JcsObject | undefined, fn: (row: JcsObject) => T): T | undefined => {
   if (!row) return undefined;
   try {
-    return {
-      account_id: reqStr(row, "account_id"),
-      blocked: reqNum(row, "blocked") === 1,
-      manual_review: reqNum(row, "manual_review") === 1,
-    };
+    return fn(row);
   } catch {
     return undefined;
   }
-}
+};
 
-export function readRiskPolicy(row: JcsObject | undefined): RiskPolicyRow | undefined {
-  if (!row) return undefined;
-  try {
-    return { high_value_cents: reqNum(row, "high_value_cents"), freeze_captures: reqNum(row, "freeze_captures") === 1 };
-  } catch {
-    return undefined;
-  }
-}
+export const readBuyerRisk = (row: JcsObject | undefined): BuyerRiskRow | undefined =>
+  readRow(row, (r) => ({
+    account_id: reqStr(r, "account_id"),
+    blocked: reqNum(r, "blocked") === 1,
+    manual_review: reqNum(r, "manual_review") === 1,
+  }));
 
-export function isTerminalStatus(status: EscrowStatus): boolean {
-  switch (status) {
-    case "captured":
-    case "disputed":
-    case "failed":
-      return true;
-    case "awaiting_payment":
-    case "reserved":
-    case "awaiting_approval":
-    case "webhook_received":
-      return false;
-  }
-}
+export const readRiskPolicy = (row: JcsObject | undefined): RiskPolicyRow | undefined =>
+  readRow(row, (r) => ({ high_value_cents: reqNum(r, "high_value_cents"), freeze_captures: reqNum(r, "freeze_captures") === 1 }));
 
-export const isParkedStatus = (status: EscrowStatus): boolean => status === "awaiting_approval" || status === "webhook_received";
-export const isSettledStatus = (status: EscrowStatus): boolean => status === "captured" || status === "webhook_received";
+export const approvalReason = (
+  policy: RiskPolicyRow | undefined,
+  risk: BuyerRiskRow | undefined,
+  grossCents: Int,
+): "high_value" | "risk_flag" | null =>
+  grossCents >= (policy?.high_value_cents ?? 100_000) ? "high_value" : risk?.manual_review || policy?.freeze_captures ? "risk_flag" : null;
 
-export function upcastV1State(old: {
+export const isTerminalStatus = (status: EscrowStatus): boolean => status === "captured" || status === "disputed" || status === "failed";
+
+const initialState = (
+  status: EscrowStatus,
+  buyer: EscrowOrderState["buyer"],
+  escrow: EscrowOrderState["escrow"],
+  corr_id: string,
+  turn_seq: number,
+): EscrowOrderState => ({ status, buyer, escrow, approval_gate: null, meta: { last_corr_id: corr_id, turn_seq: int(turn_seq) } });
+
+export const upcastV1State = (old: {
   status: "awaiting_payment" | "reserved" | "captured" | "disputed" | "failed";
   buyer_id: string;
   buyer_email: string;
-}): EscrowOrderState {
-  return {
-    status: old.status,
-    buyer: { account_id: old.buyer_id, email: old.buyer_email, tax_ref: "LEGACY" },
-    escrow: null,
-    approval_gate: null,
-    meta: { last_corr_id: "migrated_v1", turn_seq: int(0) },
-  };
-}
+}): EscrowOrderState =>
+  initialState(old.status, { account_id: old.buyer_id, email: old.buyer_email, tax_ref: "LEGACY" }, null, "migrated_v1", 0);
 
 export function upcastV1Checkout(old: { order_id: string; buyer_id: string; gross_cents: Int }): CheckoutPayload {
   return {
@@ -87,81 +77,97 @@ export function upcastV1Checkout(old: { order_id: string; buyer_id: string; gros
   };
 }
 
-export function buildInitialEscrowState(p: CheckoutPayload, corrId: string): EscrowOrderState {
-  return {
-    status: "awaiting_payment",
-    buyer: { account_id: p.buyer_account_id, email: p.buyer_email, tax_ref: p.buyer_tax_ref },
-    escrow: {
+export const buildInitialEscrowState = (p: CheckoutPayload, corr_id: string): EscrowOrderState =>
+  initialState(
+    "awaiting_payment",
+    { account_id: p.buyer_account_id, email: p.buyer_email, tax_ref: p.buyer_tax_ref },
+    {
       psp_intent_id: "",
       currency: "USD",
       gross_cents: p.gross_cents,
       splits: computePlatformSplits(p.gross_cents, p.merchants),
       receipt_blob: p.invoice_pdf_blob,
     },
-    approval_gate: null,
-    meta: { last_corr_id: corrId, turn_seq: int(1) },
-  };
-}
-
-export function nextTurnMeta(state: EscrowOrderState, corrId?: string): EscrowOrderState["meta"] {
-  return { last_corr_id: corrId ?? state.meta.last_corr_id, turn_seq: int(state.meta.turn_seq + 1) };
-}
+    corr_id,
+    1,
+  );
 
 export type EscrowOrderCtx = CellTurnCtx<"escrow_order", "partitioned", EscrowOrderState, EscrowSelfMsg>;
 
-const terminalStripeEffect = (ctx: EscrowOrderCtx, pspId: string, settled: boolean): Effect | null => {
-  if (pspId.length === 0) return null;
-  if (settled) return ctx.io("stripe", "refund", { payment_intent: pspId }, ctx.self("stripe_terminal_reply"));
-  return ctx.io("stripe", "cancel_intent", { id: pspId }, ctx.self("stripe_terminal_reply"));
-};
+export const failWith = (ctx: EscrowOrderCtx, reason: string): readonly Effect[] => [ctx.fail(reason)];
+
+export const nextState = (
+  state: EscrowOrderState,
+  status: EscrowStatus,
+  extra: Partial<EscrowOrderState> = {},
+  corr_id?: string,
+): EscrowOrderState => ({
+  ...state,
+  status,
+  meta: { last_corr_id: corr_id ?? state.meta.last_corr_id, turn_seq: int(state.meta.turn_seq + 1) },
+  ...extra,
+});
+
+export const escrowEvent = (ctx: EscrowOrderCtx, state: EscrowOrderState, kind: string, gate_id?: string): Effect =>
+  ctx.send("topic.escrow_event", {
+    account_id: state.buyer.account_id,
+    kind,
+    ...(gate_id === undefined ? {} : { gate_id }),
+  });
 
 const terminalEffects = (
   ctx: EscrowOrderCtx,
   state: EscrowOrderState,
-  next: EscrowOrderState,
-  stripeEff: Effect | null,
-  ledgerEff: Effect,
-): Effect[] => [ctx.cancelSelfCorr(state.meta.last_corr_id), ctx.mutate(next), ...(stripeEff !== null ? [stripeEff] : []), ledgerEff];
+  status: EscrowStatus,
+  settled: boolean,
+  ledger: "ledger.release" | "ledger.refund",
+  eventKind?: string,
+): readonly Effect[] => {
+  const pspId = state.escrow?.psp_intent_id ?? "";
+  const stripe =
+    pspId.length === 0
+      ? []
+      : [
+          ctx.io(
+            "stripe",
+            settled ? "refund" : "cancel_intent",
+            settled ? { payment_intent: pspId } : { id: pspId },
+            ctx.self("stripe_terminal_reply"),
+          ),
+        ];
+  const base = [
+    ctx.cancelSelfCorr(state.meta.last_corr_id),
+    ctx.mutate(nextState(state, status, { approval_gate: null })),
+    ...stripe,
+    ctx.send(ledger, { order_id: ctx.partition_key }),
+  ];
+  return eventKind ? [...base, escrowEvent(ctx, state, eventKind)] : base;
+};
 
-export function failAndReleaseEffects(ctx: EscrowOrderCtx, state: EscrowOrderState, eventKind?: string): readonly Effect[] {
-  const base = terminalEffects(
-    ctx,
-    state,
-    { ...state, status: "failed", approval_gate: null, meta: nextTurnMeta(state) },
-    terminalStripeEffect(ctx, state.escrow?.psp_intent_id ?? "", state.status === "webhook_received"),
-    ctx.send("ledger.release", { order_id: ctx.partitionKey }),
-  );
-  return eventKind ? [...base, ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind: eventKind })] : base;
-}
+export const failAndReleaseEffects = (ctx: EscrowOrderCtx, state: EscrowOrderState, eventKind?: string): readonly Effect[] =>
+  terminalEffects(ctx, state, "failed", state.status === "webhook_received", "ledger.release", eventKind);
 
 export function fraudFlaggedEffects(ctx: EscrowOrderCtx, state: EscrowOrderState | null, orderId: string): readonly Effect[] {
-  if (orderId !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
-  if (!state?.escrow) return [ctx.fail("unknown_order")];
-  if (state.status === "disputed" || state.status === "failed") {
-    return [ctx.fail(state.status === "disputed" ? "already_disputed" : "invalid_fraud_state")];
-  }
-  const settled = isSettledStatus(state.status);
-  return terminalEffects(
-    ctx,
-    state,
-    { ...state, status: "disputed", approval_gate: null, meta: nextTurnMeta(state) },
-    terminalStripeEffect(ctx, state.escrow.psp_intent_id, settled),
-    settled ? ctx.send("ledger.refund", { order_id: ctx.partitionKey }) : ctx.send("ledger.release", { order_id: ctx.partitionKey }),
-  );
+  if (orderId !== ctx.partition_key) return failWith(ctx, "partition_key_mismatch");
+  if (!state?.escrow) return failWith(ctx, "unknown_order");
+  const status = state.status;
+  if (status === "disputed" || status === "failed")
+    return failWith(ctx, status === "disputed" ? "already_disputed" : "invalid_fraud_state");
+  const settled = status === "captured" || status === "webhook_received";
+  return terminalEffects(ctx, state, "disputed", settled, settled ? "ledger.refund" : "ledger.release");
 }
 
 export function captureCommitEffects(ctx: EscrowOrderCtx, state: EscrowOrderState, escrow: EscrowDetails, kind: string): readonly Effect[] {
   return [
     ctx.cancelSelfCorr(state.meta.last_corr_id),
     ctx.cancelSelfCorr(),
-    ctx.mutate({
-      ...state,
-      status: "captured",
-      approval_gate: null,
-      escrow: { ...escrow, splits: escrow.splits.map((sp) => ({ ...sp, settled_at: int(ctx.ts) })) },
-      meta: nextTurnMeta(state),
-    }),
-    ctx.send("ledger.commit", { order_id: ctx.partitionKey, settled_cents: escrow.gross_cents }),
-    ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind }),
+    ctx.mutate(
+      nextState(state, "captured", {
+        approval_gate: null,
+        escrow: { ...escrow, splits: escrow.splits.map((sp) => ({ ...sp, settled_at: int(ctx.ts) })) },
+      }),
+    ),
+    ctx.send("ledger.commit", { order_id: ctx.partition_key, settled_cents: escrow.gross_cents }),
+    escrowEvent(ctx, state, kind),
   ];
 }

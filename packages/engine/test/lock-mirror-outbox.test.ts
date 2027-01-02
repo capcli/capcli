@@ -4,21 +4,19 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sym
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs } from "@capcli/protocol";
-import { restoreSnapshotFile } from "../src/backup-snapshot.wire.js";
-import { putBlob } from "../src/blob.wire.js";
-import { repairQuarantinedCell } from "../src/cell-repair.wire.js";
-import type { MirrorBinding } from "../src/driver.types.js";
+
+import { cancelSignal, putBlob, repairQuarantinedCell } from "../src/cell.wire.js";
+import { restoreSnapshotFile } from "../src/cutover.wire.js";
+import type { MirrorBinding } from "../src/engine.types.js";
+import { acquireLiveDbPathLock, isLiveDbPath } from "../src/instance.wire.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { handleLogTail } from "../src/log.wire.js";
 import { encodeMirrorHeadCore } from "../src/mirror.core.js";
 import { verifyMirrorHeadFreshness } from "../src/mirror.wire.js";
-import { authorizeOutbox, settleOutboxFromServer } from "../src/outbox-ops.wire.js";
-import { grantPermit } from "../src/permit.wire.js";
-import { cachedRegistry } from "../src/registry.core.js";
-import { cancelSignal } from "../src/signal-store.wire.js";
-import { acquireLiveDbPathLock, isLiveDbPath } from "../src/sqlite-file.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { inImmediateTxn, withReadonlyViewDb, withStoreDb } from "../src/store-txn.wire.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
+import { settleOutboxFromServer } from "../src/outbox.wire.js";
+import { authorizeOutbox, grantPermit } from "../src/permit.wire.js";
+import { cachedRegistry } from "../src/store.wire.js";
+import { inImmediateTxn, markMirrorFenced, mirrorFenced, withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (label: string): string => {
@@ -128,12 +126,12 @@ describe("persisted mirror fence", () => {
   test("fence survives close and reopen; writes stay fenced", () => {
     const dir = makeDir("fence");
     const store = openLive(dir, { mirror_sync: true });
-    store.caches.markMirrorFenced();
-    expect(store.caches.mirrorFenced()).toBe(true);
+    markMirrorFenced(store);
+    expect(mirrorFenced(store)).toBe(true);
     store.close();
     const reopened = openEngineStore(join(dir, "private", "capcli.db"), { kind: "bootstrap" });
     try {
-      expect(reopened.caches.mirrorFenced()).toBe(true);
+      expect(mirrorFenced(reopened)).toBe(true);
       expect(codeOf(() => inImmediateTxn(reopened, () => 1))).toBe(DiagCode.E_MIRROR_FENCED);
       expect(codeOf(() => cancelSignal(reopened, "k", "tenant"))).toBe(DiagCode.E_MIRROR_FENCED);
     } finally {
@@ -160,7 +158,7 @@ describe("persisted mirror fence", () => {
           }),
         ),
       ).toBe(DiagCode.E_MIRROR_FENCED);
-      expect(store.caches.mirrorFenced()).toBe(true);
+      expect(mirrorFenced(store)).toBe(true);
     } finally {
       store.close();
     }
@@ -197,7 +195,7 @@ describe("persisted mirror fence", () => {
         config: { uri: "s3://bucket/prefix" },
         lease: { head, etag: "etag1" },
         s3: {
-          credentials: { accessKeyId: "ak", secretAccessKey: "sk", region: "us-east-1" },
+          credentials: { access_key_id: "ak", secret_access_key: "sk", region: "us-east-1" },
           nowMs: () => 2_000,
           transport: async () => {
             calls += 1;
@@ -209,7 +207,7 @@ describe("persisted mirror fence", () => {
       await expect(verifyMirrorHeadFreshness(store, binding, 2_000)).rejects.toMatchObject({
         diagnostic: { code: DiagCode.E_MIRROR_FENCED },
       });
-      expect(store.caches.mirrorFenced()).toBe(true);
+      expect(mirrorFenced(store)).toBe(true);
       const persisted = withReadonlyViewDb(store, (db) =>
         db.get<{ mirror_fenced: number }>("SELECT mirror_fenced FROM runtime_meta WHERE id = 1"),
       );

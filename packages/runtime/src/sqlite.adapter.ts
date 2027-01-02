@@ -3,16 +3,38 @@ import { constants, closeSync, existsSync, lstatSync, mkdirSync, openSync, readS
 import { dirname } from "node:path";
 import {
   DiagCode,
-  type SqlScalar,
   createCapcliError,
   decodeUtf8Lossy,
   extractErrCode,
   guardCallCore,
   ignoreEnoentCore,
   needsInputError,
-  retryOnWindowsBusyCore,
-  sleepSyncCore,
 } from "@capcli/protocol";
+import { retryOnWindowsBusyCore, sleepSyncCore } from "./process.adapter.js";
+
+export type SqlScalar = string | number | bigint | Uint8Array | null;
+
+const corruptSqlColumn = (kind: string, key: string | undefined): Error =>
+  createCapcliError({
+    code: DiagCode.E_SCHEMA_DRIFT,
+    remedy: `corrupt sqlite ${kind} column${key === undefined ? "" : ` ${key}`}`,
+    culprit: "engine",
+  });
+
+export function reqSqlStr(v: SqlScalar | undefined, key?: string): string {
+  if (typeof v !== "string") throw corruptSqlColumn("text", key);
+  return v;
+}
+
+export function reqSqlNum(v: SqlScalar | undefined, key?: string): number {
+  if (typeof v !== "number" || !Number.isFinite(v)) throw corruptSqlColumn("numeric", key);
+  return v;
+}
+
+export function reqSqlBlob(v: SqlScalar | undefined, key?: string): Uint8Array {
+  if (!(v instanceof Uint8Array)) throw corruptSqlColumn("blob", key);
+  return v;
+}
 
 const SQLITE_MAGIC = "SQLite format 3\0";
 

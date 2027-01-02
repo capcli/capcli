@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inImmediateTxn, initRuntimeMeta, openEngineStore, withReadonlyViewDb } from "@capcli/engine";
+import { initRuntimeMeta, openEngineStore, withReadonlyViewDb } from "@capcli/engine";
 import { createVaultCacheCore, writeVaultSecret } from "@capcli/io-server";
 import {
   CapcliDomainError,
@@ -16,8 +16,18 @@ import {
   canonicalizeJcs,
   parseSystemManifest,
 } from "@capcli/protocol";
-import { createScenarioHarness } from "../src/scenario-run.wire.js";
+import { type SqliteSession, openSqliteDatabase } from "@capcli/runtime";
+import { createScenarioHarness } from "../src/scenario.wire.js";
 import type { ScenarioHarnessArtifacts } from "../src/verify.types.js";
+
+const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+  try {
+    db.session.transaction(() => fn(db.session));
+  } finally {
+    db.close();
+  }
+};
 
 const secretSchema: SchemaNode = {
   kind: "object",

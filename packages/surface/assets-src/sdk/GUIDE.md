@@ -35,7 +35,7 @@ export const { manifest, handle, fixtures } = cell("order")
   })
   .handlers({
     open: ({ payload, ctx }) =>
-      payload.order_id !== ctx.partitionKey
+      payload.order_id !== ctx.partition_key
         ? [ctx.fail("partition_key_mismatch")]
         : [ctx.mutate({ order_id: payload.order_id, status: "open" })],
   })
@@ -43,14 +43,14 @@ export const { manifest, handle, fixtures } = cell("order")
     f.turn({
       name: "open_order", golden: true, state: null, message: "open",
       payload: { order_id: "o1" }, prefetched: { peers: { items: [] } },
-      expectEffects: [{ kind: "Mutate" }],
+      expect_effects: [{ kind: "Mutate" }],
     }),
   ])
   .build();
 ```
 
 - Export exactly `{ manifest, handle, fixtures }` from `cells/<id>.ts`.
-- `.doc()` and `.summary()` are mandatory; summaries feed `status --caps`.
+- `.doc()` is mandatory (builder throws if absent); `.summary()` is optional (`≤ 60` chars when present) and feeds `status --caps`, falling back to the first `.doc()` sentence.
 - `transitions` lists allowed `[from, to]` status pairs (`"null"` = create).
 - State evolution: `.state(schema, (st) => st.upcast(1, v1Schema, fn))`.
   Message evolution: `upcast: (u) => u.from(1, v1Schema, fn)`.
@@ -59,7 +59,7 @@ export const { manifest, handle, fixtures } = cell("order")
 ## Schemas (`s.*`)
 
 `s.string() s.int() s.number() s.boolean() s.enum([...]) s.literal(v)`
-`s.array(t) s.object({...}) s.ref("cell") s.ioReply(...) s.opaque()`,
+`s.array(t) s.object({...}) s.ref("cell") s.io_reply(resource, op) s.opaque()`,
 modifiers `.optional() .nullable() .index() .pii() .secret() .volatile()`
 `.noise() .doc(text) .meta(key, value)`. Objects are closed
 (`additional_properties: false`) except bounded `s.opaque()` blobs, which
@@ -77,7 +77,7 @@ passthrough into `registry.json` with zero kernel semantics. Cell-level
   `externalView(provider, view)` and exposed as `ExternalViews`. They are
   banned from `prefetch[]` and queried as `capcli query <provider>.<view>`.
 - Scaffold a workspace with `capcli init --profile <minimal|knowledge-graph|observability>` or `capcli init --template <local-dir>`.
-- Installed extension code lives read-only under `<stateDir>/private/extensions/<id>/`; writable state lives under `<stateDir>/private/servers/<id>/`.
+- Installed extension code lives read-only under `<state>/private/extensions/<id>/`; writable state lives under `<state>/private/servers/<id>/`.
 - Author extensions with `@capcli/ext-sdk`: `viewExtension(id)` for queryable overlays, `sinkExtension(id)` for forward-only sinks.
 - Generated `contracts.d.ts` augments `@capcli/sdk` with six interfaces:
   `CellMessages`, `CellStates`, `TopicMessages`, `IoOperations`, `Views`,
@@ -86,8 +86,13 @@ passthrough into `registry.json` with zero kernel semantics. Cell-level
 ## Effects and IO
 
 Handlers return effects only: `ctx.mutate(state)`, `ctx.fail(reason)`,
-`ctx.send(target, payload)`, `ctx.io(resource, op, payload, replyTo)`,
-`ctx.awaitIo(...)` / `ctx.awaitSend(...)` in saga handlers. Resources are
+`ctx.send(target, payload, { deliver_at, reply_to, cancel_key, dedup_key, partition_key })`,
+`ctx.io(resource, op, payload, reply_to)`, and `ctx.awaitIo(...)` /
+`ctx.awaitSend(...)` in saga handlers with snake_case options
+(`reply_to`, `timeout_slot`, `timeout_ms`, `on_timeout`, `timeout_payload`).
+Contract fields are `snake_case` everywhere (`ctx.scope_key`, `ctx.corr_id`,
+`ctx.partition_key`, fixture `schema_ver` / `expect_effects`); local variables
+and method names (`ctx.awaitIo`, `ctx.cancelSelfCorr`) stay `camelCase`. Resources are
 declared in `resources/<id>.ts` with `resource()`; the io-server executes
 HTTP with vault secrets — cells never see secret values. Mark secret-bearing
 reply fields `.secret()` so redaction and leak scans cover them.
@@ -132,7 +137,7 @@ reply fields `.secret()` so redaction and leak scans cover them.
 - No retry loops on `E_PERMISSION_DENIED`; no re-emit on `E_IO_AMBIGUOUS`
   (run `data reconcile-io` first); no external `topic.*`/`io_reply` emits.
 - No banned flags (`--force`); follow stdout `> next:` / `! err=` remedies.
-- No comments in code or config; only shebangs and functional directives survive.
+- No comments in code or config; only shebangs, functional directives, and SQL `-- @*` view directives survive.
 - Filenames: entity-id stems `cells/<id>.ts`, `resources/<id>.ts`,
   `contracts/views/<id>.ts`, `scenarios/<name>.ts`; `lib/*.core.ts`,
   `server/*.wire.ts`, directory-cell `src/*.core.ts` / `fixtures/*.core.ts`,

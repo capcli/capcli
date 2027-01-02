@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listenSocket } from "@capcli/runtime";
-import { invokeHttpRpc } from "../src/rpc-http-client.wire.js";
-import { invokeRpcUnixSocket } from "../src/rpc-socket-client.wire.js";
+import { invokeHttpRpc } from "../src/rpc.wire.js";
+import { invokeRpcUnixSocket } from "../src/rpc.wire.js";
 
 const TEST_CA_CERT = `-----BEGIN CERTIFICATE-----
 MIIBZzCCAQ2gAwIBAgICEAAwCgYIKoZIzj0EAwIwGTEXMBUGA1UEAwwOY2FwY2xp
@@ -91,7 +91,7 @@ describe("http rpc token framing", () => {
       const endpoint = `http://127.0.0.1:${server.port}/rpc`;
       expect(await invokeHttpRpc(endpoint, JSON.stringify({ permit_token: `Bearer ${"alpha1"}` }))).toContain("OK");
       expect(await invokeHttpRpc(endpoint, JSON.stringify({ permit_token: "bravo2" }))).toContain("OK");
-      expect(await invokeHttpRpc(endpoint, JSON.stringify({ input: { authHeader: `Bearer ${"charlie3"}` } }))).toContain("OK");
+      expect(await invokeHttpRpc(endpoint, JSON.stringify({ input: { auth_header: `Bearer ${"charlie3"}` } }))).toContain("OK");
       expect(await invokeHttpRpc(endpoint, JSON.stringify({ input: { args: { permit: "delta4" } } }))).toContain("OK");
       expect(await invokeHttpRpc(endpoint, JSON.stringify({ input: { args: {} } }))).toContain("OK");
       expect(await invokeHttpRpc(endpoint, "not json")).toContain("OK");
@@ -140,8 +140,8 @@ describe("http rpc token framing", () => {
     });
     try {
       const endpoint = `http://127.0.0.1:${server.port}/rpc`;
-      await expect(invokeHttpRpc(endpoint, "{}", { timeoutMs: 120, waitDeadline: true })).rejects.toThrow("emit --wait exceeded");
-      await expect(invokeHttpRpc(endpoint, "{}", { timeoutMs: 120 })).rejects.toThrow();
+      await expect(invokeHttpRpc(endpoint, "{}", { timeout_ms: 120, wait_deadline: true })).rejects.toThrow("emit --wait exceeded");
+      await expect(invokeHttpRpc(endpoint, "{}", { timeout_ms: 120 })).rejects.toThrow();
     } finally {
       await server.stop(true);
     }
@@ -150,7 +150,7 @@ describe("http rpc token framing", () => {
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("{}") });
     const port = server.port;
     await server.stop(true);
-    await expect(invokeHttpRpc(`http://127.0.0.1:${port}/rpc`, "{}", { timeoutMs: 2_000 })).rejects.toThrow("unreachable");
+    await expect(invokeHttpRpc(`http://127.0.0.1:${port}/rpc`, "{}", { timeout_ms: 2_000 })).rejects.toThrow("unreachable");
   });
 });
 
@@ -235,8 +235,8 @@ describe("unix rpc socket client branches", () => {
     const dir = makeDir();
     const { path, listener } = startUnix(dir, () => undefined);
     try {
-      await expect(invokeRpcUnixSocket(path, "{}", { timeoutMs: 150, waitDeadline: true })).rejects.toThrow("emit --wait exceeded");
-      await expect(invokeRpcUnixSocket(path, "{}", { timeoutMs: 150 })).rejects.toThrow("outcome unknown");
+      await expect(invokeRpcUnixSocket(path, "{}", { timeout_ms: 150, wait_deadline: true })).rejects.toThrow("emit --wait exceeded");
+      await expect(invokeRpcUnixSocket(path, "{}", { timeout_ms: 150 })).rejects.toThrow("outcome unknown");
     } finally {
       await listener.stop(true);
       cleanupDirs(dir);
@@ -246,7 +246,7 @@ describe("unix rpc socket client branches", () => {
     const dir = makeDir();
     const empty = startUnix(dir, (_line, sock) => sock.end());
     try {
-      await expect(invokeRpcUnixSocket(empty.path, "{}", { timeoutMs: 2_000 })).rejects.toThrow("closed with empty response");
+      await expect(invokeRpcUnixSocket(empty.path, "{}", { timeout_ms: 2_000 })).rejects.toThrow("closed with empty response");
     } finally {
       await empty.listener.stop(true);
     }
@@ -255,7 +255,7 @@ describe("unix rpc socket client branches", () => {
       sock.end();
     });
     try {
-      expect(await invokeRpcUnixSocket(partial.path, "{}", { timeoutMs: 2_000 })).toContain("OK");
+      expect(await invokeRpcUnixSocket(partial.path, "{}", { timeout_ms: 2_000 })).toContain("OK");
     } finally {
       await partial.listener.stop(true);
       cleanupDirs(dir);
@@ -263,12 +263,12 @@ describe("unix rpc socket client branches", () => {
   });
   test("missing socket is retryable; unix:// endpoint form works", async () => {
     const dir = makeDir();
-    await expect(invokeRpcUnixSocket(join(dir, "nope.sock"), "{}", { timeoutMs: 2_000 })).rejects.toThrow("unreachable");
+    await expect(invokeRpcUnixSocket(join(dir, "nope.sock"), "{}", { timeout_ms: 2_000 })).rejects.toThrow("unreachable");
     const echo = startUnix(dir, (line, sock) => {
       sock.write(new TextEncoder().encode(`${JSON.stringify({ echo: line })}\n`));
     });
     try {
-      expect(await invokeRpcUnixSocket(`unix://${echo.path}`, "hello", { timeoutMs: 2_000 })).toContain("hello");
+      expect(await invokeRpcUnixSocket(`unix://${echo.path}`, "hello", { timeout_ms: 2_000 })).toContain("hello");
     } finally {
       await echo.listener.stop(true);
       cleanupDirs(dir);

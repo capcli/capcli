@@ -11,7 +11,7 @@ describe("partitioned key static typing", () => {
       .messages({ ping: { schema: s.object({ order_id: s.string() }) } })
       .handlers({ ping: () => [] })
       .fixtures((f) => [
-        f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { order_id: "ord_1" }, expectEffects: [] }),
+        f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { order_id: "ord_1" }, expect_effects: [] }),
       ])
       .build();
     expect(built.manifest.concurrency).toEqual({ mode: "partitioned", partition_by: "order_id" });
@@ -24,7 +24,7 @@ describe("partitioned key static typing", () => {
       .state(s.object({ account_id: s.string() }))
       .messages({ ping: { schema: s.object({ note: s.string() }) } })
       .handlers({ ping: () => [] })
-      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { note: "hi" }, expectEffects: [] })])
+      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { note: "hi" }, expect_effects: [] })])
       .build();
     expect(built.manifest.concurrency).toEqual({ mode: "partitioned", partition_by: "account_id" });
   });
@@ -36,7 +36,7 @@ describe("partitioned key static typing", () => {
       .state(s.object({ status: s.string() }))
       .messages({ ping: { schema: s.object({ note: s.string() }) } })
       .handlers({ ping: () => [] })
-      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { note: "hi" }, expectEffects: [] })]);
+      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { note: "hi" }, expect_effects: [] })]);
     const buildIsNever: typeof bad.build extends never ? true : false = true;
     expect(buildIsNever).toBe(true);
   });
@@ -48,7 +48,7 @@ describe("partitioned key static typing", () => {
       .state(s.object({ status: s.string() }))
       .messages({ ping: { schema: s.object({ note: s.string() }) } })
       .handlers({ ping: () => [] })
-      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { note: "hi" }, expectEffects: [] })])
+      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { note: "hi" }, expect_effects: [] })])
       .build();
     expect(built.manifest.concurrency).toEqual({ mode: "singleton" });
   });
@@ -61,7 +61,7 @@ describe("partitioned key static typing", () => {
       .messages({ ping: { schema: s.object({ order_id: s.string() }) } })
       .handlers({ ping: () => [] })
       .fixtures((f) => [
-        f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { order_id: "ord_1" }, expectEffects: [] }),
+        f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { order_id: "ord_1" }, expect_effects: [] }),
       ])
       .build();
     expect(built.manifest.concurrency).toEqual({ mode: "partitioned", partition_by: "order_id" });
@@ -82,7 +82,14 @@ describe("partitioned key subscribes parity", () => {
         },
       })
       .fixtures((f) => [
-        f.turn({ name: "evt", golden: true, state: null, message: "topic.order_event", payload: { order_id: "ord_1" }, expectEffects: [] }),
+        f.turn({
+          name: "evt",
+          golden: true,
+          state: null,
+          message: "topic.order_event",
+          payload: { order_id: "ord_1" },
+          expect_effects: [],
+        }),
       ])
       .build();
     expect(built.manifest.concurrency).toEqual({ mode: "partitioned", partition_by: "order_id" });
@@ -99,7 +106,7 @@ describe("partitioned key subscribes parity", () => {
       .subscribes({
         "topic.order_event": { schema: s.object({ order_id: s.string() }), handle: () => [] },
       })
-      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { note: "hi" }, expectEffects: [] })])
+      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { note: "hi" }, expect_effects: [] })])
       .build();
     expect(built.manifest.id).toBe("sub_rescues");
   });
@@ -113,12 +120,154 @@ describe("partitioned key subscribes parity", () => {
         "topic.order_event": { schema: s.object({ note: s.string() }), handle: () => [] },
       })
       .fixtures((f) => [
-        f.turn({ name: "evt", golden: true, state: null, message: "topic.order_event", payload: { note: "hi" }, expectEffects: [] }),
+        f.turn({ name: "evt", golden: true, state: null, message: "topic.order_event", payload: { note: "hi" }, expect_effects: [] }),
       ]);
     const buildIsNever: typeof bad.build extends never ? true : false = true;
     expect(buildIsNever).toBe(true);
     const build: unknown = bad.build;
     if (typeof build !== "function") throw new Error("build must be a function at runtime");
     expect(() => build()).toThrow("partition_by order_id");
+  });
+});
+
+describe("subscribes order variants", () => {
+  test("messages then subscribes then handlers builds", () => {
+    const built = cell("msg_sub_handlers")
+      .doc("msg sub handlers")
+      .partitioned("id")
+      .state(s.object({ id: s.string(), status: s.enum(["open"]) }))
+      .messages({ record: { schema: s.object({ id: s.string() }), require_clean: true } })
+      .subscribes({
+        "topic.events": {
+          schema: s.object({ id: s.string() }),
+          require_clean: false,
+          handle: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })],
+        },
+      })
+      .handlers({ record: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })] })
+      .fixtures((f) => [
+        f.turn({
+          name: "record",
+          golden: true,
+          state: null,
+          message: "record",
+          payload: { id: "s1" },
+          expect_effects: [{ kind: "Mutate" }],
+        }),
+        f.turn({
+          name: "evt",
+          golden: true,
+          state: null,
+          message: "topic.events",
+          payload: { id: "s2" },
+          expect_effects: [{ kind: "Mutate" }],
+        }),
+      ])
+      .build();
+    expect(Object.keys(built.manifest.messages)).toEqual(["record"]);
+    expect(Object.keys(built.manifest.subscribes)).toEqual(["topic.events"]);
+    expect(built.fixtures.map((fixture) => fixture.message)).toEqual(["record", "topic.events"]);
+  });
+
+  test("subscribes then messages then handlers builds", () => {
+    const built = cell("sub_msg_handlers")
+      .doc("sub msg handlers")
+      .partitioned("id")
+      .state(s.object({ id: s.string(), status: s.enum(["open"]) }))
+      .subscribes({
+        "topic.events": {
+          schema: s.object({ id: s.string() }),
+          handle: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })],
+        },
+      })
+      .messages({ record: { schema: s.object({ id: s.string() }), require_clean: true } })
+      .handlers({ record: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })] })
+      .fixtures((f) => [
+        f.turn({
+          name: "evt",
+          golden: true,
+          state: null,
+          message: "topic.events",
+          payload: { id: "s1" },
+          expect_effects: [{ kind: "Mutate" }],
+        }),
+      ])
+      .build();
+    expect(Object.keys(built.manifest.messages)).toEqual(["record"]);
+    expect(Object.keys(built.manifest.subscribes)).toEqual(["topic.events"]);
+  });
+
+  test("messages then handlers then subscribes builds", () => {
+    const built = cell("msg_handlers_sub")
+      .doc("msg handlers sub")
+      .singleton()
+      .state(s.object({ status: s.string() }))
+      .messages({ ping: { schema: s.object({ note: s.string() }) } })
+      .handlers({ ping: () => [] })
+      .subscribes({ "topic.events": { schema: s.object({ note: s.string() }), handle: () => [] } })
+      .fixtures((f) => [
+        f.turn({ name: "evt", golden: true, state: null, message: "topic.events", payload: { note: "hi" }, expect_effects: [] }),
+      ])
+      .build();
+    expect(Object.keys(built.manifest.subscribes)).toEqual(["topic.events"]);
+  });
+
+  test("subscribe payload before handlers satisfies partition key state and messages lack", () => {
+    const built = cell("sub_before_handlers_keyed")
+      .doc("sub before handlers keyed")
+      .partitioned("order_id")
+      .state(s.object({ status: s.string() }))
+      .messages({ ping: { schema: s.object({ note: s.string() }) } })
+      .subscribes({ "topic.order_event": { schema: s.object({ order_id: s.string() }), handle: () => [] } })
+      .handlers({ ping: () => [] })
+      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { note: "hi" }, expect_effects: [] })])
+      .build();
+    expect(built.manifest.id).toBe("sub_before_handlers_keyed");
+  });
+
+  test("subscribe payload first satisfies partition key state and later messages lack", () => {
+    const built = cell("sub_first_keyed")
+      .doc("sub first keyed")
+      .partitioned("order_id")
+      .state(s.object({ status: s.string() }))
+      .subscribes({ "topic.order_event": { schema: s.object({ order_id: s.string() }), handle: () => [] } })
+      .messages({ ping: { schema: s.object({ note: s.string() }) } })
+      .handlers({ ping: () => [] })
+      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { note: "hi" }, expect_effects: [] })])
+      .build();
+    expect(built.manifest.id).toBe("sub_first_keyed");
+  });
+
+  test("partition key in no schema across messages and pre-handlers subscribes makes build never", () => {
+    const bad = cell("msg_sub_unkeyed")
+      .doc("msg sub unkeyed")
+      .partitioned("order_id")
+      .state(s.object({ status: s.string() }))
+      .messages({ ping: { schema: s.object({ note: s.string() }) } })
+      .subscribes({ "topic.order_event": { schema: s.object({ note: s.string() }), handle: () => [] } })
+      .handlers({ ping: () => [] })
+      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { note: "hi" }, expect_effects: [] })]);
+    const buildIsNever: typeof bad.build extends never ? true : false = true;
+    expect(buildIsNever).toBe(true);
+  });
+
+  test("second subscribes is never after subscribes in either position", () => {
+    const afterMessages = cell("double_sub_a")
+      .doc("double sub a")
+      .singleton()
+      .state(s.object({ status: s.string() }))
+      .messages({ ping: { schema: s.object({}) } })
+      .subscribes({ "topic.events": { schema: s.object({}), handle: () => [] } });
+    const subscribesIsNeverA: typeof afterMessages.subscribes extends never ? true : false = true;
+    expect(subscribesIsNeverA).toBe(true);
+    const afterHandlers = cell("double_sub_b")
+      .doc("double sub b")
+      .singleton()
+      .state(s.object({ status: s.string() }))
+      .subscribes({ "topic.events": { schema: s.object({}), handle: () => [] } })
+      .messages({ ping: { schema: s.object({}) } })
+      .handlers({ ping: () => [] });
+    const subscribesIsNeverB: typeof afterHandlers.subscribes extends never ? true : false = true;
+    expect(subscribesIsNeverB).toBe(true);
   });
 });

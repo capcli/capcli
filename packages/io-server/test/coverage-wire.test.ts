@@ -15,10 +15,12 @@ import {
   encodeIpcFrame,
 } from "@capcli/protocol";
 import { createIpcSocketTransport, encodeBase64, hmacSha256Hex, randomBytes } from "@capcli/runtime";
+import { createIpcFrameCodec } from "@capcli/wire";
 import type { IoHost, WebhookHost } from "../src/driver.types.js";
 import { executeIoOutboxItem, reconcileAmbiguousIo, runIoOutboxTick, validateResourceSimMocks } from "../src/io.wire.js";
-import { decodeVaultKey, ensureVaultKeyFile, listVaultFileRefs, readVaultKeyFile } from "../src/vault-files.wire.js";
-import { deriveWebhookDedupKey, handleWebhookIngress, startWebhookServer } from "../src/webhook.wire.js";
+import { deriveWebhookDedupKey } from "../src/server.wire.js";
+import { decodeVaultKey, ensureVaultKeyFile, listVaultFileRefs, readVaultKeyFile } from "../src/vault.wire.js";
+import { handleWebhookIngress, startWebhookServer } from "../src/webhook.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {
@@ -50,9 +52,9 @@ const makeResource = (overrides?: Partial<ResourceSpec>): ResourceSpec => ({
 
 interface RecordOverrides {
   readonly row?: Partial<IoOutboxRowLike>;
-  readonly permitId?: string;
-  readonly minCount?: number;
-  readonly monthCount?: number;
+  readonly permit_id?: string;
+  readonly min_count?: number;
+  readonly month_count?: number;
 }
 const makeRecord = (overrides?: RecordOverrides): IoOutboxQuotaRecord => ({
   row: {
@@ -68,9 +70,9 @@ const makeRecord = (overrides?: RecordOverrides): IoOutboxQuotaRecord => ({
     leased_until: 999999,
     ...overrides?.row,
   },
-  permitId: overrides?.permitId ?? "",
-  minCount: overrides?.minCount ?? 0,
-  monthCount: overrides?.monthCount ?? 0,
+  permit_id: overrides?.permit_id ?? "",
+  min_count: overrides?.min_count ?? 0,
+  month_count: overrides?.month_count ?? 0,
 });
 
 interface Settled {
@@ -138,7 +140,7 @@ describe("io exec real call paths", () => {
       expect((await run()).result.status).toBe("failed");
       mode = "leak";
       let revoked = "";
-      const leaked = await run({ permitId: "permit1" }, makeResource(), {
+      const leaked = await run({ permit_id: "permit1" }, makeResource(), {
         revokePermit: (permitId) => {
           revoked = permitId;
         },
@@ -146,7 +148,7 @@ describe("io exec real call paths", () => {
       expect(leaked.result.error_code).toBe(DiagCode.E_SECRET_LEAK);
       expect(revoked).toBe("permit1");
       mode = "ok";
-      const quota = await run({ minCount: 600 });
+      const quota = await run({ min_count: 600 });
       expect(quota.result.status).toBe("retry");
       expect(quota.result.error_code).toBe(DiagCode.E_IO_RATE_LIMIT);
       const atMostOnce = makeResource({
@@ -553,7 +555,13 @@ describe("socket transport and vault files", () => {
   test("transport request/serve/cursor/quarantine/sleep/token", async () => {
     const dir = makeDir();
     const chanPath = join(dir, "chan.sock");
-    const transport = createIpcSocketTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir, token: "tok1" });
+    const transport = createIpcSocketTransport({
+      codec: createIpcFrameCodec(),
+      kernelSocketPath: chanPath,
+      chanSocketPath: chanPath,
+      dataDir: dir,
+      token: "tok1",
+    });
     expect(transport.token).toBe("tok1");
     expect(await transport.loadCursor()).toBeNull();
     await transport.saveCursorAtomic('{"seq":1}');
@@ -575,7 +583,7 @@ describe("socket transport and vault files", () => {
     } finally {
       await handle.stop();
     }
-    const noChan = createIpcSocketTransport({ kernelSocketPath: join(dir, "missing.sock"), dataDir: dir });
+    const noChan = createIpcSocketTransport({ codec: createIpcFrameCodec(), kernelSocketPath: join(dir, "missing.sock"), dataDir: dir });
     await expect(async () => noChan.serve(async (frame) => frame)).toThrow("chanSocketPath required");
     await expect(noChan.request(encodeIpcFrame({ id: "2", method: "health", params: {} }))).rejects.toThrow();
   });

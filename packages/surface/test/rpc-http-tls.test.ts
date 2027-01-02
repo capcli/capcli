@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createConnection } from "node:net";
-import { startRpcHttpServer } from "../src/rpc-http.wire.js";
-import { resolveTransportAuthTokenCore } from "../src/surface-policy.core.js";
+import { resolveTransportAuthTokenCore } from "../src/policy.core.js";
+import { startRpcHttpServer } from "../src/rpc.wire.js";
 
 const formatError = (error: { readonly code: string; readonly message: string }): string =>
   JSON.stringify({ error: error.message, code: error.code });
@@ -181,7 +181,7 @@ describe("rpc https with mTLS and bearer", () => {
         tls: clientTls,
       });
       expect(transport.status).toBe(200);
-      expect(seen[seen.length - 1]).toContain('"authHeader":"Bearer permit-456"');
+      expect(seen[seen.length - 1]).toContain('"auth_header":"Bearer permit-456"');
     } finally {
       await server.stop();
     }
@@ -205,7 +205,7 @@ describe("rpc bearer binding and host hardening", () => {
       const url = `http://127.0.0.1:${port}/rpc`;
       const mismatch = await postJson(
         url,
-        JSON.stringify({ kind: "transport", input: { command: "status", args: {}, sync: {}, authHeader: "permit-a" } }),
+        JSON.stringify({ kind: "transport", input: { command: "status", args: {}, sync: {}, auth_header: "permit-a" } }),
         { authorization: "Bearer permit-b" },
       );
       expect(mismatch.status).toBe(401);
@@ -220,7 +220,7 @@ describe("rpc bearer binding and host hardening", () => {
       expect(controlMismatch.status).toBe(401);
       const match = await postJson(
         url,
-        JSON.stringify({ kind: "transport", input: { command: "status", args: {}, sync: {}, authHeader: "Bearer permit-a" } }),
+        JSON.stringify({ kind: "transport", input: { command: "status", args: {}, sync: {}, auth_header: "Bearer permit-a" } }),
         { authorization: "Bearer permit-a" },
       );
       expect(match.status).toBe(200);

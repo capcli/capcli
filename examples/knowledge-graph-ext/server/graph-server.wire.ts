@@ -1,7 +1,7 @@
-import type { ChangefeedEntry, ServerHealth } from "@capcli/protocol";
-import { extractErrCode, isJcsObject, reqStr, reqStrArr, toJcsValue } from "@capcli/protocol";
+import type { ChangefeedRowEntry, JcsObject, ServerHealth } from "@capcli/protocol";
+import { deriveServerHealthCore, isJcsObject, reqStr, reqStrArr } from "@capcli/protocol";
 import { createIpcSocketTransport, readEnvVar } from "@capcli/runtime";
-import { createWireClient, createWireServer } from "@capcli/wire";
+import { createChangefeedPoller, createIpcFrameCodec, createWireClient, createWireServer } from "@capcli/wire";
 
 interface NodeRec {
   readonly id: string;
@@ -16,6 +16,7 @@ const dataDir = readEnvVar("CAPCLI_SERVER_DATA_DIR") ?? "";
 const kernelSocket = readEnvVar("CAPCLI_KERNEL_SOCKET") ?? "";
 
 const transport = createIpcSocketTransport({
+  codec: createIpcFrameCodec(),
   kernelSocketPath: kernelSocket,
   chanSocketPath: socketPath,
   dataDir,
@@ -24,8 +25,7 @@ const transport = createIpcSocketTransport({
 
 const graph = new Map<string, Map<string, NodeRec>>();
 let highWaterCommitSeq = 0;
-let activeBundleSha = "";
-let rebuilding = false;
+let rebuilding = true;
 let quarantinedCount = 0;
 const waiters = new Set<() => void>();
 
@@ -34,15 +34,15 @@ const notifyWaiters = (): void => {
   waiters.clear();
 };
 
-const waitForCommitSeq = async (minSeq: number, timeoutMs: number): Promise<boolean> => {
-  if (highWaterCommitSeq >= minSeq) return true;
+const waitForCommitSeq = async (min_seq: number, timeout_ms: number): Promise<boolean> => {
+  if (highWaterCommitSeq >= min_seq) return true;
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       waiters.delete(check);
-      resolve(highWaterCommitSeq >= minSeq);
-    }, timeoutMs);
+      resolve(highWaterCommitSeq >= min_seq);
+    }, timeout_ms);
     const check = (): void => {
-      if (highWaterCommitSeq < minSeq) return;
+      if (highWaterCommitSeq < min_seq) return;
       clearTimeout(timer);
       waiters.delete(check);
       resolve(true);
@@ -51,90 +51,86 @@ const waitForCommitSeq = async (minSeq: number, timeoutMs: number): Promise<bool
   });
 };
 
-const upsertNode = (scope: string, id: string, deleted: boolean, state: unknown, taint: "clean" | "untrusted"): void => {
-  let bucket = graph.get(scope);
+const upsertNode = (entry: ChangefeedRowEntry): void => {
+  let bucket = graph.get(entry.scope_key);
   if (!bucket) {
     bucket = new Map();
-    graph.set(scope, bucket);
+    graph.set(entry.scope_key, bucket);
   }
-  if (deleted) {
-    bucket.delete(id);
+  if (entry.deleted_at !== null) {
+    bucket.delete(entry.partition_key);
     return;
   }
-  if (!isJcsObject(state)) throw new Error("invalid_node_state");
-  bucket.set(id, { id, title: reqStr(state, "title"), links: reqStrArr(state, "links"), taint });
+  if (!isJcsObject(entry.post_state)) throw new Error("invalid_node_state");
+  bucket.set(entry.partition_key, {
+    id: entry.partition_key,
+    title: reqStr(entry.post_state, "title"),
+    links: reqStrArr(entry.post_state, "links"),
+    taint: entry.taint,
+  });
 };
 
 const client = createWireClient(transport);
 
-const applyEntry = async (entry: ChangefeedEntry): Promise<void> => {
-  if (entry.kind === "bundle_changed") {
-    activeBundleSha = entry.to_sha;
-    throw new Error("BUNDLE_CHANGED_REBUILD");
-  }
+const applyRow = async (entry: ChangefeedRowEntry): Promise<void> => {
   try {
-    upsertNode(entry.scope_key, entry.partition_key, entry.deleted_at !== null, entry.post_state, entry.taint);
+    upsertNode(entry);
   } catch (err) {
     await client.appendQuarantine({
       commit_seq: entry.commit_seq,
       reason: err instanceof Error ? err.message : "bad_row",
+      cell_type: entry.cell_type,
+      partition_key: entry.partition_key,
+      scope_key: entry.scope_key,
     });
     quarantinedCount += 1;
   }
 };
 
-const bootstrapSnapshot = async (): Promise<void> => {
-  rebuilding = true;
-  try {
-    graph.clear();
-    const snap = await client.logSnapshot({ cell_types: ["item"], mode: "state" });
-    for (const row of snap.entries) {
-      upsertNode(row.scope_key, row.partition_key, false, row.post_state, row.taint);
-    }
-    highWaterCommitSeq = snap.snapshot_commit_seq;
-    activeBundleSha = snap.bundle_sha ?? "";
-    await client.saveCursorAtomic({ after_seq: highWaterCommitSeq, bundle_sha: activeBundleSha });
-    notifyWaiters();
-  } finally {
-    rebuilding = false;
-  }
-};
-
-const tailLoop = async (): Promise<never> => {
-  quarantinedCount = await client.countQuarantine();
-  await bootstrapSnapshot();
-  for (;;) {
-    try {
-      const page = await client.logTail({
-        after_seq: highWaterCommitSeq,
-        limit: 128,
-        outcomes: ["committed"],
-        meta_tags: { role: "node" },
-        mode: "state",
-      });
-      for (const entry of page.entries) await applyEntry(entry);
-      highWaterCommitSeq = page.high_water_commit_seq;
-      await client.saveCursorAtomic({ after_seq: highWaterCommitSeq, bundle_sha: activeBundleSha });
-      notifyWaiters();
-      if (page.entries.length === 0) await client.sleep(25);
-    } catch (err) {
-      const code = extractErrCode(err) ?? "";
-      const msg = err instanceof Error ? err.message : "";
-      if (code === "E_CURSOR_EXPIRED" || msg === "BUNDLE_CHANGED_REBUILD") {
-        await bootstrapSnapshot();
-        continue;
+const poller = createChangefeedPoller({
+  fetch_snapshot: client.logSnapshot,
+  fetch_tail: client.logTail,
+  request: { meta_tags: { role: "node" }, mode: "state", outcomes: ["committed"] },
+  snapshot_request: { cell_types: ["item"], mode: "state" },
+  tail_limit: 128,
+  poll_ms: 25,
+  sleep: client.sleep,
+  handlers: {
+    on_snapshot: async (entries, ctx) => {
+      rebuilding = true;
+      try {
+        graph.clear();
+        for (const entry of entries) await applyRow(entry);
+        highWaterCommitSeq = ctx.to_seq;
+        notifyWaiters();
+        return true;
+      } finally {
+        rebuilding = false;
       }
-      await client.sleep(100);
-    }
-  }
-};
+    },
+    on_entries: async (entries, ctx) => {
+      for (const entry of entries) {
+        if (entry.kind === "row") await applyRow(entry);
+      }
+      highWaterCommitSeq = Math.max(highWaterCommitSeq, ctx.to_seq);
+      notifyWaiters();
+      return true;
+    },
+    on_bundle_changed: () => "rebuild",
+    on_cursor: async (cursor) => {
+      highWaterCommitSeq = Math.max(highWaterCommitSeq, cursor.after_seq);
+      notifyWaiters();
+      await client.saveCursorAtomic(cursor);
+    },
+  },
+});
 
-const impactQuery = (scope: string, root: string, maxDepth: number) => {
-  const bucket = graph.get(scope);
-  if (!bucket || !bucket.has(root)) return { items: [], taint: "clean" as const };
+const impactQuery = (scope_key: string, root: string, max_depth: number) => {
+  const bucket = graph.get(scope_key);
+  if (!bucket || !bucket.has(root)) return { items: [] as JcsObject[], taint: "clean" as const };
   const visited = new Set<string>([root]);
   const queue: { id: string; depth: number }[] = [{ id: root, depth: 0 }];
-  const items: { id: string; depth: number; title: string }[] = [];
+  const items: JcsObject[] = [];
   let aggTaint: "clean" | "untrusted" = "clean";
 
   while (queue.length > 0) {
@@ -144,7 +140,7 @@ const impactQuery = (scope: string, root: string, maxDepth: number) => {
     if (!node) continue;
     if (node.taint === "untrusted") aggTaint = "untrusted";
     items.push({ id: node.id, depth: cur.depth, title: node.title });
-    if (cur.depth >= maxDepth) continue;
+    if (cur.depth >= max_depth) continue;
     for (const nextId of node.links) {
       if (visited.has(nextId)) continue;
       visited.add(nextId);
@@ -154,30 +150,25 @@ const impactQuery = (scope: string, root: string, maxDepth: number) => {
   return { items, taint: aggTaint };
 };
 
-await createWireServer(transport, async (req) => {
-  if (req.method === "health") {
-    const live = {
-      high_water_commit_seq: highWaterCommitSeq,
-      lag_commit_seq: 0,
-      quarantined_count: quarantinedCount,
-    };
-    const health: ServerHealth = rebuilding
-      ? { ...live, status: "rebuilding", ok: false, degraded: quarantinedCount > 0, rebuilding: true }
-      : quarantinedCount > 0
-        ? { ...live, status: "degraded", ok: true, degraded: true, rebuilding: false }
-        : { ...live, status: "up", ok: true, degraded: false, rebuilding: false };
-    return toJcsValue({ ...health });
-  }
-  if (req.method === "repair") {
-    await bootstrapSnapshot();
+const health = (): ServerHealth =>
+  deriveServerHealthCore(
+    { high_water_commit_seq: highWaterCommitSeq, lag_commit_seq: 0, quarantined_count: quarantinedCount },
+    { rebuilding, degraded: quarantinedCount > 0 },
+  );
+
+await createWireServer(transport, {
+  health: async () => health(),
+  repair: async () => {
+    await poller.bootstrap();
     return { rebuilt: true, high_water_commit_seq: highWaterCommitSeq, quarantined_count: quarantinedCount };
-  }
-  if (req.method === "query" && req.view === "impact") {
-    const minSeq = typeof req.min_commit_seq === "number" ? req.min_commit_seq : 0;
-    const caughtUp = minSeq > 0 ? await waitForCommitSeq(minSeq, 500) : true;
+  },
+  "query.route": async (req) => {
+    if (req.view !== "impact") throw new Error(`unsupported_view:${req.view}`);
+    const min_seq = req.min_commit_seq ?? 0;
+    const caughtUp = min_seq > 0 ? await waitForCommitSeq(min_seq, 500) : true;
     const root = typeof req.params["root"] === "string" ? req.params["root"] : "";
-    const maxDepth = typeof req.params["max_depth"] === "number" ? req.params["max_depth"] : 8;
-    const { items, taint } = impactQuery(req.scope_key, root, maxDepth);
+    const max_depth = typeof req.params["max_depth"] === "number" ? req.params["max_depth"] : 8;
+    const { items, taint } = impactQuery(req.scope_key, root, max_depth);
     return {
       items,
       pagination: { has_more: false, next_cursor: null },
@@ -187,9 +178,10 @@ await createWireServer(transport, async (req) => {
       quarantined_count: quarantinedCount,
       taint,
     };
-  }
-  throw new Error(`unsupported_rpc:${req.method}`);
+  },
 });
 
 await client.serverRegister({ id: "graph", kind: "view", views: ["impact"] });
-void tailLoop();
+quarantinedCount = await client.countQuarantine();
+await poller.bootstrap();
+poller.start();

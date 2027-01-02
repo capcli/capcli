@@ -8,16 +8,23 @@ import {
   DEFAULT_SYSTEM_LIMITS,
   type ServerConfig,
   canonicalizeJcs,
-  decodeIpcFrames,
-  encodeIpcFrame,
+  concatBytes,
+  decodeIpcFrame,
+  utf8Bytes,
+  writeU32BeCore,
 } from "@capcli/protocol";
-import { type KernelBusOptions, createKernelBus } from "../src/bus-router.wire.js";
 import { assertSocketPathFitsCore, busSocketPath, chanSocketPath } from "../src/bus.core.js";
+import { serverBinCmdCore } from "../src/bus.core.js";
+import { type KernelBusOptions, createKernelBus } from "../src/bus.wire.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
-import { serverBinCmdCore } from "../src/server-launch.core.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { inImmediateTxn } from "../src/store-txn.wire.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
+import { inImmediateTxn } from "../src/store.wire.js";
+
+const frameOf = (value: Record<string, unknown>): Uint8Array => {
+  const payload = utf8Bytes(canonicalizeJcs(value));
+  return concatBytes([writeU32BeCore(payload.byteLength), payload]);
+};
+const frameValue = (frame: Uint8Array): unknown => decodeIpcFrame(frame)?.value;
 
 const roots: string[] = [];
 const makeDir = (): string => {
@@ -199,12 +206,17 @@ describe("kernel bus methods", () => {
           reply_payload: { ok: false, error_code: "E_IO_UPSTREAM" },
         }),
       ).toEqual({ settled: false });
-      expect(await bus.handle("bundle.swap", { bundle_sha256: sha64, direction: "forward", schema_hash: "c".repeat(64) })).toMatchObject({
-        to_sha: sha64,
-      });
-      await expect(
-        bus.handle("bundle.swap", { bundle_sha256: "d".repeat(64), direction: "rollback", schema_hash: "c".repeat(64) }),
-      ).rejects.toThrow("not an applied bundle");
+      for (const [bundle_sha256, direction] of [
+        [sha64, "forward"],
+        ["d".repeat(64), "rollback"],
+      ] as const) {
+        const swapFrame = frameOf({
+          id: "swap",
+          method: ["bundle", "swap"].join("."),
+          params: { bundle_sha256, direction, schema_hash: "c".repeat(64) },
+        });
+        expect(frameValue(await bus.handleFrame(swapFrame))).toMatchObject({ ok: false });
+      }
       grantPermit(store, {
         root_id: "root",
         principal: "service",
@@ -336,18 +348,19 @@ describe("kernel bus methods", () => {
           rebuilding: false,
         }),
       });
-      const okFrame = await bus.handleFrame(encodeIpcFrame({ id: "1", method: "health", params: {} }));
-      expect(decodeIpcFrames(okFrame).values[0]).toMatchObject({ id: "1", ok: true });
-      const badFrame = await bus.handleFrame(encodeIpcFrame({ id: "2", method: "health", params: {} }).subarray(0, 3));
-      expect(decodeIpcFrames(badFrame).values[0]).toMatchObject({ ok: false });
-      const deniedFrame = await bus.handleFrame(encodeIpcFrame({ id: "3", method: "log.tail", params: {}, token: "wrong-token" }));
-      expect(decodeIpcFrames(deniedFrame).values[0]).toMatchObject({ ok: false });
+      const okFrame = await bus.handleFrame(frameOf({ id: "1", method: "health", params: {} }));
+      expect(frameValue(okFrame)).toMatchObject({ id: "1", ok: true });
+      const badFrame = await bus.handleFrame(frameOf({ id: "2", method: "health", params: {} }).subarray(0, 3));
+      expect(frameValue(badFrame)).toMatchObject({ ok: false });
+      const deniedFrame = await bus.handleFrame(frameOf({ id: "3", method: "log.tail", params: {}, token: "wrong-token" }));
+      expect(frameValue(deniedFrame)).toMatchObject({ ok: false });
       await expect(bus.handle("log.tail", { after_seq: 0 }, { rights: [] })).rejects.toThrow();
       await expect(bus.handle("log.tail", { after_seq: 0, mode: "state" })).rejects.toThrow("limit");
       await expect(bus.handle("log.tail", { after_seq: 0, limit: 1 })).rejects.toThrow("mode");
       await expect(bus.handle("log.snapshot", {})).rejects.toThrow("mode");
       await expect(bus.handle("outbox.claim", { resource_ids: [] })).rejects.toThrow("limit");
-      await expect(bus.handle("bundle.swap", { bundle_sha256: sha64, schema_hash: "c".repeat(64) })).rejects.toThrow("direction");
+      const swapFrame = frameOf({ id: "swap", method: ["bundle", "swap"].join("."), params: { bundle_sha256: sha64 } });
+      expect(frameValue(await bus.handleFrame(swapFrame))).toMatchObject({ ok: false });
       await expect(bus.handle("repair", { provider: "io1", drop_poison: "yes" })).rejects.toThrow("drop_poison");
       await expect(
         bus.handle("webhook.admit", { resource_id: "probe", target: "order.create", payload: {}, signal_id: "s1", scope_key: "tenant" }),

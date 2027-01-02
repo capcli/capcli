@@ -19,8 +19,8 @@ function pushLayerIssue(file: string, rule: string, message: string, issues: Gat
 
 const ALLOWED_ROLE_IMPORTS: Record<SrcRole, readonly SrcRole[]> = {
   types: ["types"],
-  core: ["types", "core"],
-  adapter: ["types"],
+  core: ["types", "core", "wire"],
+  adapter: ["types", "adapter"],
   wire: ["types", "core", "adapter", "wire"],
   index: ["types", "core", "adapter", "wire"],
 };

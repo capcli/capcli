@@ -10,64 +10,69 @@ import {
   readActiveRegistry,
   readInstanceConfig,
   readRuntimeMeta,
+  recordDenialAndCheckThrash,
   revokePermit,
 } from "@capcli/engine";
 import { loadStagedBundle } from "@capcli/governance";
+import { createVaultCacheCore, writeVaultSecret } from "@capcli/io-server";
 import {
   type AuthenticatedPermit,
   DiagCode,
+  type DiagnosticCode,
   MAX_TURN_BUDGET,
   type PermitCommandOptions,
   type PermitGrantInput,
   type PermitSubcommand,
   type RegistryJson,
+  type TransportInvocationResult,
+  type VaultRef,
+  type VaultReloadResponse,
+  type VaultSecretSetResponse,
   type VerbResult,
+  classifyErrorInstance,
   createCapcliError,
+  fromEntries,
+  mapTransportFailure,
   objectEntries,
+  objectValues,
   rankApprovalGateMessage,
 } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
-import { assertRightGrammarCore } from "./args.core.js";
-import { authorizePermitInspect, resolveRequestPermit } from "./auth.wire.js";
+import type { TransportInvocationInput } from "@dyffr/contracts";
+import { shipMirrorWriteVerbResult } from "./daemon-runtime.wire.js";
 import { admitOptionsOf, runAdmitVerb } from "./emit.wire.js";
 import { projectInspectPermit } from "./inspect.core.js";
-import { toJcsObjectCore } from "./jcs-payload.core.js";
-import { shipMirrorWriteVerbResult } from "./mirror-sync.wire.js";
-import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "./permit-secret.wire.js";
-import { listPendingAppliesForSurface } from "./store.wire.js";
-
 import {
   assertExternalCellCallableCore,
   assertGrantableModuleRightCore,
+  assertRightGrammarCore,
+  fail,
   isPrivateCellCore,
   isPrivateResourceCore,
   isPrivateViewCore,
-} from "./surface-policy.core.js";
-import type { SurfaceContext } from "./surface.types.js";
+  toJcsObjectCore,
+  verbOk,
+} from "./policy.core.js";
+import {
+  authorizePermitInspect,
+  createSurfaceBusClient,
+  listPendingAppliesForSurface,
+  readPipedStdin,
+  resolveRequestPermit,
+} from "./rpc.wire.js";
+import type { CapcliTransportDeps, SurfaceContext } from "./surface.types.js";
 
 function runPermitListVerb(store: EngineStore, auth: AuthenticatedPermit, opts: PermitCommandOptions): VerbResult {
   let scoped: string | undefined = auth.scope_key;
   if (opts.scope_key !== undefined) scoped = narrowScopeKey(auth.scope_key, opts.scope_key);
   else if (auth.scope_key === "*") scoped = undefined;
   const permits = listPermitsRows(store, scoped);
-  return {
-    ok: true,
-    verb: "permit",
-    stateModified: false,
-    data: { count: permits.length, ids: permits.map((p) => p.id) },
-    nextCommand: "capcli permit inspect <id>",
-  };
+  return verbOk("permit", { count: permits.length, ids: permits.map((p) => p.id) }, "capcli permit inspect <id>");
 }
 
 function runPermitInspectVerb(store: EngineStore, auth: AuthenticatedPermit, target: string): VerbResult {
   const found = authorizePermitInspect(store, auth, target);
-  return {
-    ok: true,
-    verb: "permit",
-    stateModified: false,
-    data: toJcsObjectCore(projectInspectPermit(found)),
-    nextCommand: "capcli status",
-  };
+  return verbOk("permit", toJcsObjectCore(projectInspectPermit(found)), "capcli status");
 }
 
 async function runPermitRevokeVerb(
@@ -77,18 +82,11 @@ async function runPermitRevokeVerb(
   target: string,
   opts: PermitCommandOptions,
 ): Promise<VerbResult> {
-  if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "permit revoke requires root scope" });
-  if (opts.dry_run)
-    return {
-      ok: true,
-      verb: "permit",
-      stateModified: false,
-      data: { permit_id: target, dry_run: true },
-      nextCommand: `capcli permit revoke ${target} --confirm`,
-    };
-  if (!opts.confirm) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "permit revoke requires --dry-run or --confirm" });
+  if (auth.scope_key !== "*") fail(DiagCode.E_SCOPE_DENIED, "permit revoke requires root scope");
+  if (opts.dry_run) return verbOk("permit", { permit_id: target, dry_run: true }, `capcli permit revoke ${target} --confirm`);
+  if (!opts.confirm) fail(DiagCode.E_NEEDS_INPUT, "permit revoke requires --dry-run or --confirm");
   const revoked = await revokePermit(store, target, nowMs(), ctx.mirror);
-  return { ok: true, verb: "permit", stateModified: revoked, data: { permit_id: target, revoked }, nextCommand: "capcli permit list" };
+  return verbOk("permit", { permit_id: target, revoked }, "capcli permit list", { state_modified: revoked });
 }
 
 async function runPermitApproveVerb(input: {
@@ -102,20 +100,14 @@ async function runPermitApproveVerb(input: {
   const { store, ctx, auth, scopeKey, gateId, opts } = input;
   const reg = readActiveRegistry(store);
   if (reg === null)
-    throw createCapcliError({
-      code: DiagCode.E_NEEDS_INPUT,
-      remedy: "no active bundle for permit approve; run capcli verify && capcli apply",
-      culprit: "caller",
-    });
+    fail(DiagCode.E_NEEDS_INPUT, "no active bundle for permit approve; run capcli verify && capcli apply", { culprit: "caller" });
   const ranked = findApprovalGateCandidates(store, scopeKey, gateId, reg, opts.note)
     .map((candidate) => ({ candidate, rank: rankApprovalGateMessage(candidate.messageName, candidate.messageSpec, candidate.transitions) }))
     .filter(({ rank }) => rank >= 0)
     .sort((a, b) => b.rank - a.rank);
   const match = ranked[0]?.candidate;
-  if (match === undefined)
-    throw createCapcliError({ code: DiagCode.E_HIDDEN_TARGET, remedy: `approval gate ${gateId} not found or already decided` });
-  if (!matchPermitRightCore(auth.rights, match.requireRight))
-    throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right ${match.requireRight}` });
+  if (match === undefined) fail(DiagCode.E_HIDDEN_TARGET, `approval gate ${gateId} not found or already decided`);
+  if (!matchPermitRightCore(auth.rights, match.requireRight)) fail(DiagCode.E_PERMISSION_DENIED, `missing right ${match.requireRight}`);
   const msgSpec = match.messageSpec;
   assertExternalCellCallableCore(reg, match.target.split(/[:.]/)[0] ?? match.target);
   return runAdmitVerb(
@@ -136,22 +128,16 @@ async function runPermitApproveVerb(input: {
       offlineMsg: "daemon offline; start capcli up before permit approve --wait",
       timeoutMs: reg.limits.timeout_ms,
     },
-    { verb: "permit", extra: { gate_id: gateId }, nextCommand: "capcli status" },
+    { verb: "permit", extra: { gate_id: gateId }, next_command: "capcli status" },
   );
 }
 
 function resolveGrantTurnBudget(auth: AuthenticatedPermit, opts: PermitCommandOptions): number {
   const turnBudget = opts.turn_budget ?? 100;
   if (!Number.isInteger(turnBudget) || turnBudget < 1 || turnBudget > MAX_TURN_BUDGET)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `--turn-budget must be an integer 1..${MAX_TURN_BUDGET}`,
-      culprit: "caller",
-    });
+    fail(DiagCode.E_CONTRACT_VIOLATION, `--turn-budget must be an integer 1..${MAX_TURN_BUDGET}`, { culprit: "caller" });
   if (auth.scope_key !== "*" && turnBudget > auth.turn_budget) {
-    throw createCapcliError({
-      code: DiagCode.E_SCOPE_DENIED,
-      remedy: `turn_budget ${turnBudget} exceeds grantor budget ${auth.turn_budget}`,
+    fail(DiagCode.E_SCOPE_DENIED, `turn_budget ${turnBudget} exceeds grantor budget ${auth.turn_budget}`, {
       culprit: "caller",
       measured: turnBudget,
       ceiling: auth.turn_budget,
@@ -186,7 +172,7 @@ async function runPermitGrantVerb(
   const turnBudget = resolveGrantTurnBudget(auth, opts);
   const taint = opts.taint ?? auth.taint;
   if (auth.taint === "untrusted" && taint === "clean")
-    throw createCapcliError({ code: DiagCode.E_TAINT_REJECTED, remedy: "untrusted permit cannot mint clean permit", culprit: "caller" });
+    fail(DiagCode.E_TAINT_REJECTED, "untrusted permit cannot mint clean permit", { culprit: "caller" });
   const grantSpec: PermitGrantInput = {
     root_id: auth.root_id,
     principal: opts.principal ?? "agent",
@@ -197,11 +183,9 @@ async function runPermitGrantVerb(
     webhook_resource: opts.webhook,
   };
   if (opts.dry_run) {
-    return {
-      ok: true,
-      verb: "permit",
-      stateModified: false,
-      data: {
+    return verbOk(
+      "permit",
+      {
         dry_run: true,
         principal: grantSpec.principal,
         taint: grantSpec.taint,
@@ -210,8 +194,8 @@ async function runPermitGrantVerb(
         turn_budget: grantSpec.turn_budget,
         ...(grantSpec.webhook_resource !== undefined ? { webhook_resource: grantSpec.webhook_resource } : {}),
       },
-      nextCommand: "capcli permit grant --rights <a,b>",
-    };
+      "capcli permit grant --rights <a,b>",
+    );
   }
   const lease = await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
   const granted = auth.scope_key === "*" ? grantPermit(store, grantSpec) : grantPermitFromGrantor(store, auth.id, grantSpec);
@@ -230,7 +214,7 @@ async function runPermitGrantVerb(
       turn_budget: granted.turn_budget,
       rights: [...rights],
     },
-    nextCommand: "capcli status",
+    next_command: "capcli status",
   });
 }
 
@@ -243,8 +227,7 @@ export async function runPermitVerb(
 ): Promise<VerbResult> {
   const auth = resolveRequestPermit(store, ctx, opts);
   if (sub === "inspect" && (auth.principal === "human" || target === auth.id)) return runPermitInspectVerb(store, auth, target);
-  if (auth.principal !== "human")
-    throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: `permit ${sub} requires human principal` });
+  if (auth.principal !== "human") fail(DiagCode.E_SCOPE_DENIED, `permit ${sub} requires human principal`);
   const handlers: Readonly<Record<PermitSubcommand, () => Promise<VerbResult> | VerbResult>> = {
     list: () => runPermitListVerb(store, auth, opts),
     inspect: () => runPermitInspectVerb(store, auth, target),
@@ -275,7 +258,6 @@ function knownRights(registry: RegistryJson | null): ReadonlySet<string> {
     "verify",
     "apply",
     "blob:put",
-    "bundle:swap",
     "view:journal",
     "emit:*",
     "io:*",
@@ -321,24 +303,135 @@ export function assertGrantableRightsCore(
   authorize: (granted: readonly string[], required: string) => boolean,
 ): void {
   if (rights.length === 0)
-    throw createCapcliError({
-      code: DiagCode.E_NEEDS_INPUT,
-      remedy:
-        "missing --rights for permit grant (defaults: --principal agent, --taint grantor taint, --scope-key grantor scope, --turn-budget 100); usage: capcli permit grant --rights <a,b>",
-      culprit: "caller",
-      nextCommand: "capcli permit grant --rights <a,b>",
-    });
+    fail(
+      DiagCode.E_NEEDS_INPUT,
+      "missing --rights for permit grant (defaults: --principal agent, --taint grantor taint, --scope-key grantor scope, --turn-budget 100); usage: capcli permit grant --rights <a,b>",
+      { culprit: "caller", next_command: "capcli permit grant --rights <a,b>" },
+    );
   const known = knownRights(registry);
   for (const right of rights) {
     assertGrantableModuleRightCore(registry, right);
     assertRightGrammarCore(right);
     if (!known.has(right))
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `unknown right ${JSON.stringify(right)}; not present in active registry, a pending staged apply, or the latest verified staged bundle; pre-apply, run capcli verify before granting cell/view/resource/approve rights`,
-        culprit: "caller",
-      });
-    if (!authorize(authRights, right))
-      throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `cannot delegate unheld right ${right}`, culprit: "caller" });
+      fail(
+        DiagCode.E_CONTRACT_VIOLATION,
+        `unknown right ${JSON.stringify(right)}; not present in active registry, a pending staged apply, or the latest verified staged bundle; pre-apply, run capcli verify before granting cell/view/resource/approve rights`,
+        { culprit: "caller" },
+      );
+    if (!authorize(authRights, right)) fail(DiagCode.E_PERMISSION_DENIED, `cannot delegate unheld right ${right}`, { culprit: "caller" });
   }
+}
+
+interface VaultOps {
+  readonly vaultReload: (refs: readonly VaultRef[]) => Promise<VaultReloadResponse>;
+  readonly vaultSecretSet: (ref: VaultRef, secret: string) => Promise<VaultSecretSetResponse>;
+}
+
+async function daemonVaultOps(ctx: SurfaceContext): Promise<VaultOps | undefined> {
+  let client: ReturnType<typeof createSurfaceBusClient>;
+  try {
+    client = createSurfaceBusClient(ctx.stateDir, 500);
+    await client.health({});
+  } catch {
+    return undefined;
+  }
+  return {
+    vaultReload: (refs) => client.vaultReload({ vault_refs: refs }),
+    vaultSecretSet: (ref, secret) => client.vaultSecretSet({ vault_ref: ref, secret }),
+  };
+}
+
+const vaultOpsOf = async (ctx: SurfaceContext): Promise<VaultOps | undefined> => ctx.supervisor ?? (await daemonVaultOps(ctx));
+
+export async function runPermitSecretReloadVerb(
+  store: EngineStore,
+  auth: AuthenticatedPermit,
+  ctx: SurfaceContext,
+  target: string,
+): Promise<VerbResult> {
+  if (auth.scope_key !== "*") fail(DiagCode.E_SCOPE_DENIED, "secret reload requires root scope");
+  const ops = await vaultOpsOf(ctx);
+  if (ops === undefined)
+    fail(DiagCode.E_IO_UPSTREAM, "vault.reload requires a running daemon io peer; run capcli up, then retry permit secret reload", {
+      culprit: "caller",
+      next_command: "capcli up",
+    });
+  const registry = readActiveRegistry(store);
+  const refs: readonly VaultRef[] =
+    target.length > 0
+      ? [target.startsWith("vault://") ? `vault://${target.slice(8)}` : `vault://${target}`]
+      : objectValues(registry?.resources ?? {}).flatMap((res) => res.vault_refs);
+  const reloaded = await ops.vaultReload(refs);
+  const envSourced = reloaded.env_sourced_refs;
+  return verbOk(
+    "permit",
+    {
+      reloaded_count: reloaded.reloaded_count,
+      vault_backend: reloaded.vault_backend,
+      env_sourced_refs: envSourced,
+      sources: fromEntries(refs.map((ref) => [ref, envSourced.includes(ref) ? "env" : "vault_file"])),
+    },
+    "capcli status",
+  );
+}
+
+export async function runPermitSecretSetVerb(
+  store: EngineStore,
+  auth: AuthenticatedPermit,
+  ctx: SurfaceContext,
+  target: string,
+  carriedSecret?: string,
+): Promise<VerbResult> {
+  if (auth.scope_key !== "*") fail(DiagCode.E_SCOPE_DENIED, "secret set requires root scope");
+  if (target.length === 0) fail(DiagCode.E_NEEDS_INPUT, "vault_ref required");
+  let secretValue: string | null;
+  if (carriedSecret !== undefined && carriedSecret.length > 0) secretValue = carriedSecret;
+  else if (ctx.mode === "remote") secretValue = null;
+  else secretValue = readPipedStdin();
+  if (secretValue === null)
+    fail(
+      DiagCode.E_NEEDS_INPUT,
+      `pipe secret via stdin for ${target}; the client reads stdin and carries the secret in the RPC payload to the io peer vault.secret_set, never argv`,
+    );
+  const ref: VaultRef = target.startsWith("vault://") ? `vault://${target.slice(8)}` : `vault://${target}`;
+  const config = readInstanceConfig(store);
+  const lease = await assertMirrorFreshForWrite(store, ctx.mirror, nowMs());
+  const result: VaultSecretSetResponse =
+    ctx.supervisor !== undefined
+      ? await ctx.supervisor.vaultSecretSet(ref, secretValue)
+      : await (async (): Promise<VaultSecretSetResponse> => {
+          const ops = await daemonVaultOps(ctx);
+          if (ops !== undefined) return ops.vaultSecretSet(ref, secretValue);
+          writeVaultSecret(ctx.stateDir, ref, secretValue, { backend: config.vault.backend }, createVaultCacheCore());
+          return { vault_ref: ref, set: true, vault_backend: config.vault.backend, source: "vault_file" };
+        })();
+  return shipMirrorWriteVerbResult({
+    store,
+    mirror: ctx.mirror,
+    lease,
+    verb: "permit",
+    data: { vault_ref: ref, set: true, vault_backend: result.vault_backend, source: "vault_file" },
+    next_command: "capcli status",
+  });
+}
+
+export const DENIAL_CODES: readonly DiagnosticCode[] = [DiagCode.E_PERMISSION_DENIED, DiagCode.E_SCOPE_DENIED, DiagCode.E_TAINT_REJECTED];
+
+export function recordDenialForFailure(
+  deps: CapcliTransportDeps,
+  permitId: string,
+  code: DiagnosticCode,
+  input: TransportInvocationInput,
+  traceId: string,
+): TransportInvocationResult | undefined {
+  if (!DENIAL_CODES.includes(code) || deps.readonlyStore === true) return undefined;
+  const target = typeof input.args["target"] === "string" ? input.args["target"] : input.command;
+  const thrash = recordDenialAndCheckThrash(deps.store, permitId, target, code, nowMs());
+  if (!thrash.blocked) return undefined;
+  const cooldown = createCapcliError({
+    code: DiagCode.E_THRASH_COOLDOWN,
+    remedy: `permit ${permitId} paused after repeated denials`,
+    culprit: "caller",
+  });
+  return mapTransportFailure(classifyErrorInstance(cooldown, cooldown.message), traceId);
 }

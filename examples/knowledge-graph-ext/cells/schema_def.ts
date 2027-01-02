@@ -1,4 +1,4 @@
-import { cell, s } from "@capcli/sdk";
+import { cell, partitionedUpsert, s } from "@capcli/sdk";
 
 const fieldSpecSchema = s.object({
   name: s.string(),
@@ -20,9 +20,7 @@ export const { manifest, handle, fixtures } = cell("schema_def")
   .messages({
     define: { schema: schemaDefSchema, require_clean: true },
   })
-  .handlers({
-    define: ({ payload, ctx }) => (payload.kind !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })]),
-  })
+  .handlers({ define: partitionedUpsert("kind") })
   .fixtures((f) => [
     f.turn({
       name: "define_note_schema",
@@ -30,7 +28,7 @@ export const { manifest, handle, fixtures } = cell("schema_def")
       state: null,
       message: "define",
       payload: { kind: "note", fields: [{ name: "priority", type: "number", required: true }] },
-      expectEffects: [{ kind: "Mutate" }],
+      expect_effects: [{ kind: "Mutate" }],
     }),
   ])
   .build();

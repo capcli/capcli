@@ -8,19 +8,8 @@ import {
   parseHttpDateMsCore,
   utf8Bytes,
 } from "@capcli/protocol";
-import {
-  decodeBase64,
-  decodeHex,
-  encodeBase64,
-  generateEd25519KeyPairSync,
-  hmacSha256Bytes,
-  hmacSha256Hex,
-  sha256Bytes,
-  signEd25519Sync,
-  timingSafeEqBytes,
-} from "@capcli/runtime";
+import { encodeBase64, generateEd25519KeyPairSync, hmacSha256Bytes, hmacSha256Hex, sha256Bytes, signEd25519Sync } from "@capcli/runtime";
 import type { IoHost } from "../src/driver.types.js";
-import { executeIoSimCall } from "../src/io-sim.wire.js";
 import {
   assertIoRateQuotaCore,
   buildIoRequestHeadersCore,
@@ -31,14 +20,15 @@ import {
   resolveIoTargetUrlCore,
   resolveOutboxEndpointCore,
 } from "../src/io.core.js";
+import { executeIoOutboxRecord } from "../src/io.wire.js";
 import {
   buildWebhookSignaturePayloadCore,
   deriveWebhookDedupKeyCore,
   extractWebhookFields,
   formatWebhookTarget,
   isWebhookJsonContentTypeCore,
-} from "../src/webhook-parse.core.js";
-import { type WebhookCryptoDeps, assertWebhookSignature } from "../src/webhook-verify.wire.js";
+} from "../src/webhook.wire.js";
+import { assertWebhookSignature } from "../src/webhook.wire.js";
 
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
 const idSchema: SchemaNode = { kind: "object", properties: { id: str }, required: ["id"], additional_properties: false, meta: {} };
@@ -69,9 +59,9 @@ const record = {
     attempts: 1,
     leased_until: 999999,
   },
-  permitId: "",
-  minCount: 0,
-  monthCount: 0,
+  permit_id: "",
+  min_count: 0,
+  month_count: 0,
 };
 
 describe("civil date", () => {
@@ -281,18 +271,6 @@ describe("io core target url", () => {
   });
 });
 
-const deps: WebhookCryptoDeps = {
-  hmacSha256Hex,
-  hmacSha256Bytes,
-  timingSafeEqBuf: timingSafeEqBytes,
-  decodeBase64,
-  decodeHex,
-  verify_ed25519_sig: async (publicKey, signedPayload, signature) => {
-    const { verifyEd25519Sync } = await import("@capcli/runtime");
-    return verifyEd25519Sync(publicKey, signedPayload, encodeBase64(signature));
-  },
-};
-
 describe("webhook core", () => {
   test("signature payloads per scheme", () => {
     expect(buildWebhookSignaturePayloadCore("hmac_sha256", { "x-signature-timestamp": "123" }, "body")).toBe("123.body");
@@ -310,15 +288,15 @@ describe("webhook core", () => {
   test("extract fields, content type, dedup key, target", () => {
     const body = JSON.stringify({ tenant: "acme", order: { id: 42 }, note: "hi" });
     expect(extractWebhookFields(body, undefined, "$.tenant", "$.order.id")).toEqual({
-      scopeKey: "acme",
-      partitionKey: "42",
+      scope_key: "acme",
+      partition_key: "42",
       payload: { tenant: "acme", order: { id: 42 }, note: "hi" },
     });
     expect(extractWebhookFields(body, "fixed", undefined, undefined, { orderId: "$.order.id", missing: "$.nope" })).toEqual({
-      scopeKey: "fixed",
+      scope_key: "fixed",
       payload: { orderId: 42, missing: null },
     });
-    expect(extractWebhookFields(body).scopeKey).toBe("");
+    expect(extractWebhookFields(body).scope_key).toBe("");
     expect(() => extractWebhookFields('["x"]')).toThrow("must be JSON object");
     expect(isWebhookJsonContentTypeCore({ "content-type": "application/json; charset=utf-8" })).toBe(true);
     expect(isWebhookJsonContentTypeCore({ "Content-Type": "application/vnd.api+json" })).toBe(true);
@@ -347,7 +325,6 @@ describe("webhook core", () => {
       secrets: ["whsec"],
       toleranceSeconds: 300,
       nowMs,
-      deps,
     });
     await expect(
       assertWebhookSignature({
@@ -357,7 +334,6 @@ describe("webhook core", () => {
         secrets: ["whsec"],
         toleranceSeconds: 300,
         nowMs,
-        deps,
       }),
     ).rejects.toThrow("invalid webhook signature");
     await expect(
@@ -368,7 +344,6 @@ describe("webhook core", () => {
         secrets: [],
         toleranceSeconds: 300,
         nowMs,
-        deps,
       }),
     ).rejects.toThrow("missing webhook secret");
     const stripePayload = `${ts}.${body}`;
@@ -380,7 +355,6 @@ describe("webhook core", () => {
       secrets: ["whsec"],
       toleranceSeconds: 300,
       nowMs,
-      deps,
     });
     await expect(
       assertWebhookSignature({
@@ -390,7 +364,6 @@ describe("webhook core", () => {
         secrets: ["whsec"],
         toleranceSeconds: 300,
         nowMs,
-        deps,
       }),
     ).rejects.toThrow("outside tolerance");
     const rfcSecretBytes = utf8Bytes("rfc-secret-bytes-123456");
@@ -404,7 +377,6 @@ describe("webhook core", () => {
       secrets: [rfcSecret],
       toleranceSeconds: 300,
       nowMs,
-      deps,
     });
     await expect(
       assertWebhookSignature({
@@ -414,7 +386,6 @@ describe("webhook core", () => {
         secrets: [rfcSecret],
         toleranceSeconds: 300,
         nowMs,
-        deps,
       }),
     ).rejects.toThrow("invalid webhook signature");
     const pair = generateEd25519KeyPairSync();
@@ -427,7 +398,6 @@ describe("webhook core", () => {
       secrets: [pair.publicKeyBase64],
       toleranceSeconds: 300,
       nowMs,
-      deps,
     });
     await expect(
       assertWebhookSignature({
@@ -437,7 +407,6 @@ describe("webhook core", () => {
         secrets: [pair.publicKeyBase64],
         toleranceSeconds: 300,
         nowMs,
-        deps,
       }),
     ).rejects.toThrow("invalid webhook signature");
   });
@@ -458,24 +427,20 @@ describe("io sim call", () => {
     const settled: unknown[] = [];
     const opSpec = resource.operations["echo"];
     if (opSpec === undefined) throw new Error("echo operation missing");
-    const mock = await executeIoSimCall({ host: host(settled), record, spec: resource, opSpec, simMode: "mock", nowMs: 1000 });
+    const binding = { base_url: "https://mock.invalid", egress_hosts: [] };
+    const mock = await executeIoOutboxRecord({ host: host(settled), record, binding, spec: resource, simMode: "mock", nowMs: 1000 });
     expect(mock.result.status).toBe("done");
-    const dry = await executeIoSimCall({ host: host(settled), record, spec: resource, opSpec, simMode: "dry-run", nowMs: 1000 });
+    const dry = await executeIoOutboxRecord({ host: host(settled), record, binding, spec: resource, simMode: "dry-run", nowMs: 1000 });
     expect(dry.result.status).toBe("done");
     expect(settled.length).toBe(2);
     const { sim_mock: _omit, ...noMock } = opSpec;
+    const noMockSpec = { ...resource, operations: { echo: noMock } };
     await expect(
-      executeIoSimCall({ host: host([]), record, spec: resource, opSpec: noMock, simMode: "mock", nowMs: 1000 }),
+      executeIoOutboxRecord({ host: host([]), record, binding, spec: noMockSpec, simMode: "mock", nowMs: 1000 }),
     ).rejects.toThrow("missing sim_mock");
+    const badMockSpec = { ...resource, operations: { echo: { ...opSpec, sim_mock: { id: 5 } } } };
     await expect(
-      executeIoSimCall({
-        host: host([]),
-        record,
-        spec: resource,
-        opSpec: { ...opSpec, sim_mock: { id: 5 } },
-        simMode: "mock",
-        nowMs: 1000,
-      }),
+      executeIoOutboxRecord({ host: host([]), record, binding, spec: badMockSpec, simMode: "mock", nowMs: 1000 }),
     ).rejects.toThrow();
   });
 });

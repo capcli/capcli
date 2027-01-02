@@ -1,13 +1,13 @@
 import { existsSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { bunExecutableNotFoundError, extractErrCode, ioUpstreamError, sleepSyncCore } from "@capcli/protocol";
-import type { TimerHandle } from "./runtime.types.js";
+import { type CapcliDomainError, DiagCode, createCapcliError, extractErrCode, ioUpstreamError } from "@capcli/protocol";
 
 const IS_WIN32 = process.platform === "win32";
 
 let cachedExecPath: string | undefined;
 
-function resolveExecPath(): string {
+export function resolveBunExecutable(): string | null {
   if (cachedExecPath !== undefined) return cachedExecPath;
   const bunName = IS_WIN32 ? "bun.exe" : "bun";
   const candidates = [process.execPath, join(dirname(process.execPath), bunName), Bun.which("bun"), IS_WIN32 ? Bun.which("bun.exe") : null];
@@ -17,7 +17,13 @@ function resolveExecPath(): string {
       return candidate;
     }
   }
-  throw bunExecutableNotFoundError(process.execPath);
+  return null;
+}
+
+export function bunExecutableOrThrow(): string {
+  const resolved = resolveBunExecutable();
+  if (resolved === null) throw bunExecutableNotFoundError(process.execPath);
+  return resolved;
 }
 
 const isBunCommand = (cmd0: string): boolean => {
@@ -32,7 +38,7 @@ function spawnGuarded<T>(cmd: readonly string[], run: (cmd: readonly string[]) =
     const code = extractErrCode(err instanceof Error ? err : null);
     const cmd0 = cmd[0] ?? "";
     if (code === "ENOENT" && isBunCommand(cmd0)) {
-      const resolved = resolveExecPath();
+      const resolved = bunExecutableOrThrow();
       if (resolved !== cmd0) {
         try {
           return run([resolved, ...cmd.slice(1)]);
@@ -111,8 +117,28 @@ export function nowMs(): number {
   return Date.now();
 }
 
-export function sleepSyncMs(ms: number): void {
-  sleepSyncCore(ms);
+export function sleepSyncCore(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+export function retryOnWindowsBusyCore<T>(fn: () => T, sleep: (ms: number) => void, isWindows: boolean): T {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return fn();
+    } catch (err) {
+      const code = extractErrCode(err);
+      if (!isWindows || attempt >= 10 || (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES")) throw err;
+      sleep(25);
+    }
+  }
+}
+
+export function bunExecutableNotFoundError(execPath: string): CapcliDomainError {
+  return createCapcliError({
+    code: DiagCode.E_IO_UPSTREAM,
+    remedy: `bun executable not found (process.execPath=${execPath}); reinstall bun or put bun on PATH`,
+    culprit: "engine",
+  });
 }
 
 export function sleepMs(ms: number): Promise<void> {
@@ -152,7 +178,7 @@ export function exitProcess(code: number): never {
 }
 
 export function currentExecPath(): string {
-  return resolveExecPath();
+  return bunExecutableOrThrow();
 }
 
 export function currentPlatform(): string {
@@ -208,10 +234,55 @@ const timerHandle = (timer: ReturnType<typeof setTimeout>, clear: (timer: Return
   },
 });
 
+export interface TimerHandle {
+  readonly cancel: () => void;
+}
+
 export function afterMs(ms: number, fn: () => void): TimerHandle {
   return timerHandle(setTimeout(fn, ms), clearTimeout);
 }
 
 export function everyMs(ms: number, fn: () => void): TimerHandle {
   return timerHandle(setInterval(fn, ms), clearInterval);
+}
+
+export function readEnvVar(name: string): string | undefined {
+  return process.env[name];
+}
+
+export function readEnvMap(): Readonly<Record<string, string | undefined>> {
+  return process.env;
+}
+
+export function readEnvVarStrict(name: string, remedy: string): string | undefined {
+  const raw = process.env[name];
+  if (raw === undefined) return undefined;
+  if (raw.length === 0)
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${name} is set but empty; ${remedy}`, culprit: "caller" });
+  return raw;
+}
+
+export function homeDir(): string {
+  return homedir();
+}
+
+export function tempDir(): string {
+  return tmpdir();
+}
+
+export function assertRuntimeEnvConfigCore(env: Readonly<Record<string, string | undefined>>): void {
+  const envOverride = env["CAPCLI_ENV"];
+  if (envOverride !== undefined && envOverride !== "dev" && envOverride !== "sim" && envOverride !== "prod")
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `invalid CAPCLI_ENV ${JSON.stringify(envOverride)}; valid values: dev|sim|prod`,
+      culprit: "caller",
+    });
+  const override = env["CAPCLI_WORKER_SANDBOX"];
+  if (override !== undefined && override !== "required" && override !== "cooperative")
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `invalid CAPCLI_WORKER_SANDBOX ${JSON.stringify(override)}; valid values: required|cooperative`,
+      culprit: "caller",
+    });
 }

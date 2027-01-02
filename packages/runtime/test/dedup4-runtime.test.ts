@@ -17,12 +17,12 @@ import {
   resolveAnchoredAssetsDir,
   sha256Bytes,
   sleepMs,
-  sleepSyncMs,
   spawnProcess,
   writeAtomicBytes,
   writePrivateKeyFileAtomic,
   writeTextFile,
 } from "../src/index.js";
+import { sleepSyncCore } from "../src/process.adapter.js";
 
 const IS_WIN32 = process.platform === "win32";
 const root = mkdtempSync(join(tmpdir(), "capcli-runtime-dedup4-"));
@@ -245,7 +245,7 @@ describe("resolveAnchoredAssetsDir", () => {
       packageAssetsRelPath: "../assets",
       exeAssetsRelPath: "assets/pkg",
       expectedManifestSha256: sha,
-      expectedVersion: "1.0.0",
+      expected_version: "1.0.0",
       label: "pkg",
       execPath: join(root, "no-exe", "capcli"),
     });
@@ -336,10 +336,10 @@ describe("tls material via fs", () => {
   });
 });
 
-describe("sleepSyncMs", () => {
+describe("sleepSyncCore", () => {
   test("blocks briefly and returns", () => {
     const start = Date.now();
-    sleepSyncMs(5);
+    sleepSyncCore(5);
     expect(Date.now() - start).toBeGreaterThanOrEqual(4);
   });
 });

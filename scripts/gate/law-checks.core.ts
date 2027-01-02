@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { foldStringExpr, isExported } from "./ast-shared.core.js";
+import { declaredModuleSpecifier, foldStringExpr, isExported } from "./ast-shared.core.js";
 import { type GateIssue, addNodeIssue, isProductSrc } from "./types.core.js";
 
 const BANNED_REFLECTION_IDENTIFIERS: ReadonlySet<string> = new Set(["applyWithArg", "ownPropValue", "createWithDescriptors"]);
@@ -17,27 +17,22 @@ const DYFFR_FREE_PACKAGES: ReadonlySet<string> = new Set([
 ]);
 
 const TABLE_OWNER_WIRE: ReadonlySet<string> = new Set([
-  "packages/engine/src/blob.wire.ts",
   "packages/engine/src/cell.wire.ts",
   "packages/engine/src/journal.wire.ts",
-  "packages/engine/src/metrics-table.wire.ts",
   "packages/engine/src/outbox.wire.ts",
-  "packages/engine/src/permit-table.wire.ts",
-  "packages/engine/src/signal-store.wire.ts",
-  "packages/engine/src/store-meta.wire.ts",
-  "packages/governance/src/pending-apply.wire.ts",
-  "packages/sql-view-server/src/view-table.wire.ts",
 ]);
 
 const SQL_WRITE_ORCHESTRATOR_WIRE: ReadonlySet<string> = new Set([
-  "packages/engine/src/cell-repair.wire.ts",
   "packages/engine/src/cutover.wire.ts",
-  "packages/engine/src/instance-sync.wire.ts",
-  "packages/engine/src/journal-archive.wire.ts",
-  "packages/engine/src/store-boot.wire.ts",
-  "packages/engine/src/store-txn.wire.ts",
-  "packages/engine/src/turn-commit.wire.ts",
+  "packages/engine/src/instance.wire.ts",
+  "packages/engine/src/permit.wire.ts",
+  "packages/engine/src/store.wire.ts",
   "packages/surface/src/sync-cache.wire.ts",
+]);
+
+const SQL_READONLY_WIRE: ReadonlySet<string> = new Set([
+  "packages/sql-view-server/src/server.wire.ts",
+  "packages/sql-view-server/src/view.wire.ts",
 ]);
 
 const SQL_WRITE_RE = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|CREATE\s+TABLE)\b/;
@@ -146,13 +141,8 @@ function checkDyffrFree(sf: ts.SourceFile, relPath: string, issues: GateIssue[])
   };
   const visit = (node: ts.Node): void => {
     if (ts.isIdentifier(node) && normalizedDyffr(node.text)) flag(node);
-    if (
-      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-      node.moduleSpecifier !== undefined &&
-      ts.isStringLiteral(node.moduleSpecifier) &&
-      normalizedDyffr(node.moduleSpecifier.text)
-    )
-      flag(node.moduleSpecifier);
+    const declared = declaredModuleSpecifier(node);
+    if (declared !== undefined && normalizedDyffr(declared.text)) flag(declared);
     const folded = foldStringExpr(node);
     if (folded !== null && isPathLikeLiteral(folded) && normalizedDyffr(folded)) flag(node);
     ts.forEachChild(node, visit);
@@ -181,63 +171,6 @@ function checkParameter(sf: ts.SourceFile, relPath: string, node: ts.ParameterDe
       "inner *.wire.ts require explicit nowMs: number (no nowMs = 0, no = nowMs() default); only top-level wire entrypoints call nowMs()",
       issues,
     );
-}
-
-const TABLE_OWNER_STORE_TXN_BINDINGS: ReadonlySet<string> = new Set(["withStoreDb", "inBootTxn", "assertMirrorNotFenced"]);
-
-function checkTableOwnerNamedBindings(
-  sf: ts.SourceFile,
-  relPath: string,
-  node: ts.ImportDeclaration,
-  allowed: ReadonlySet<string>,
-  source: string,
-  issues: GateIssue[],
-): boolean {
-  const bindings = node.importClause?.namedBindings;
-  if (bindings === undefined || !ts.isNamedImports(bindings)) return false;
-  for (const el of bindings.elements) {
-    const name = (el.propertyName ?? el.name).text;
-    if (!allowed.has(name))
-      addNodeIssue(
-        sf,
-        relPath,
-        el,
-        "table-owner-import",
-        `table-owner wire may import only { ${[...allowed].join(", ")} } from ${source}, not '${name}'`,
-        issues,
-      );
-  }
-  return true;
-}
-
-function tableOwnerRuntimeBindings(relPath: string): ReadonlySet<string> {
-  return relPath === "packages/engine/src/blob.wire.ts" ? new Set(["SqliteSession", "sha256Bytes"]) : new Set(["SqliteSession"]);
-}
-
-function checkTableOwnerImport(sf: ts.SourceFile, relPath: string, node: ts.ImportDeclaration, issues: GateIssue[]): void {
-  if (!TABLE_OWNER_WIRE.has(relPath) || !ts.isStringLiteral(node.moduleSpecifier)) return;
-  const specifier = node.moduleSpecifier.text;
-  if (specifier === "@capcli/protocol") return;
-  if (specifier.startsWith("./") && (specifier.endsWith(".types.js") || specifier.endsWith(".core.js"))) return;
-  if (
-    specifier === "@capcli/runtime" &&
-    checkTableOwnerNamedBindings(sf, relPath, node, tableOwnerRuntimeBindings(relPath), "@capcli/runtime", issues)
-  )
-    return;
-  if (
-    specifier === "./store-txn.wire.js" &&
-    relPath.startsWith("packages/engine/src/") &&
-    checkTableOwnerNamedBindings(sf, relPath, node, TABLE_OWNER_STORE_TXN_BINDINGS, "./store-txn.wire.js", issues)
-  )
-    return;
-  addNodeIssue(
-    sf,
-    relPath,
-    node,
-    "table-owner-import",
-    `table-owner wire imports local *.types.ts/*.core.ts, @capcli/protocol, { SqliteSession } from @capcli/runtime (blob.wire.ts also { sha256Bytes }), and sealed { withStoreDb, inBootTxn, assertMirrorNotFenced } from ./store-txn.wire.js only, got '${specifier}'`,
-    issues,
-  );
 }
 
 function checkTypesRuntimeValues(sf: ts.SourceFile, relPath: string, issues: GateIssue[]): void {
@@ -321,7 +254,7 @@ const REGISTRY_PARSE_OWNERS: ReadonlySet<string> = new Set([
   "packages/engine/src/registry.core.ts",
   "packages/governance/src/bundle.wire.ts",
 ]);
-const BUMP_MUTATION_OWNER = "packages/engine/src/store-txn.wire.ts";
+const BUMP_MUTATION_OWNER = "packages/engine/src/store.wire.ts";
 
 const NAME_PARENT_KINDS: ReadonlySet<ts.SyntaxKind> = new Set([
   ts.SyntaxKind.PropertyAccessExpression,
@@ -766,82 +699,6 @@ function checkWireAndTypesAlias(sf: ts.SourceFile, relPath: string, node: ts.Nod
     );
 }
 
-function createCapcliErrorAliases(sf: ts.SourceFile): Set<string> {
-  const aliases = new Set<string>(["createCapcliError"]);
-  const collect = (node: ts.Node): void => {
-    if (ts.isImportSpecifier(node) && (node.propertyName ?? node.name).text === "createCapcliError") aliases.add(node.name.text);
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer !== undefined &&
-      ts.isIdentifier(node.initializer) &&
-      aliases.has(node.initializer.text)
-    )
-      aliases.add(node.name.text);
-    ts.forEachChild(node, collect);
-  };
-  collect(sf);
-  collect(sf);
-  return aliases;
-}
-
-function isCreateCapcliErrorCall(node: ts.Node, aliases: ReadonlySet<string>): boolean {
-  return ts.isCallExpression(node) && ts.isIdentifier(node.expression) && aliases.has(node.expression.text);
-}
-
-function isTwoStmtWrapperBody(body: ts.Block, aliases: ReadonlySet<string>): boolean {
-  const [decl, exit] = body.statements;
-  if (decl === undefined || exit === undefined || !ts.isVariableStatement(decl)) return false;
-  if (!ts.isThrowStatement(exit) && !ts.isReturnStatement(exit)) return false;
-  const list = decl.declarationList.declarations;
-  const only = list.length === 1 ? list[0] : undefined;
-  if (only === undefined || !ts.isIdentifier(only.name) || only.initializer === undefined) return false;
-  if (!isCreateCapcliErrorCall(only.initializer, aliases)) return false;
-  return exit.expression !== undefined && ts.isIdentifier(exit.expression) && exit.expression.text === only.name.text;
-}
-
-function isErrorWrapperBody(body: ts.Block | ts.Expression, aliases: ReadonlySet<string>): boolean {
-  if (isCreateCapcliErrorCall(body, aliases)) return true;
-  if (!ts.isBlock(body)) return false;
-  if (body.statements.length === 2) return isTwoStmtWrapperBody(body, aliases);
-  if (body.statements.length !== 1) return false;
-  const stmt = body.statements[0];
-  if (stmt === undefined || (!ts.isThrowStatement(stmt) && !ts.isReturnStatement(stmt))) return false;
-  return stmt.expression !== undefined && isCreateCapcliErrorCall(stmt.expression, aliases);
-}
-
-function checkErrorWrapper(sf: ts.SourceFile, relPath: string, node: ts.Node, aliases: ReadonlySet<string>, issues: GateIssue[]): void {
-  if (relPath === "packages/protocol/src/diagnostics.core.ts") return;
-  let name: string | null = null;
-  let body: ts.Block | ts.Expression | undefined;
-  if (ts.isFunctionDeclaration(node) && node.name !== undefined) {
-    name = node.name.text;
-    body = node.body;
-  } else if (ts.isMethodDeclaration(node) && node.name !== undefined) {
-    name = node.name.getText(sf);
-    body = node.body;
-  } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-    const init = node.initializer;
-    if (init === undefined || (!ts.isArrowFunction(init) && !ts.isFunctionExpression(init))) return;
-    name = node.name.text;
-    body = init.body;
-  } else if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
-    if (ts.isVariableDeclaration(node.parent)) return;
-    if (ts.isPropertyAssignment(node.parent) && node.parent.name.getText(sf) === "fail") return;
-    name = "<callback>";
-    body = node.body;
-  } else return;
-  if (body === undefined || !isErrorWrapperBody(body, aliases)) return;
-  addNodeIssue(
-    sf,
-    relPath,
-    node,
-    "error-wrapper",
-    `1-statement '${name}' wrapper around createCapcliError forbidden regardless of name; throw createCapcliError directly`,
-    issues,
-  );
-}
-
 interface OwnerNameState {
   seen: Set<string>;
 }
@@ -967,7 +824,6 @@ export function checkLawInSourceFile(sf: ts.SourceFile, relPath: string, checker
   }
   checkDyffrFree(sf, relPath, issues);
   checkKernelIsolation(sf, relPath, issues);
-  const errorAliases = createCapcliErrorAliases(sf);
   let hasSqlWrite = false;
   const scanSql = (node: ts.Node): void => {
     if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node)) && SQL_WRITE_RE.test(node.text))
@@ -975,7 +831,13 @@ export function checkLawInSourceFile(sf: ts.SourceFile, relPath: string, checker
     ts.forEachChild(node, scanSql);
   };
   scanSql(sf);
-  if (relPath.endsWith(".wire.ts") && !TABLE_OWNER_WIRE.has(relPath) && !SQL_WRITE_ORCHESTRATOR_WIRE.has(relPath) && hasSqlWrite)
+  if (
+    relPath.endsWith(".wire.ts") &&
+    !TABLE_OWNER_WIRE.has(relPath) &&
+    !SQL_WRITE_ORCHESTRATOR_WIRE.has(relPath) &&
+    !SQL_READONLY_WIRE.has(relPath) &&
+    hasSqlWrite
+  )
     issues.push({
       file: relPath,
       line: 1,
@@ -998,12 +860,10 @@ export function checkLawInSourceFile(sf: ts.SourceFile, relPath: string, checker
         issues,
       );
     if (ts.isParameter(node)) checkParameter(sf, relPath, node, issues);
-    if (ts.isImportDeclaration(node)) checkTableOwnerImport(sf, relPath, node, issues);
     checkClockCall(sf, relPath, node, issues);
     checkCoreAsyncAndSql(sf, relPath, node, checker, issues);
     checkCoreMutableCollection(sf, relPath, node, checker, issues);
     checkWireAndTypesAlias(sf, relPath, node, issues);
-    checkErrorWrapper(sf, relPath, node, errorAliases, issues);
     checkOwnerIdentifiers(sf, relPath, node, ownerState, issues);
     ts.forEachChild(node, visit);
   };

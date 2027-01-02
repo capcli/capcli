@@ -4,15 +4,15 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, canonicalizeJcs } from "@capcli/protocol";
-import { putBlob } from "../src/blob.wire.js";
-import type { ClaimedTurnContext, EngineExecDeps, MirrorBinding } from "../src/driver.types.js";
-import { readSafeRetireMetrics } from "../src/metrics-table.wire.js";
+import { putBlob } from "../src/cell.wire.js";
+import { pendingApplies } from "../src/cutover.wire.js";
+import type { ClaimedTurnContext, EngineExecDeps, MirrorBinding } from "../src/engine.types.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
+import { readSafeRetireMetrics } from "../src/journal.wire.js";
 import { encodeMirrorHeadCore } from "../src/mirror.core.js";
 import { assertMirrorFreshForWrite, shipMirrorForWrite } from "../src/mirror.wire.js";
 import { parseS3ListXmlCore } from "../src/s3.core.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { inImmediateTxn, withReadonlyViewDb, withTableOwnerDb } from "../src/store-txn.wire.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
+import { inImmediateTxn, withReadonlyViewDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (label: string): string => {
@@ -64,7 +64,7 @@ const fakeBinding = (): MirrorBinding => {
     config: { uri: "s3://bucket/prefix" },
     lease: { head, etag: "etag1" },
     s3: {
-      credentials: { accessKeyId: "ak", secretAccessKey: "sk", region: "us-east-1" },
+      credentials: { access_key_id: "ak", secret_access_key: "sk", region: "us-east-1" },
       nowMs: () => 2_000,
       transport: async (req) =>
         req.method === "GET"
@@ -75,29 +75,43 @@ const fakeBinding = (): MirrorBinding => {
 };
 
 describe("sealed EngineStore", () => {
-  test("no session or txn.withDb surface; readonly view and table owner gates work", () => {
+  test("sealed store shape; readonly view and PendingApplyRepo gates work", () => {
     const store = openLive("seal", false);
     try {
       expect("session" in store).toBe(false);
-      expect("withDb" in store.txn).toBe(false);
+      expect("txn" in store).toBe(false);
+      expect("caches" in store).toBe(false);
+      expect(Object.keys(store)).toEqual(["dbPath"]);
       expect(withReadonlyViewDb(store, (db) => db.get<{ id: number }>("SELECT id FROM runtime_meta WHERE id = 1")?.id)).toBe(1);
       expect(codeOf(() => withReadonlyViewDb(store, (db) => db.run("UPDATE runtime_meta SET write_seq = 99 WHERE id = 1")))).not.toBe(
         "NO_ERROR",
       );
-      withTableOwnerDb(store, "pending_applies", "rw", (db) =>
-        db.run(
-          "INSERT INTO pending_applies (id, root_id, bundle_sha256, env, change_class, proposed_by, created_at, status) VALUES ('p1', 'r', ?, 'sim', 'x', 't', 1, 'pending')",
-          ["a".repeat(64)],
-        ),
+      const seqBefore = withReadonlyViewDb(
+        store,
+        (db) => db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1")?.write_seq,
       );
+      const inserted = pendingApplies(store).insert(
+        {
+          id: "p1",
+          root_id: "r",
+          bundle_sha256: "a".repeat(64),
+          base_bundle_sha: null,
+          env: "sim",
+          change_class: "tightening",
+          proposed_by: "t",
+          created_at: 0,
+          status: "pending",
+        },
+        1,
+      );
+      expect(inserted.created_at).toBe(1);
+      expect(pendingApplies(store).list("pending")).toHaveLength(1);
+      expect(pendingApplies(store).countForRoot("r")).toBe(1);
+      expect(pendingApplies(store).refreshBase("p1", "b".repeat(64), 2).base_bundle_sha).toBe("b".repeat(64));
+      expect(pendingApplies(store).transition("p1", "approved", 3).status).toBe("approved");
       expect(
-        withTableOwnerDb(
-          store,
-          "pending_applies",
-          "ro",
-          (db) => db.get<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM pending_applies")?.cnt,
-        ),
-      ).toBe(1);
+        withReadonlyViewDb(store, (db) => db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1")?.write_seq),
+      ).toBe(seqBefore);
       expect(readSafeRetireMetrics(store)).toEqual({ queued_signals_by_cell: {}, pending_io_by_cell: {} });
     } finally {
       store.close();
@@ -119,22 +133,23 @@ describe("central mirror write gate", () => {
     try {
       expect(
         codeOf(() =>
-          withTableOwnerDb(store2, "pending_applies", "rw", (db) =>
-            db.run(
-              "INSERT INTO pending_applies (id, root_id, bundle_sha256, env, change_class, proposed_by, created_at, status) VALUES ('p1', 'r', ?, 'sim', 'x', 't', 1, 'pending')",
-              ["a".repeat(64)],
-            ),
+          pendingApplies(store2).insert(
+            {
+              id: "p1",
+              root_id: "r",
+              bundle_sha256: "a".repeat(64),
+              base_bundle_sha: null,
+              env: "sim",
+              change_class: "tightening",
+              proposed_by: "t",
+              created_at: 0,
+              status: "pending",
+            },
+            1,
           ),
         ),
       ).toBe(DiagCode.E_MIRROR_FENCED);
-      expect(
-        withTableOwnerDb(
-          store2,
-          "pending_applies",
-          "ro",
-          (db) => db.get<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM pending_applies")?.cnt,
-        ),
-      ).toBe(0);
+      expect(pendingApplies(store2).list()).toHaveLength(0);
     } finally {
       store2.close();
     }
@@ -164,11 +179,19 @@ describe("central mirror write gate", () => {
       const binding = fakeBinding();
       const lease = await assertMirrorFreshForWrite(store, binding, 2_000);
       inImmediateTxn(store, (db) => db.run("UPDATE runtime_meta SET write_seq = write_seq + 1 WHERE id = 1"));
-      withTableOwnerDb(store, "pending_applies", "immediate", (db) =>
-        db.run(
-          "INSERT INTO pending_applies (id, root_id, bundle_sha256, env, change_class, proposed_by, created_at, status) VALUES ('p1', 'r', ?, 'sim', 'x', 't', 1, 'pending')",
-          ["a".repeat(64)],
-        ),
+      pendingApplies(store).insert(
+        {
+          id: "p1",
+          root_id: "r",
+          bundle_sha256: "a".repeat(64),
+          base_bundle_sha: null,
+          env: "sim",
+          change_class: "tightening",
+          proposed_by: "t",
+          created_at: 0,
+          status: "pending",
+        },
+        1,
       );
       await shipMirrorForWrite(store, binding, 3_000, lease);
       expect(codeOf(() => inImmediateTxn(store, () => 1))).toBe(DiagCode.E_MIRROR_FENCED);
@@ -268,33 +291,42 @@ describe("driver contracts", () => {
     ];
     expect(deps.map((d) => d.mode)).toEqual(["isolated", "embedded", "governance_snapshot"]);
     const ctx: ClaimedTurnContext = {
-      cell: {
-        cellType: "c",
-        cellMode: "singleton",
-        partitionKey: "_singleton",
-        taint: "clean",
-        lastTs: 0,
-        preStateJson: null,
-        preStateStatus: null,
-        allowedTransitions: [],
-      },
-      permit: { scopeKey: "t", rights: [], revoked: false, pausedUntil: null, budget: 1, expiresAt: null },
-      root: { revoked: false, budget: 1 },
-      budget: { corrTurnCount: 0, turnBudgetCeiling: null, maxAttempts: 1, wireBytesCeiling: 1 },
-      fence: { spec: null, liveEpoch: 0 },
-      schemas: { state: null, input: null, outbound: {}, ioRequest: {} },
-      routing: {
-        requiredRights: [],
-        requireClean: false,
-        signalTaint: "clean",
-        signalScopeKey: "t",
-        prefetchDefs: [],
-        topicSubscribers: {},
-        partitionedByCell: {},
-        cellSchemaVers: {},
-        vaultRefs: [],
-      },
+      cellType: "c",
+      cellMode: "singleton",
+      partitionKey: "_singleton",
+      cellTaint: "clean",
+      lastTs: 0,
+      preStateJson: null,
+      preStateStatus: null,
+      allowedTransitions: [],
+      permitScopeKey: "t",
+      permitRights: [],
+      permitRevoked: false,
+      permitPausedUntil: null,
+      permitBudget: 1,
+      permitExpiresAt: null,
+      rootRevoked: false,
+      rootBudget: 1,
+      corrTurnCount: 0,
+      turnBudgetCeiling: null,
+      maxAttempts: 1,
+      wireBytesCeiling: 1,
+      fenceSpec: null,
+      liveEpoch: 0,
+      stateSchema: null,
+      inputSchema: null,
+      outboundSchemas: {},
+      ioRequestSchemas: {},
+      requiredRights: [],
+      requireClean: false,
+      signalTaint: "clean",
+      signalScopeKey: "t",
+      prefetchDefs: [],
+      topicSubscribers: {},
+      partitionedByCell: {},
+      cellSchemaVers: {},
+      vaultRefs: [],
     };
-    expect(ctx.cell.cellType).toBe("c");
+    expect(ctx.cellType).toBe("c");
   });
 });

@@ -1,28 +1,147 @@
 import {
   DiagCode,
+  type Effect,
   FROZEN_LIMITS,
+  type InstanceConfig,
+  type JcsObject,
   type JcsValue,
+  type RegistryJson,
+  type ResolvedViewSpec,
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
+  type TurnViewData,
   type UpcastInputEnvelope,
   type UpcastOutputEnvelope,
+  type VaultScanResponse,
+  type ViewFenceSpec,
   assertEntityId,
   canonicalizeJcs,
+  computeViewResultHashCore,
   createCapcliError,
+  decodePrecondition,
   decodeUtf8Lossy,
   errorMessageOfCore,
+  failCore,
+  fromEntries,
+  isArrayOf,
+  isJcsObject,
+  objectEntries,
+  objectValues,
+  optNum,
+  optStr,
   parseJcs,
+  reqNonEmptyStr,
   rethrowDomainOrError,
   utf8Bytes,
   vaultLeakDetectedError,
+  vaultScanUnavailableError,
 } from "@capcli/protocol";
-import type { VaultScanResponse } from "@capcli/protocol";
-import { type WorkerSpawnPlan, afterMs, fileExists, prepareWorkerSpawn, readCappedStream, spawnProcess } from "@capcli/runtime";
-import type { ClaimedTurnContext, VaultScanFn, WorkerMode, WorkerRunOptions } from "./driver.types.js";
-import { resolveWorkerSandboxMode } from "./env-policy.wire.js";
-import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core.js";
+import {
+  type WorkerSpawnPlan,
+  afterMs,
+  fileExists,
+  prepareWorkerSpawn,
+  readCappedStream,
+  readOptionalTextFile,
+  sha256Hex,
+  spawnProcess,
+} from "@capcli/runtime";
+import { buildFenceViewDefCore, requireResolvedSqlCore } from "./dispatch.core.js";
+import type {
+  ClaimedPrefetchRequest,
+  ClaimedTurnContext,
+  EngineExecDeps,
+  EngineStore,
+  VaultScanFn,
+  WorkerMode,
+  WorkerRunOptions,
+} from "./engine.types.js";
+import { readActiveRegistry } from "./instance.wire.js";
+import { deriveStateDirFromDbPathCore } from "./store-schema.core.js";
+import { resolveWorkerSandboxMode } from "./store.wire.js";
+import { readInstanceConfig, readStoreConfig, writeStoreConfig } from "./store.wire.js";
 
-export type { WorkerRunOptions } from "./driver.types.js";
+const EFFECT_DECODERS: Readonly<Record<string, (e: JcsObject) => Effect>> = {
+  Mutate: (e) => {
+    if (e["mode"] === "delete") return { kind: "Mutate", mode: "delete" };
+    if (e["mode"] === "set" && Object.hasOwn(e, "next_state")) return { kind: "Mutate", mode: "set", next_state: e["next_state"] ?? null };
+    failCore(DiagCode.E_CONTRACT_VIOLATION, "invalid Mutate effect", "cell");
+  },
+  Send: (e) => {
+    if (!Object.hasOwn(e, "payload")) failCore(DiagCode.E_CONTRACT_VIOLATION, "Send missing payload", "cell");
+    const pre = e["precondition"];
+    if (pre !== undefined && !isJcsObject(pre)) failCore(DiagCode.E_CONTRACT_VIOLATION, "Send precondition must be object", "cell");
+    const deliverAt = optNum(e, "deliver_at");
+    const replyTo = optStr(e, "reply_to");
+    const cancelKey = optStr(e, "cancel_key");
+    const dedupKey = optStr(e, "dedup_key");
+    return {
+      kind: "Send",
+      target: reqNonEmptyStr(e, "target"),
+      payload: e["payload"] ?? null,
+      ...(deliverAt !== undefined ? { deliver_at: deliverAt } : {}),
+      ...(replyTo !== undefined ? { reply_to: replyTo } : {}),
+      ...(cancelKey !== undefined ? { cancel_key: cancelKey } : {}),
+      ...(dedupKey !== undefined ? { dedup_key: dedupKey } : {}),
+      ...(pre !== undefined ? { precondition: decodePrecondition(pre, "Send.precondition", { culprit: "cell" }) } : {}),
+    };
+  },
+  Cancel: (e) => {
+    const mk = e["match_kind"];
+    if (mk !== "cancel_key" && mk !== "corr_id") failCore(DiagCode.E_CONTRACT_VIOLATION, "invalid Cancel match_kind", "cell");
+    return { kind: "Cancel", match_kind: mk, match_value: reqNonEmptyStr(e, "match_value") };
+  },
+  Io: (e) => {
+    if (!Object.hasOwn(e, "request")) failCore(DiagCode.E_CONTRACT_VIOLATION, "Io missing request", "cell");
+    return {
+      kind: "Io",
+      resource_id: reqNonEmptyStr(e, "resource_id"),
+      op: reqNonEmptyStr(e, "op"),
+      request: e["request"] ?? null,
+      reply_to: reqNonEmptyStr(e, "reply_to"),
+    };
+  },
+  Fail: (e) => {
+    if (typeof e["terminal_reason"] !== "string") failCore(DiagCode.E_CONTRACT_VIOLATION, "invalid Fail reason", "cell");
+    return { kind: "Fail", terminal_reason: e["terminal_reason"] };
+  },
+};
+
+function validateWorkerEgressCore(bytesLength: number, ceilingBytes: number): void {
+  if (bytesLength > ceilingBytes) {
+    failCore(DiagCode.E_EGRESS_OVERFLOW, `worker payload ${bytesLength} bytes exceeds ${ceilingBytes}`, "cell", {
+      measured: bytesLength,
+      ceiling: ceilingBytes,
+    });
+  }
+}
+
+function decodeTurnOutputCore(parsed: JcsValue): TurnOutputEnvelope {
+  if (!isJcsObject(parsed) || !isArrayOf(parsed["effects"]) || !isArrayOf(parsed["logs"])) {
+    failCore(DiagCode.E_CONTRACT_VIOLATION, "turn output must contain effects[] and logs[]", "cell");
+  }
+  if (!parsed["logs"].every((l): l is string => typeof l === "string"))
+    failCore(DiagCode.E_CONTRACT_VIOLATION, "turn logs must be string[]", "cell");
+  const effects = parsed["effects"].map((item) => {
+    if (!isJcsObject(item) || typeof item["kind"] !== "string")
+      failCore(DiagCode.E_CONTRACT_VIOLATION, "effect must be object with kind", "cell");
+    const decoder = EFFECT_DECODERS[item["kind"]];
+    if (decoder === undefined) failCore(DiagCode.E_CONTRACT_VIOLATION, `unknown effect kind ${item["kind"]}`, "cell");
+    try {
+      return decoder(item);
+    } catch (err) {
+      failCore(DiagCode.E_CONTRACT_VIOLATION, errorMessageOfCore(err), "cell");
+    }
+  });
+  return { effects, logs: parsed["logs"] };
+}
+
+function decodeUpcastOutputCore(parsed: JcsValue): UpcastOutputEnvelope {
+  if (!isJcsObject(parsed) || !Object.hasOwn(parsed, "value") || parsed["value"] === undefined) {
+    failCore(DiagCode.E_CONTRACT_VIOLATION, "upcast output must contain value", "cell");
+  }
+  return { value: parsed["value"] };
+}
 
 const MAX_STDERR_BYTES = 8_192;
 
@@ -67,8 +186,7 @@ interface SpawnBunWorkerInput {
 
 async function spawnBunWorker(input: SpawnBunWorkerInput): Promise<string> {
   const { workerFile, mode, stdinJson, timeoutMs, maxEgressBytes, plan, redactStderr } = input;
-  if (!fileExists(workerFile))
-    throw createCapcliError({ code: DiagCode.E_WORKER_CRASH, remedy: `missing worker ${workerFile}`, culprit: "engine" });
+  if (!fileExists(workerFile)) failCore(DiagCode.E_WORKER_CRASH, `missing worker ${workerFile}`, "engine");
   let proc: ReturnType<typeof spawnProcess>;
   try {
     proc = spawnProcess({
@@ -105,31 +223,21 @@ async function spawnBunWorker(input: SpawnBunWorkerInput): Promise<string> {
     const stderrText = decodeUtf8Lossy(err).trim();
     const redacted = await redactStderr(stderrText);
     if (redacted.match !== null) {
-      throw createCapcliError({
-        code: DiagCode.E_SECRET_LEAK,
-        remedy: `vault secret detected in worker stderr (confidence=${redacted.match.confidence} kind=${redacted.match.kind}): ${redacted.text.slice(0, 512)}`,
-        culprit: "cell",
-      });
+      failCore(
+        DiagCode.E_SECRET_LEAK,
+        `vault secret detected in worker stderr (confidence=${redacted.match.confidence} kind=${redacted.match.kind}): ${redacted.text.slice(0, 512)}`,
+        "cell",
+      );
     }
     if (timedOut)
-      throw createCapcliError({
-        code: DiagCode.E_WORKER_TIMEOUT,
-        remedy: `worker exceeded ${timeoutMs}ms`,
-        culprit: "cell",
-        measured: timeoutMs,
-        ceiling: timeoutMs,
-      });
+      failCore(DiagCode.E_WORKER_TIMEOUT, `worker exceeded ${timeoutMs}ms`, "cell", { measured: timeoutMs, ceiling: timeoutMs });
     if (stdoutOverflow) {
-      throw createCapcliError({
-        code: DiagCode.E_EGRESS_OVERFLOW,
-        remedy: `worker stdout exceeded ${maxEgressBytes} bytes`,
-        culprit: "cell",
+      failCore(DiagCode.E_EGRESS_OVERFLOW, `worker stdout exceeded ${maxEgressBytes} bytes`, "cell", {
         measured: maxEgressBytes + 1,
         ceiling: maxEgressBytes,
       });
     }
-    if (code !== 0)
-      throw createCapcliError({ code: DiagCode.E_WORKER_CRASH, remedy: redacted.text || `worker exit ${code}`, culprit: "cell" });
+    if (code !== 0) failCore(DiagCode.E_WORKER_CRASH, redacted.text || `worker exit ${code}`, "cell");
     return decodeUtf8Lossy(out).trim();
   } finally {
     timer.cancel();
@@ -198,7 +306,7 @@ export const coldWorkerArgs = (
   workerFile,
   input,
   timeoutMs,
-  maxEgressBytes: prep.turnCtx.budget.wireBytesCeiling,
+  maxEgressBytes: prep.turnCtx.wireBytesCeiling,
   vaultScan,
   opts: prep.workerOpts,
 });
@@ -255,3 +363,165 @@ export async function upcastFixtureInput(
   ).value;
   return { state: nextState, payload: nextPayload };
 }
+
+export interface ExecutionContext {
+  readonly stateDir: string;
+  readonly config: () => InstanceConfig;
+  readonly registry: () => RegistryJson | null;
+  readonly workerOpts: () => WorkerRunOptions;
+  readonly deps: EngineExecDeps;
+  readonly vaultScanRequired: () => boolean;
+}
+
+export function governanceSnapshotWorkerOpts(store: EngineStore): WorkerRunOptions {
+  return loadExecutionContext(store, {
+    mode: "governance_snapshot",
+    mirror: null,
+    vaultScan: null,
+    sqlViewQuery: null,
+    requireVaultScan: false,
+  }).workerOpts();
+}
+
+export function loadExecutionContext(store: EngineStore, deps: EngineExecDeps): ExecutionContext {
+  const stateDir = deriveStateDirFromDbPathCore(store.dbPath);
+  const loadConfig = (): InstanceConfig => {
+    const cached = readStoreConfig(store);
+    if (cached !== null) return cached;
+    const loaded = readInstanceConfig(store);
+    writeStoreConfig(store, loaded);
+    return loaded;
+  };
+  return {
+    stateDir,
+    config: loadConfig,
+    registry: () => readActiveRegistry(store),
+    workerOpts: () => ({ sandbox: loadConfig().worker?.sandbox, env: loadConfig().env }),
+    deps,
+    vaultScanRequired: () =>
+      deps.requireVaultScan || objectValues(readActiveRegistry(store)?.resources ?? {}).some((resource) => resource.vault_refs.length > 0),
+  };
+}
+
+const scanFault = (exec: ExecutionContext, err: unknown): VaultScanResponse => {
+  if (exec.vaultScanRequired())
+    failCore(
+      DiagCode.E_SECRET_LEAK,
+      `vault secret scan failed (confidence=high kind=scan_unavailable): ${errorMessageOfCore(err)}`,
+      "engine",
+    );
+  return { leaked: false };
+};
+
+async function scanVaultText(exec: ExecutionContext, text: string): Promise<VaultScanResponse> {
+  const scan = exec.deps.vaultScan;
+  if (scan === null) {
+    if (exec.vaultScanRequired()) throw vaultScanUnavailableError();
+    return { leaked: false };
+  }
+  try {
+    return await scan(text);
+  } catch (err) {
+    return scanFault(exec, err);
+  }
+}
+
+export function assertVaultScanAvailable(exec: ExecutionContext): void {
+  if (exec.deps.vaultScan === null && exec.vaultScanRequired()) throw vaultScanUnavailableError();
+}
+
+export async function assertVaultScanClean(exec: ExecutionContext, text: string): Promise<void> {
+  const result = await scanVaultText(exec, text);
+  if (result.leaked) throw vaultLeakDetectedError(result.confidence, result.kind);
+}
+
+export async function redactVaultText(exec: ExecutionContext, text: string): Promise<string> {
+  const result = await scanVaultText(exec, text);
+  if (!result.leaked) return text;
+  return result.redacted ?? "[REDACTED]";
+}
+
+const sqlViewQueryOf = (deps: EngineExecDeps): NonNullable<EngineExecDeps["sqlViewQuery"]> => {
+  if (deps.sqlViewQuery === null)
+    failCore(
+      DiagCode.E_IO_UPSTREAM,
+      "sql-view-server handle not wired: kernel never runs view SQL itself; inject EngineExecDeps.sqlViewQuery",
+      "engine",
+      { retryable: true },
+    );
+  return deps.sqlViewQuery;
+};
+
+export async function executeTurnPrefetches(
+  deps: EngineExecDeps,
+  scopeKey: string,
+  prefetchDefs: readonly ClaimedPrefetchRequest[],
+  maxPrefetchBytes: number,
+): Promise<Readonly<Record<string, TurnViewData>>> {
+  const out: Record<string, TurnViewData> = {};
+  let totalBytes = 0;
+  for (const req of prefetchDefs) {
+    const res = await sqlViewQueryOf(deps)({ def: req.def, scope_key: scopeKey, params: req.params });
+    const entry: TurnViewData = { items: res.items, result_sha256: res.result_sha256, view_id: req.def.id, params: req.params };
+    totalBytes += utf8Bytes(canonicalizeJcs(entry)).byteLength;
+    if (totalBytes > maxPrefetchBytes) {
+      failCore(DiagCode.E_PREFETCH_OVERFLOW, `prefetch exceeded ${maxPrefetchBytes} bytes`, "cell", {
+        measured: totalBytes,
+        ceiling: maxPrefetchBytes,
+      });
+    }
+    out[req.slot] = entry;
+  }
+  return out;
+}
+
+export const redactPrefetchedViews = (prefetched: Readonly<Record<string, TurnViewData>>, registry: RegistryJson | null): string => {
+  const secretColsByView = new Map<string, readonly string[]>(objectEntries(registry?.views ?? {}).map(([id, v]) => [id, v.secret_cols]));
+  const redacted: Record<string, TurnViewData> = {};
+  for (const [slot, view] of objectEntries(prefetched)) {
+    const secretCols = new Set(secretColsByView.get(view.view_id) ?? []);
+    redacted[slot] = {
+      ...view,
+      items: view.items.map((row) => fromEntries(objectEntries(row).filter(([k]) => !secretCols.has(k)))),
+    };
+  }
+  return canonicalizeJcs(redacted);
+};
+
+export async function resolveFenceViewSha(
+  deps: EngineExecDeps,
+  bundleDir: string,
+  viewFence: ViewFenceSpec,
+  scopeKey: string,
+  registry: RegistryJson | null,
+): Promise<string> {
+  const viewId = viewFence.view_id;
+  const sql = requireResolvedSqlCore(
+    readOptionalTextFile(`${bundleDir}/views/${viewId}.sql`) ?? null,
+    `no sql resolvable for fence view ${viewId}`,
+  );
+  const def = buildFenceViewDefCore(viewId, sql, registry);
+  const win = viewFence.window;
+  const envelope = await sqlViewQueryOf(deps)({
+    def,
+    scope_key: scopeKey,
+    params: viewFence.params,
+    ...(win?.after_key !== undefined ? { after_key: win.after_key } : {}),
+    ...(win?.cut_key !== undefined ? { cut_key: win.cut_key } : {}),
+  });
+  if (win?.fields === undefined || win.fields.length === 0) return envelope.result_sha256;
+  const wanted = new Set(win.fields);
+  const projected: readonly JcsObject[] = envelope.items.map((row) => {
+    const out: Record<string, JcsValue> = {};
+    for (const [k, v] of objectEntries(row)) if (wanted.has(k)) out[k] = v;
+    return out;
+  });
+  return computeViewResultHashCore(projected, envelope.pagination, def.volatile_cols, sha256Hex);
+}
+
+export const resolveViewDefFromBundle =
+  (bundleDir: string, registry: RegistryJson | null): ((viewId: string) => ResolvedViewSpec | null) =>
+  (viewId: string) => {
+    const sql = readOptionalTextFile(`${bundleDir}/views/${viewId}.sql`);
+    return sql === null || sql.length === 0 || registry?.views[viewId] === undefined ? null : buildFenceViewDefCore(viewId, sql, registry);
+  };

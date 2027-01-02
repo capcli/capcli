@@ -131,10 +131,6 @@ const FIXTURES = {
     response: { settled: true },
   },
   "outbox.authorize": { request: { io_id: "io1" }, response: { authorized: false, error_code: "E_PERMISSION_DENIED" } },
-  "bundle.swap": {
-    request: { bundle_sha256: "abc", direction: "rollback", schema_hash: "def" },
-    response: { commit_seq: 4, from_sha: "old", to_sha: "abc", direction: "rollback", schema_hash: "def" },
-  },
   "server.register": {
     request: { id: "srv1", kind: "view", views: ["v1"], health: UP_HEALTH },
     response: { registered: true, commit_seq: 4 },
@@ -187,8 +183,7 @@ describe("typed ipc codec table", () => {
     expect(() => decodeIpcRequest("log.tail", { mode: "state", limit: 1 })).toThrow("after_seq");
     expect(() => decodeIpcRequest("log.snapshot", {})).toThrow("mode");
     expect(() => decodeIpcRequest("outbox.claim", {})).toThrow("resource_ids");
-    expect(() => decodeIpcRequest("bundle.swap", { bundle_sha256: "a", schema_hash: "b" })).toThrow("direction");
-    expect(() => decodeIpcRequest("bundle.swap", { bundle_sha256: "a", direction: "sideways", schema_hash: "b" })).toThrow("direction");
+    expect(IPC_METHODS).not.toContain(["bundle", "swap"].join("."));
     expect(() => decodeIpcRequest("webhook.admit", { resource_id: "r", target: "c.m", signal_id: "s", scope_key: "k", now_ms: 1 })).toThrow(
       "payload",
     );

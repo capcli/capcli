@@ -1,8 +1,8 @@
 import { isArrayOf, isPlainRecord, utf8Bytes } from "@capcli/protocol";
 import type { SchemaNode } from "@capcli/protocol";
 import { checkedDoc, invalid } from "./codec.core.js";
-import { CodecError } from "./codec.core.js";
-import type { FsCodec } from "./codec.types.js";
+import type { FsCodec } from "./codec.core.js";
+import { FsDiagError, NFS3ERR_INVAL, NFS3ERR_PERM } from "./errno.core.js";
 
 export function deepEqualStrict(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
@@ -176,13 +176,13 @@ const caseResult = (name: string, run: () => ConformanceCaseResult): Conformance
   }
 };
 
-const expectCodecReject = (name: string, code: "EPERM" | "EINVAL", run: () => void, acceptedDetail: string): ConformanceCaseResult => {
+const expectCodecReject = (name: string, nfsStatus: number, run: () => void, acceptedDetail: string): ConformanceCaseResult => {
   try {
     run();
     return { name, ok: false, detail: acceptedDetail };
   } catch (error) {
-    const ok = error instanceof CodecError && error.code === code;
-    return { name, ok, detail: ok ? undefined : `expected ${code}, got ${errorDetail(error)}` };
+    const ok = error instanceof FsDiagError && error.nfsStatus === nfsStatus;
+    return { name, ok, detail: ok ? undefined : `expected nfs status ${nfsStatus}, got ${errorDetail(error)}` };
   }
 };
 
@@ -193,7 +193,7 @@ function readOnlyCaseResult<Doc>(
   encoded: Uint8Array,
 ): ConformanceCaseResult {
   if (codec.decode === undefined) return { name: testCase.name, ok: true, detail: undefined };
-  return expectCodecReject(testCase.name, "EPERM", () => codec.decode?.(encoded, schema), "read-only decode did not reject");
+  return expectCodecReject(testCase.name, NFS3ERR_PERM, () => codec.decode?.(encoded, schema), "read-only decode did not reject");
 }
 
 function conformanceCaseResult<Doc>(codec: FsCodec<Doc>, schema: SchemaNode, testCase: ConformanceCase): ConformanceCaseResult {
@@ -208,7 +208,7 @@ function conformanceCaseResult<Doc>(codec: FsCodec<Doc>, schema: SchemaNode, tes
 }
 
 function malformedCaseResult<Doc>(codec: FsCodec<Doc>, schema: SchemaNode, bytes: Uint8Array, index: number): ConformanceCaseResult {
-  return expectCodecReject(`malformed-${index}`, "EINVAL", () => codec.decode?.(bytes, schema), "malformed bytes did not reject");
+  return expectCodecReject(`malformed-${index}`, NFS3ERR_INVAL, () => codec.decode?.(bytes, schema), "malformed bytes did not reject");
 }
 
 function acceptedCaseResult<Doc>(codec: FsCodec<Doc>, schema: SchemaNode, testCase: ConformanceAcceptedCase): ConformanceCaseResult {

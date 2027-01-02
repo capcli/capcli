@@ -7,10 +7,10 @@ import { hmacSha256Hex, sha256Hex } from "@capcli/runtime";
 import type { IoHost } from "../src/driver.types.js";
 import { classifyIoResponse } from "../src/io.core.js";
 import { executeIoOutboxItem, runIoOutboxTick } from "../src/io.wire.js";
-import { buildSecretLeakFormsCore, findVaultLeak, redactVaultFormsCore } from "../src/secret-leak.core.js";
-import { createVaultCacheCore } from "../src/vault-policy.core.js";
-import { resolveAllVaultLeakForms, writeVaultSecret } from "../src/vault.wire.js";
-import { deriveWebhookDedupKeyCore } from "../src/webhook-parse.core.js";
+import { findVaultLeak, redactVaultFormsCore } from "../src/vault.core.js";
+import { createVaultCacheCore } from "../src/vault.core.js";
+import { buildSecretLeakFormsCore, resolveAllVaultLeakForms, writeVaultSecret } from "../src/vault.wire.js";
+import { deriveWebhookDedupKeyCore } from "../src/webhook.wire.js";
 import { handleWebhookIngress } from "../src/webhook.wire.js";
 
 const formsOf = (...secrets: readonly string[]) => secrets.map(buildSecretLeakFormsCore);
@@ -46,9 +46,9 @@ const record = {
     attempts: 1,
     leased_until: 999999,
   },
-  permitId: "",
-  minCount: 0,
-  monthCount: 0,
+  permit_id: "",
+  min_count: 0,
+  month_count: 0,
 };
 const servers: ReturnType<typeof Bun.serve>[] = [];
 const roots: string[] = [];

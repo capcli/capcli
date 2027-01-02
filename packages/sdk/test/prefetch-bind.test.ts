@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { normalizePrefetch, normalizeRights } from "../src/cell-normalize.core.js";
+import { normalizePrefetch, normalizeRights } from "../src/cell-builder.core.js";
 import { bind, int } from "../src/index.js";
-import { normalizePrefetchParams } from "../src/prefetch-bind.core.js";
+import { normalizePrefetchParams } from "../src/schema.core.js";
 
 describe("prefetch bind descriptors", () => {
   test("payload/state/const descriptors normalize to manifest bindings", () => {

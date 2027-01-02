@@ -1,75 +1,93 @@
+export { isFn, makePhasedBuilder, once, partitionedUpsert, strictStringArray } from "./builder.core.js";
+export type { PhasedNext } from "./builder.core.js";
 export type {
-  CellBuildPhase,
+  CellAfterHandlersStep,
+  CellBuildStep,
+  CellMessages,
+  CellConfig,
+  CellContentStep,
+  CellDocStep,
+  CellFixturesStep,
   CellHandlersMap,
+  CellHandlersStep,
+  CellMessageMap,
   CellMessageShape,
   CellMessageSpec,
   CellMessageSpecBase,
+  CellModeStep,
+  CellStateStep,
+  CellStates,
+  CellSubscribedStep,
+  CellSubscribeMap,
   CellSubscribeShape,
+  CellStepShape,
   CellSubscribeSpec,
   CellTurnCtx,
+  CellViewsArg,
+  CellUnkeyedStep,
   ContractCellId,
   ContractCellStates,
   ContractExternalViewsMap,
-  ExternalViewParamsOf,
-  ExternalViewRowOf,
   ContractIoMap,
+  ContractIoRes,
   ContractSendMap,
   ContractViewsMap,
   EmptyViews,
+  ExternalViewBuildStep,
+  ExternalViews,
+  ExternalViewDocStep,
+  ExternalViewParamsOf,
+  ExternalViewParamsStep,
+  ExternalViewRowOf,
+  ExternalViewRowStep,
+  ExternalViewSimMockStep,
   FixtureFactory,
   InferFixturePrefetch,
   InferHandlerTaint,
   InferMessagePayload,
   InferMessageViews,
-  InitialCellPhase,
+  InferObjectShape,
+  InferOpReq,
+  InferOpRes,
+  IoOperations,
   MessageUpcastBuilder,
   MessageUpcastStep,
   PartitionKeyIn,
   PartitionKeyInMessages,
   PartitionKeyInSubscribes,
   PrefetchBind,
+  PrefetchMap,
   PrefetchParams,
   PrefetchScalar,
-  PrefetchMap,
   PrefetchSlotAny,
   PrefetchSlotEntry,
   ResolveAugmentedMap,
-  SchemaNodeCarrier,
-  TypedCellRight,
-  ViewParamsOf,
-  ViewRowOf,
-} from "./builder.phase.types.js";
-export type {
-  CellBuilder,
-  InferObjectShape,
-  SchemaCompositeArg,
-  SchemaDsl,
-} from "./builder.types.js";
-export type {
-  InferOpReq,
-  InferOpRes,
-  InitialResourcePhase,
-  ResourceBuildPhase,
-  ResourceBuilder,
+  ResourceBuildStep,
+  ResourceHttpStep,
+  ResourceLockedStep,
   ResourceOpInput,
+  ResourceOperationsStep,
   ScenarioBuilder,
   ScenarioEmitPayload,
   ScenarioEmitTarget,
   ScenarioIoPair,
   ScenarioScopedBuilder,
+  SchemaCompositeArg,
+  SchemaDsl,
+  SchemaNodeCarrier,
+  StateConfigBuilder,
+  StateIndexPath,
+  TopicKey,
+  TopicMessages,
+  TypedCellRight,
   TypedScenarioHarness,
   TypedScenarioScopeView,
-} from "./resource-scenario.types.js";
-export type { CellMessages, CellStates, ExternalViews, IoOperations, TopicMessages, Views } from "./contracts.types.js";
-export { makePhasedBuilder } from "./builder.core.js";
-export type { PhasedNext } from "./builder.core.js";
+  ViewParamsOf,
+  ViewRowOf,
+  Views,
+} from "./builder.types.js";
 export { cell } from "./cell-builder.core.js";
-export { isFn, strictStringArray } from "./fail.core.js";
-export { externalView } from "./external-view.core.js";
-export type { ExternalViewBuilder, ExternalViewBuildPhase, InitialExternalViewPhase } from "./external-view.types.js";
-export { resource } from "./resource.core.js";
-export { scenario } from "./scenario.core.js";
-export { int, isSchemaNode, once, s } from "./schema.core.js";
-export { bind } from "./prefetch-bind.core.js";
-export type { WorkerIo, WorkerMode } from "./worker.types.js";
+export { externalView, resource, scenario } from "./resource.core.js";
+export { bind, int, isSchemaNode, s } from "./schema.core.js";
+export type { WorkerIo, WorkerMode } from "./worker.wire.js";
 export { runSerializedTurn, runWorkerEntrypoint, runWorkerProcess } from "./worker.wire.js";

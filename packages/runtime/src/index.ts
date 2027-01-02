@@ -31,7 +31,6 @@ export {
   wrapFsErr,
   writeAtomicBytes,
   writeBinaryFile,
-  writeConfinedClientFile,
   writeConfinedFile,
   writeNewFile,
   writePrivateKeyFileAtomic,
@@ -44,9 +43,9 @@ export {
   joinPath,
   parentDir,
   relativePath,
-  relativizeWorkspacePath,
+  relativizePath,
+  resolveAncestorDir,
   resolvePath,
-  resolveWorkspaceDir,
 } from "./path.adapter.js";
 export { fileUrlToPath, isBunfsPath, pkgRootFromEntry, resolveEntryPath, resolvePkgRoot } from "./module-loader.adapter.js";
 export {
@@ -70,7 +69,7 @@ export {
   verifyEd25519Sync,
 } from "./crypto.adapter.js";
 
-export { zstdCompressBytes, zstdDecompressBytesCapped } from "./compress.adapter.js";
+export { zstdCompressBytes, zstdDecompressBytesCapped } from "./crypto.adapter.js";
 export {
   assertSqliteFileShape,
   assertSqliteQuickCheck,
@@ -80,10 +79,13 @@ export {
   openSqlitePair,
   quarantineCorruptDbFiles,
   readPragma,
+  reqSqlBlob,
+  reqSqlNum,
+  reqSqlStr,
   vacuumSqliteInto,
 } from "./sqlite.adapter.js";
-export type { SqliteDatabase, SqlitePair, SqliteSession } from "./sqlite.adapter.js";
-export { OperatorHttpError, pinnedHttpRequest } from "./http-client.adapter.js";
+export type { SqlScalar, SqliteDatabase, SqlitePair, SqliteSession } from "./sqlite.adapter.js";
+export { OperatorHttpError, operatorHttpRequest, pinnedHttpRequest } from "./http-client.adapter.js";
 export type {
   OperatorHttpRequest,
   OperatorHttpResponse,
@@ -115,10 +117,10 @@ export {
   unixSocketRequest,
 } from "./ipc-transport.wire.js";
 
-export { detectStoreIsolation } from "./store-isolation.adapter.js";
-export type { StoreIsolationDeps } from "./store-isolation.adapter.js";
-export { prepareServerSpawn, prepareWorkerSpawn, probeWorkerSandbox } from "./sandbox.adapter.js";
-export type { ServerSpawnDeps, ServerSpawnInput, ServerSpawnPlan, WorkerSpawnPlan } from "./sandbox.adapter.js";
+export { detectStoreIsolation, prepareWorkerSpawn, probeWorkerSandbox } from "./sandbox.adapter.js";
+export type { StoreIsolationDeps, WorkerSpawnPlan } from "./sandbox.adapter.js";
+export { prepareServerSpawn } from "./server-sandbox.adapter.js";
+export type { ServerSpawnDeps, ServerSpawnInput, ServerSpawnPlan } from "./server-sandbox.adapter.js";
 export {
   afterMs,
   awaitShutdownStop,
@@ -135,29 +137,30 @@ export {
   readProcessArgv,
   registerShutdownHook,
   sleepMs,
-  sleepSyncMs,
   spawnProcess,
   spawnSyncProcess,
   whichExecutable,
   writeStderrJsonLog,
 } from "./process.adapter.js";
 export type { SpawnedProcess } from "./process.adapter.js";
-export { homeDir, readEnvMap, readEnvVar, readEnvVarStrict, tempDir } from "./env.adapter.js";
+export { assertRuntimeEnvConfigCore, homeDir, readEnvMap, readEnvVar, readEnvVarStrict, tempDir } from "./process.adapter.js";
 export { collectCappedBytes, fdIsOpen, readCappedStream, readFdText, readStdinLines, writeFdText } from "./stream.adapter.js";
-export type { CappedByteReader, CollectCappedBytesFn, TimerHandle } from "./runtime.types.js";
+export type { TimerHandle } from "./process.adapter.js";
 export { acquireExclusiveFileLock } from "./lock.adapter.js";
 export type { FileLockHandle } from "./lock.adapter.js";
 export { createAsyncLock, createSemaphore } from "./semaphore.wire.js";
-export { stderrIsTty, stdinIsTty, stdoutIsTty, stringWidth, writeStderrText, writeStdoutText } from "./terminal.adapter.js";
+export { stderrIsTty, stdinIsTty, stdoutIsTty, stringWidth, writeStderrText, writeStdoutText } from "./stream.adapter.js";
 export { resolveAnchoredAssetsDir, verifyAnchoredDirectory } from "./manifest-anchor.wire.js";
 
-export { walkWorktreeEntries } from "./worktree.wire.js";
-export { readPayloadText, readWorkspaceBlobSource, readWorktreeBlobBytes } from "./blob-source.wire.js";
 export {
-  collectWorktreeArchive,
+  collectArchiveEntries,
   decodeTransportArchive,
   encodeTransportArchive,
+  readBlobSource,
+  readConfinedBlobBytes,
+  readPayloadText,
   resolveBlobRefsAsync,
   resolveClientPayloadInput,
+  walkArchiveEntries,
 } from "./archive.wire.js";
-export { operatorHttpRequest, withSqliteRebuildLock } from "./compose.wire.js";
+export type { ArchiveCollectOptions, ArchiveEntryFilter, ArchiveWalkOptions, ConfinedBlobOptions } from "./archive.wire.js";

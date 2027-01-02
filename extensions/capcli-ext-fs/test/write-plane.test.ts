@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { canonicalizeJcs, isJcsObject, parseJcs, sha256HexPure } from "@capcli/protocol";
+import { canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/protocol";
 import type { JcsObject } from "@capcli/protocol";
+import { sha256Hex } from "@capcli/runtime";
 import { nfsStatusForDiag } from "../src/errno.core.js";
+import { FsDiagError } from "../src/errno.core.js";
 import { FsStateIndex } from "../src/index-state.wire.js";
 import type { MountConfig } from "../src/mount-config.core.js";
 import { FsNfsServer } from "../src/nfs-server.wire.js";
-import { FsTransportError } from "../src/transport.core.js";
-import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
+import type { RpcInvoker, RpcVerb } from "../src/transport.core.js";
 import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.wire.js";
 
 const prim = (primitive: string, meta: Record<string, unknown> = {}): unknown => ({ kind: "primitive", primitive, meta });
@@ -14,19 +15,19 @@ const optPrim = (primitive: string): unknown => ({ kind: "optional", inner: prim
 
 const stringField = (record: JcsObject, key: string): string => {
   const value = record[key];
-  if (typeof value !== "string") throw new FsTransportError("E_CONTRACT_VIOLATION", `fake backend expected string field ${key}`);
+  if (typeof value !== "string") throw new FsDiagError("E_CONTRACT_VIOLATION", `fake backend expected string field ${key}`);
   return value;
 };
 
 const numberField = (record: JcsObject, key: string): number => {
   const value = record[key];
-  if (typeof value !== "number") throw new FsTransportError("E_CONTRACT_VIOLATION", `fake backend expected number field ${key}`);
+  if (typeof value !== "number") throw new FsDiagError("E_CONTRACT_VIOLATION", `fake backend expected number field ${key}`);
   return value;
 };
 
 const objectField = (record: JcsObject, key: string): JcsObject => {
   const value = record[key];
-  if (!isJcsObject(value)) throw new FsTransportError("E_CONTRACT_VIOLATION", `fake backend expected object field ${key}`);
+  if (!isJcsObject(value)) throw new FsDiagError("E_CONTRACT_VIOLATION", `fake backend expected object field ${key}`);
   return value;
 };
 const objSchema = (properties: Record<string, unknown>, required = Object.keys(properties)): unknown => ({
@@ -124,7 +125,7 @@ class FakeBackend implements RpcInvoker {
   applyEmit(payload: JcsObject): unknown {
     const target = stringField(payload, "target");
     const match = /^([^:]+):(.+)\.([^.]+)$/.exec(target);
-    if (match === null) throw new FsTransportError("E_CONTRACT_VIOLATION", `fake backend cannot parse emit target ${target}`);
+    if (match === null) throw new FsDiagError("E_CONTRACT_VIOLATION", `fake backend cannot parse emit target ${target}`);
     const cellType = match[1] ?? "";
     const pk = match[2] ?? "";
     const msg = match[3] ?? "";
@@ -133,7 +134,8 @@ class FakeBackend implements RpcInvoker {
     const expected = numberField(payload, "expected_epoch");
     const liveEpoch = existing?.epoch ?? 0;
     if (expected !== liveEpoch)
-      throw new FsTransportError("E_STALE_FENCE", "stale fence", "stale fence", {
+      throw new FsDiagError("E_STALE_FENCE", "stale fence", {
+        remedy: "stale fence",
         exitCode: 4,
         expected: String(expected),
         actual: String(liveEpoch),
@@ -199,7 +201,7 @@ class FakeBackend implements RpcInvoker {
       if (this.emitOverride !== null) return this.emitOverride(payload, this);
       return this.applyEmit(payload);
     }
-    throw new FsTransportError("E_IO_UPSTREAM", `no fake handler for ${verb}`);
+    throw new FsDiagError("E_IO_UPSTREAM", `no fake handler for ${verb}`);
   }
 }
 
@@ -310,7 +312,7 @@ interface Harness {
 }
 
 async function makeHarness(mounts: MountConfig, backend = new FakeBackend()): Promise<Harness> {
-  const index = new FsStateIndex(backend, { scopeKey: "tenant_a" });
+  const index = new FsStateIndex(backend, { scope_key: "tenant_a" });
   await index.bootstrap();
   const server = new FsNfsServer(index, {
     port: 0,
@@ -352,7 +354,7 @@ async function makeHarness(mounts: MountConfig, backend = new FakeBackend()): Pr
     lastError: async () => {
       const node = await lookup(root, ".last_error");
       const parsed = parseJcs((await read(node.handle)).text);
-      if (!isJcsObject(parsed)) throw new FsTransportError("E_CONTRACT_VIOLATION", ".last_error did not decode to an object");
+      if (!isJcsObject(parsed)) throw new FsDiagError("E_CONTRACT_VIOLATION", ".last_error did not decode to an object");
       return parsed;
     },
     close: () => {
@@ -461,7 +463,7 @@ describe("write plane flush flows", () => {
       expect(emit?.["expected_epoch"]).toBe(1);
       expect(emit?.["intent"]).toBe("fs:rename:/policy/acct_1.json");
       expect(emit?.["wait"]).toBe(true);
-      expect(emit?.["dedup_key"]).toBe(sha256HexPure(`policy:acct_1.configure1${canonicalizeJcs({ id: "acct_1", limit: 9 })}`));
+      expect(emit?.["dedup_key"]).toBe(sha256Hex(`policy:acct_1.configure1${canonicalizeJcs({ id: "acct_1", limit: 9 })}`));
       const after = await h.lookup(dir, "acct_1.json");
       expect((await h.read(after.handle)).text).toBe('{"id":"acct_1","limit":9}\n');
       expect(await h.lastError()).toEqual({});
@@ -648,7 +650,7 @@ describe("write plane fences and errors", () => {
 
   test("secret cell without partial rejected at construction; partial mapper payload", async () => {
     const backend = new FakeBackend();
-    const index = new FsStateIndex(backend, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(backend, { scope_key: "tenant_a" });
     await index.bootstrap();
     expect(() => new FsNfsServer(index, { mounts: { buyer: { mode: "rw", update: "patch" } }, invoker: backend })).toThrow("partial: true");
     const h = await makeHarness(
@@ -815,7 +817,7 @@ describe("last_error slot and read-your-buffer semantics", () => {
     }
   });
 
-  test("create without size seeds buffer, create size 0 truncates it; reading the buffer captures no baseline, rename-aside plus re-read recovers", async () => {
+  test("create without size seeds buffer, create size 0 truncates it; buffered read arms committed baseline, commit CASes without rename-aside", async () => {
     const h = await makeHarness(policyMounts());
     try {
       const dir = await h.dir("policy");
@@ -827,18 +829,29 @@ describe("last_error slot and read-your-buffer semantics", () => {
       expect(created.status).toBe(0);
       expect((await h.read(created.handle)).text).toBe("");
       expect(await writeFile(h, created.handle, '{"id":"acct_1","limit":9}\n', 0)).toBe(0);
-      expect(await commitFile(h, created.handle)).toBe(70);
-      expect(h.backend.emits).toHaveLength(0);
-      expect((await h.read(created.handle)).text).toBe('{"id":"acct_1","limit":9}\n');
-      expect((await h.lastError())["code"]).toBe("E_STALE_FENCE");
-      expect(await rename(h, dir, "acct_1.json", dir, "sedRecover123")).toBe(0);
-      const file = await h.lookup(dir, "acct_1.json");
-      expect((await h.read(file.handle)).text).toBe('{"id":"acct_1","limit":5}\n');
-      expect(await rename(h, dir, "sedRecover123", dir, "acct_1.json")).toBe(0);
+      expect(await commitFile(h, created.handle)).toBe(0);
       expect(h.backend.emits).toHaveLength(1);
       expect(h.backend.emits[0]?.["expected_epoch"]).toBe(1);
+      const file = await h.lookup(dir, "acct_1.json");
       expect((await h.read(file.handle)).text).toBe('{"id":"acct_1","limit":9}\n');
       expect(await h.lastError()).toEqual({});
+    } finally {
+      h.close();
+    }
+  });
+
+  test("buffered read baseline goes stale when another writer commits before flush", async () => {
+    const h = await makeHarness(policyMounts());
+    try {
+      const dir = await h.dir("policy");
+      const created = await createFile(h, dir, "acct_1.json");
+      expect((await h.read(created.handle)).text).toBe("");
+      expect(await writeFile(h, created.handle, '{"id":"acct_1","limit":9}\n', 0)).toBe(0);
+      h.backend.applyEmit({ target: "policy:acct_1.configure", payload: { id: "acct_1", limit: 6 }, expected_epoch: 1 });
+      await h.index.syncOnce();
+      expect(await commitFile(h, created.handle)).toBe(70);
+      expect(h.backend.emits).toHaveLength(0);
+      expect((await h.lastError())["code"]).toBe("E_STALE_FENCE");
     } finally {
       h.close();
     }
@@ -1066,7 +1079,7 @@ describe("reserved names, buffer bounds, lost update", () => {
 
   test("buffer count cap rejects new buffers with FBIG", async () => {
     const backend = new FakeBackend();
-    const index = new FsStateIndex(backend, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(backend, { scope_key: "tenant_a" });
     await index.bootstrap();
     const server = new FsNfsServer(index, {
       port: 0,

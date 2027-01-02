@@ -2,14 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import {
-  decodeResourceSpecCore,
-  inImmediateTxn,
-  initRuntimeMeta,
-  openEngineStore,
-  readRuntimeMeta,
-  withReadonlyViewDb,
-} from "@capcli/engine";
+import { decodeResourceSpecCore, initRuntimeMeta, openEngineStore, readRuntimeMeta, withReadonlyViewDb } from "@capcli/engine";
 import type { RegistryJson, VerifyStageName, VerifyStageResult } from "@capcli/protocol";
 import {
   CapcliDomainError,
@@ -19,11 +12,21 @@ import {
   DiagCode,
   parseSystemManifest,
 } from "@capcli/protocol";
+import { type SqliteSession, openSqliteDatabase } from "@capcli/runtime";
 import { loadAndBundleArtifacts } from "../src/bundle.wire.js";
-import { openVerifySnapshot } from "../src/verify-full.wire.js";
-import { assembleVerifyReportCore } from "../src/verify-report.core.js";
+import { assertViewTenantIsolationCore } from "../src/verify-views.wire.js";
 import type { StagedSourceTexts } from "../src/verify.types.js";
-import { assertViewTenantIsolationCore } from "../src/view-isolation.core.js";
+import { openVerifySnapshot } from "../src/verify.wire.js";
+import { assembleVerifyReportCore } from "../src/verify.wire.js";
+
+const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+  try {
+    db.session.transaction(() => fn(db.session));
+  } finally {
+    db.close();
+  }
+};
 
 const linkProtocolPackage = (stagingDir: string): (() => void) => {
   const target = join(import.meta.dir, "..", "..", "protocol");

@@ -1,13 +1,17 @@
 import {
   DELIVERY_MODES,
+  EXTERNAL_VIEW_TAINT_POLICIES,
   type EndpointRef,
+  type ExternalViewSpec,
   HTTP_METHODS,
   type HttpTransportSpec,
+  type JcsObject,
   type JcsValue,
   type OpenApiLockSpec,
   RESOURCE_AUTH_SPEC,
   type ResourceOpSpec,
   type ResourceSpec,
+  type ScenarioSpec,
   type SchemaNode,
   type VaultRef,
   WEBHOOK_SCHEMES,
@@ -19,14 +23,17 @@ import {
   fromEntries,
   isArrayOf,
   isEndpointRef,
+  isJcsObject,
   objectEntries,
+  pickOneOf,
   reqObjValue,
+  unwrapSchema,
   validateResourceSpec,
+  validateSchemaNode,
 } from "@capcli/protocol";
-import { type PhasedNext, makePhasedBuilder } from "./builder.core.js";
-import { assertNonEmptyCore, assertSafeEntityIdCore } from "./fail.core.js";
-import type { InitialResourcePhase, ResourceBuilder } from "./resource-scenario.types.js";
-import { isSchemaNodeCarrier, once } from "./schema.core.js";
+import { type PhasedNext, assertNonEmptyCore, assertSafeEntityIdCore, isFn, makePhasedBuilder, once } from "./builder.core.js";
+import type { ExternalViewDocStep, ResourceHttpStep, ScenarioBuilder, TypedScenarioHarness } from "./builder.types.js";
+import { isSchemaNodeCarrier } from "./schema.core.js";
 
 interface ResourceState {
   readonly http?: HttpTransportSpec;
@@ -212,10 +219,109 @@ const resourceMethods =
     build: () => buildSpec(id, state),
   });
 
-export const resource = (id: string): ResourceBuilder =>
-  makePhasedBuilder<ResourceState, ResourceBuilderCore, ResourceBuilder<InitialResourcePhase>>(
+export const resource = (id: string): ResourceHttpStep =>
+  makePhasedBuilder<ResourceState, ResourceBuilderCore, ResourceHttpStep>(
     { webhookRefs: [] },
     resourceMethods(assertSafeEntityIdCore(id, "resource id")),
     ["http", "openapi_lock", "operations", "webhook", "build"],
     "resource",
   );
+
+interface ExternalViewState extends Omit<ExternalViewSpec, "doc" | "params" | "row" | "sim_mock"> {
+  readonly doc?: string;
+  readonly params?: SchemaNode;
+  readonly row?: SchemaNode;
+  readonly sim_mock?: readonly JcsObject[];
+}
+
+interface ExternalViewBuilderCore {
+  readonly doc: (text: string) => ExternalViewBuilderCore;
+  readonly taint_policy: (policy: unknown) => ExternalViewBuilderCore;
+  readonly params: (schema: unknown) => ExternalViewBuilderCore;
+  readonly row: (schema: unknown) => ExternalViewBuilderCore;
+  readonly sim_mock: (rows: unknown) => ExternalViewBuilderCore;
+  readonly build: () => ExternalViewSpec;
+}
+
+const objectSchemaOf = (schema: unknown, label: string): SchemaNode => {
+  if (!isSchemaNodeCarrier(schema)) return contractFail(`${label} requires SchemaDef`);
+  if (unwrapSchema(schema.node).kind !== "object") return contractFail(`${label} requires an object schema`);
+  return schema.node;
+};
+
+const normalizeSimMock = (rows: unknown, label: string): readonly JcsObject[] => {
+  if (!isArrayOf(rows)) return contractFail(`${label} sim_mock must be an array of row objects`);
+  return Object.freeze(
+    rows.map((row, index) => {
+      const value = assertStrictJcs(row);
+      if (!isJcsObject(value)) return contractFail(`${label} sim_mock[${index}] must be an object`);
+      return Object.freeze(value);
+    }),
+  );
+};
+
+const buildExternalViewSpec = (state: ExternalViewState): ExternalViewSpec => {
+  const label = `externalView ${state.provider}.${state.view}`;
+  for (const step of ["doc", "params", "row", "sim_mock"] as const)
+    if (state[step] === undefined) return contractFail(`${label} missing .${step}()`);
+  const rowSchema = state.row ?? contractFail(`${label} missing .row()`);
+  const simMock = state.sim_mock ?? contractFail(`${label} missing .sim_mock()`);
+  for (const [index, row] of simMock.entries()) {
+    const errs = validateSchemaNode(rowSchema, row);
+    if (errs.length > 0) return contractFail(`${label} sim_mock[${index}] does not match row schema: ${errs.join("; ")}`);
+  }
+  return Object.freeze({
+    provider: state.provider,
+    view: state.view,
+    doc: state.doc ?? contractFail(`${label} missing .doc()`),
+    taint_policy: state.taint_policy,
+    params: state.params ?? contractFail(`${label} missing .params()`),
+    row: rowSchema,
+    sim_mock: simMock,
+  });
+};
+
+const externalViewMethods = (state: ExternalViewState, next: PhasedNext<ExternalViewState>): ExternalViewBuilderCore => {
+  const label = `externalView ${state.provider}.${state.view}`;
+  return {
+    doc: (text: string) => next({ doc: once(state.doc, "doc", assertNonEmptyCore(text, `${label} doc`)) }),
+    taint_policy: (policy: unknown) => {
+      const hit = typeof policy === "string" ? pickOneOf(EXTERNAL_VIEW_TAINT_POLICIES, policy) : undefined;
+      return hit !== undefined ? next({ taint_policy: hit }) : contractFail(`${label} taint_policy must be aggregate or clean_only`);
+    },
+    params: (schema: unknown) => next({ params: once(state.params, "params", objectSchemaOf(schema, `${label} params`)) }),
+    row: (schema: unknown) => next({ row: once(state.row, "row", objectSchemaOf(schema, `${label} row`)) }),
+    sim_mock: (rows: unknown) => next({ sim_mock: once(state.sim_mock, "sim_mock", normalizeSimMock(rows, label)) }),
+    build: () => buildExternalViewSpec(state),
+  };
+};
+
+export const externalView = (provider: string, view: string): ExternalViewDocStep =>
+  makePhasedBuilder<ExternalViewState, ExternalViewBuilderCore, ExternalViewDocStep>(
+    {
+      provider: assertSafeEntityIdCore(provider, "externalView provider"),
+      view: assertSafeEntityIdCore(view, "externalView view"),
+      taint_policy: "aggregate",
+    },
+    externalViewMethods,
+    ["doc", "taint_policy", "params", "row", "sim_mock", "build"],
+    "externalView",
+  );
+
+const UNSAFE_SCENARIO_ID = /[/\\\0]|\.\./;
+
+export function scenario(id: string): ScenarioBuilder {
+  const safeId = assertNonEmptyCore(id, "scenario id");
+  if (UNSAFE_SCENARIO_ID.test(safeId)) return contractFail(`invalid scenario id ${safeId}`);
+  return Object.freeze({
+    scope: (scope_key: string) => {
+      const safeScope = assertNonEmptyCore(scope_key, "scenario scope_key");
+      return Object.freeze({
+        run: (fn: (t: TypedScenarioHarness) => Promise<void> | void): ScenarioSpec<TypedScenarioHarness> => {
+          if (!isFn(fn)) return contractFail("scenario run must be a function");
+          return Object.freeze({ id: safeId, scope_key: safeScope, run: fn });
+        },
+      });
+    },
+  });
+}

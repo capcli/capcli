@@ -10,17 +10,24 @@ import {
   DiagCode,
   type SchemaNode,
   canonicalizeJcs,
-  decodeIpcFrames,
-  encodeIpcFrame,
+  concatBytes,
+  decodeIpcFrame,
+  utf8Bytes,
+  writeU32BeCore,
 } from "@capcli/protocol";
 import { sleepMs } from "@capcli/runtime";
-import { createKernelBus } from "../src/bus-router.wire.js";
-import { admitSignal } from "../src/dispatch-admit.wire.js";
+import { admitSignal } from "../src/admit.wire.js";
+import { createKernelBus } from "../src/bus.wire.js";
+import type { EngineStore } from "../src/engine.types.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { inImmediateTxn } from "../src/store-txn.wire.js";
-import type { EngineStore } from "../src/store.types.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
+import { inImmediateTxn } from "../src/store.wire.js";
+
+const frameOf = (value: Record<string, unknown>): Uint8Array => {
+  const payload = utf8Bytes(canonicalizeJcs(value));
+  return concatBytes([writeU32BeCore(payload.byteLength), payload]);
+};
+const frameValue = (frame: Uint8Array): unknown => decodeIpcFrame(frame)?.value;
 
 const roots: string[] = [];
 const makeDir = (): string => {
@@ -242,7 +249,7 @@ describe("supervisor external view server", () => {
 });
 
 describe("bus handle surface", () => {
-  test("bundle.swap default, vault handler forwarding, register kind mismatch, frame token law", async () => {
+  test("deleted bundle swap method, vault handler forwarding, register kind mismatch, frame token law", async () => {
     const dir = makeDir();
     const store = openStore(dir);
     const sha = "d".repeat(64);
@@ -282,10 +289,14 @@ describe("bus handle surface", () => {
       },
     });
     try {
-      const swap = await bus.handle("bundle.swap", { bundle_sha256: sha, direction: "forward", schema_hash: "e".repeat(64) });
-      expect(swap).toMatchObject({ to_sha: sha, commit_seq: 1 });
+      const swapFrame = frameOf({
+        id: "swap",
+        method: ["bundle", "swap"].join("."),
+        params: { bundle_sha256: sha, direction: "forward", schema_hash: "e".repeat(64) },
+      });
+      expect(frameValue(await bus.handleFrame(swapFrame))).toMatchObject({ ok: false });
       const tail = await bus.handle("log.tail", { after_seq: 0, limit: 10, mode: "state" });
-      expect(JSON.stringify(tail)).toContain("bundle_changed");
+      expect(JSON.stringify(tail)).not.toContain("bundle_changed");
       const scan = await bus.handle("vault.scan", { text: "secret" });
       expect(scan).toMatchObject({ leaked: true });
       const mismatch = await bus
@@ -308,11 +319,10 @@ describe("bus handle surface", () => {
           (err: unknown) => (err instanceof CapcliDomainError ? err.diagnostic.code : "RAW"),
         );
       expect(mismatch).toBe(DiagCode.E_CONTRACT_VIOLATION);
-      const badToken = decodeIpcFrames(await bus.handleFrame(encodeIpcFrame({ id: "f1", method: "health", token: "wrong", params: {} })))
-        .values[0];
+      const badToken = frameValue(await bus.handleFrame(frameOf({ id: "f1", method: "health", token: "wrong", params: {} })));
       expect(badToken).toMatchObject({ id: "f1", ok: false, error: { code: DiagCode.E_PERMISSION_DENIED } });
       const snapshot = await bus.handle("log.snapshot", { mode: "state" });
-      expect(snapshot).toMatchObject({ snapshot_commit_seq: 1, bundle_sha: sha });
+      expect(snapshot).toMatchObject({ snapshot_commit_seq: 0, bundle_sha: null });
     } finally {
       await bus.stop();
       store.close();

@@ -1,13 +1,9 @@
 import {
-  CapcliDomainError,
-  DIAGNOSTIC_CODES,
   DiagCode,
-  type DiagnosticCode,
   type IpcMethod,
   type IpcRequestMap,
   type IpcResponseMap,
   type IsolationProfile,
-  type JcsValue,
   type QueryRouteRequest,
   type QueryRouteResult,
   type RepairRequest,
@@ -16,51 +12,65 @@ import {
   type ServerConfig,
   type ServerHealth,
   contractError,
-  createCapcliError,
-  decodeIpcFrames,
   decodeUtf8Lossy,
-  encodeIpcFrame,
   errorMessageOfCore,
-  ioUpstreamRetryableError,
-  isJcsObject,
+  failCore,
+  isExtensionBinPathCore,
   registeredViewKeyCore,
-  toJcsValue,
+  utf8Bytes,
 } from "@capcli/protocol";
 import {
   type SpawnedProcess,
+  currentExecPath,
+  currentPlatform,
   ensureDir,
   ensurePrivateSocketDir,
   ipcSocketRequest,
+  isAbsolutePath,
+  joinPath,
   lstat,
   nowMs,
   prepareServerSpawn,
   randomBytes,
+  readEnvVar,
+  readFileBytes,
+  readOptionalTextFile,
   serveIpcSocket,
+  sha256Bytes,
   sleepMs,
   spawnProcess,
+  timingSafeTokenEq,
+  writeAtomicBytes,
   writeStderrJsonLog,
 } from "@capcli/runtime";
+import { type IpcMethodHandler, type IpcServerRouter, callIpcPeer, createIpcFrameCodec, createIpcServerRouter } from "@capcli/wire";
 import {
   type BusLifecycle,
   type EmbeddedServerHandler,
   aggregateHealthCore,
   assertSocketPathFitsCore,
   busSocketPath,
+  busTokenPath,
   chanSocketPath,
   checkQueryResultCore,
-  decodeIpcResponseOrUpstreamCore,
   downHealthOfCore,
   healthAtKernelSeqCore,
   initialServerEntryCore,
-  ipcParamsOfCore,
   markServerDownCore,
   markServerRegisteredCore,
   propagateMinCommitSeqCore,
   restartBackoffMsCore,
 } from "./bus.core.js";
-import { resolveServerCmd } from "./server-bin.wire.js";
-import { assertServerDataDirCore, envForServerKind, serverDataDirCore, spawnPolicyForServerKind } from "./server-launch.core.js";
-import type { EngineStore, ServerEntry } from "./store.types.js";
+import {
+  type ServerBinCmdInput,
+  type ServerBinStat,
+  assertServerDataDirCore,
+  envForServerKind,
+  serverBinCmdCore,
+  serverDataDirCore,
+  spawnPolicyForServerKind,
+} from "./bus.core.js";
+import type { EngineStore, ServerEntry } from "./engine.types.js";
 import { readStoreCommitSeq } from "./store.wire.js";
 
 export interface BusPeersOptions {
@@ -96,9 +106,11 @@ const STABLE_UPTIME_MS = 60_000;
 
 export function createBusPeers(store: EngineStore, options: BusPeersOptions): BusPeers {
   const now = options.nowMs ?? nowMs;
+  const codec = createIpcFrameCodec();
   const timeoutMs = options.requestTimeoutMs ?? 10_000;
   const entries = new Map<string, ServerEntry>();
   const embedded = new Map<string, EmbeddedServerHandler>();
+  const embeddedRouters = new Map<string, IpcServerRouter<IpcMethod>>();
   const processes = new Map<string, PeerProcess>();
   const tokens = new Map<string, string>();
   const restarting = new Set<string>();
@@ -126,19 +138,14 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
       cursor = `${cursor}/${segment}`;
       const st = lstat(cursor);
       if (st.isSymbolicLink || !st.isDirectory)
-        throw createCapcliError({
-          code: DiagCode.E_CONTRACT_VIOLATION,
-          remedy: `server data_dir component is not a real directory: ${cursor}`,
-          culprit: "caller",
-        });
+        failCore(DiagCode.E_CONTRACT_VIOLATION, `server data_dir component is not a real directory: ${cursor}`, "caller");
     }
     return dir;
   };
 
   const entryOf = (serverId: string): ServerEntry => {
     const entry = entries.get(serverId);
-    if (entry === undefined)
-      throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `unknown server ${serverId}`, culprit: "engine", retryable: true });
+    if (entry === undefined) failCore(DiagCode.E_IO_UPSTREAM, `unknown server ${serverId}`, "engine", { retryable: true });
     return entry;
   };
 
@@ -150,87 +157,64 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
       if (entry.config.kind === "sink") continue;
       if (entry.views.includes(key)) return entry;
     }
-    throw createCapcliError({
-      code: DiagCode.E_IO_UPSTREAM,
-      remedy: `no view server registered for provider ${provider}`,
-      culprit: "engine",
-      retryable: true,
-    });
+    failCore(DiagCode.E_IO_UPSTREAM, `no view server registered for provider ${provider}`, "engine", { retryable: true });
   };
 
-  const peerError = (server: ServerConfig, method: IpcMethod, error: JcsValue | undefined): Error => {
-    const obj = isJcsObject(error) ? error : {};
-    const rawCode = typeof obj["code"] === "string" ? obj["code"] : DiagCode.E_IO_UPSTREAM;
-    const knownCode: DiagnosticCode | undefined = DIAGNOSTIC_CODES.find((c) => c === rawCode);
-    const message = typeof obj["message"] === "string" ? obj["message"] : `server ${server.id} ${method} failed`;
-    return createCapcliError({
-      code: knownCode ?? DiagCode.E_CONTRACT_VIOLATION,
-      remedy: knownCode !== undefined ? message : `${rawCode}: ${message}`,
-      culprit: "engine",
-      retryable: obj["retryable"] === true,
-    });
-  };
+  const missingEmbedded =
+    <M extends IpcMethod>(serverId: string, method: M): IpcMethodHandler<M> =>
+    () => {
+      failCore(DiagCode.E_IO_UPSTREAM, `server ${serverId} embedded handler does not serve ${method}`, "engine", { retryable: true });
+    };
 
-  const guardPeerCall = async <T>(describe: string, run: () => Promise<T>): Promise<T> => {
-    try {
-      return await run();
-    } catch (err) {
-      if (err instanceof CapcliDomainError) throw err;
-      throw ioUpstreamRetryableError(`${describe}: ${errorMessageOfCore(err)}`);
-    }
+  const embeddedRouterOf = (serverId: string, handler: EmbeddedServerHandler): IpcServerRouter<IpcMethod> => {
+    const cached = embeddedRouters.get(serverId);
+    if (cached !== undefined) return cached;
+    const router = createIpcServerRouter(
+      {
+        "log.snapshot": handler["log.snapshot"] ?? missingEmbedded(serverId, "log.snapshot"),
+        "log.tail": handler["log.tail"] ?? missingEmbedded(serverId, "log.tail"),
+        "outbox.claim": handler["outbox.claim"] ?? missingEmbedded(serverId, "outbox.claim"),
+        "outbox.complete": handler["outbox.complete"] ?? missingEmbedded(serverId, "outbox.complete"),
+        "outbox.authorize": handler["outbox.authorize"] ?? missingEmbedded(serverId, "outbox.authorize"),
+        "server.register": handler["server.register"] ?? missingEmbedded(serverId, "server.register"),
+        "query.route": handler["query.route"] ?? missingEmbedded(serverId, "query.route"),
+        health: handler.health ?? missingEmbedded(serverId, "health"),
+        repair: handler.repair ?? missingEmbedded(serverId, "repair"),
+        "vault.scan": handler["vault.scan"] ?? missingEmbedded(serverId, "vault.scan"),
+        "vault.secret_set": handler["vault.secret_set"] ?? missingEmbedded(serverId, "vault.secret_set"),
+        "vault.reload": handler["vault.reload"] ?? missingEmbedded(serverId, "vault.reload"),
+        "vault.check": handler["vault.check"] ?? missingEmbedded(serverId, "vault.check"),
+        "webhook.admit": handler["webhook.admit"] ?? missingEmbedded(serverId, "webhook.admit"),
+      },
+      { server_label: `server ${serverId} embedded handler` },
+    );
+    embeddedRouters.set(serverId, router);
+    return router;
   };
-
-  const decodePeerResponse = <M extends IpcMethod>(server: ServerConfig, method: M, raw: JcsValue): IpcResponseMap[M] =>
-    decodeIpcResponseOrUpstreamCore(method, raw, `server ${server.id} ${method}`);
 
   const peerRequest = async <M extends IpcMethod>(server: ServerConfig, method: M, req: IpcRequestMap[M]): Promise<IpcResponseMap[M]> => {
-    const handler = options.profile === "isolated" ? undefined : embedded.get(server.id);
-    if (handler !== undefined) {
-      const fn = handler[method];
-      if (fn === undefined)
-        throw createCapcliError({
-          code: DiagCode.E_IO_UPSTREAM,
-          remedy: `server ${server.id} embedded handler does not serve ${method}`,
-          culprit: "engine",
-          retryable: true,
-        });
-      const result = await guardPeerCall(`server ${server.id} ${method} failed`, () => fn(req, []));
-      return decodePeerResponse(server, method, toJcsValue(result));
-    }
-    if (server.kind === "sink")
-      throw createCapcliError({
-        code: DiagCode.E_IO_UPSTREAM,
-        remedy: `server ${server.id} kind sink has no listening channel socket`,
-        culprit: "engine",
-        retryable: true,
-      });
-    const peer = processes.get(server.id);
     nextFrameId += 1;
     const frameId = String(nextFrameId);
-    const frame = encodeIpcFrame({
-      id: frameId,
-      method,
-      ...(peer !== undefined ? { token: peer.token } : {}),
-      params: ipcParamsOfCore(method, req),
-    });
-    const raw = await guardPeerCall(`server ${server.id} unreachable`, () => ipcSocketRequest(chanSocketOf(server), frame, timeoutMs));
-    const decoded = decodeIpcFrames(raw);
-    const value = decoded.values[0];
-    if (!isJcsObject(value) || decoded.values.length !== 1 || decoded.rest.byteLength > 0 || value["id"] !== frameId)
-      throw createCapcliError({
-        code: DiagCode.E_IO_UPSTREAM,
-        remedy: `server ${server.id} returned a malformed frame`,
-        culprit: "engine",
-        retryable: true,
+    const handler = options.profile === "isolated" ? undefined : embedded.get(server.id);
+    if (handler !== undefined) {
+      const router = embeddedRouterOf(server.id, handler);
+      return callIpcPeer({ request: (frame) => router.handleFrame(frame) }, method, req, {
+        id: frameId,
+        label: `server ${server.id}`,
       });
-    if (value["ok"] === true) return decodePeerResponse(server, method, value["result"] ?? null);
-    if (value["ok"] === false) throw peerError(server, method, value["error"]);
-    throw createCapcliError({
-      code: DiagCode.E_IO_UPSTREAM,
-      remedy: `server ${server.id} returned a frame without boolean ok`,
-      culprit: "engine",
-      retryable: true,
-    });
+    }
+    if (server.kind === "sink")
+      failCore(DiagCode.E_IO_UPSTREAM, `server ${server.id} kind sink has no listening channel socket`, "engine", { retryable: true });
+    const peer = processes.get(server.id);
+    return callIpcPeer(
+      {
+        request: (frame) => ipcSocketRequest(chanSocketOf(server), frame, codec, timeoutMs),
+        ...(peer !== undefined ? { token: peer.token } : {}),
+      },
+      method,
+      req,
+      { id: frameId, label: `server ${server.id}` },
+    );
   };
 
   const queryRoute = async (req: QueryRouteRequest): Promise<QueryRouteResult> => {
@@ -250,10 +234,7 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
     try {
       const reported = await peerRequest(current.config, "health", { server_id: current.config.id });
       if (reported.id !== undefined && reported.id !== current.config.id)
-        throw createCapcliError({
-          code: DiagCode.E_IO_UPSTREAM,
-          remedy: `server ${current.config.id} health id ${reported.id} does not match`,
-          culprit: "engine",
+        failCore(DiagCode.E_IO_UPSTREAM, `server ${current.config.id} health id ${reported.id} does not match`, "engine", {
           retryable: true,
         });
       const latest = entryOf(current.config.id);
@@ -394,10 +375,7 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
       const current = await healthOf(entryOf(serverId));
       if (current.ok) return;
       if (now() >= deadline)
-        throw createCapcliError({
-          code: DiagCode.E_IO_UPSTREAM,
-          remedy: `server ${serverId} did not become healthy after restart; is capcli up?`,
-          culprit: "engine",
+        failCore(DiagCode.E_IO_UPSTREAM, `server ${serverId} did not become healthy after restart; is capcli up?`, "engine", {
           retryable: true,
         });
       await sleepMs(50);
@@ -420,6 +398,7 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
         throw contractError(`registerEmbedded(${serverId}) is embedded-only; profile isolated spawns a peer process for every server`);
       const entry = entryOf(serverId);
       embedded.set(serverId, handler);
+      embeddedRouters.delete(serverId);
       entries.set(serverId, markServerRegisteredCore(entry, undefined, now()));
     },
     restartServer,
@@ -432,7 +411,7 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
       ensurePrivateSocketDir(`${options.stateDir}/private`);
       ensurePrivateSocketDir(serversRoot);
       for (const entry of entries.values()) assertDataDirContained(entry.config);
-      listener = await serveIpcSocket(kernelSocketPath, handleFrame);
+      listener = await serveIpcSocket(kernelSocketPath, handleFrame, codec);
       for (const entry of entries.values()) {
         if (options.profile === "isolated" || !embedded.has(entry.config.id)) await spawnServer(entry.config);
       }
@@ -452,4 +431,115 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
       }
     },
   };
+}
+
+export function readBusToken(stateDir: string): string | undefined {
+  const raw = readOptionalTextFile(busTokenPath(stateDir))?.trim();
+  return raw !== undefined && raw.length > 0 ? raw : undefined;
+}
+
+export function writeBusToken(stateDir: string, token: string): void {
+  writeAtomicBytes(busTokenPath(stateDir), utf8Bytes(`${token}\n`), { mode: 0o600, dirMode: 0o700 });
+}
+
+export interface ServerLaunchInput {
+  readonly stateDir: string;
+  readonly profile: "embedded" | "isolated";
+  readonly selfExe?: string | undefined;
+}
+
+function verifyServerBinSha(server: ServerConfig, binPath: string): void {
+  if (server.bin_sha256 === undefined) return;
+  const actual = sha256Bytes(readFileBytes(binPath, { noFollow: false }));
+  if (!timingSafeTokenEq(actual, server.bin_sha256.toLowerCase()))
+    failCore(
+      DiagCode.E_CONTRACT_VIOLATION,
+      `server ${server.id} bin_sha256 mismatch: configured ${server.bin_sha256}, actual ${actual}`,
+      "caller",
+    );
+}
+
+function resolveServerBinCmd(
+  binPath: string,
+  selfExe?: string,
+  opts?: Partial<Pick<ServerBinCmdInput, "platform" | "serverId" | "stat">>,
+): readonly string[] {
+  return serverBinCmdCore({
+    binPath,
+    selfExe: selfExe ?? currentExecPath(),
+    platform: opts?.platform ?? currentPlatform(),
+    comspec: readEnvVar("COMSPEC"),
+    ...(opts?.serverId !== undefined ? { serverId: opts.serverId } : {}),
+    ...(opts?.stat !== undefined ? { stat: opts.stat } : {}),
+  });
+}
+
+const SVC_BY_KIND: Readonly<Record<ServerConfig["kind"], string | undefined>> = {
+  io: "io",
+  sql_view: "view",
+  view: undefined,
+  sink: undefined,
+};
+
+function assertBinFile(config: ServerConfig, binPath: string): ServerBinStat {
+  let stat: ReturnType<typeof lstat>;
+  try {
+    stat = lstat(binPath);
+  } catch {
+    throw contractError(`server ${config.id} bin not found: ${binPath}`);
+  }
+  if (stat.isSymbolicLink || !stat.isFile) throw contractError(`server ${config.id} bin must be a regular non-symlink file: ${binPath}`);
+  return stat;
+}
+
+function assertExtensionBinConfined(
+  input: ServerLaunchInput,
+  config: ServerConfig,
+  bin: string,
+): { readonly binPath: string; readonly stat: ServerBinStat } {
+  const segments = bin.split("/");
+  let cursor = input.stateDir;
+  let stat: ReturnType<typeof lstat> | undefined;
+  for (const [index, segment] of segments.entries()) {
+    cursor = joinPath(cursor, segment);
+    try {
+      stat = lstat(cursor);
+    } catch {
+      throw contractError(`server ${config.id} bin not found: ${joinPath(input.stateDir, bin)}`);
+    }
+    if (stat.isSymbolicLink) throw contractError(`server ${config.id} bin path component is a symlink: ${cursor}`);
+    const last = index === segments.length - 1;
+    if (last ? !stat.isFile : !stat.isDirectory)
+      throw contractError(`server ${config.id} bin path component is not a ${last ? "regular file" : "directory"}: ${cursor}`);
+  }
+  if (stat === undefined) throw contractError(`server ${config.id} bin not found: ${joinPath(input.stateDir, bin)}`);
+  return { binPath: cursor, stat };
+}
+
+function resolveBinCmd(input: ServerLaunchInput, config: ServerConfig, bin: string): readonly string[] {
+  if ((input.profile === "isolated" || config.kind === "view" || config.kind === "sink") && !config.bin_sha256)
+    throw contractError(`server ${config.id} bin requires bin_sha256 under profile isolated and for kind view|sink`);
+  let binPath: string;
+  let stat: ServerBinStat;
+  if (isAbsolutePath(bin)) {
+    binPath = bin;
+    stat = assertBinFile(config, binPath);
+  } else if (isExtensionBinPathCore(config.id, bin)) {
+    ({ binPath, stat } = assertExtensionBinConfined(input, config, bin));
+  } else {
+    throw contractError(
+      `server ${config.id} bin ${JSON.stringify(bin)} must be an absolute path or strictly inside private/extensions/${config.id}/; bare package specifiers are rejected`,
+    );
+  }
+  verifyServerBinSha(config, binPath);
+  return resolveServerBinCmd(binPath, input.selfExe, { serverId: config.id, stat });
+}
+
+export function resolveServerCmd(input: ServerLaunchInput, config: ServerConfig): readonly string[] {
+  if (config.bin !== undefined && config.bin.length > 0) return resolveBinCmd(input, config, config.bin);
+  const svc = SVC_BY_KIND[config.kind];
+  if (svc === undefined) throw contractError(`server ${config.id} kind ${config.kind} requires an external bin`);
+  const selfExe = input.selfExe ?? currentExecPath();
+  const cmd = resolveServerBinCmd(selfExe, currentExecPath());
+  return [...cmd, "__svc", svc];
 }

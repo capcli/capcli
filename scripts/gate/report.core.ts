@@ -7,7 +7,8 @@ export function formatBulkReport(issues: readonly GateIssue[]): string {
     list.push(issue);
     byRule.set(issue.rule, list);
   }
-  const lines: string[] = [`FAIL ${issues.length} issue(s) across ${byRule.size} rule(s)`];
+  const errors = issues.filter((issue) => issue.severity !== "warn").length;
+  const lines: string[] = [`FAIL ${errors} error(s), ${issues.length - errors} warning(s) across ${byRule.size} rule(s)`];
   for (const [rule, list] of [...byRule.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
     lines.push(`[${rule}] ${list.length}`);
     for (const issue of list.toSorted((a, b) => a.file.localeCompare(b.file) || a.line - b.line))

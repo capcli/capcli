@@ -1,7 +1,7 @@
 import { isAlias, isMap, isScalar, parseDocument, stringify, visit } from "yaml";
 import type { Node } from "yaml";
 import { defineTextCodec, invalid } from "./codec.core.js";
-import type { CodecOptions, FsCodec } from "./codec.types.js";
+import type { CodecOptions, FsCodec } from "./codec.core.js";
 
 const documentValue = (document: { toJS(): unknown }): unknown => document.toJS();
 
@@ -15,8 +15,7 @@ function assertStringMapKeys(node: unknown): void {
   if (!isMap(node)) return;
   for (const pair of node.items) {
     const key = pair.key;
-    if (!isScalar(key)) invalid("YAML map keys must be strings");
-    if (typeof key.value !== "string") invalid("YAML map keys must be strings");
+    if (!isScalar(key) || typeof key.value !== "string") invalid("YAML map keys must be strings");
     if (key.value === "<<" && key.type === "PLAIN") invalid("YAML merge key is forbidden");
   }
 }

@@ -5,7 +5,6 @@ import { dirname, join } from "node:path";
 import {
   type ServerSupervisor,
   grantPermit,
-  inImmediateTxn,
   initRuntimeMeta,
   openEngineStore,
   readActiveRegistry,
@@ -25,16 +24,25 @@ import {
   estimateTokenCountCore,
   utf8Bytes,
 } from "@capcli/protocol";
-import { generateEd25519KeyPairSync } from "@capcli/runtime";
-import { executeSqlViewQueryInput } from "@capcli/sql-view-server";
+import { type SqliteSession, generateEd25519KeyPairSync, openSqliteDatabase } from "@capcli/runtime";
+import { executeViewQuery } from "@capcli/sql-view-server";
+import { renderSkillMd } from "../src/assets.wire.js";
 import { runDataVerb } from "../src/data.wire.js";
 import { runEmitVerb } from "../src/emit.wire.js";
-import { engineOptionsFor } from "../src/engine-options.wire.js";
 import { runPermitVerb } from "../src/permit.wire.js";
-import { renderSkillMd } from "../src/skill.wire.js";
-import { runStatusVerb } from "../src/status-verb.wire.js";
-import { assertExternalViewQueryableCore } from "../src/surface-policy.core.js";
+import { assertExternalViewQueryableCore } from "../src/policy.core.js";
+import { runStatusVerb } from "../src/projection.wire.js";
+import { engineOptionsFor } from "../src/rpc.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
+
+const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+  try {
+    db.session.transaction(() => fn(db.session));
+  } finally {
+    db.close();
+  }
+};
 
 const roots: string[] = [];
 const priorAllowUnsigned = process.env["CAPCLI_ALLOW_UNSIGNED_BUNDLE"];
@@ -74,7 +82,7 @@ const viewSql = (cellType: string): string =>
   `SELECT partition_key, scope_key, status FROM cells WHERE cell_type = '${cellType}' AND deleted_at IS NULL AND (:scope_key = '*' OR scope_key = :scope_key) AND (:cursor IS NULL OR partition_key > :cursor) ORDER BY partition_key ASC LIMIT :limit\n`;
 
 const simpleCell = (id: string, msg: string): string =>
-  `import { cell, s } from "@capcli/sdk";\nexport default cell("${id}").doc("${id} cell").partitioned("id").state(s.object({ id: s.string(), status: s.enum(["open"]) })).messages({ ${msg}: { schema: s.object({ id: s.string() }), require_clean: true, transitions: [["null", "open"], ["open", "open"]] } }).handlers({ ${msg}: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })] }).fixtures((f) => [f.turn({ name: "${msg}", golden: true, state: null, message: "${msg}", payload: { id: "x1" }, expectEffects: [{ kind: "Mutate" }] })]).build();\n`;
+  `import { cell, s } from "@capcli/sdk";\nexport default cell("${id}").doc("${id} cell").partitioned("id").state(s.object({ id: s.string(), status: s.enum(["open"]) })).messages({ ${msg}: { schema: s.object({ id: s.string() }), require_clean: true, transitions: [["null", "open"], ["open", "open"]] } }).handlers({ ${msg}: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })] }).fixtures((f) => [f.turn({ name: "${msg}", golden: true, state: null, message: "${msg}", payload: { id: "x1" }, expect_effects: [{ kind: "Mutate" }] })]).build();\n`;
 
 const resourceSource = (id: string, webhook = ""): string =>
   `import { resource, s } from "@capcli/sdk";\nexport default resource("${id}").http({ base_url_ref: "endpoint://${id}_base", auth: { type: "bearer", vault_ref: "vault://${id}_key" }, rate_limit: { calls_per_min: 60, calls_per_month: 1000 } }).operations({ echo: { method: "POST", path: "/echo", delivery: "idempotent", idempotency_header: "Idempotency-Key", req: s.object({ id: s.string() }), res: s.object({ id: s.string() }), sim_mock: { id: "sim" } } })${webhook}.build();\n`;
@@ -83,10 +91,10 @@ const externalSource = (view: string): string =>
   `import { externalView, int, s } from "@capcli/sdk";\nexport default externalView("kb__graph", "${view}").doc("kb graph ${view}").taint_policy("aggregate").params(s.object({ root: s.string() })).row(s.object({ id: s.string(), depth: s.int() })).sim_mock([{ id: "n2", depth: int(1) }]).build();\n`;
 
 const kbNodeSource = (bumped: boolean, goldenId: string): string =>
-  `import { cell, s } from "@capcli/sdk";\nimport { kbNote } from "../lib/helper.core.js";\nexport default cell("kb__node").doc("kb node").partitioned("id").state(s.object({ id: s.string(), status: s.enum(["open"]), note: s.string() })).rights(["emit:kb__secret.record", "emit:kb__secret.purge", "view:kb__secrets"${bumped ? ', "emit:wf__run.start"' : ""}]).messages({ create: { schema: s.object({ id: s.string() }), require_clean: false, prefetch: { secrets: ["kb__secrets", {}] }, transitions: [["null", "open"], ["open", "open"]] }, purge: { schema: s.object({ id: s.string() }), require_clean: true } }).handlers({ create: ({ ctx, payload, views }) => [ctx.mutate({ id: payload.id, status: "open", note: kbNote + ":" + String(views.secrets.items.length) }), ctx.send("kb__secret.record", { id: payload.id })${bumped ? ', ctx.send("wf__run.start", { id: payload.id })' : ""}], purge: ({ ctx, payload }) => [ctx.send("kb__secret.purge", { id: payload.id }), ctx.delete()] }).fixtures((f) => [f.turn({ name: "create", golden: true, state: null, message: "create", payload: { id: "${goldenId}" }, prefetched: { secrets: { items: [] } }, expectEffects: [{ kind: "Mutate" }, { kind: "Send" }${bumped ? ', { kind: "Send" }' : ""}] })]).build();\n`;
+  `import { cell, s } from "@capcli/sdk";\nimport { kbNote } from "../lib/helper.core.js";\nexport default cell("kb__node").doc("kb node").partitioned("id").state(s.object({ id: s.string(), status: s.enum(["open"]), note: s.string() })).rights(["emit:kb__secret.record", "emit:kb__secret.purge", "view:kb__secrets"${bumped ? ', "emit:wf__run.start"' : ""}]).messages({ create: { schema: s.object({ id: s.string() }), require_clean: false, prefetch: { secrets: ["kb__secrets", {}] }, transitions: [["null", "open"], ["open", "open"]] }, purge: { schema: s.object({ id: s.string() }), require_clean: true } }).handlers({ create: ({ ctx, payload, views }) => [ctx.mutate({ id: payload.id, status: "open", note: kbNote + ":" + String(views.secrets.items.length) }), ctx.send("kb__secret.record", { id: payload.id })${bumped ? ', ctx.send("wf__run.start", { id: payload.id })' : ""}], purge: ({ ctx, payload }) => [ctx.send("kb__secret.purge", { id: payload.id }), ctx.delete()] }).fixtures((f) => [f.turn({ name: "create", golden: true, state: null, message: "create", payload: { id: "${goldenId}" }, prefetched: { secrets: { items: [] } }, expect_effects: [{ kind: "Mutate" }, { kind: "Send" }${bumped ? ', { kind: "Send" }' : ""}] })]).build();\n`;
 
 const kbSecretSource =
-  'import { cell, s } from "@capcli/sdk";\nexport default cell("kb__secret").doc("kb secret").partitioned("id").state(s.object({ id: s.string(), status: s.enum(["open"]) })).messages({ record: { schema: s.object({ id: s.string() }), require_clean: false, transitions: [["null", "open"], ["open", "open"]] }, purge: { schema: s.object({ id: s.string() }), require_clean: false } }).subscribes({ "topic.kb__events": { schema: s.object({ id: s.string() }), require_clean: false, transitions: [["null", "open"], ["open", "open"]], handle: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })] } }).handlers({ record: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })], purge: ({ ctx }) => [ctx.delete()] }).fixtures((f) => [f.turn({ name: "record", golden: true, state: null, message: "record", payload: { id: "s1" }, expectEffects: [{ kind: "Mutate" }] })]).build();\n';
+  'import { cell, s } from "@capcli/sdk";\nexport default cell("kb__secret").doc("kb secret").partitioned("id").state(s.object({ id: s.string(), status: s.enum(["open"]) })).messages({ record: { schema: s.object({ id: s.string() }), require_clean: false, transitions: [["null", "open"], ["open", "open"]] }, purge: { schema: s.object({ id: s.string() }), require_clean: false } }).subscribes({ "topic.kb__events": { schema: s.object({ id: s.string() }), require_clean: false, transitions: [["null", "open"], ["open", "open"]], handle: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })] } }).handlers({ record: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })], purge: ({ ctx }) => [ctx.delete()] }).fixtures((f) => [f.turn({ name: "record", golden: true, state: null, message: "record", payload: { id: "s1" }, expect_effects: [{ kind: "Mutate" }] })]).build();\n';
 
 interface FixtureOpts {
   readonly kbNote: string;
@@ -213,11 +221,11 @@ describe("composable modules e2e root + kb + wf", () => {
     const applyOpts = {
       env: "sim" as const,
       principal: "human" as const,
-      rootId: "root",
-      proposedBy: "e2e",
-      stateDir,
-      bundlesDir,
-      snapshotDir: join(stateDir, "private", "snapshots"),
+      root_id: "root",
+      proposed_by: "e2e",
+      state_dir: stateDir,
+      bundles_dir: bundlesDir,
+      snapshot_dir: join(stateDir, "private", "snapshots"),
     };
     const vaultCheck = async (refs: readonly string[]): Promise<void> => {
       vaultChecked.push(...refs);
@@ -301,10 +309,10 @@ describe("composable modules e2e root + kb + wf", () => {
       expect(report1.registry.cells["kb__secret"]?.visibility).toBe("private");
       expect(report1.registry.cells["wf__run"]?.visibility).toBe("public");
       expect(report1.registry.cells["wf__hidden"]?.visibility).toBe("private");
-      expect(report1.registry.views["kb__nodes"]?.visibility).toBe("public");
-      expect(report1.registry.views["kb__secrets"]?.visibility).toBe("private");
-      expect(report1.registry.external_views?.["kb__graph.impact"]?.visibility).toBe("public");
-      expect(report1.registry.external_views?.["kb__graph.internal"]?.visibility).toBe("private");
+      expect(report1.registry.modules?.find((m) => m.id === "kb")?.exports.views).toContain("kb__nodes");
+      expect(report1.registry.modules?.find((m) => m.id === "kb")?.exports.views).not.toContain("kb__secrets");
+      expect(report1.registry.modules?.find((m) => m.id === "kb")?.exports.external_views).toContain("kb__graph.impact");
+      expect(report1.registry.modules?.find((m) => m.id === "kb")?.exports.external_views).not.toContain("kb__graph.internal");
       expect(report1.registry.resources["kb__api"]?.http.base_url_ref).toBe("endpoint://kb__api_base");
       expect(report1.registry.resources["kb__api"]?.vault_refs).toContain("vault://kb__api_key");
       expect(report1.registry.cells["kb__node"]?.fixtures.some((fixture) => fixture.golden)).toBe(true);
@@ -315,7 +323,7 @@ describe("composable modules e2e root + kb + wf", () => {
       expect(report1.contracts_dts).not.toContain("kb__vault");
       expect(report1.contracts_dts).not.toContain("kb__graph.internal");
       expect(report1.contracts_dts).not.toContain("wf__hidden");
-      const skill = renderSkillMd(report1.registry);
+      const skill = renderSkillMd();
       expect(skill).not.toContain("kb__secret");
       expect(skill).not.toContain("wf__hidden");
       expect(estimateTokenCountCore(utf8Bytes(skill).byteLength)).toBeLessThanOrEqual(500);
@@ -331,7 +339,7 @@ describe("composable modules e2e root + kb + wf", () => {
 
       const grantError = await errorOf(() => runPermitVerb(store, rootCtx, "grant", "", { rights: ["emit:kb__*"], scope_key: "tenant_a" }));
       expect(grantError.diagnostic.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-      expect(grantError.exitCode).toBe(1);
+      expect(grantError.exit_code).toBe(1);
       const granted = await runPermitVerb(store, rootCtx, "grant", "", {
         rights: ["emit:kb__node.create", "view:kb__nodes"],
         scope_key: "tenant_a",
@@ -354,7 +362,7 @@ describe("composable modules e2e root + kb + wf", () => {
       };
       const privateError = await errorOf(() => runEmitVerb(store, "kb__secret.record", '{"id":"s9"}', rootCtx, { scope_key: "tenant_a" }));
       expect(privateError.diagnostic.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-      expect(privateError.exitCode).toBe(1);
+      expect(privateError.exit_code).toBe(1);
       const emitted = await runEmitVerb(store, "kb__node.create", '{"id":"n1"}', agentCtx, {});
       expect(emitted.ok).toBe(true);
       await drain(report1.bundle_sha256);
@@ -378,11 +386,9 @@ describe("composable modules e2e root + kb + wf", () => {
       if (nodesView === undefined) throw new Error("kb__nodes view missing");
       const queryScope = (scopeKey: string): string[] =>
         withReadonlyViewDb(store, (db) =>
-          executeSqlViewQueryInput(db, {
-            def: { ...nodesView, id: "kb__nodes", sql: viewSql("kb__node") },
-            scope_key: scopeKey,
-            params: {},
-          }).items.map((item) => String(item["partition_key"])),
+          executeViewQuery(db, { ...nodesView, id: "kb__nodes", sql: viewSql("kb__node") }, { scope_key: scopeKey, params: {} }).items.map(
+            (item) => String(item["partition_key"]),
+          ),
         );
       expect(queryScope("tenant_a")).toEqual(["n1"]);
       expect(queryScope("tenant_b")).toEqual(["n9"]);
@@ -433,7 +439,7 @@ describe("composable modules e2e root + kb + wf", () => {
         store,
         staged2,
         report1.registry,
-        { ...applyOpts, baseBundleSha: report1.bundle_sha256 },
+        { ...applyOpts, base_bundle_sha: report1.bundle_sha256 },
         undefined,
         { vaultCheck },
       );
@@ -453,7 +459,7 @@ describe("composable modules e2e root + kb + wf", () => {
         store,
         staged1,
         report2.registry,
-        { ...applyOpts, baseBundleSha: report2.bundle_sha256 },
+        { ...applyOpts, base_bundle_sha: report2.bundle_sha256 },
         undefined,
         { vaultCheck, direction: "rollback" },
       );
@@ -461,7 +467,7 @@ describe("composable modules e2e root + kb + wf", () => {
       expect(readActiveRegistry(store)?.bundle_sha256).toBe(report1.bundle_sha256);
       const directions = withReadonlyViewDb(store, (db) =>
         db
-          .all<{ state_diff_json: string }>("SELECT state_diff_json FROM journal WHERE target = 'bundle.swap' ORDER BY seq ASC")
+          .all<{ state_diff_json: string }>("SELECT state_diff_json FROM journal WHERE target = 'bundle.changed' ORDER BY seq ASC")
           .map((row) => JSON.parse(row.state_diff_json)["direction"]),
       );
       expect(directions).toEqual(["forward", "forward", "rollback"]);

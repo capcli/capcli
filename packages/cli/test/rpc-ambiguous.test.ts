@@ -2,32 +2,33 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRemoteTransportApp, invokeRpcSocket } from "@capcli/client";
+import { type ClientInvocation, createRemoteTransportApp, invokeRpcSocket } from "@capcli/client";
 import { DiagCode } from "@capcli/protocol";
-type TransportInvocationInput = Parameters<ReturnType<typeof createRemoteTransportApp>["invoke"]>[0];
+type TransportInvocationInput = NonNullable<ClientInvocation["transport"]>;
 
 const tmpRoots: string[] = [];
-const listeners: ReturnType<typeof Bun.listen>[] = [];
+const stoppers: (() => Promise<void>)[] = [];
 
 const closingServer = (): string => {
   const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-rpc-amb-"));
   tmpRoots.push(dir);
   const socketPath = join(dir, "daemon.sock");
-  listeners.push(
-    Bun.listen({
-      unix: socketPath,
-      socket: {
-        data(sock) {
-          sock.end();
-        },
+  const listener = Bun.listen({
+    unix: socketPath,
+    socket: {
+      data(sock) {
+        sock.end();
       },
-    }),
-  );
+    },
+  });
+  stoppers.push(async () => {
+    await listener.stop(true);
+  });
   return socketPath;
 };
 
 afterAll(async () => {
-  for (const listener of listeners) await listener.stop(true);
+  for (const stop of stoppers) await stop();
   for (const dir of tmpRoots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
@@ -57,7 +58,7 @@ describe("rpc unknown outcome law", () => {
     const result = await app.invoke(
       invocation("emit", { target: "escrow_order:ord_1.checkout_submitted", payload: "{}", corr: "corr_kill9", dedup_key: "ck_1" }),
     );
-    expect(result.exitCode).toBe(6);
+    expect(result.exit_code).toBe(6);
     expect(result.outcome).toBe("AMBIGUOUS_COMMIT");
     expect(result.error?.code).toBe(DiagCode.E_IO_AMBIGUOUS);
     expect(result.error?.retryable).toBe(false);
@@ -88,7 +89,7 @@ describe("rpc unknown outcome law", () => {
     const endpoint = closingServer();
     const app = createRemoteTransportApp(endpoint, "token_x", tmpdir());
     const result = await app.invoke(invocation("status", {}));
-    expect(result.exitCode).toBe(5);
+    expect(result.exit_code).toBe(5);
     expect(result.error?.code).toBe(DiagCode.E_IO_UPSTREAM);
     expect(result.error?.message).toContain("safe to retry");
   });

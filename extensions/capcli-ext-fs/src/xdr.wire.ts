@@ -1,17 +1,8 @@
-import { decodeUtf8, utf8Bytes } from "@capcli/protocol";
-
-export class XdrError extends Error {
-  readonly code: string;
-
-  constructor(message: string) {
-    super(message);
-    this.name = "XdrError";
-    this.code = "E_XDR";
-  }
-}
+import { DiagCode, decodeUtf8, utf8Bytes } from "@capcli/protocol";
+import { FsDiagError, NFS3ERR_INVAL } from "./errno.core.js";
 
 const fail = (message: string): never => {
-  throw new XdrError(message);
+  throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, message, { nfsStatus: NFS3ERR_INVAL, exitCode: 1, garbageArgs: true });
 };
 
 const padLength = (length: number): number => (4 - (length % 4)) % 4;
@@ -281,5 +272,59 @@ export class RecordReassembler {
       }
     }
     return records;
+  }
+}
+
+export const RPC_VERSION = 2;
+export const MSG_CALL = 0;
+const MSG_REPLY = 1;
+const REPLY_ACCEPTED = 0;
+const REPLY_DENIED = 1;
+export const AUTH_NULL = 0;
+export const AUTH_UNIX = 1;
+export const ACCEPT_SUCCESS = 0;
+export const ACCEPT_PROG_UNAVAIL = 1;
+export const ACCEPT_PROG_MISMATCH = 2;
+export const ACCEPT_PROC_UNAVAIL = 3;
+export const ACCEPT_GARBAGE_ARGS = 4;
+export const ACCEPT_SYSTEM_ERR = 5;
+const REJECT_RPC_MISMATCH = 0;
+const REJECT_AUTH_ERROR = 1;
+const AUTH_BADCRED = 1;
+
+export const PROG_MOUNT = 100005;
+export const PROG_NFS = 100003;
+export const MOUNT_VERSION = 3;
+export const NFS_VERSION = 3;
+
+export interface RpcCall {
+  readonly uid: number;
+  readonly xid: number;
+  readonly prog: number;
+  readonly vers: number;
+  readonly proc: number;
+  readonly args: XdrReader;
+}
+
+export class RpcReply {
+  readonly writer: XdrWriter = new XdrWriter();
+
+  constructor(xid: number) {
+    this.writer.uint32(xid).uint32(MSG_REPLY);
+  }
+
+  accepted(acceptStat: number): XdrWriter {
+    this.writer.uint32(REPLY_ACCEPTED).uint32(AUTH_NULL).opaqueVariable(new Uint8Array(0)).uint32(acceptStat);
+    return this.writer;
+  }
+
+  deniedRpcMismatch(): Uint8Array {
+    this.writer.uint32(REPLY_DENIED).uint32(REJECT_RPC_MISMATCH).uint32(RPC_VERSION).uint32(RPC_VERSION);
+    return this.writer.build();
+  }
+
+  deniedAuth(): Uint8Array {
+    this.writer.uint32(REPLY_DENIED).uint32(REJECT_AUTH_ERROR).uint32(AUTH_BADCRED);
+    return this.writer.build();
   }
 }

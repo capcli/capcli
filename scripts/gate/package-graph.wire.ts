@@ -3,7 +3,7 @@ import { basename, join } from "node:path";
 import ts from "typescript";
 import { ROOT_DIR, packageBuildOrder } from "../shared.wire.js";
 import { moduleSpecifierOf } from "./ast-shared.core.js";
-import { listFilesByExtension } from "./types.core.js";
+import { countLines, listFilesByExtension } from "./types.core.js";
 
 const ROLES: readonly string[] = ["types", "core", "adapter", "wire", "index", "other"];
 
@@ -54,7 +54,7 @@ function readPkg(rootDir: string, dir: string, programSfs?: ReadonlyMap<string, 
   let srcLines = 0;
   for (const file of srcFiles) {
     roleCounts[roleOf(file)] = (roleCounts[roleOf(file)] ?? 0) + 1;
-    srcLines += readFileSync(file, "utf8").split("\n").length;
+    srcLines += countLines(readFileSync(file, "utf8"));
   }
   return {
     dir,
@@ -74,60 +74,15 @@ interface DiagRow {
   readonly exit: number;
 }
 
-function stringArrayOf(init: ts.Expression | undefined): string[] {
-  const arr = init !== undefined && ts.isCallExpression(init) ? init.arguments[0] : init;
-  if (arr === undefined || !ts.isArrayLiteralExpression(arr)) return [];
-  return arr.elements.filter(ts.isStringLiteral).map((el) => el.text);
-}
-
-function objectOf(init: ts.Expression | undefined): ts.ObjectLiteralExpression | null {
-  const obj = init !== undefined && ts.isCallExpression(init) ? init.arguments[0] : init;
-  return obj !== undefined && ts.isObjectLiteralExpression(obj) ? obj : null;
-}
-
-function forEachObjectProp(init: ts.Expression | undefined, fn: (name: string, initializer: ts.Expression) => void): void {
-  const obj = objectOf(init);
-  if (obj === null) return;
-  for (const prop of obj.properties) {
-    if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name)) fn(prop.name.text, prop.initializer);
+function metaObjectOf(init: ts.Expression | undefined): ts.ObjectLiteralExpression | null {
+  let curr = init;
+  for (;;) {
+    if (curr === undefined) return null;
+    if (ts.isObjectLiteralExpression(curr)) return curr;
+    if (ts.isSatisfiesExpression(curr) || ts.isParenthesizedExpression(curr)) curr = curr.expression;
+    else if (ts.isCallExpression(curr)) curr = curr.arguments[0];
+    else return null;
   }
-}
-
-function collectExitCodes(init: ts.Expression | undefined, out: Map<string, number>): void {
-  forEachObjectProp(init, (name, initializer) => {
-    if (ts.isNumericLiteral(initializer)) out.set(name, Number(initializer.text));
-  });
-}
-
-function collectDomainRanges(init: ts.Expression | undefined, out: [number, string][]): void {
-  if (init === undefined || !ts.isArrayLiteralExpression(init)) return;
-  for (const el of init.elements) {
-    if (!ts.isArrayLiteralExpression(el)) continue;
-    const [end, domain] = el.elements;
-    if (end !== undefined && domain !== undefined && ts.isNumericLiteral(end) && ts.isStringLiteral(domain))
-      out.push([Number(end.text), domain.text]);
-  }
-}
-
-function collectExitOverrides(init: ts.Expression | undefined, out: Map<string, string>): void {
-  forEachObjectProp(init, (name, initializer) => {
-    if (ts.isPropertyAccessExpression(initializer)) out.set(name, initializer.name.text);
-  });
-}
-
-interface DiagTables {
-  codes: string[];
-  ranges: [number, string][];
-  exitByName: Map<string, number>;
-  overrideByCode: Map<string, string>;
-}
-
-function collectDiagDeclaration(node: ts.Node, tables: DiagTables): void {
-  if (!ts.isVariableDeclaration(node) || !ts.isIdentifier(node.name)) return;
-  if (node.name.text === "DIAGNOSTIC_CODES") tables.codes.push(...stringArrayOf(node.initializer));
-  else if (node.name.text === "EXIT_CODES") collectExitCodes(node.initializer, tables.exitByName);
-  else if (node.name.text === "DIAGNOSTIC_DOMAIN_RANGES") collectDomainRanges(node.initializer, tables.ranges);
-  else if (node.name.text === "DIAGNOSTIC_EXIT_OVERRIDES") collectExitOverrides(node.initializer, tables.overrideByCode);
 }
 
 function parseDiagnostics(rootDir: string, programSfs?: ReadonlyMap<string, ts.SourceFile>): DiagRow[] {
@@ -135,19 +90,22 @@ function parseDiagnostics(rootDir: string, programSfs?: ReadonlyMap<string, ts.S
   const sf =
     programSfs?.get("packages/protocol/src/diagnostics.core.ts") ??
     ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext, true);
-  const tables: DiagTables = { codes: [], ranges: [], exitByName: new Map(), overrideByCode: new Map() };
+  const rows: DiagRow[] = [];
   const visit = (node: ts.Node): void => {
-    collectDiagDeclaration(node, tables);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "DIAGNOSTIC_META") {
+      const obj = metaObjectOf(node.initializer);
+      for (const prop of obj?.properties ?? []) {
+        if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name) || !ts.isArrayLiteralExpression(prop.initializer)) continue;
+        const [domain, exit] = prop.initializer.elements;
+        if (domain !== undefined && exit !== undefined && ts.isStringLiteral(domain) && ts.isNumericLiteral(exit))
+          rows.push({ code: prop.name.text, domain: domain.text, exit: Number(exit.text) });
+      }
+    }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  if (tables.codes.length === 0) throw new Error("package-graph: no DIAGNOSTIC_CODES parsed from protocol diagnostics.core.ts");
-  return tables.codes.map((code, index) => {
-    const domain = tables.ranges.find(([end]) => index < end)?.[1] ?? "apply";
-    const override = tables.overrideByCode.get(code);
-    const exit = override !== undefined ? (tables.exitByName.get(override) ?? 1) : (tables.exitByName.get("ERROR") ?? 1);
-    return { code, domain, exit };
-  });
+  if (rows.length === 0) throw new Error("package-graph: no DIAGNOSTIC_META parsed from protocol diagnostics.core.ts");
+  return rows;
 }
 
 export function renderPackageGraph(rootDir: string, programSfs?: ReadonlyMap<string, ts.SourceFile>): string {
@@ -168,7 +126,7 @@ export function renderPackageGraph(rootDir: string, programSfs?: ReadonlyMap<str
     "Generated by `bun run scripts/gate/package-graph.wire.ts` from `packages/*/package.json`,",
     "source-file AST import edges, and `packages/protocol/src/diagnostics.core.ts`. Do not hand-edit counts.",
     "",
-    `Packages: **${pkgs.length}**. DAG: \`protocol -> runtime -> sdk -> wire -> engine -> {io-server, sql-view-server} -> governance -> surface -> client -> cli\`; \`protocol -> {sdk, wire} -> ext-sdk\` is a strict leaf imported by zero packages.`,
+    `Packages: **${pkgs.length}**. DAG: \`protocol -> {runtime, sdk, wire} -> engine -> {io-server, sql-view-server} -> governance -> surface -> client -> cli\` (cli also imports engine + governance for the __svc snapshot/metrics path; surface declares no @capcli/sdk edge); \`protocol -> {sdk, wire} -> ext-sdk\` is a strict leaf imported by zero packages.`,
     "",
     "## Packages",
     "",

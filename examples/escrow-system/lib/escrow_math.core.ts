@@ -15,12 +15,12 @@ export interface ComputedSplit {
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_BPS = 10_000;
-const DEFAULT_FEE_BPS: Int = int(500);
 
 export function isValidBuyerEmail(value: string): boolean {
-  if (value.length > 254 || hasCtrlChar(value) || /\s/.test(value)) return false;
-  const parts = value.split("@");
-  return parts.length === 2 && parts[0] !== "" && parts[1] !== "";
+  const at = value.indexOf("@");
+  return (
+    value.length <= 254 && !hasCtrlChar(value) && !/\s/.test(value) && at > 0 && at === value.lastIndexOf("@") && at < value.length - 1
+  );
 }
 
 export function isValidCheckoutBuyer(accountId: string, email: string, taxRef: string): boolean {
@@ -28,27 +28,20 @@ export function isValidCheckoutBuyer(accountId: string, email: string, taxRef: s
 }
 
 export function isValidMerchantSplits(merchants: readonly MerchantShareInput[]): boolean {
-  return (
-    merchants.length > 0 &&
-    new Set(merchants.map((m) => m.merchant_id)).size === merchants.length &&
-    merchants.every((m) => ID_RE.test(m.merchant_id) && Number.isSafeInteger(m.bps) && m.bps > 0 && m.bps <= MAX_BPS) &&
-    merchants.reduce((total, m) => total + m.bps, 0) === MAX_BPS
-  );
+  const seen = new Set<string>();
+  let total = 0;
+  for (const { merchant_id, bps } of merchants) {
+    if (seen.has(merchant_id) || !ID_RE.test(merchant_id) || !Number.isSafeInteger(bps) || bps <= 0 || bps > MAX_BPS) return false;
+    seen.add(merchant_id);
+    total += bps;
+  }
+  return merchants.length > 0 && total === MAX_BPS;
 }
 
-export function isValidWebhookReplayWindow(webhookTsMs: number, currentTsMs: number, maxDriftMs = 300_000): boolean {
-  return Math.abs(currentTsMs - webhookTsMs) <= maxDriftMs;
-}
-
-export function computePlatformSplits(
-  grossCents: Int,
-  merchants: readonly MerchantShareInput[],
-  feeBps: Int = DEFAULT_FEE_BPS,
-): ComputedSplit[] {
+export function computePlatformSplits(grossCents: Int, merchants: readonly MerchantShareInput[], feeBps: Int = int(500)): ComputedSplit[] {
   if (
-    !Number.isSafeInteger(grossCents) ||
+    ![grossCents, feeBps].every(Number.isSafeInteger) ||
     grossCents <= 0 ||
-    !Number.isSafeInteger(feeBps) ||
     feeBps < 0 ||
     feeBps > MAX_BPS ||
     !isValidMerchantSplits(merchants)
@@ -56,9 +49,9 @@ export function computePlatformSplits(
     return [];
   const netPool = Math.floor((grossCents * (MAX_BPS - feeBps)) / MAX_BPS);
   let allocated = 0;
-  return merchants.map((m, idx) => {
-    const share = idx + 1 === merchants.length ? netPool - allocated : Math.floor((netPool * m.bps) / MAX_BPS);
+  return merchants.map(({ merchant_id, bps }, idx) => {
+    const share = idx + 1 === merchants.length ? netPool - allocated : Math.floor((netPool * bps) / MAX_BPS);
     allocated += share;
-    return { merchant_id: m.merchant_id, share_cents: int(share), fee_bps: feeBps };
+    return { merchant_id, share_cents: int(share), fee_bps: feeBps };
   });
 }

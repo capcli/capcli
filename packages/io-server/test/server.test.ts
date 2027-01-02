@@ -14,8 +14,9 @@ import {
   stripUndefined,
 } from "@capcli/protocol";
 import { createIpcSocketTransport } from "@capcli/runtime";
+import { createIpcFrameCodec } from "@capcli/wire";
 import { createIoVaultContext, handleVaultMethod, startIoServer, vaultScanText } from "../src/server.wire.js";
-import { createVaultCacheCore } from "../src/vault-policy.core.js";
+import { createVaultCacheCore } from "../src/vault.core.js";
 import { writeVaultSecret } from "../src/vault.wire.js";
 
 const roots: string[] = [];
@@ -122,9 +123,9 @@ describe("startIoServer embedded tick", () => {
               attempts: 1,
               leased_until: 999999,
             },
-            permitId: "",
-            minCount: 0,
-            monthCount: 0,
+            permit_id: "",
+            min_count: 0,
+            month_count: 0,
           },
         ];
       },
@@ -153,7 +154,12 @@ describe("socket transport frame buffering", () => {
   test("partial and coalesced frames on chan socket are reassembled", async () => {
     const dir = makeDir();
     const chanPath = join(dir, "chan.sock");
-    const transport = createIpcSocketTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir });
+    const transport = createIpcSocketTransport({
+      codec: createIpcFrameCodec(),
+      kernelSocketPath: chanPath,
+      chanSocketPath: chanPath,
+      dataDir: dir,
+    });
     const seen: string[] = [];
     const handle = await transport.serve(async (frame) => {
       const value = decodeIpcFrames(frame).values[0];
@@ -213,7 +219,13 @@ describe("startIoServer chan socket", () => {
       endpointsOf: () => ({}),
       simModeOf: () => "mock",
       pollMs: 0,
-      chan: createIpcSocketTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir, token: "chan-token-1" }),
+      chan: createIpcSocketTransport({
+        codec: createIpcFrameCodec(),
+        kernelSocketPath: chanPath,
+        chanSocketPath: chanPath,
+        dataDir: dir,
+        token: "chan-token-1",
+      }),
     });
     const rpc = (frame: ReturnType<typeof encodeIpcFrame>): Promise<unknown> =>
       new Promise((resolvePromise, rejectPromise) => {

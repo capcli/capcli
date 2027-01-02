@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type EngineStore, type ServerSupervisor, openEngineStore } from "@capcli/engine";
+import { loadRuntimeSnapshot } from "@capcli/governance";
 import {
   type AuthenticatedPermit,
   DEFAULT_SYSTEM_BLOBS,
@@ -13,14 +14,13 @@ import {
   type SchemaNode,
   validateVerbArgs,
 } from "@capcli/protocol";
-import { resolveRequestPermit } from "../src/auth.wire.js";
-import { startDaemonLoop } from "../src/daemon-loop.wire.js";
-import { loadRuntimeSnapshot } from "../src/daemon-runtime.wire.js";
+import { startDaemonLoop } from "../src/daemon-runtime.wire.js";
+import type { MirrorController } from "../src/daemon-runtime.wire.js";
 import { fixtureViewIds, resolveFixtureTarget, runReplayDlq } from "../src/emit.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
-import type { MirrorController } from "../src/mirror-controller.wire.js";
-import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "../src/permit-secret.wire.js";
-import { runStatusVerb, statusBlockingReasons } from "../src/status-verb.wire.js";
+import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "../src/permit.wire.js";
+import { runStatusVerb, statusBlockingReasons } from "../src/projection.wire.js";
+import { resolveRequestPermit } from "../src/rpc.wire.js";
 import type { RemoteControlRpc, SurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];
@@ -173,7 +173,7 @@ describe("status verb", () => {
     expect(result.verb).toBe("status");
     expect(result.data["session"]).toBe("cov2");
     expect(result.data["scope_key"]).toBe("*");
-    expect(result.nextCommand).toBe("capcli up");
+    expect(result.next_command).toBe("capcli up");
     const scoped = await runStatusVerb(store, ctx, { permit: rootToken, scope_key: "tenant_a" });
     expect(scoped.data["scope_key"]).toBe("tenant_a");
     expect(scoped.data["pending_applies"]).toBe(0);

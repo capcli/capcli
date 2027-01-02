@@ -1,5 +1,6 @@
 import type { CellCountRecord, CorrSignalRecord, JournalRow, TransitionCountRecord } from "@capcli/engine";
 import {
+  type CellFixtureTurn,
   type DefaultViewId,
   DiagCode,
   ENTITY_ID_RE,
@@ -14,17 +15,16 @@ import {
   type InspectSessionResult,
   type InspectTurnResult,
   type PermitSummary,
-  type RegistryFixtureEntry,
   type RegistryJson,
   type ResourceSpec,
   type SchemaNode,
   type SimulateTurnResult,
-  createCapcliError,
   messageOfTarget,
   objectEntries,
   parseCellRef,
 } from "@capcli/protocol";
-import type { CellCoverageSummary, DerivedRemedy, InspectPermitResult, InspectTargetResolution } from "./projection.types.js";
+import { fail } from "./policy.core.js";
+import type { CellCoverageSummary, DerivedRemedy, InspectPermitResult, InspectTargetResolution } from "./surface.types.js";
 
 const STATIC_INSPECT_VIEWS: Readonly<Record<string, DefaultViewId>> = {
   inbox: "inbox",
@@ -37,25 +37,22 @@ const STATIC_INSPECT_VIEWS: Readonly<Record<string, DefaultViewId>> = {
 function resolvePrefixedInspectTarget(target: string): InspectTargetResolution | null {
   if (target.startsWith("resource:")) {
     const resourceId = target.slice(9);
-    if (!ENTITY_ID_RE.test(resourceId))
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid inspect target ${JSON.stringify(target)}` });
+    if (!ENTITY_ID_RE.test(resourceId)) fail(DiagCode.E_CONTRACT_VIOLATION, `invalid inspect target ${JSON.stringify(target)}`);
     return { kind: "resource_meta", resourceId };
   }
   if (target.startsWith("view:")) {
     const viewId = target.slice(5);
-    if (!ENTITY_ID_RE.test(viewId))
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid inspect target ${JSON.stringify(target)}` });
+    if (!ENTITY_ID_RE.test(viewId)) fail(DiagCode.E_CONTRACT_VIOLATION, `invalid inspect target ${JSON.stringify(target)}`);
     return { kind: "view_meta", viewId };
   }
   if (target.startsWith("session:")) {
     const sessionId = target.slice(8);
     if (sessionId.length === 0 || sessionId.length > FROZEN_LIMITS.MAX_SESSION_ID_CHARS)
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid inspect target ${JSON.stringify(target)}` });
+      fail(DiagCode.E_CONTRACT_VIOLATION, `invalid inspect target ${JSON.stringify(target)}`);
     return { kind: "session", sessionId };
   }
   if (target.startsWith("perm_")) {
-    if (!/^perm_[A-Za-z0-9_-]{1,64}$/.test(target))
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid inspect target ${JSON.stringify(target)}` });
+    if (!/^perm_[A-Za-z0-9_-]{1,64}$/.test(target)) fail(DiagCode.E_CONTRACT_VIOLATION, `invalid inspect target ${JSON.stringify(target)}`);
     return { kind: "permit", permitId: target };
   }
   return null;
@@ -66,7 +63,7 @@ function resolveCellStateInspectTarget(target: string, registry: RegistryJson | 
   if (colonIdx <= 0 || colonIdx >= target.length - 1 || registry === null) return null;
   if (!Object.hasOwn(registry.cells, target.slice(0, colonIdx))) return null;
   const parsed = parseCellRef(target);
-  const params = { cell_type: parsed.cellId, partition_key: parsed.partitionKey ?? "" };
+  const params = { cell_type: parsed.cell_id, partition_key: parsed.partition_key ?? "" };
   return { kind: "view", viewId: "cell_state", params };
 }
 
@@ -90,7 +87,7 @@ export function resolveInspectTargetCore(
   if (staticTarget !== null) return staticTarget;
   if (hasTurn) return { kind: "turn", turnId: target };
   if (hasCorr) return { kind: "corr", corrId: target };
-  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown inspect target ${target}` });
+  fail(DiagCode.E_CONTRACT_VIOLATION, `unknown inspect target ${target}`);
 }
 
 const FENCE_DRIFT_REMEDY: Readonly<Record<typeof DiagCode.E_STALE_FENCE, DerivedRemedy>> = {
@@ -111,7 +108,7 @@ export function projectInspectCell(input: {
 }): InspectCellResult {
   const { registry, cellId, permitId, cov, live, observed } = input;
   const entry = registry.cells[cellId];
-  if (entry === undefined) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown cell ${cellId}` });
+  if (entry === undefined) fail(DiagCode.E_CONTRACT_VIOLATION, `unknown cell ${cellId}`);
   const obsIndex = new Map(observed.map((o) => [`${o.message}\0${o.fromStatus ?? ""}\0${o.toStatus}`, o.count]));
   const handles: InspectHandleEntry[] = objectEntries(entry.messages).map(([msg, spec]) => {
     const declared = entry.transitions[msg] ?? spec.transitions ?? [];
@@ -153,8 +150,8 @@ export function projectInspectCell(input: {
 }
 
 function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRemedy {
-  const msgName = registry?.cells[row.cell_type] === undefined ? "" : messageOfTarget(row.target);
-  const reqRight = registry?.cells[row.cell_type]?.messages[msgName]?.require_right;
+  const msg_name = registry?.cells[row.cell_type] === undefined ? "" : messageOfTarget(row.target);
+  const reqRight = registry?.cells[row.cell_type]?.messages[msg_name]?.require_right;
   const scopeFlag = row.scope_key !== "*" ? ` --scope-key ${row.scope_key}` : "";
   if (row.error_code === DiagCode.E_PERMISSION_DENIED && reqRight !== undefined) {
     return { remedy: `grant ${reqRight} or use a human permit`, next_command: `capcli permit grant --rights ${reqRight}${scopeFlag}` };
@@ -199,9 +196,9 @@ function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRe
 
 export function projectInspectTurn(row: JournalRow, registry: RegistryJson | null, permit?: PermitSummary | null): InspectTurnResult {
   const derived = deriveRemedy(row, registry);
-  const msgName = registry?.cells[row.cell_type] === undefined ? "" : messageOfTarget(row.target);
+  const msg_name = registry?.cells[row.cell_type] === undefined ? "" : messageOfTarget(row.target);
   const reqRight =
-    row.error_code === DiagCode.E_PERMISSION_DENIED ? registry?.cells[row.cell_type]?.messages[msgName]?.require_right : undefined;
+    row.error_code === DiagCode.E_PERMISSION_DENIED ? registry?.cells[row.cell_type]?.messages[msg_name]?.require_right : undefined;
   const {
     seq: _seq,
     partition_key: _partition_key,
@@ -282,7 +279,7 @@ export function projectSessionSummary(sessionId: string, rows: readonly JournalR
   };
 }
 
-export function projectDryRunMatch(fixture: RegistryFixtureEntry, outcome: SimulateTurnResult): FixtureDryRunResult {
+export function projectDryRunMatch(fixture: CellFixtureTurn, outcome: SimulateTurnResult): FixtureDryRunResult {
   const expected = fixture.expect_effects.map((e) => e.kind);
   const got = outcome.effects.map((e: Effect) => e.kind);
   if (expected.length === got.length && expected.every((k, i) => k === got[i])) return { ...outcome, match: true };

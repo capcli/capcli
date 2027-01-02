@@ -4,13 +4,13 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { busSocketPath, openEngineStore, readBusToken, syncInstanceConfigFromFile } from "@capcli/engine";
+import { getDefaultViewEntryCore, getDefaultViewsSqlCore } from "@capcli/governance";
 import { createIpcSocketTransport } from "@capcli/runtime";
 import { buildViewDefinition } from "@capcli/sql-view-server";
-import { createWireClient } from "@capcli/wire";
-import { runUpDaemon } from "../src/daemon-boot.wire.js";
-import { getDefaultViewEntryCore, getDefaultViewsSqlCore } from "../src/default-views.core.js";
-import { engineOptionsFor } from "../src/engine-options.wire.js";
+import { createIpcFrameCodec, createWireClient } from "@capcli/wire";
+import { runUpDaemon } from "../src/daemon.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
+import { engineOptionsFor } from "../src/rpc.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];
@@ -112,6 +112,7 @@ describe("isolated profile daemon", () => {
       expect(existsSync(join(ctx.stateDir, "private", "servers", "sql_view", "chan.sock"))).toBe(true);
       const bus = createWireClient(
         createIpcSocketTransport({
+          codec: createIpcFrameCodec(),
           kernelSocketPath: busSocketPath(ctx.stateDir),
           dataDir: join(ctx.stateDir, "private", "servers", "surface"),
           ...(readBusToken(ctx.stateDir) !== undefined ? { token: readBusToken(ctx.stateDir) } : {}),

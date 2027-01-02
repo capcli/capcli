@@ -28,11 +28,11 @@ describe("dedup-3 law proofs owned by cli/integration", () => {
   test("RpcErrorPayload round-trips with and without trace_id", () => {
     const withoutHint = { code: DiagCode.E_IO_UPSTREAM, message: "boom", retryable: true };
     const decodedWithout = decodeTransportResult(
-      JSON.stringify(encodeTransportResult({ outcome: "ERROR", exitCode: 1, error: withoutHint })),
+      JSON.stringify(encodeTransportResult({ outcome: "ERROR", exit_code: 1, error: withoutHint })),
     );
     expect(decodedWithout.result.error).toEqual(withoutHint);
     const withHint = { ...withoutHint, trace_id: "trace_1" };
-    const decodedWith = decodeTransportResult(JSON.stringify(encodeTransportResult({ outcome: "ERROR", exitCode: 1, error: withHint })));
+    const decodedWith = decodeTransportResult(JSON.stringify(encodeTransportResult({ outcome: "ERROR", exit_code: 1, error: withHint })));
     expect(decodedWith.result.error).toEqual(withHint);
   });
 

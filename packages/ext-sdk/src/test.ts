@@ -9,4 +9,4 @@ export type {
   PushRowInput,
   RegistrationRecord,
   TestExtensionOptions,
-} from "./ext.types.js";
+} from "./test-harness.wire.js";

@@ -4,7 +4,6 @@ import {
   type ChangefeedEntry,
   type ChangefeedRowEntry,
   DiagCode,
-  type IpcMethod,
   type IpcRequestMap,
   type IpcResponseMap,
   type JcsObject,
@@ -13,28 +12,95 @@ import {
   type LogSnapshotRequest,
   type LogTailRequest,
   type QueryRouteResult,
+  type RepairResponse,
   type SchemaMetaMap,
+  type ServerHealth,
+  type ServerRegisterRequest,
+  type WireTransport,
   createCapcliError,
-  decodeIpcRequest,
   isJcsObject,
   matchesMetaTagsCore,
-  toJcsValue,
   validateSchemaNode,
 } from "@capcli/protocol";
-import { handleIpcFrame } from "@capcli/wire";
-import type {
-  ExtensionHarness,
-  ExtensionRunner,
-  ExtensionSpec,
-  HarnessQueryOptions,
-  MemoryTransportOptions,
-  MemoryWireTransport,
-  PushBundleChangedInput,
-  PushRowInput,
-  RegistrationRecord,
-  TestExtensionOptions,
-} from "./ext.types.js";
+import { type CursorState, createIpcServerRouter } from "@capcli/wire";
+import type { ExtensionRunner, ExtensionSpec, QueryCtx, StepResult } from "./ext.types.js";
 import { runExtension } from "./runner.wire.js";
+
+export type PushRowInput = Partial<
+  Pick<
+    ChangefeedRowEntry,
+    "cell_type" | "partition_key" | "scope_key" | "taint" | "deleted_at" | "ctx_ts" | "post_state" | "meta" | "schema_ver" | "state_epoch"
+  >
+> & { readonly outcome?: JournalOutcome | undefined };
+
+export type PushBundleChangedInput = Pick<ChangefeedBundleChangedEntry, "to_sha"> &
+  Partial<Pick<ChangefeedBundleChangedEntry, "from_sha" | "direction" | "schema_hash">>;
+
+export type RegistrationRecord = Omit<ServerRegisterRequest, "kind"> & { readonly kind: string };
+
+export interface JournalPushControls {
+  readonly pushRows: (rows: readonly PushRowInput[]) => number;
+  readonly pushBundleChanged: (change: PushBundleChangedInput) => number;
+  readonly expireCursorBefore: (seq: number) => void;
+  readonly pushPoison: (row?: PushRowInput) => number;
+}
+
+export interface MemoryWireTransport extends WireTransport, JournalPushControls {
+  readonly commitSeq: () => number;
+  readonly cursorText: () => string | null;
+  readonly seedCursor: (text: string | null) => void;
+  readonly quarantineLines: () => readonly string[];
+  readonly clear_quarantine: () => Promise<void>;
+  readonly registrations: () => readonly RegistrationRecord[];
+  readonly requestMethods: () => readonly string[];
+  readonly serveCount: () => number;
+  readonly sleepCalls: () => readonly number[];
+  readonly releaseSleepers: () => void;
+  readonly gateSnapshot: () => () => void;
+  readonly snapshotCalls: () => number;
+  readonly tailCalls: () => number;
+}
+
+export interface HarnessQueryOptions extends Pick<QueryCtx, "cursor" | "max_taint" | "min_commit_seq"> {
+  readonly scope_key?: string | undefined;
+  readonly limit?: number | undefined;
+}
+
+export interface MemoryTransportOptions {
+  readonly manual_sleep?: boolean | undefined;
+}
+
+export interface TestExtensionOptions {
+  readonly transport?: MemoryWireTransport | undefined;
+  readonly manual_sleep?: boolean | undefined;
+  readonly auto_poll?: boolean | undefined;
+  readonly heartbeat_every_polls?: number | undefined;
+  readonly now?: (() => number) | undefined;
+}
+
+export interface ExtensionHarness extends JournalPushControls {
+  readonly transport: MemoryWireTransport;
+  readonly runner: () => ExtensionRunner;
+  readonly step: () => Promise<StepResult>;
+  readonly catchUp: () => Promise<StepResult>;
+  readonly query: (view: string, params: JcsObject, opts?: HarnessQueryOptions) => Promise<QueryRouteResult>;
+  readonly health: () => ServerHealth;
+  readonly cursor: () => CursorState;
+  readonly checkpointCount: () => number;
+  readonly assertNoCrossScopeLeak: (view: string, params: JcsObject, scopeA: string, scopeB: string) => Promise<void>;
+  readonly assertTaintWall: (view: string, params: JcsObject, opts?: HarnessQueryOptions) => Promise<void>;
+  readonly assertCleanOnlyEvictsOnTaintFlip: (input: {
+    readonly view: string;
+    readonly params: JcsObject;
+    readonly row: PushRowInput;
+    readonly untrusted_state?: JcsValue | null | undefined;
+  }) => Promise<void>;
+  readonly assertCheckpointFired: (min?: number) => void;
+  readonly assertQuarantined: (min?: number) => void;
+  readonly repair: (opts?: { readonly drop_poison?: boolean | undefined }) => Promise<RepairResponse>;
+  readonly simulateCrashAndRebuild: () => Promise<ExtensionRunner>;
+  readonly stop: () => Promise<void>;
+}
 
 interface JournalItem {
   readonly entry: ChangefeedEntry;
@@ -193,21 +259,15 @@ export function createMemoryWireTransport(options: MemoryTransportOptions = {}):
     }),
   };
 
-  const dispatch = async (method: IpcMethod, params: JcsObject): Promise<JcsValue> => {
-    methodLog.push(method);
-    if (method === "server.register") return toJcsValue(await handlers[method](decodeIpcRequest(method, params)));
-    if (method === "log.snapshot") return toJcsValue(await handlers[method](decodeIpcRequest(method, params)));
-    if (method === "log.tail") return toJcsValue(await handlers[method](decodeIpcRequest(method, params)));
-    if (method === "health") return toJcsValue(await handlers[method](decodeIpcRequest(method, params)));
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `memory transport does not serve ${method}`,
-      culprit: "caller",
-    });
-  };
+  const router = createIpcServerRouter(handlers, {
+    server_label: "memory transport",
+    authorize: (ctx) => {
+      methodLog.push(ctx.method);
+    },
+  });
 
   const transport: MemoryWireTransport = {
-    request: (frame: Uint8Array): Promise<Uint8Array> => handleIpcFrame(frame, (request) => dispatch(request.method, request.params)),
+    request: (frame: Uint8Array): Promise<Uint8Array> => router.handleFrame(frame),
     serve: async (handler: (frame: Uint8Array) => Promise<Uint8Array>) => {
       serveCalls += 1;
       serveHandler = handler;
@@ -245,7 +305,7 @@ export function createMemoryWireTransport(options: MemoryTransportOptions = {}):
       cursorTextValue = text;
     },
     quarantineLines: (): readonly string[] => quarantineText.split("\n").filter((line) => line.trim().length > 0),
-    clearQuarantine: async (): Promise<void> => {
+    clear_quarantine: async (): Promise<void> => {
       quarantineText = "";
     },
     registrations: (): readonly RegistrationRecord[] => [...registrationLog],
@@ -280,7 +340,7 @@ export async function testExtension(spec: ExtensionSpec<string, unknown>, option
     ...spec,
     lifecycle: {
       ...spec.lifecycle,
-      onBatch: async (arg) => {
+      on_batch: async (arg) => {
         for (const entry of arg.entries) {
           if (poisonSeqs.has(entry.commit_seq))
             throw createCapcliError({
@@ -289,13 +349,13 @@ export async function testExtension(spec: ExtensionSpec<string, unknown>, option
               culprit: "engine",
             });
         }
-        await spec.lifecycle.onBatch(arg);
+        await spec.lifecycle.on_batch(arg);
       },
-      ...(spec.lifecycle.onCheckpoint !== undefined
+      ...(spec.lifecycle.on_checkpoint !== undefined
         ? {
-            onCheckpoint: async (arg: Parameters<NonNullable<typeof spec.lifecycle.onCheckpoint>>[0]): Promise<void> => {
+            on_checkpoint: async (arg: Parameters<NonNullable<typeof spec.lifecycle.on_checkpoint>>[0]): Promise<void> => {
               checkpoints += 1;
-              await spec.lifecycle.onCheckpoint?.(arg);
+              await spec.lifecycle.on_checkpoint?.(arg);
             },
           }
         : {}),
@@ -307,7 +367,7 @@ export async function testExtension(spec: ExtensionSpec<string, unknown>, option
       auto_poll: options.auto_poll ?? false,
       ...(options.heartbeat_every_polls !== undefined ? { heartbeat_every_polls: options.heartbeat_every_polls } : {}),
       now: options.now ?? ((): number => 0),
-      clearQuarantine: transport.clearQuarantine,
+      clear_quarantine: transport.clear_quarantine,
     });
   let runner = await startRunner();
 
@@ -387,18 +447,18 @@ export async function testExtension(spec: ExtensionSpec<string, unknown>, option
       }
     },
     assertCleanOnlyEvictsOnTaintFlip: async (input): Promise<void> => {
-      const partitionKey = input.row.partition_key ?? "flip-key";
-      transport.pushRows([{ ...input.row, partition_key: partitionKey, taint: "clean" }]);
+      const partition_key = input.row.partition_key ?? "flip-key";
+      transport.pushRows([{ ...input.row, partition_key: partition_key, taint: "clean" }]);
       await runner.catchUp();
       const before = await query(input.view, input.params);
       assertHarness(
-        before.items.some((item) => Object.values(item).includes(partitionKey)),
-        `view ${spec.id}.${input.view} did not contain clean row ${partitionKey} before taint flip`,
+        before.items.some((item) => Object.values(item).includes(partition_key)),
+        `view ${spec.id}.${input.view} did not contain clean row ${partition_key} before taint flip`,
       );
       transport.pushRows([
         {
           ...input.row,
-          partition_key: partitionKey,
+          partition_key: partition_key,
           taint: "untrusted",
           post_state: input.untrusted_state ?? input.row.post_state ?? {},
         },
@@ -412,8 +472,8 @@ export async function testExtension(spec: ExtensionSpec<string, unknown>, option
         return;
       }
       assertHarness(
-        !after.items.some((item) => Object.values(item).includes(partitionKey)),
-        `view ${spec.id}.${input.view} still contains ${partitionKey} after clean to untrusted flip`,
+        !after.items.some((item) => Object.values(item).includes(partition_key)),
+        `view ${spec.id}.${input.view} still contains ${partition_key} after clean to untrusted flip`,
       );
     },
     assertCheckpointFired: (min = 1): void => {

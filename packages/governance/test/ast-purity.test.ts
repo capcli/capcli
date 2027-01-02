@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { checkCellAstPurityCore } from "../src/ast-purity.core.js";
-import { parseTsSource } from "../src/ast-util.core.js";
+import { parseTsSource } from "../src/ast.core.js";
 
 const msgsOf = (diags: readonly { readonly remedy: string }[]): readonly string[] => diags.map((d) => d.remedy);
 const contains = (msgs: readonly string[], needle: string): boolean => msgs.some((m) => m.includes(needle));

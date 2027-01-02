@@ -2,11 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { JcsObject } from "@capcli/protocol";
 import { runFsCli } from "../src/cli.wire.js";
+import { FsDiagError } from "../src/errno.core.js";
 import { FsStateIndex } from "../src/index-state.wire.js";
 import { FsNfsServer } from "../src/nfs-server.wire.js";
 import type { NfsServerOptions } from "../src/nfs-server.wire.js";
-import { FsTransportError } from "../src/transport.core.js";
-import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
+import type { RpcInvoker, RpcVerb } from "../src/transport.core.js";
 import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.wire.js";
 
 type Handler = (payload: JcsObject) => unknown;
@@ -21,7 +21,7 @@ class FakeInvoker implements RpcInvoker {
 
   async invoke(verb: RpcVerb, payload: JcsObject): Promise<unknown> {
     const handler = this.handlers.get(verb);
-    if (handler === undefined) throw new FsTransportError("E_IO_UPSTREAM", `no fake handler for ${verb}`);
+    if (handler === undefined) throw new FsDiagError("E_IO_UPSTREAM", `no fake handler for ${verb}`);
     return handler(payload);
   }
 }
@@ -259,7 +259,7 @@ async function withNfs(
   options: NfsServerOptions = {},
 ): Promise<void> {
   const invoker = makeInvoker();
-  const index = new FsStateIndex(invoker, { scopeKey: "tenant_a" });
+  const index = new FsStateIndex(invoker, { scope_key: "tenant_a" });
   await index.bootstrap();
   const server = new FsNfsServer(index, { port: 0, startTimeMs: 1700000000000, invoker, ...options });
   const client = new NfsClient(server.start().port);
@@ -714,7 +714,7 @@ describe("fs cli", () => {
       readConfigText: () => '{"scope_key":"tenant_a"}',
       createInvoker: () => ({
         invoke: async () => {
-          throw new FsTransportError("E_IO_UPSTREAM", "rpc endpoint unreachable", undefined, { exitCode: 5 });
+          throw new FsDiagError("E_IO_UPSTREAM", "rpc endpoint unreachable", { exitCode: 5 });
         },
       }),
       writeStdout: (text) => {
@@ -742,6 +742,25 @@ describe("fs cli", () => {
     expect(badCode).toBe(1);
     expect(badStdout).toBe("");
     expect(badStderr).toContain('unknown config key "bogus"');
+  });
+
+  test("cli max_taint untrusted rejects fail-closed clean_only", async () => {
+    let stdout = "";
+    let stderr = "";
+    const code = await runFsCli(["--config", "fs.json"], {
+      env: { CAPCLI_FS_PERMIT: "permit-token" },
+      readConfigText: () => '{"endpoint":"/state/public/capcli.sock","scope_key":"tenant_a","max_taint":"untrusted"}',
+      createInvoker: () => makeInvoker(),
+      writeStdout: (text) => {
+        stdout += text;
+      },
+      writeStderr: (text) => {
+        stderr += text;
+      },
+    });
+    expect(code).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toContain("clean_only");
   });
 
   test("cli bin entrypoint serves help and fails cleanly on unreachable rpc", async () => {

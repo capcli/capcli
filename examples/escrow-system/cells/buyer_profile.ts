@@ -1,4 +1,4 @@
-import { cell, s } from "@capcli/sdk";
+import { cell, partitionedUpsert, s } from "@capcli/sdk";
 
 const buyerFields = () => ({
   account_id: s.string(),
@@ -25,10 +25,7 @@ export const { manifest, handle, fixtures } = cell("buyer_profile")
       require_clean: true,
     },
   })
-  .handlers({
-    upsert: ({ payload, ctx }) =>
-      payload.account_id !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })],
-  })
+  .handlers({ upsert: partitionedUpsert("account_id") })
   .fixtures((f) => [
     f.turn({
       name: "buyer_flagged_review",
@@ -36,7 +33,7 @@ export const { manifest, handle, fixtures } = cell("buyer_profile")
       state: null,
       message: "upsert",
       payload: { account_id: "acct_vip_1", blocked: false, manual_review: true, tier: "vip" },
-      expectEffects: [{ kind: "Mutate" }],
+      expect_effects: [{ kind: "Mutate" }],
     }),
   ])
   .build();

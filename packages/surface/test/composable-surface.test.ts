@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inImmediateTxn, initRuntimeMeta, matchPermitRightCore, openEngineStore } from "@capcli/engine";
+import { initRuntimeMeta, matchPermitRightCore, openEngineStore } from "@capcli/engine";
 import { computeModuleDigestCore } from "@capcli/governance";
 import {
   CapcliDomainError,
@@ -22,23 +22,33 @@ import {
   parseJcs,
   utf8Bytes,
 } from "@capcli/protocol";
-import { projectBundleSchemaCore } from "../src/bundle-schema.core.js";
-import { projectCaps, toCapsSyncEntitiesCore } from "../src/caps-projection.core.js";
+import { type SqliteSession, openSqliteDatabase } from "@capcli/runtime";
+import { renderSkillMd } from "../src/assets.wire.js";
+import { buildApplyVerbResult } from "../src/bundle.wire.js";
 import { runDataVerb } from "../src/data.wire.js";
 import { runEmitVerb } from "../src/emit.wire.js";
-import { runExternalQueryCycle } from "../src/external-query.wire.js";
 import { assertTemplateModulesCore } from "../src/init-template.wire.js";
+import { renderModuleTsconfig, renderWorktreeTsconfig } from "../src/init-template.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
-import { runInspectTargetProjection } from "../src/inspect.wire.js";
 import { assertGrantableRightsCore } from "../src/permit.wire.js";
-import { runQueryCycle } from "../src/query-sync.wire.js";
-import { renderModuleTsconfig, renderWorktreeTsconfig } from "../src/scaffold.core.js";
-import { renderSkillMd } from "../src/skill.wire.js";
-import { buildApplyVerbResult } from "../src/surface-apply.wire.js";
-import { assertExternalViewQueryableCore } from "../src/surface-policy.core.js";
+import { assertExternalViewQueryableCore } from "../src/policy.core.js";
+import { projectBundleSchemaCore } from "../src/projection.core.js";
+import { projectCaps, toCapsSyncEntitiesCore } from "../src/projection.core.js";
+import { runInspectTargetProjection } from "../src/projection.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
+import type { CapcliTransportDeps } from "../src/surface.types.js";
+import { runExternalQueryCycle } from "../src/sync-cycles.wire.js";
+import { runQueryCycle } from "../src/sync-cycles.wire.js";
 import { buildSyncDbConfig } from "../src/sync.core.js";
-import type { CapcliTransportDeps } from "../src/transport.types.js";
+
+const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+  try {
+    db.session.transaction(() => fn(db.session));
+  } finally {
+    db.close();
+  }
+};
 
 const roots: string[] = [];
 afterAll(() => {
@@ -97,11 +107,9 @@ const resourceEntry = (id: string): ResourceSpec => ({
   vault_refs: [`vault://${id}/key`],
 });
 
-const externalEntry = (view: string, visibility: "public" | "private"): ExternalViewSpec => ({
+const externalEntry = (view: string): ExternalViewSpec => ({
   provider: "kb__graph",
   view,
-  module: "kb",
-  visibility,
   doc: `${view} doc`,
   taint_policy: "aggregate",
   params: obj({ id: str }),
@@ -141,8 +149,8 @@ const registry = (): RegistryJson => ({
   },
   views: {
     app_view: viewEntry(),
-    kb__nodes: viewEntry({ module: "kb", visibility: "public" }),
-    kb__secret_view: viewEntry({ module: "kb", visibility: "private" }),
+    kb__nodes: viewEntry(),
+    kb__secret_view: viewEntry(),
   },
   resources: {
     stripe: resourceEntry("stripe"),
@@ -150,8 +158,8 @@ const registry = (): RegistryJson => ({
     kb__vault: resourceEntry("kb__vault"),
   },
   external_views: {
-    "kb__graph.impact": externalEntry("impact", "public"),
-    "kb__graph.hidden": externalEntry("hidden", "private"),
+    "kb__graph.impact": externalEntry("impact"),
+    "kb__graph.hidden": externalEntry("hidden"),
   },
 });
 
@@ -178,7 +186,7 @@ describe("bundle.schema module projection", () => {
   test("projects module and visibility verbatim for public and private cells and views", () => {
     const schema = projectBundleSchemaCore({
       registry: registry(),
-      bundleSha256: "c".repeat(64),
+      bundle_sha256: "c".repeat(64),
       scopeKey: "*",
       filters: {},
       matchRight: () => true,
@@ -368,7 +376,7 @@ describe("caps module projection", () => {
 
 describe("skill and scaffold surfaces", () => {
   test("SKILL.md fits cage with zero private internals", () => {
-    const md = renderSkillMd(registry());
+    const md = renderSkillMd();
     expect(estimateTokenCountCore(utf8Bytes(md).byteLength)).toBeLessThanOrEqual(500);
     expect(md).not.toContain("kb__secret");
     expect(md).not.toContain("wf__hidden");
@@ -618,7 +626,7 @@ describe("private runtime surface gates", () => {
         syncDb: buildSyncDbConfig(stateDir),
         syncDbHandle: {
           consumeRebuildOutcome: () => null,
-          hmacKey: () => "test-hmac",
+          hmacKey: async () => "test-hmac",
           getBaseline: () => null,
           getScopeMeta: () => null,
           putState: () => undefined,

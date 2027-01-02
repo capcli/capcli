@@ -63,7 +63,7 @@ export interface PackageMetadata {
   pkgJsonRel: Map<string, string>;
 }
 
-const DECLARED_DEP_ASSET_ALLOWLIST: ReadonlySet<string> = new Set(["@capcli/surface\u0000@capcli/sdk"]);
+const DECLARED_DEP_ASSET_ALLOWLIST: ReadonlySet<string> = new Set<string>();
 
 export function checkDeclaredDepsMatchAst(
   meta: PackageMetadata,
@@ -82,9 +82,7 @@ export function checkDeclaredDepsMatchAst(
     }
     for (const dep of declared) {
       if (!imported.has(dep) && !DECLARED_DEP_ASSET_ALLOWLIST.has(`${pkgKey}\u0000${dep}`))
-        mismatch(
-          `${pkgKey} declares '${dep}' but src never imports it; declared deps must match AST edges 1:1 (sole asset allowlist: @capcli/surface -> @capcli/sdk)`,
-        );
+        mismatch(`${pkgKey} declares '${dep}' but src never imports it; declared deps must match AST edges 1:1`);
     }
   }
 }

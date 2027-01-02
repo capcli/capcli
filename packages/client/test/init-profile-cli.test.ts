@@ -1,25 +1,30 @@
 import { describe, expect, test } from "bun:test";
 import type { CapsResult } from "@capcli/protocol";
 import type { CapcliVerb } from "@capcli/protocol";
-import { renderHelpTextCore } from "@capcli/protocol";
-import { parseShellInvocation } from "../src/cli-parse.core.js";
-import { HELP_ENV_LINES } from "../src/control-emit.wire.js";
+import { HELP_ENV_LINES, renderHelpTextCore } from "../src/cli-help.core.js";
+import { parseArgv } from "../src/cli-parse.core.js";
 import { formatCapsResult } from "../src/format.core.js";
+
+const runOf = (argv: readonly string[], opts?: { readonly allow_missing_required?: boolean }) => {
+  const action = parseArgv(argv, opts);
+  if (action.kind !== "run") throw new Error(`expected run, got ${action.kind}`);
+  return action.invocation;
+};
 
 const buildCliHelpText = (verb?: CapcliVerb): string => renderHelpTextCore({ verb, envLines: HELP_ENV_LINES });
 
 describe("init --profile/--template cli", () => {
   test("parses profile and template as init wire args", () => {
-    expect(parseShellInvocation(["init", "--profile", "knowledge-graph"]).wireArgs["profile"]).toBe("knowledge-graph");
-    expect(parseShellInvocation(["init", "--template", "./tpl", "--dry-run"]).wireArgs["template"]).toBe("./tpl");
-    expect(parseShellInvocation(["init", "--profile=observability"]).wireArgs["profile"]).toBe("observability");
+    expect(runOf(["init", "--profile", "knowledge-graph"]).wire_args["profile"]).toBe("knowledge-graph");
+    expect(runOf(["init", "--template", "./tpl", "--dry-run"]).wire_args["template"]).toBe("./tpl");
+    expect(runOf(["init", "--profile=observability"]).wire_args["profile"]).toBe("observability");
   });
 
   test("rejects profile/template on other verbs and combined", () => {
-    expect(() => parseShellInvocation(["status", "--profile", "minimal"])).toThrow();
-    expect(() => parseShellInvocation(["verify", "--template", "./tpl"])).toThrow();
-    expect(() => parseShellInvocation(["init", "--profile", "minimal", "--template", "./tpl"])).toThrow();
-    expect(() => parseShellInvocation(["init", "--profile", "nope"])).toThrow();
+    expect(() => runOf(["status", "--profile", "minimal"])).toThrow();
+    expect(() => runOf(["verify", "--template", "./tpl"])).toThrow();
+    expect(() => runOf(["init", "--profile", "minimal", "--template", "./tpl"])).toThrow();
+    expect(() => runOf(["init", "--profile", "nope"])).toThrow();
   });
 
   test("surfaces profile/template in init help only", () => {

@@ -1,18 +1,24 @@
 import { type BuiltCellModule, canonicalizeJcs, contractFail, parseJcsTrusted } from "@capcli/protocol";
-import { executeWorkerTurnCore } from "./cell-runtime.core.js";
-import { executeWorkerUpcastCore } from "./upcast.core.js";
-import type { WorkerIo, WorkerMode } from "./worker.types.js";
+import { executeWorkerTurnCore, executeWorkerUpcastCore } from "./cell-runtime.core.js";
 
-export type { WorkerIo, WorkerMode } from "./worker.types.js";
+export type WorkerMode = "turn" | "upcast";
+export interface WorkerIo {
+  readonly readStdin: () => Promise<string>;
+  readonly readMode: () => WorkerMode;
+  readonly writeLine: (line: string) => Promise<void>;
+}
 
+export { partitionedUpsert } from "./builder.core.js";
 export { cell } from "./cell-builder.core.js";
-export { bind } from "./prefetch-bind.core.js";
-export { int, s } from "./schema.core.js";
+export { bind, int, s } from "./schema.core.js";
 
-export const resource = (id: string): never => contractFail(`resource ${id} not available in worker bundle`);
-export const scenario = (id: string): never => contractFail(`scenario ${id} not available in worker bundle`);
-export const externalView = (provider: string, view: string): never =>
-  contractFail(`externalView ${provider}.${view} not available in worker bundle`);
+const unavailableInWorker =
+  (label: string) =>
+  (...parts: readonly string[]): never =>
+    contractFail(`${label} ${parts.join(".")} not available in worker bundle`);
+export const resource: (id: string) => never = unavailableInWorker("resource");
+export const scenario: (id: string) => never = unavailableInWorker("scenario");
+export const externalView: (provider: string, view: string) => never = unavailableInWorker("externalView");
 
 export function runSerializedTurn(cellModule: BuiltCellModule, mode: WorkerMode, rawInput: string): string {
   const parsed = parseJcsTrusted(rawInput);

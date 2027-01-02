@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ServerSupervisor, openEngineStore } from "@capcli/engine";
 import { CapcliDomainError, DiagCode, type ServerConfig } from "@capcli/protocol";
-import { restartBundlePeers } from "../src/daemon-loop.wire.js";
+import { restartBundlePeers } from "../src/daemon-runtime.wire.js";
 import { dispatchControlVerb, executeTransportCommand } from "../src/dispatch.wire.js";
-import { runPermitSecretReloadVerb } from "../src/permit-secret.wire.js";
+import { runPermitSecretReloadVerb } from "../src/permit.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];

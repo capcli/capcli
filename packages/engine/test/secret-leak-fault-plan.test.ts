@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { DiagCode } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/runtime";
-import { planTurnFaultCore } from "../src/dispatch-commit.core.js";
-import type { SignalRow } from "../src/store.types.js";
+import { planTurnFaultCore } from "../src/dispatch.core.js";
+import type { SignalRow } from "../src/engine.types.js";
 
 describe("secret leak fault plan confidence law", () => {
   test("low confidence neither revokes nor pauses; high does both", () => {

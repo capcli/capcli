@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiagCode, decodeTransportResult } from "@capcli/protocol";
 import { TRANSPORT_CAPABILITIES } from "@capcli/protocol";
-import { serveMcpHttp } from "../src/mcp-http.wire.js";
-import { deliverRemoteResult } from "../src/output-delivery.wire.js";
-import { invokeRpcSocket } from "../src/rpc-client.wire.js";
+import { serveMcpHttp } from "../src/mcp.wire.js";
+import { deliverRemoteResult } from "../src/rpc-args.wire.js";
+import { invokeRpcSocket } from "../src/rpc.wire.js";
 
 const bunBin = (): string => {
   const candidates = [Bun.which("bun"), Bun.which("bun.exe"), process.execPath].filter(
@@ -36,19 +36,19 @@ const rawHttpStatus = (port: number, request: string): Promise<number> =>
 describe("rpc transport response validation", () => {
   test("malformed and skewed success responses are rejected", () => {
     expect(() => decodeTransportResult("garbage")).toThrow("invalid RPC transport response");
-    expect(() => decodeTransportResult(JSON.stringify({ outcome: "OK", exitCode: 0 }))).toThrow("invalid RPC transport response");
-    expect(() => decodeTransportResult(JSON.stringify({ outcome: "OK", exitCode: 0, frame: { ...frame, json: "notjson" } }))).toThrow(
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "OK", exit_code: 0 }))).toThrow("invalid RPC transport response");
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "OK", exit_code: 0, frame: { ...frame, json: "notjson" } }))).toThrow(
       "frame.json is not valid JSON",
     );
-    expect(() => decodeTransportResult(JSON.stringify({ outcome: "ERROR", exitCode: 0, error, frame }))).toThrow("inconsistent");
-    expect(() => decodeTransportResult(JSON.stringify({ outcome: "OK", exitCode: 1, frame }))).toThrow("inconsistent");
-    expect(() => decodeTransportResult(JSON.stringify({ outcome: "OK", exitCode: 0, error, frame }))).toThrow("carries an error");
-    expect(() => decodeTransportResult(JSON.stringify({ outcome: "ERROR", exitCode: 1, frame }))).toThrow("carries no error");
-    expect(() => decodeTransportResult(JSON.stringify({ outcome: "CONFLICT", exitCode: 1, error, frame }))).toThrow("inconsistent");
-    const ok = decodeTransportResult(JSON.stringify({ outcome: "OK", exitCode: 0, frame }));
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "ERROR", exit_code: 0, error, frame }))).toThrow("inconsistent");
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "OK", exit_code: 1, frame }))).toThrow("inconsistent");
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "OK", exit_code: 0, error, frame }))).toThrow("carries an error");
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "ERROR", exit_code: 1, frame }))).toThrow("carries no error");
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "CONFLICT", exit_code: 1, error, frame }))).toThrow("inconsistent");
+    const ok = decodeTransportResult(JSON.stringify({ outcome: "OK", exit_code: 0, frame }));
     expect(ok.result.outcome).toBe("OK");
-    const err = decodeTransportResult(JSON.stringify({ outcome: "ERROR", exitCode: 6, error }));
-    expect(err.result.exitCode).toBe(6);
+    const err = decodeTransportResult(JSON.stringify({ outcome: "ERROR", exit_code: 6, error }));
+    expect(err.result.exit_code).toBe(6);
   });
 
   test("garbage emit response is ambiguous, garbage read is upstream", async () => {
@@ -58,7 +58,7 @@ describe("rpc transport response validation", () => {
     await expect(
       deliverRemoteResult(
         statusInput,
-        JSON.stringify({ outcome: "OK", exitCode: 0, frame: { ...frame, json: "notjson" } }),
+        JSON.stringify({ outcome: "OK", exit_code: 0, frame: { ...frame, json: "notjson" } }),
         tmpdir(),
         true,
         async () => undefined,
@@ -75,7 +75,7 @@ describe("rpc transport response validation", () => {
         seen.push(req.headers.get("authorization"));
         const bodyText = await req.text();
         if (bodyText.includes('"permit_token":"bad"')) {
-          return Response.json({ outcome: "ERROR", exitCode: 1, error: { ...error, code: DiagCode.E_PERMIT_INVALID } }, { status: 401 });
+          return Response.json({ outcome: "ERROR", exit_code: 1, error: { ...error, code: DiagCode.E_PERMIT_INVALID } }, { status: 401 });
         }
         return Response.json({ state_modified: false, data: {} });
       },
@@ -88,7 +88,7 @@ describe("rpc transport response validation", () => {
       expect(typed).toContain(DiagCode.E_PERMIT_INVALID);
       await invokeRpcSocket(
         url,
-        JSON.stringify({ kind: "transport", input: { command: "status", args: {}, sync: {}, authHeader: "permit-b" } }),
+        JSON.stringify({ kind: "transport", input: { command: "status", args: {}, sync: {}, auth_header: "permit-b" } }),
       );
       expect(seen[seen.length - 1]).toBe("Bearer permit-b");
     } finally {
@@ -105,14 +105,14 @@ describe("mcp http bind and auth policy", () => {
     commands: [],
     invoke: async () => ({
       outcome: "OK" as const,
-      exitCode: 0 as const,
+      exit_code: 0 as const,
       frame: { kind: "snapshot" as const, token: null, text: "ok", json: "{}" },
     }),
   };
   const initialize = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } });
 
   test("non-loopback plaintext bind is refused without opt-in", async () => {
-    await expect(serveMcpHttp(app, { hostname: "0.0.0.0", port: 0, permitToken: "permit-a" })).rejects.toThrow(
+    await expect(serveMcpHttp(app, { hostname: "0.0.0.0", port: 0, permit_token: "permit-a" })).rejects.toThrow(
       "refusing plaintext non-loopback mcp bind",
     );
     await expect(serveMcpHttp(app, { hostname: "0.0.0.0", port: 0, allow_plaintext_non_loopback: true })).rejects.toThrow(
@@ -180,7 +180,7 @@ describe("mcp http bind and auth policy", () => {
     const handle = await serveMcpHttp(app, {
       hostname: "0.0.0.0",
       port: 0,
-      permitToken: "permit-a",
+      permit_token: "permit-a",
       allow_plaintext_non_loopback: true,
     });
     try {
@@ -200,7 +200,7 @@ describe("mcp http bind and auth policy", () => {
   });
 
   test("loopback permit mismatch is rejected and tls bind requires bearer", async () => {
-    const loopback = await serveMcpHttp(app, { hostname: "127.0.0.1", port: 0, permitToken: "permit-a" });
+    const loopback = await serveMcpHttp(app, { hostname: "127.0.0.1", port: 0, permit_token: "permit-a" });
     try {
       const wrong = await fetch(loopback.url, {
         method: "POST",
@@ -231,7 +231,7 @@ LfqoK9iNJzvBIXOqOUCwfD7dzeChRANCAAQOZNS0tVmHmxBjG9xqBHIJJZdBxYIT
 axJ06mw/L8cMZJTTF8Gft3fcgAnWFMwyCLS7hXZfETT+A9wibzLGsl7a
 -----END PRIVATE KEY-----
 `;
-    const tlsHandle = await serveMcpHttp(app, { hostname: "127.0.0.1", port: 0, permitToken: "permit-a", tls: { cert, key } });
+    const tlsHandle = await serveMcpHttp(app, { hostname: "127.0.0.1", port: 0, permit_token: "permit-a", tls: { cert, key } });
     try {
       expect(tlsHandle.url.startsWith("https://127.0.0.1:")).toBe(true);
       const post = (headers: Readonly<Record<string, string>>) =>
@@ -263,7 +263,7 @@ describe("capcli-remote down failure shape", () => {
         Response.json(
           {
             outcome: "ERROR",
-            exitCode: 1,
+            exit_code: 1,
             error: { code: DiagCode.E_PERMIT_INVALID, retryable: false, trace_id: "t", message: "missing permit token" },
           },
           { status: 401 },
@@ -277,12 +277,12 @@ describe("capcli-remote down failure shape", () => {
         stdout: "pipe",
         stderr: "pipe",
       });
-      const [stdout, stderr, exitCode] = await Promise.all([
+      const [stdout, stderr, exit_code] = await Promise.all([
         new Response(proc.stdout).text(),
         new Response(proc.stderr).text(),
         proc.exited,
       ]);
-      expect(exitCode).not.toBe(0);
+      expect(exit_code).not.toBe(0);
       expect(JSON.parse(stdout.trim()).code).toBe(DiagCode.E_PERMIT_INVALID);
       expect(stderr).not.toContain("at ");
     } finally {

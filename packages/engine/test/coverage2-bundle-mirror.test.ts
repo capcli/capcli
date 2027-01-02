@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type MirrorConfig, type MirrorLease, decodeUtf8, utf8Bytes } from "@capcli/protocol";
 import { sha256Bytes, zstdCompressBytes, zstdDecompressBytesCapped } from "@capcli/runtime";
-import { compressBundleCells, unpackBundleZst } from "../src/bundle-archive.wire.js";
-import type { S3Deps, S3TransportFn } from "../src/driver.types.js";
+import { compressBundleCells, unpackBundleZst } from "../src/bundle.wire.js";
+import type { S3Deps, S3TransportFn } from "../src/engine.types.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import {
   claimMirrorOnBoot,
   flushMirrorCheckpoint,
@@ -14,9 +15,7 @@ import {
   refreshMirrorHeartbeat,
   shipWalChunks,
 } from "../src/mirror.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { disableWalAutocheckpoint, withStoreDb } from "../src/store-txn.wire.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
+import { disableWalAutocheckpoint, withStoreDb } from "../src/store.wire.js";
 
 const cleanup = (dir: string): void => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -195,8 +194,8 @@ const makeFakeS3 = (): FakeS3 => {
     flags,
     deps: {
       credentials: {
-        accessKeyId: "test-access",
-        secretAccessKey: "test-secret-value",
+        access_key_id: "test-access",
+        secret_access_key: "test-secret-value",
         region: "us-east-1",
         endpoint: "http://127.0.0.1:9",
       },

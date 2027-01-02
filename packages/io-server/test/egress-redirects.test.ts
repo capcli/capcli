@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
-import { fetchWithHardenedRedirects } from "../src/http-egress.wire.js";
+import { fetchWithHardenedRedirects } from "../src/io.wire.js";
 
 const roots: string[] = [];
 const servers: ReturnType<typeof Bun.serve>[] = [];

@@ -19,15 +19,10 @@ import {
   encodeTransportResult,
   getDiagnosticExitCode,
   hmacSha256HexPure,
-  isAgentHarnessEnv,
   mapTransportFailure,
   mapWaitFailure,
   normalizeDotPath,
-  reqSqlBlob,
-  reqSqlNum,
-  reqSqlStr,
   resolveEffectiveTty,
-  resolveSessionId,
   toRpcErrorLine,
 } from "../src/index.js";
 import type {
@@ -157,23 +152,23 @@ describe("transport codec", () => {
     };
     const withoutHint: RpcErrorPayload = { code: "UPSTREAM_UNKNOWN", message: "unknown", retryable: false };
     for (const error of [withHint, withoutHint]) {
-      const encoded = encodeTransportResult({ outcome: "ERROR", exitCode: 1, error });
+      const encoded = encodeTransportResult({ outcome: "ERROR", exit_code: 1, error });
       const decoded = decodeTransportResult(JSON.stringify(encoded));
       expect(decoded.result.error).toEqual(error);
-      expect(decoded.clientFiles).toEqual({});
+      expect(decoded.client_files).toEqual({});
     }
     const ok = decodeTransportResult(
       JSON.stringify(
         encodeTransportResult(
-          { outcome: "OK", exitCode: 0, frame: { kind: "snapshot", token: null, text: "hi", json: "{}" } },
+          { outcome: "OK", exit_code: 0, frame: { kind: "snapshot", token: null, text: "hi", json: "{}" } },
           { "a.txt": "x" },
         ),
       ),
     );
     expect(ok.result.frame?.text).toBe("hi");
-    expect(ok.clientFiles).toEqual({ "a.txt": "x" });
+    expect(ok.client_files).toEqual({ "a.txt": "x" });
     expect(() => decodeTransportResult("garbage")).toThrow("invalid RPC transport response");
-    expect(() => decodeTransportResult(JSON.stringify({ outcome: "ERROR", exitCode: 1, error: { ...withoutHint, bogus: 1 } }))).toThrow(
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "ERROR", exit_code: 1, error: { ...withoutHint, bogus: 1 } }))).toThrow(
       "unknown",
     );
   });
@@ -190,28 +185,28 @@ describe("transport codec", () => {
     expect(other.error?.message).toBe("wat");
     const line = toRpcErrorLine(other);
     expect(line["outcome"]).toBe("ERROR");
-    expect(line["exitCode"]).toBe(other.exitCode);
+    expect(line["exit_code"]).toBe(other.exit_code);
   });
 
-  test("buildTransportOkResult passes syncFrame through and encodes", () => {
+  test("buildTransportOkResult passes sync_frame through and encodes", () => {
     const result: VerbResult = {
       ok: true,
       verb: "status",
-      stateModified: false,
+      state_modified: false,
       data: { ok: true },
-      syncFrame: { kind: "delta", token: "tok", text: "hi", json: "{}" },
-      entities: [{ id: "e1" }],
-      nextCommand: "capcli status",
+      sync_frame: { kind: "delta", token: "tok", text: "hi", json: "{}" },
+      render_entities: [{ id: "e1" }],
+      next_command: "capcli status",
     };
     const ok = buildTransportOkResult(result, "hi", "t4");
     expect(ok.outcome).toBe("OK");
     expect(ok.frame).toEqual({ kind: "delta", token: "tok", text: "hi", json: "{}" });
     expect(encodeTransportResult(ok, { "a.txt": "x" })).toEqual({
       outcome: "OK",
-      exitCode: 0,
-      renderEntities: [{ id: "e1" }],
+      exit_code: 0,
+      render_entities: [{ id: "e1" }],
       frame: { kind: "delta", token: "tok", text: "hi", json: "{}" },
-      clientFiles: { "a.txt": "x" },
+      client_files: { "a.txt": "x" },
     });
   });
 
@@ -219,7 +214,7 @@ describe("transport codec", () => {
     expect(mapWaitFailure({ status: "settled", failures: [] }, "s1", "c1")).toEqual({});
     const parked = mapWaitFailure({ status: "parked_gate", failures: [], reason: "waiting" }, "s1", "c1");
     expect(parked.error_code).toBe("E_WAIT_PARKED");
-    expect(parked.failure?.nextCommand).toBe("capcli inspect c1");
+    expect(parked.failure?.next_command).toBe("capcli inspect c1");
   });
 });
 
@@ -233,22 +228,13 @@ describe("protocol canonical helpers", () => {
     expect(() => normalizeDotPath("a.0.b", true)).toThrow(/Array index path "a.0.b" is forbidden/);
   });
 
-  test("sql decoders live in decode family", () => {
-    expect(reqSqlStr("x", "scope")).toBe("x");
-    expect(reqSqlNum(3)).toBe(3);
-    expect(reqSqlBlob(new Uint8Array([1]))).toEqual(new Uint8Array([1]));
-    expect(() => reqSqlStr(1, "scope")).toThrow(/corrupt sqlite text column scope/);
-    expect(() => reqSqlNum(Number.NaN)).toThrow(/corrupt sqlite numeric column/);
-    expect(() => reqSqlBlob("x")).toThrow(/corrupt sqlite blob column/);
-  });
-
-  test("session-policy and token-cage", () => {
-    expect(isAgentHarnessEnv({ CLAUDE_CODE_X: "1" })).toBe(true);
-    expect(isAgentHarnessEnv({ CLAUDE_CODE_X: "" })).toBe(false);
-    expect(resolveEffectiveTty(true, "human", {})).toBe(true);
-    expect(resolveEffectiveTty(true, "agent", {})).toBe(false);
-    expect(resolveSessionId(undefined, { CAPCLI_SESSION: "s-1" })).toBe("s-1");
-    expect(() => resolveSessionId("bad session!", {})).toThrow(/disallowed characters/);
+  test("effective tty and token-cage", () => {
+    const tty = { is_tty: true, principal: "human", ci: false, no_color: false, dumb_term: false, agent_harness: false } as const;
+    expect(resolveEffectiveTty(tty)).toBe(true);
+    expect(resolveEffectiveTty({ ...tty, principal: "agent" })).toBe(false);
+    expect(resolveEffectiveTty({ ...tty, ci: true })).toBe(false);
+    expect(resolveEffectiveTty({ ...tty, agent_harness: true })).toBe(false);
+    expect(resolveEffectiveTty({ ...tty, is_tty: false })).toBe(false);
     expect(() => assertTokenCage("status", 10_000_000)).toThrow(/exceeds/);
   });
 

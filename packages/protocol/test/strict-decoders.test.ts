@@ -4,7 +4,6 @@ import {
   decodeSchemaNodeCore,
   errorOfRpcPayload,
   mapTransportFailure,
-  pageHelpTextCore,
   parseJsonValue,
   parsedCommandOfWireCore,
   queryRouteRequestOfParamsCore,
@@ -78,19 +77,12 @@ describe("strict decoder residue", () => {
     expect(() => decodeSchemaNodeCore({ kind: "object", properties: {}, required: [], meta: {} }, "schema", fail)).toThrow(
       "additional_properties must be false",
     );
-    expect(
+    expect(() =>
       decodeSchemaNodeCore({ kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} }, "schema", fail),
-    ).toEqual({ kind: "object", properties: {}, required: [], additional_properties: false, meta: {} });
+    ).toThrow("unknown schema key");
     expect(() =>
       decodeSchemaNodeCore({ kind: "object", properties: {}, required: [], additionalProperties: true, meta: {} }, "schema", fail),
-    ).toThrow("additional_properties must be false");
-    expect(() =>
-      decodeSchemaNodeCore(
-        { kind: "object", properties: {}, required: [], additional_properties: false, additionalProperties: false, meta: {} },
-        "schema",
-        fail,
-      ),
-    ).toThrow("exactly one of");
+    ).toThrow("unknown schema key");
   });
 
   test("single rpc error mapper preserves code and details", () => {
@@ -113,7 +105,7 @@ describe("strict decoder residue", () => {
     expect(err.diagnostic.expected).toBe("a");
     expect(err.diagnostic.actual).toBe("b");
     expect(err.diagnostic.op_id).toBe("op_1");
-    const mapped = mapTransportFailure({ kind: "capcli", diagnostic: err.diagnostic, exitCode: err.exitCode }, "other_trace");
+    const mapped = mapTransportFailure({ kind: "capcli", diagnostic: err.diagnostic, exit_code: err.exit_code }, "other_trace");
     expect(mapped.error).toEqual(payload);
     expect(() => decodeRpcErrorPayload({ ...payload, bogus: 1 })).toThrow("unknown rpc error key");
     expect(() => errorOfRpcPayload({ ...payload, code: "E_BOGUS" })).toThrow("not a diagnostic code");
@@ -125,14 +117,5 @@ describe("strict decoder residue", () => {
     if (cmd.verb === "emit") expect(cmd.options.dedup_key).toBe("k1");
     expect(() => parsedCommandOfWireCore("emit", [], { wait: "yes" })).toThrow("wait");
     expect(() => parsedCommandOfWireCore("permit", ["grant"], { taint: "bogus" })).toThrow("taint");
-  });
-
-  test("help paging honors budget and after", () => {
-    const text = Array.from({ length: 40 }, (_, i) => `line ${i} ${"x".repeat(40)}`).join("\n");
-    const page = pageHelpTextCore(text, "0", 50);
-    expect(page.nextOffset).not.toBeNull();
-    expect(page.text).toContain("next page: sync.after=");
-    expect(() => pageHelpTextCore(text, "bogus", 50)).toThrow("line offset");
-    expect(() => pageHelpTextCore(text, "0", 0)).toThrow("budget");
   });
 });

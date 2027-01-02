@@ -1,25 +1,16 @@
-import {
-  CRLF_RE,
-  DiagCode,
-  type EndpointBinding,
-  type HmacFn,
-  type HttpAuthSpec,
-  type IoDeliveryMode,
-  type IoExecutionResult,
-  type IoOutboxQuotaRecord,
-  type JcsObject,
-  type JcsValue,
-  type ResourceSpec,
-  type SimMode,
-  assertSafeEgressUrl,
-  createCapcliError,
-  isJcsObject,
-  normalizeIoReplyCore,
-  parseHttpDateMsCore,
-  parseJcs,
-  parseUrl,
-  utf8Bytes,
-} from "@capcli/protocol";
+import { CRLF_RE, type CapcliDomainError, type Culprit, DiagCode, type DiagnosticCode, type DiagnosticOptions } from "@capcli/protocol";
+import type { EndpointBinding, HmacFn, HttpAuthSpec, IoDeliveryMode, IoExecutionResult } from "@capcli/protocol";
+import type { IoOutboxQuotaRecord, JcsObject, JcsValue, ResourceSpec, SimMode, UrlLike } from "@capcli/protocol";
+import { assertSafeEgressUrl, createCapcliError, fromEntries, isJcsObject, normalizeIoReplyCore, objectEntries } from "@capcli/protocol";
+import { parseHttpDateMsCore, parseJcs, parseUrl, utf8Bytes } from "@capcli/protocol";
+import type { RedirectState } from "./driver.types.js";
+
+export const ioFail = (
+  code: DiagnosticCode,
+  remedy: string,
+  culprit: Culprit = "caller",
+  opts: DiagnosticOptions = {},
+): CapcliDomainError => createCapcliError({ code, remedy, culprit, ...opts });
 
 const hostMatchesAllowlist = (host: string, allow: readonly string[]): boolean =>
   allow.some((entry) => {
@@ -45,30 +36,24 @@ export function resolveIoTargetUrlCore(
     https_only: opts.https_only ?? false,
     ...(opts.allow_loopback !== undefined ? { allow_loopback: opts.allow_loopback } : {}),
   });
-  if (!hostMatchesAllowlist(base.hostname.toLowerCase(), egress_hosts)) {
-    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `host ${base.hostname} not in egress_hosts`, culprit: "caller" });
-  }
-  if (pathTemplate.startsWith("//") || pathTemplate.includes("://"))
-    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "unsafe path template", culprit: "caller" });
+  if (!hostMatchesAllowlist(base.hostname.toLowerCase(), egress_hosts))
+    throw ioFail(DiagCode.E_IO_SSRF, `host ${base.hostname} not in egress_hosts`);
+  if (pathTemplate.startsWith("//") || pathTemplate.includes("://")) throw ioFail(DiagCode.E_IO_SSRF, "unsafe path template");
   const interpolated = pathTemplate.replace(/\{([a-zA-Z0-9_]+)\}/g, (_m, key: string) => {
     const val = params[key];
-    if (val === undefined || val === null)
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `missing path param ${key}`, culprit: "caller" });
+    if (val === undefined || val === null) throw ioFail(DiagCode.E_CONTRACT_VIOLATION, `missing path param ${key}`);
     const s = String(val);
-    if (s.includes("/") || s === "." || s === ".." || CRLF_RE.test(s))
-      throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `unsafe path param ${key}`, culprit: "caller" });
+    if (s.includes("/") || s === "." || s === ".." || CRLF_RE.test(s)) throw ioFail(DiagCode.E_IO_SSRF, `unsafe path param ${key}`);
     return encodeURIComponent(s);
   });
   const resolved = parseUrl(`${base.pathname.replace(/\/+$/, "")}/${interpolated.replace(/^\/+/, "")}`, base.origin);
-  if (resolved.origin !== base.origin)
-    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "resolved URL escaped base origin", culprit: "caller" });
+  if (resolved.origin !== base.origin) throw ioFail(DiagCode.E_IO_SSRF, "resolved URL escaped base origin");
   return resolved.href;
 }
 
 export function parseIoReqParamsCore(reqJson: string): JcsObject {
   const parsed = parseJcs(reqJson);
-  if (!isJcsObject(parsed))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "io req_json must be object", culprit: "caller" });
+  if (!isJcsObject(parsed)) throw ioFail(DiagCode.E_CONTRACT_VIOLATION, "io req_json must be object");
   return parsed;
 }
 
@@ -81,11 +66,9 @@ export function buildIoRequestHeadersCore(
   encodeBase64: (bytes: Uint8Array) => string,
 ): Readonly<Record<string, string>> {
   const secret = secrets[auth.vault_ref];
-  if (secret === undefined || secret.length === 0)
-    throw createCapcliError({ code: DiagCode.E_MISSING_SECRET, remedy: `missing vault secret ${auth.vault_ref}`, culprit: "caller" });
-  if (CRLF_RE.test(secret) || CRLF_RE.test(idempotencyKey) || (idempotencyHeader !== undefined && CRLF_RE.test(idempotencyHeader))) {
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "CRLF forbidden in request headers", culprit: "caller" });
-  }
+  if (secret === undefined || secret.length === 0) throw ioFail(DiagCode.E_MISSING_SECRET, `missing vault secret ${auth.vault_ref}`);
+  if (CRLF_RE.test(secret) || CRLF_RE.test(idempotencyKey) || (idempotencyHeader !== undefined && CRLF_RE.test(idempotencyHeader)))
+    throw ioFail(DiagCode.E_CONTRACT_VIOLATION, "CRLF forbidden in request headers");
   const authHdr: Readonly<Record<HttpAuthSpec["type"], Readonly<Record<string, string>>>> = {
     bearer: { authorization: `Bearer ${secret}` },
     basic: { authorization: `Basic ${encodeBase64(utf8Bytes(secret))}` },
@@ -109,29 +92,20 @@ export function classifyIoResponse(
 ): IoExecutionResult {
   if (status >= 200 && status < 300) return { status: "done", http_status: status };
   const exhausted = attempts !== undefined && maxAttempts !== undefined && attempts >= maxAttempts;
-  if (status === 429) {
-    if (exhausted) return { status: "failed", http_status: status, error_code: DiagCode.E_IO_RATE_LIMIT };
+  if (status >= 500 && delivery === "at_most_once")
+    return { status: "ambiguous", http_status: status, error_code: DiagCode.E_IO_AMBIGUOUS };
+  const error_code = status === 429 ? DiagCode.E_IO_RATE_LIMIT : DiagCode.E_IO_UPSTREAM;
+  if ((status === 429 || status >= 500) && !exhausted)
     return {
       status: "retry",
       http_status: status,
-      error_code: DiagCode.E_IO_RATE_LIMIT,
+      error_code,
       next_deliver_at: nowMs + parseRetryAfterMs(retryAfterHeader, nowMs, parseHttpDate),
     };
-  }
-  if (status >= 500) {
-    if (delivery === "at_most_once") return { status: "ambiguous", http_status: status, error_code: DiagCode.E_IO_AMBIGUOUS };
-    if (exhausted) return { status: "failed", http_status: status, error_code: DiagCode.E_IO_UPSTREAM };
-    return {
-      status: "retry",
-      http_status: status,
-      error_code: DiagCode.E_IO_UPSTREAM,
-      next_deliver_at: nowMs + parseRetryAfterMs(retryAfterHeader, nowMs, parseHttpDate),
-    };
-  }
-  return { status: "failed", http_status: status, error_code: DiagCode.E_IO_UPSTREAM };
+  return { status: "failed", http_status: status, error_code };
 }
 
-interface MockOutboxSettlementInput {
+type MockOutboxSettlementInput = {
   readonly status: number;
   readonly delivery: IoDeliveryMode;
   readonly nowMs: number;
@@ -140,7 +114,7 @@ interface MockOutboxSettlementInput {
   readonly maxAttempts?: number | undefined;
   readonly body?: JcsValue | undefined;
   readonly outboxId: string;
-}
+};
 
 export function classifyMockOutboxSettlement(input: MockOutboxSettlementInput): IoExecutionResult {
   const base = classifyIoResponse(
@@ -159,15 +133,11 @@ export function classifyMockOutboxSettlement(input: MockOutboxSettlementInput): 
 }
 
 export function assertIoRateQuotaCore(minCount: number, monthCount: number, callsPerMin: number, callsPerMonth: number): void {
-  if (minCount >= callsPerMin || monthCount >= callsPerMonth) {
-    throw createCapcliError({
-      code: DiagCode.E_IO_RATE_LIMIT,
-      remedy: "io rate quota exceeded",
-      culprit: "caller",
+  if (minCount >= callsPerMin || monthCount >= callsPerMonth)
+    throw ioFail(DiagCode.E_IO_RATE_LIMIT, "io rate quota exceeded", "caller", {
       measured: Math.max(minCount, monthCount),
       ceiling: minCount >= callsPerMin ? callsPerMin : callsPerMonth,
     });
-  }
 }
 
 export function resolveOutboxEndpointCore(
@@ -177,24 +147,14 @@ export function resolveOutboxEndpointCore(
   simMode: SimMode,
 ): { readonly spec: ResourceSpec; readonly binding: EndpointBinding } {
   const spec = Object.hasOwn(resources, record.row.resource_id) ? resources[record.row.resource_id] : undefined;
-  if (spec === undefined)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `unknown resource ${record.row.resource_id}`,
-      culprit: "engine",
-    });
+  if (spec === undefined) throw ioFail(DiagCode.E_CONTRACT_VIOLATION, `unknown resource ${record.row.resource_id}`, "engine");
+  const ref = spec.http.base_url_ref;
+  const bare = ref.replace(/^endpoint:\/\//, "");
   const binding =
-    (Object.hasOwn(endpoints, spec.http.base_url_ref) ? endpoints[spec.http.base_url_ref] : undefined) ??
-    (Object.hasOwn(endpoints, spec.http.base_url_ref.replace(/^endpoint:\/\//, ""))
-      ? endpoints[spec.http.base_url_ref.replace(/^endpoint:\/\//, "")]
-      : undefined);
+    (Object.hasOwn(endpoints, ref) ? endpoints[ref] : undefined) ?? (Object.hasOwn(endpoints, bare) ? endpoints[bare] : undefined);
   if (binding !== undefined) return { spec, binding };
   if (simMode === "mock" || simMode === "dry-run") return { spec, binding: { base_url: "https://mock.invalid", egress_hosts: [] } };
-  throw createCapcliError({
-    code: DiagCode.E_MISSING_SECRET,
-    remedy: `missing endpoint binding ${spec.http.base_url_ref}`,
-    culprit: "caller",
-  });
+  throw ioFail(DiagCode.E_MISSING_SECRET, `missing endpoint binding ${ref}`);
 }
 
 export function classifyIoTransportFaultCore(input: {
@@ -205,24 +165,63 @@ export function classifyIoTransportFaultCore(input: {
   readonly outboxId: string;
 }): IoExecutionResult {
   const { delivery, attempts, maxAttempts, nowMs, outboxId } = input;
-  if (delivery === "at_most_once") {
+  if (delivery === "at_most_once")
     return {
       status: "ambiguous",
       error_code: DiagCode.E_IO_AMBIGUOUS,
       reply_payload: normalizeIoReplyCore(false, undefined, DiagCode.E_IO_AMBIGUOUS, undefined, outboxId),
     };
-  }
-  if (attempts >= maxAttempts) {
+  if (attempts >= maxAttempts)
     return {
       status: "failed",
       error_code: DiagCode.E_IO_UPSTREAM,
       reply_payload: normalizeIoReplyCore(false, undefined, DiagCode.E_IO_UPSTREAM, undefined, outboxId),
     };
-  }
   return {
     status: "retry",
     error_code: DiagCode.E_IO_UPSTREAM,
     next_deliver_at: nowMs + Math.min(60_000, 1_000 * 2 ** Math.max(0, attempts - 1)),
     reply_payload: normalizeIoReplyCore(false, undefined, DiagCode.E_IO_UPSTREAM, undefined, outboxId),
   };
+}
+
+export const MAX_REDIRECTS = 3;
+export const MAX_REDIRECT_HOPS = 10;
+export const REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
+const CROSS_ORIGIN_STRIPPED_HEADERS: readonly string[] = "authorization cookie x-signature x-api-key idempotency-key".split(" ");
+
+export function assertRedirectAllowedCore(
+  parsed: UrlLike,
+  next: UrlLike,
+  status: number,
+  headers: Readonly<Record<string, string>>,
+  body: string | undefined,
+): Record<string, string> {
+  if (parsed.protocol === "https:" && next.protocol === "http:")
+    throw ioFail(DiagCode.E_IO_SSRF, "https to http redirect downgrade refused");
+  if (next.origin === parsed.origin) return { ...headers };
+  const carriesAuth = objectEntries(headers).some(
+    ([name, value]) => CROSS_ORIGIN_STRIPPED_HEADERS.includes(name.toLowerCase()) && value.length > 0,
+  );
+  if (carriesAuth || (status !== 303 && body !== undefined && body.length > 0))
+    throw ioFail(DiagCode.E_IO_SSRF, "cross-origin redirect carrying body or auth headers refused");
+  return fromEntries(objectEntries(headers).filter(([name]) => !CROSS_ORIGIN_STRIPPED_HEADERS.includes(name.toLowerCase())));
+}
+
+export function nextRedirectStateCore(input: {
+  readonly parsed: UrlLike;
+  readonly loc: string;
+  readonly status: number;
+  readonly method: string;
+  readonly headers: Record<string, string>;
+  readonly body: string | undefined;
+}): RedirectState {
+  const { parsed, loc, status, method, headers, body } = input;
+  const next = parseUrl(loc, parsed.href);
+  const dropBody = status === 303 || ((status === 301 || status === 302) && method === "POST");
+  const nextHeaders = assertRedirectAllowedCore(parsed, next, status, headers, dropBody ? undefined : body);
+  if (!dropBody) return { url: next.href, method, headers: nextHeaders, body };
+  for (const name of Object.keys(nextHeaders))
+    if (["content-type", "content-length"].includes(name.toLowerCase())) delete nextHeaders[name];
+  return { url: next.href, method: "GET", headers: nextHeaders, body: undefined };
 }

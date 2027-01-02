@@ -5,13 +5,13 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs } from "@capcli/protocol";
-import { restoreFromSnapshot } from "../src/backup-snapshot.wire.js";
-import { claimNextSignals } from "../src/dispatch-claim.wire.js";
+import { claimNextSignals } from "../src/admit.wire.js";
+
+import { restoreFromSnapshot } from "../src/cutover.wire.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { deleteArchivedJournalRows } from "../src/journal.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
-import { withReadonlyViewDb } from "../src/store-txn.wire.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
+import { withReadonlyViewDb } from "../src/store.wire.js";
 import { runColdCellWorker } from "../src/worker.wire.js";
 
 const tmpRoots: string[] = [];

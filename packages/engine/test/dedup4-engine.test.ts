@@ -3,20 +3,21 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, canonicalizeJcs } from "@capcli/protocol";
-import { restoreSnapshotFile } from "../src/backup-snapshot.wire.js";
-import { createKernelBus } from "../src/bus-router.wire.js";
-import { readBusToken, writeBusToken } from "../src/bus-token.wire.js";
+import { admitSignal } from "../src/admit.wire.js";
+
+import { readBusToken, writeBusToken } from "../src/bus-peers.wire.js";
 import { busSocketPath, busTokenPath } from "../src/bus.core.js";
-import { repairQuarantinedCell } from "../src/cell-repair.wire.js";
-import { admitSignal } from "../src/dispatch-admit.wire.js";
-import type { MirrorBinding } from "../src/driver.types.js";
-import { assertInstanceConfigNoDrift, syncInstanceConfigFromFile } from "../src/instance-sync.wire.js";
+import { createKernelBus } from "../src/bus.wire.js";
+import { repairQuarantinedCell } from "../src/cell.wire.js";
+import type { MirrorBinding } from "../src/engine.types.js";
+import { assertInstanceConfigNoDrift, syncInstanceConfigFromFile } from "../src/instance.wire.js";
 import { encodeMirrorHeadCore } from "../src/mirror.core.js";
 import { assertMirrorFreshForWrite, verifyMirrorHeadFreshness } from "../src/mirror.wire.js";
-import { authorizeOutbox } from "../src/outbox-ops.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { inImmediateTxn, withStoreDb } from "../src/store-txn.wire.js";
-import { initRuntimeMeta, readInstanceConfig } from "../src/store.wire.js";
+
+import { restoreSnapshotFile } from "../src/cutover.wire.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
+import { authorizeOutbox } from "../src/permit.wire.js";
+import { inImmediateTxn, mirrorFenced, readInstanceConfig, withStoreDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (label: string): string => {
@@ -185,17 +186,17 @@ describe("dedup-4 engine", () => {
         config: { uri: "s3://bucket/prefix" },
         lease: { head, etag: "etag1" },
         s3: {
-          credentials: { accessKeyId: "ak", secretAccessKey: "sk", region: "us-east-1" },
+          credentials: { access_key_id: "ak", secret_access_key: "sk", region: "us-east-1" },
           nowMs: () => 1_000,
           transport: async () => ({ status: 200, headers: { etag: "etag2" }, body: encodeMirrorHeadCore({ ...head, epoch }) }),
         },
       });
       await verifyMirrorHeadFreshness(store, binding(3), 1_000);
-      expect(store.caches.mirrorFenced()).toBe(false);
+      expect(mirrorFenced(store)).toBe(false);
       await expect(verifyMirrorHeadFreshness(store, binding(4), 1_000)).rejects.toMatchObject({
         diagnostic: { code: DiagCode.E_MIRROR_FENCED },
       });
-      expect(store.caches.mirrorFenced()).toBe(true);
+      expect(mirrorFenced(store)).toBe(true);
       await expect(assertMirrorFreshForWrite(store, binding(3), 1_000)).rejects.toMatchObject({
         diagnostic: { code: DiagCode.E_MIRROR_FENCED },
       });
@@ -229,7 +230,7 @@ describe("dedup-4 engine", () => {
       await expect(assertMirrorFreshForWrite(store, undefined, 1_000)).rejects.toMatchObject({
         diagnostic: { code: DiagCode.E_MIRROR_FENCED },
       });
-      expect(store.caches.mirrorFenced()).toBe(true);
+      expect(mirrorFenced(store)).toBe(true);
     } finally {
       store.close();
     }

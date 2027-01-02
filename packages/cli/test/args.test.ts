@@ -1,19 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { HELP_ENV_LINES, parseMetaAction, parseShellInvocation } from "@capcli/client";
-import {
-  CLI_COMMAND_SPECS,
-  CapcliDomainError,
-  type CapcliVerb,
-  DiagCode,
-  acceptedFlagsForVerb,
-  renderHelpTextCore,
-} from "@capcli/protocol";
+import { type ClientInvocation, HELP_ENV_LINES, parseArgv, renderHelpTextCore } from "@capcli/client";
+import { CLI_COMMAND_SPECS, CapcliDomainError, type CapcliVerb, DiagCode, acceptedFlagsForVerb } from "@capcli/protocol";
 
 const buildCliHelpText = (verb?: CapcliVerb): string => renderHelpTextCore({ verb, envLines: HELP_ENV_LINES });
 
+const invocationOf = (argv: readonly string[]): ClientInvocation => {
+  const action = parseArgv(argv);
+  if (action.kind !== "run") throw new Error(`expected run action for ${argv.join(" ")}`);
+  return action.invocation;
+};
+
 const diag = (argv: readonly string[]): CapcliDomainError["diagnostic"] => {
   try {
-    parseShellInvocation(argv);
+    invocationOf(argv);
   } catch (err) {
     if (err instanceof CapcliDomainError) return err.diagnostic;
     throw err;
@@ -40,7 +39,7 @@ describe("help flags == accepted flags per verb", () => {
       expect(diag(["status", flag, ...(flag === "--intent" || flag === "--corr" ? ["x"] : [])]).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
     }
     expect(diag(["status", "--since", "tok"]).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    expect(parseShellInvocation(["status", "--caps", "--since", "tok"]).verb).toBe("status");
+    expect(invocationOf(["status", "--caps", "--since", "tok"]).verb).toBe("status");
   });
   test("global help documents env, exit-6 codes, bool/repeat policy", () => {
     const help = buildCliHelpText();
@@ -100,8 +99,8 @@ describe("init/permit/data/addr validation", () => {
       ["init", "scaffold", "cell", "x", "extra"],
     ])
       expect(diag(argv).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    expect(parseShellInvocation(["init", "--dry-run"]).wireArgs["dry_run"]).toBe(true);
-    expect(parseShellInvocation(["init", "scaffold", "cell", "draft"]).verb).toBe("init");
+    expect(invocationOf(["init", "--dry-run"]).wire_args["dry_run"]).toBe(true);
+    expect(invocationOf(["init", "scaffold", "cell", "draft"]).verb).toBe("init");
     expect(diag(["init", "--slice", "Bogus!"]).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
     expect(diag(["init", "--mirror", "ftp://x"]).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
@@ -113,9 +112,9 @@ describe("init/permit/data/addr validation", () => {
       ["up", "--rpc-addr", "https://h:1"],
     ])
       expect(diag(argv).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    expect(parseShellInvocation(["up", "--rpc-addr", "127.0.0.1:8443"]).wireArgs["rpc_addr"]).toBe("http://127.0.0.1:8443");
-    expect(parseShellInvocation(["up", "--webhook-addr", "127.0.0.1:0"]).wireArgs["webhook_addr"]).toBe("127.0.0.1:0");
-    expect(parseShellInvocation(["mcp", "--mcp-addr", "127.0.0.1:0"]).wireArgs["mcp_addr"]).toBe("127.0.0.1:0");
+    expect(invocationOf(["up", "--rpc-addr", "127.0.0.1:8443"]).wire_args["rpc_addr"]).toBe("http://127.0.0.1:8443");
+    expect(invocationOf(["up", "--webhook-addr", "127.0.0.1:0"]).wire_args["webhook_addr"]).toBe("127.0.0.1:0");
+    expect(invocationOf(["mcp", "--mcp-addr", "127.0.0.1:0"]).wire_args["mcp_addr"]).toBe("127.0.0.1:0");
   });
   test("empty list values consistent; grant rights grammar at shell via surface", () => {
     expect(diag(["permit", "grant", "--rights", ""]).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
@@ -132,10 +131,10 @@ describe("enum/numeric/bool/repeat/missing-value policy", () => {
     expect(diag(["status", "--caps", "--after", "bogus!!"]).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
   test("bool forms, repeats, missing value, intent --", () => {
-    const shell = parseShellInvocation(["emit", "a.b", "--wait", "false", "{}"]);
-    expect(shell.wireArgs["wait"]).toBe(false);
-    expect(shell.wireArgs["payload"]).toBe("{}");
-    expect(parseShellInvocation(["status", "--caps=true"]).wireArgs["caps"]).toBe(true);
+    const shell = invocationOf(["emit", "a.b", "--wait", "false", "{}"]);
+    expect(shell.wire_args["wait"]).toBe(false);
+    expect(shell.wire_args["payload"]).toBe("{}");
+    expect(invocationOf(["status", "--caps=true"]).wire_args["caps"]).toBe(true);
     expect(diag(["status", "--format", "json", "--format", "compact"]).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
     expect(diag(["status", "--format"]).code).toBe(DiagCode.E_NEEDS_INPUT);
     expect(diag(["emit", "a.b", "--intent", "--"]).code).toBe(DiagCode.E_NEEDS_INPUT);
@@ -145,40 +144,36 @@ describe("enum/numeric/bool/repeat/missing-value policy", () => {
 
 describe("meta help/version strictness", () => {
   test("invalid parts error instead of help/version masking", () => {
-    expect(parseMetaAction(["bogus", "--help"]).kind).toBe("run");
-    expect(() => parseShellInvocation(["bogus", "--help"])).toThrow();
-    expect(() => parseMetaAction(["--version", "--format", "yaml"])).toThrow(/compact\|json\|human/);
-    expect(() => parseMetaAction(["status", "--version"])).toThrow();
-    expect(parseMetaAction(["help", "status"])).toEqual({ kind: "help", verb: "status", format: undefined });
-    expect(parseMetaAction(["--help=true"]).kind).toBe("help");
-    expect(parseMetaAction(["--version", "--format", "json"]).kind).toBe("version");
-    expect(parseMetaAction(["status", "--help=false"]).kind).toBe("run");
+    expect(() => parseArgv(["bogus", "--help"])).toThrow();
+    expect(() => parseArgv(["--version", "--format", "yaml"])).toThrow(/compact\|json\|human/);
+    expect(() => parseArgv(["status", "--version"])).toThrow();
+    expect(parseArgv(["help", "status"])).toEqual({ kind: "help", verb: "status" });
+    expect(parseArgv(["--help=true"]).kind).toBe("help");
+    expect(parseArgv(["--version", "--format", "json"]).kind).toBe("version");
+    expect(parseArgv(["status", "--help=false"]).kind).toBe("run");
   });
 });
 
 describe("registry-aligned flag specs", () => {
   test("state-dir is universal, cli-only, and global before the verb", () => {
-    const shell = parseShellInvocation(["status", "--state-dir", "/tmp/capcli-state"]);
-    expect(shell.wireArgs["state_dir"]).toBe("/tmp/capcli-state");
-    expect(parseMetaAction(["--state-dir", "/tmp/capcli-state", "status"])).toEqual({
-      kind: "run",
-      argv: ["status", "--state-dir", "/tmp/capcli-state"],
-    });
+    const shell = invocationOf(["status", "--state-dir", "/tmp/capcli-state"]);
+    expect(shell.wire_args["state_dir"]).toBe("/tmp/capcli-state");
+    expect(invocationOf(["--state-dir", "/tmp/capcli-state", "status"]).wire_args["state_dir"]).toBe("/tmp/capcli-state");
     for (const spec of CLI_COMMAND_SPECS) expect(acceptedFlagsForVerb(spec.verb)).toContain("--state-dir");
   });
 
   test("repair takes a string prefix token, not a boolean", () => {
-    const shell = parseShellInvocation(["query", "ledger", "--repair", "subtree_1"]);
-    expect(shell.wireArgs["repair"]).toBe("subtree_1");
+    const shell = invocationOf(["query", "ledger", "--repair", "subtree_1"]);
+    expect(shell.wire_args["repair"]).toBe("subtree_1");
     expect(diag(["query", "ledger", "--repair"]).code).toBe(DiagCode.E_NEEDS_INPUT);
     expect(buildCliHelpText("query")).toContain("--repair <prefix>");
   });
 
   test("dedup-key and mirror validate from their registry value rules", () => {
-    expect(parseShellInvocation(["emit", "a.b", "{}", "--dedup-key", "ck_1"]).wireArgs["dedup_key"]).toBe("ck_1");
+    expect(invocationOf(["emit", "a.b", "{}", "--dedup-key", "ck_1"]).wire_args["dedup_key"]).toBe("ck_1");
     expect(diag(["emit", "a.b", "{}", "--dedup-key", "bad key!"]).remedy).toContain("expected an idempotency key");
-    expect(parseShellInvocation(["init", "--mirror", "s3://bucket/prefix"]).wireArgs["mirror"]).toBe("s3://bucket/prefix");
-    expect(parseShellInvocation(["init", "--mirror", "none"]).wireArgs["mirror"]).toBe("none");
+    expect(invocationOf(["init", "--mirror", "s3://bucket/prefix"]).wire_args["mirror"]).toBe("s3://bucket/prefix");
+    expect(invocationOf(["init", "--mirror", "none"]).wire_args["mirror"]).toBe("none");
     expect(diag(["init", "--mirror", "ftp://x"]).remedy).toContain("expected s3://<bucket>[/<prefix>] or none");
   });
 });

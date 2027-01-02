@@ -3,9 +3,9 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { projectInspectCorr } from "../src/inspect.core.js";
-import { mergeBoundaryPaginationCore } from "../src/jcs-payload.core.js";
+import { mergeBoundaryPaginationCore } from "../src/policy.core.js";
+import type { SurfaceSyncDbConfig } from "../src/surface.types.js";
 import { openSyncCacheDb } from "../src/sync-cache.wire.js";
-import type { SurfaceSyncDbConfig } from "../src/transport.types.js";
 
 const roots: string[] = [];
 afterAll(() => {

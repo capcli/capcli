@@ -1,29 +1,28 @@
-import { DiagCode, type Diagnostic, type ModuleManifestEntry, createDiagnostic, dirOfPath, joinPosix, normPosix } from "@capcli/protocol";
+import { DiagCode, type Diagnostic, type ModuleManifestEntry, dirOfPath, joinPosix, normPosix } from "@capcli/protocol";
 import ts from "typescript";
 import {
   ALLOWED_IMPORTS,
   type AliasEntry,
+  type CtxAliases,
   FORBIDDEN_GLOBALS,
   FORBIDDEN_PROPS,
   collectAliasEntries,
-  foldStaticString,
-  memberBlocked,
-  memberOfAliasedCall,
-} from "./ast-alias.core.js";
-import {
-  type CtxAliases,
   collectCtxAliasesCore,
   ctxCallMethodCore,
+  foldStaticString,
   hasAsyncMod,
   hasMutableContainer,
   isCtxSelfCallCore,
   isFuncLike,
   isNonRefIdent,
+  memberBlocked,
+  memberOfAliasedCall,
   spanOf,
-} from "./ast-util.core.js";
+} from "./ast.core.js";
 import {
   type ModuleIndexCore,
   buildModuleIndexCore,
+  diagCore,
   isPrivateModuleEntityCore,
   moduleOwnerOfPathCore,
   qualifiedModuleOfCore,
@@ -52,7 +51,7 @@ interface PurityModuleOptions {
 }
 
 const purityDiag = (sf: ts.SourceFile, node: ts.Node, remedy: string, code: Diagnostic["code"] = DiagCode.E_VERIFY_AST): Diagnostic =>
-  createDiagnostic({ code, remedy, culprit: "cell", span: spanOf(sf, node) });
+  diagCore(code, remedy, { span: spanOf(sf, node) });
 
 const resolvedOwnerOf = (ctx: PurityCtx, resolved: string): string | undefined => {
   const segments = resolved.split("/");
@@ -171,20 +170,20 @@ const privateRefDiags = (
 const propertyAssignmentsOf = (node: ts.ObjectLiteralExpression): readonly ts.PropertyAssignment[] =>
   node.properties.filter((prop): prop is ts.PropertyAssignment => ts.isPropertyAssignment(prop));
 
-const replyToDiags = (ctx: PurityCtx, node: ts.CallExpression, method: string): readonly Diagnostic[] => {
+const reply_toDiags = (ctx: PurityCtx, node: ts.CallExpression, method: string): readonly Diagnostic[] => {
   const opts = node.arguments[method === "io" ? 3 : 2];
   if (opts === undefined || !ts.isObjectLiteralExpression(opts)) return [];
   const out: Diagnostic[] = [];
   for (const prop of propertyAssignmentsOf(opts)) {
     const name = propertyNameText(prop);
-    if (name !== "replyTo") continue;
+    if (name !== "reply_to") continue;
     const folded = foldStaticString(prop.initializer);
     if (folded === null) {
-      out.push(...staticOnlyDiags(ctx, prop, `ctx.${method} replyTo must be a static string literal in modules`));
+      out.push(...staticOnlyDiags(ctx, prop, `ctx.${method} reply_to must be a static string literal in modules`));
       continue;
     }
     const targetCell = folded.split(".")[0] ?? "";
-    out.push(...privateRefDiags(ctx, prop, "cells", targetCell, `ctx.${method} replyTo references private module cell ${targetCell}`));
+    out.push(...privateRefDiags(ctx, prop, "cells", targetCell, `ctx.${method} reply_to references private module cell ${targetCell}`));
   }
   return out;
 };
@@ -192,10 +191,10 @@ const replyToDiags = (ctx: PurityCtx, node: ts.CallExpression, method: string): 
 const sendTargetDiags = (ctx: PurityCtx, node: ts.CallExpression, method: string): readonly Diagnostic[] => {
   const arg0 = node.arguments[0];
   if (arg0 === undefined) return [];
-  if (isCtxSelfCallCore(arg0, ctx.ctxAliases)) return replyToDiags(ctx, node, method);
+  if (isCtxSelfCallCore(arg0, ctx.ctxAliases)) return reply_toDiags(ctx, node, method);
   const folded = foldStaticString(arg0);
   if (folded === null) return staticOnlyDiags(ctx, node, `ctx.${method} target must be a static string literal in modules`);
-  const out: Diagnostic[] = [...replyToDiags(ctx, node, method)];
+  const out: Diagnostic[] = [...reply_toDiags(ctx, node, method)];
   if (folded.startsWith("topic.")) {
     const head = folded.slice(6).split(".")[0] ?? "";
     const topicOwner = qualifiedModuleOfCore(head);
@@ -222,7 +221,7 @@ const ioTargetDiags = (ctx: PurityCtx, node: ts.CallExpression, method: string):
   const op = node.arguments[1] === undefined ? null : foldStaticString(node.arguments[1]);
   if (resource === null || op === null)
     return staticOnlyDiags(ctx, node, `ctx.${method} resource and op must be static string literals in modules`);
-  const out: Diagnostic[] = [...replyToDiags(ctx, node, method)];
+  const out: Diagnostic[] = [...reply_toDiags(ctx, node, method)];
   out.push(...privateRefDiags(ctx, node, "resources", resource, `ctx.${method} references private module resource ${resource}`));
   return out;
 };
@@ -455,12 +454,7 @@ export function checkCellAstPurityCore(sf: ts.SourceFile, sliceCell?: string, op
   const aliasDiags = [...ctx.aliases.entries()]
     .filter(([, entry]) => entry.member === null && FORBIDDEN_GLOBALS.includes(entry.ns))
     .map(([name, entry]) =>
-      createDiagnostic({
-        code: DiagCode.E_VERIFY_AST,
-        remedy: `aliased forbidden global '${entry.ns}' as '${name}'`,
-        culprit: "cell",
-        span: spanOf(sf, entry.node),
-      }),
+      diagCore(DiagCode.E_VERIFY_AST, `aliased forbidden global '${entry.ns}' as '${name}'`, { span: spanOf(sf, entry.node) }),
     );
   return [...sliceDiags, ...checkTopLevel(ctx), ...aliasDiags, ...checkNode(ctx, sf)];
 }

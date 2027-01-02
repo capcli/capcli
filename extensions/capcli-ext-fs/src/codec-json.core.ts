@@ -1,6 +1,6 @@
 import { canonicalizeJcs, parseJcs } from "@capcli/protocol";
 import { defineTextCodec, invalid } from "./codec.core.js";
-import type { CodecOptions, FsCodec } from "./codec.types.js";
+import type { CodecOptions, FsCodec } from "./codec.core.js";
 
 export function jsonCodec<Doc = unknown>(options: CodecOptions = {}): FsCodec<Doc> {
   const strictCanonical = options.strictCanonical === true;

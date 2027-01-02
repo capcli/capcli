@@ -8,15 +8,21 @@ import {
   type CellSendOptions,
   type CellTurnHandlerArgs,
   type CellViewSlot,
+  DiagCode,
   type Effect,
   type JcsValue,
+  type SchemaDef,
   TAINT_VALUES,
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
   type TurnViewData,
+  type UpcastInputEnvelope,
+  type UpcastOutputEnvelope,
+  type UpcastStepFn,
   type ViewFenceSpec,
   assertStrictJcs,
   contractFail,
+  createCapcliError,
   decodePrecondition,
   decodeStruct,
   decodeViewFenceWindow,
@@ -27,8 +33,9 @@ import {
   objectEntries,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { flattenEffects } from "./effects.core.js";
-import { assertNonEmptyCore, assertSafeEntityIdCore } from "./fail.core.js";
+import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, checkedSchemaValue, flattenEffects, isFn } from "./builder.core.js";
+import type { MessageUpcastStep } from "./builder.types.js";
+import { isSchemaNodeCarrier } from "./schema.core.js";
 
 export type TurnHandlerFn = (args: CellTurnHandlerArgs<CellMode, JcsValue, JcsValue, Readonly<Record<string, CellViewSlot>>>) => unknown;
 
@@ -38,26 +45,20 @@ interface TurnRuntimeSink {
   readonly readLogs: () => readonly string[];
 }
 
-class TurnSink implements TurnRuntimeSink {
-  private logs: readonly string[] = [];
-  private seq = 0;
-
-  nextSeq(): number {
-    const current = this.seq;
-    this.seq += 1;
-    return current;
-  }
-
-  log(message: string): void {
-    this.logs = [...this.logs, message];
-  }
-
-  readLogs(): readonly string[] {
-    return Object.freeze([...this.logs]);
-  }
-}
-
-const createTurnSink = (): TurnRuntimeSink => new TurnSink();
+const createTurnSink = (): TurnRuntimeSink => {
+  let logs: readonly string[] = [];
+  let seq = 0;
+  return {
+    nextSeq: (): number => {
+      seq += 1;
+      return seq - 1;
+    },
+    log: (message: string): void => {
+      logs = [...logs, message];
+    },
+    readLogs: (): readonly string[] => Object.freeze([...logs]),
+  };
+};
 
 const parseTurnInput = (raw: JcsValue): TurnInputEnvelope =>
   decodeStruct(
@@ -114,29 +115,30 @@ export const buildHandle =
     const routeSelf = (target: string): string => {
       if (manifest.concurrency.mode !== "partitioned" || input.ctx.partition_key.length === 0) return target;
       const parsed = parseSignalTarget(target);
-      return parsed.kind === "cell" && parsed.cellId === manifest.id && parsed.partitionKey === undefined
-        ? `${parsed.cellId}:${input.ctx.partition_key}.${parsed.msgName}`
+      return parsed.kind === "cell" && parsed.cell_id === manifest.id && parsed.partition_key === undefined
+        ? `${parsed.cell_id}:${input.ctx.partition_key}.${parsed.msg_name}`
         : target;
     };
     const makeSend = (target: string, payload: unknown, opts?: CellSendOptions): Effect => {
       let resolved = target;
-      if (opts?.partitionKey !== undefined) {
+      if (opts?.partition_key !== undefined) {
         const parsed = parseSignalTarget(target);
-        if (parsed.kind !== "cell" || parsed.partitionKey !== undefined) return contractFail(`invalid partitionKey override for ${target}`);
-        resolved = `${parsed.cellId}:${assertNonEmptyCore(opts.partitionKey, "send partitionKey")}.${parsed.msgName}`;
+        if (parsed.kind !== "cell" || parsed.partition_key !== undefined)
+          return contractFail(`invalid partition_key override for ${target}`);
+        resolved = `${parsed.cell_id}:${assertNonEmptyCore(opts.partition_key, "send partition_key")}.${parsed.msg_name}`;
       }
       parseSignalTarget(resolved);
-      if (opts?.deliverAt !== undefined && !Number.isFinite(opts.deliverAt)) return contractFail("deliverAt must be finite");
+      if (opts?.deliver_at !== undefined && !Number.isFinite(opts.deliver_at)) return contractFail("deliver_at must be finite");
       return Object.freeze({
         kind: "Send",
         target: resolved,
         payload: assertStrictJcs(payload),
-        ...(opts?.deliverAt !== undefined ? { deliver_at: opts.deliverAt } : {}),
-        ...(opts?.replyTo !== undefined ? { reply_to: routeSelf(opts.replyTo) } : {}),
-        ...(opts?.cancelKey !== undefined ? { cancel_key: assertNonEmptyCore(opts.cancelKey, "cancelKey") } : {}),
-        ...(opts?.dedupKey !== undefined ? { dedup_key: assertNonEmptyCore(opts.dedupKey, "dedupKey") } : {}),
+        ...(opts?.deliver_at !== undefined ? { deliver_at: opts.deliver_at } : {}),
+        ...(opts?.reply_to !== undefined ? { reply_to: routeSelf(opts.reply_to) } : {}),
+        ...(opts?.cancel_key !== undefined ? { cancel_key: assertNonEmptyCore(opts.cancel_key, "cancel_key") } : {}),
+        ...(opts?.dedup_key !== undefined ? { dedup_key: assertNonEmptyCore(opts.dedup_key, "dedup_key") } : {}),
         ...(opts?.precondition !== undefined
-          ? { precondition: decodePrecondition(assertStrictJcs(opts.precondition), "precondition", { requireSha64: false }) }
+          ? { precondition: decodePrecondition(assertStrictJcs(opts.precondition), "precondition", { require_sha64: false }) }
           : {}),
       });
     };
@@ -144,30 +146,32 @@ export const buildHandle =
       Object.freeze({
         kind: "Cancel",
         match_kind: matchKind,
-        match_value: assertNonEmptyCore(matchValue, matchKind === "cancel_key" ? "cancelKey" : "corrId"),
+        match_value: assertNonEmptyCore(matchValue, matchKind === "cancel_key" ? "cancel_key" : "corr_id"),
       });
-    const makeAwaitTimeout = (slot: string, delayMs: number, onTimeout: string, payload: unknown): readonly Effect[] =>
-      Number.isFinite(delayMs) && delayMs >= 0
+    const makeAwaitTimeout = (slot: string, delay_ms: number, on_timeout: string, payload: unknown): readonly Effect[] =>
+      Number.isFinite(delay_ms) && delay_ms >= 0
         ? Object.freeze([
             makeCancel("cancel_key", slot),
-            makeSend(routeSelf(onTimeout), payload, { deliverAt: input.ctx.ts + delayMs, cancelKey: slot }),
+            makeSend(routeSelf(on_timeout), payload, { deliver_at: input.ctx.ts + delay_ms, cancel_key: slot }),
           ])
-        : contractFail("timeout delayMs must be >= 0");
+        : contractFail("timeout delay_ms must be >= 0");
     const withTimeout = (
       first: Effect,
       opts: CellAwaitIoOptions<`${string}.${string}`> | CellAwaitSendOptions<`${string}.${string}`>,
     ): readonly Effect[] =>
       Object.freeze([
         first,
-        ...(opts.timeoutSlot !== undefined ? makeAwaitTimeout(opts.timeoutSlot, opts.timeoutMs, opts.onTimeout, opts.timeoutPayload) : []),
+        ...(opts.timeout_slot !== undefined
+          ? makeAwaitTimeout(opts.timeout_slot, opts.timeout_ms, opts.on_timeout, opts.timeout_payload)
+          : []),
       ]);
     const ctx: CellContext = Object.freeze({
       ts: input.ctx.ts,
-      scopeKey: input.ctx.scope_key,
+      scope_key: input.ctx.scope_key,
       taint: input.ctx.taint,
-      corrId: input.ctx.corr_id,
+      corr_id: input.ctx.corr_id,
       epoch: input.ctx.epoch,
-      partitionKey: input.ctx.partition_key,
+      partition_key: input.ctx.partition_key,
       uuid: () => deriveTurnUuid(input.ctx.permit_id, input.ctx.signal_id, sink.nextSeq(), hmacSha256HexPure),
       log: (message: string) => sink.log(String(message)),
       self: <TMsg extends string>(msg: TMsg): `${string}.${TMsg}` => `${manifest.id}.${msg}`,
@@ -180,20 +184,20 @@ export const buildHandle =
           ? contractFail("stateless cell cannot delete")
           : Object.freeze({ kind: "Mutate", mode: "delete" }),
       send: makeSend,
-      cancel: (cancelKey: string) => makeCancel("cancel_key", cancelKey),
-      cancelSelfCorr: (corrId?: string) => makeCancel("corr_id", corrId ?? input.ctx.corr_id),
-      io: (resourceId: string, op: string, request: unknown, replyTo: string) =>
+      cancel: (cancel_key: string) => makeCancel("cancel_key", cancel_key),
+      cancelSelfCorr: (corr_id?: string) => makeCancel("corr_id", corr_id ?? input.ctx.corr_id),
+      io: (resource_id: string, op: string, request: unknown, reply_to: string) =>
         Object.freeze({
           kind: "Io",
-          resource_id: assertSafeEntityIdCore(resourceId, "io resourceId"),
+          resource_id: assertSafeEntityIdCore(resource_id, "io resource_id"),
           op: assertSafeEntityIdCore(op, "io op"),
           request: assertStrictJcs(request),
-          reply_to: routeSelf(replyTo),
+          reply_to: routeSelf(reply_to),
         }),
       fail: (reason: string) => Object.freeze({ kind: "Fail", terminal_reason: assertNonEmptyCore(reason, "fail reason") }),
       awaitTimeout: makeAwaitTimeout,
-      awaitIo: (resourceId: string, op: string, request: unknown, opts: CellAwaitIoOptions<`${string}.${string}`>) =>
-        withTimeout(ctx.io(resourceId, op, request, opts.replyTo), opts),
+      awaitIo: (resource_id: string, op: string, request: unknown, opts: CellAwaitIoOptions<`${string}.${string}`>) =>
+        withTimeout(ctx.io(resource_id, op, request, opts.reply_to), opts),
       awaitSend: (target: string, payload: unknown, opts: CellAwaitSendOptions<`${string}.${string}`>) =>
         withTimeout(makeSend(target, payload, opts), opts),
     });
@@ -222,4 +226,80 @@ export const buildHandle =
 export function executeWorkerTurnCore(cellModule: BuiltCellModule, input: JcsValue): TurnOutputEnvelope {
   const out = cellModule.handle(parseTurnInput(input));
   return isArrayOf(out.effects) && isArrayOf(out.logs) ? out : contractFail("corrupt TurnOutputEnvelope");
+}
+
+export interface UpcastStep {
+  readonly from_ver: number;
+  readonly upcast: UpcastStepFn;
+}
+
+export const finalizeSteps = (steps: readonly UpcastStep[], label: string): readonly UpcastStep[] => {
+  const seen = new Set<number>();
+  for (const step of steps) {
+    if (seen.has(step.from_ver)) return contractFail(`duplicate ${label} upcast from_ver ${step.from_ver}`);
+    seen.add(step.from_ver);
+  }
+  return Object.freeze([...steps].sort((a, b) => a.from_ver - b.from_ver));
+};
+
+export const runUpcastChain = (steps: readonly UpcastStep[], schema_ver: number, from_ver: number, value: JcsValue): JcsValue => {
+  if (!Number.isInteger(from_ver) || from_ver < 1 || from_ver > schema_ver)
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `invalid upcast from_ver ${from_ver} for schema_ver ${schema_ver}`,
+      culprit: "caller",
+      measured: from_ver,
+      ceiling: schema_ver,
+    });
+  return steps.reduce((curr, step) => (step.from_ver >= from_ver ? step.upcast(curr) : curr), assertStrictJcs(value));
+};
+
+export const makeUpcastFrom =
+  (
+    prevSteps: readonly UpcastStep[] = [],
+  ): (<TOld>(from_ver: number, schema: SchemaDef<TOld>, fn: (old: TOld) => JcsValue) => MessageUpcastStep) =>
+  <TOld>(from_ver: number, schema: SchemaDef<TOld>, fn: (old: TOld) => JcsValue): MessageUpcastStep => {
+    assertPosIntCore(from_ver, "upcast from_ver");
+    if (!isSchemaNodeCarrier(schema) || !isFn(fn)) return contractFail("upcast requires SchemaDef and function");
+    const upcast: UpcastStepFn = (value) => assertStrictJcs(fn(checkedSchemaValue(schema, value, "upcast input")));
+    const steps = Object.freeze([...prevSteps, { from_ver: from_ver, upcast }]);
+    return Object.freeze({ from_ver: from_ver, schema: { node: schema.node }, upcast, steps, from: makeUpcastFrom(steps) });
+  };
+
+const parseUpcastInput = (raw: JcsValue): UpcastInputEnvelope => {
+  const input = decodeStruct(
+    raw,
+    {
+      kind: { kind: "enum", values: ["state", "signal"] },
+      from_ver: { kind: "int", min: 1 },
+      to_ver: { kind: "int", min: 1 },
+      message: { kind: "string", optional: true },
+      value: { kind: "jcs" },
+    },
+    { label: "upcast input" },
+  );
+  if (input.to_ver < input.from_ver) return contractFail("upcast to_ver < from_ver");
+  if (input.kind === "signal" && (input.message === undefined || input.message.length === 0))
+    return contractFail("signal upcast requires message");
+  return input;
+};
+
+export function executeWorkerUpcastCore(cellModule: BuiltCellModule, raw: JcsValue): UpcastOutputEnvelope {
+  const input = parseUpcastInput(raw);
+  if (input.to_ver !== cellModule.manifest.schema_ver)
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `upcast to_ver ${input.to_ver} != schema_ver ${cellModule.manifest.schema_ver}`,
+      culprit: "caller",
+      measured: input.to_ver,
+      ceiling: cellModule.manifest.schema_ver,
+    });
+  if (input.from_ver === input.to_ver) return { value: assertStrictJcs(input.value) };
+  if (input.kind === "state")
+    return { value: assertStrictJcs(cellModule.upcastState ? cellModule.upcastState(input.from_ver, input.value) : input.value) };
+  return {
+    value: assertStrictJcs(
+      cellModule.upcastSignal ? cellModule.upcastSignal(input.message ?? "", input.from_ver, input.value) : input.value,
+    ),
+  };
 }

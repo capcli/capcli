@@ -41,7 +41,7 @@ import {
   resolveCommandSpec,
   stripBearerPrefix,
 } from "../src/index.js";
-import { CAPCLI_VERSION } from "../src/limits.core.js";
+import { CAPCLI_VERSION } from "../src/index.js";
 
 describe("protocol immutability and diagnostics", () => {
   test("exports are frozen and reject mutation", () => {
@@ -81,20 +81,20 @@ describe("protocol immutability and diagnostics", () => {
       culprit: "cell",
       measured: 1,
       ceiling: 2,
-      nextCommand: "capcli verify",
+      next_command: "capcli verify",
       span,
     });
     expect(Object.isFrozen(withSpan.span)).toBe(true);
     expect(Object.isFrozen(span)).toBe(false);
     const err = createCapcliError({ code: DiagCode.E_IO_AMBIGUOUS, remedy: "park" });
     expect(err instanceof CapcliDomainError).toBe(true);
-    expect(err.exitCode).toBe(getDiagnosticExitCode(DiagCode.E_IO_AMBIGUOUS));
+    expect(err.exit_code).toBe(getDiagnosticExitCode(DiagCode.E_IO_AMBIGUOUS));
     expect(
       createCapcliError({
         code: "E_NEEDS_INPUT",
         remedy: "no active bundle for emit; run capcli verify && capcli apply",
         culprit: "caller",
-      }).exitCode,
+      }).exit_code,
     ).toBe(EXIT_CODES.PARKED);
     expect(new UnimplementedError("x.y").feature).toBe("x.y");
     expect(Array.from(concatBytes([new Uint8Array([1, 2]), new Uint8Array([3])]))).toEqual([1, 2, 3]);
@@ -104,17 +104,17 @@ describe("protocol immutability and diagnostics", () => {
 
 describe("protocol parsers and auth", () => {
   test("parseCellRef, parseSignalTarget, and parseTargetPrefix enforce grammar", () => {
-    expect(parseCellRef("order:123")).toEqual({ cellId: "order", partitionKey: "123" });
-    expect(parseSignalTarget("order:a.b.submit")).toEqual({ kind: "cell", cellId: "order", partitionKey: "a.b", msgName: "submit" });
-    expect(parseSignalTarget("io.stripe.charge")).toEqual({ kind: "io", resourceId: "stripe", op: "charge" });
+    expect(parseCellRef("order:123")).toEqual({ cell_id: "order", partition_key: "123" });
+    expect(parseSignalTarget("order:a.b.submit")).toEqual({ kind: "cell", cell_id: "order", partition_key: "a.b", msg_name: "submit" });
+    expect(parseSignalTarget("io.stripe.charge")).toEqual({ kind: "io", resource_id: "stripe", op: "charge" });
     expect(parseSignalTarget("topic.order.created")).toEqual({ kind: "topic", topic: "order.created" });
-    expect(parseTargetPrefix("order")).toEqual({ kind: "cell", cellId: "order", msgName: "" });
+    expect(parseTargetPrefix("order")).toEqual({ kind: "cell", cell_id: "order", msg_name: "" });
     for (const bad of ["order.", ".foo", "order:", ":1", "order:a b", "order:a\nb"]) expect(() => parseCellRef(bad)).toThrow();
     for (const bad of ["a.b.c", "order.", "order.a b", "io.a.b.c", "io..b", "io.a.b c", "topic.", "topic..a", "topic.a."])
       expect(() => parseSignalTarget(bad)).toThrow();
     for (const bad of ["order.", ".foo", "io.bad", "topic."]) expect(() => parseTargetPrefix(bad)).toThrow();
-    expect(parseTargetPrefix("order:1.2")).toEqual({ kind: "cell", cellId: "order", partitionKey: "1.2", msgName: "" });
-    expect(parseTargetPrefix("order:1.2", new Set(["2"]))).toEqual({ kind: "cell", cellId: "order", partitionKey: "1", msgName: "2" });
+    expect(parseTargetPrefix("order:1.2")).toEqual({ kind: "cell", cell_id: "order", partition_key: "1.2", msg_name: "" });
+    expect(parseTargetPrefix("order:1.2", new Set(["2"]))).toEqual({ kind: "cell", cell_id: "order", partition_key: "1", msg_name: "2" });
     expect(isBlockedIp("fc00::1")).toBe(true);
     expect(isBlockedIp("fd12:3456::1")).toBe(true);
     expect(isBlockedIp("2606:4700:4700::1111")).toBe(false);

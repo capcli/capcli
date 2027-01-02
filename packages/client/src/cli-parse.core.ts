@@ -7,12 +7,14 @@ import {
   type CliCommandSpec,
   type CliFlagSpec,
   DiagCode,
+  FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
   type OutputFormat,
-  type ParsedCommand,
+  type Principal,
   TRANSPORT_HEADERS,
   acceptedFlagsForVerb,
+  axisFlagFieldsCore,
   coerceCliFlagValueCore,
   contractError,
   createCapcliError,
@@ -20,56 +22,45 @@ import {
   isArrayOf,
   isOutputFormat,
   normalizeRpcAddrCore,
+  parseBindAddr,
   parsedCommandOfWireCore,
   resolveCommandSpec,
+  resolveEffectiveTty,
   resolveEmitPositionals,
   specAppliesToVerb,
   suggestionSuffix,
   validateCliFlagValueCore,
   validateTransportArgs,
   validateUpTls,
+  wireStr,
 } from "@capcli/protocol";
-import { normalizeBindAddr } from "./addr.core.js";
+import type { TransportInvocationInput } from "@dyffr/contracts";
+import type { ArgvAction, ClientInvocation, McpHttpAddr, RpcTlsFlagOptions } from "./client.types.js";
 
-type MetaAction =
-  | { readonly kind: "help"; readonly verb?: CapcliVerb | undefined; readonly format?: OutputFormat | undefined }
-  | { readonly kind: "version"; readonly format?: OutputFormat | undefined }
-  | { readonly kind: "run"; readonly argv: readonly string[] };
+export interface ParseArgvOptions {
+  readonly allow_missing_required?: boolean | undefined;
+}
 
 const flagNameOf = (token: string): string => (token.startsWith("--") && token.includes("=") ? token.slice(0, token.indexOf("=")) : token);
-
 const beforeDashDash = (argv: readonly string[]): readonly string[] => {
   const end = argv.indexOf("--");
   return end === -1 ? argv : argv.slice(0, end);
 };
+const validVerbs = (): readonly string[] => CLI_COMMAND_SPECS.map((cmd) => cmd.verb);
+const GLOBAL_VALUE_FLAGS: readonly string[] = CLI_FLAG_SPECS.filter((spec) => spec.global_value === true).map((spec) => spec.cli_flag);
 
 export function scanOutputFormat(argv: readonly string[]): OutputFormat | undefined {
   const formats: OutputFormat[] = [];
   const scanned = beforeDashDash(argv);
   for (let idx = 0; idx < scanned.length; idx++) {
     const token = scanned[idx] ?? "";
-    let raw: string | undefined;
-    if (token === "--format") raw = scanned[idx + 1];
-    else if (token.startsWith("--format=")) raw = token.slice("--format=".length);
+    const raw = token === "--format" ? scanned[idx + 1] : token.startsWith("--format=") ? token.slice("--format=".length) : undefined;
     if (raw !== undefined && isOutputFormat(raw)) formats.push(raw);
   }
-  if (formats.length > 1 && formats.includes("json")) return "json";
-  return formats[0];
+  return formats.length > 1 && formats.includes("json") ? "json" : formats[0];
 }
 
-export function wantsJsonFormat(argv: readonly string[]): boolean {
-  const scanned = beforeDashDash(argv);
-  return scanned.reduce((json, token, idx) => {
-    if (token === "--format") return scanned[idx + 1] === "json";
-    if (token.startsWith("--format=")) return token === "--format=json";
-    return json;
-  }, false);
-}
-
-export const wantsVersion = (argv: readonly string[]): boolean =>
-  beforeDashDash(argv).some((token) => token === "--version" || token === "-V");
-
-export function rejectBannedFlags(argv: readonly string[]): void {
+function rejectBannedFlags(argv: readonly string[]): void {
   const hit = beforeDashDash(argv).find((token) => BANNED_FLAGS.includes(flagNameOf(token)));
   if (hit !== undefined)
     throw createCapcliError({
@@ -78,71 +69,111 @@ export function rejectBannedFlags(argv: readonly string[]): void {
     });
 }
 
-const shortFlagHint = (name: string): string => {
-  if (name === "-v") return "; did you mean -V (--version)?";
-  if (name === "-H") return "; did you mean -h (--help)?";
-  return "";
-};
+const shortFlagHint = (name: string): string =>
+  name === "-v" ? "; did you mean -V (--version)?" : name === "-H" ? "; did you mean -h (--help)?" : "";
 
-interface ArgvFlagValue {
-  readonly val: string;
-  readonly step: number;
-}
-
-const isMissingValue = (next: string | undefined, style: "global" | "verb"): boolean =>
-  next === undefined || next.startsWith("--") || (style === "global" ? next.length === 0 : next === "--");
-
-function readArgvFlagValue(
+function readFlagValue(
   argv: readonly string[],
   idx: number,
   name: string,
   kind: "boolean" | "value",
   style: "global" | "verb",
-): ArgvFlagValue {
+): { readonly val: string; readonly step: number } {
   const token = argv[idx] ?? "";
   const eq = token.indexOf("=");
   if (eq !== -1) return { val: token.slice(eq + 1), step: 1 };
   const next = argv[idx + 1];
   if (kind === "boolean") return next === "true" || next === "false" ? { val: next, step: 2 } : { val: "true", step: 1 };
-  if (isMissingValue(next, style))
+  if (next === undefined || next.startsWith("--") || (style === "global" ? next.length === 0 : next === "--"))
     throw createCapcliError({
       code: DiagCode.E_NEEDS_INPUT,
       remedy:
         style === "global" ? `flag ${name} requires a value` : `flag ${name} requires a value; usage: ${name} <value> or ${name}=<value>`,
       culprit: "caller",
-      nextCommand: `${name} <value>`,
+      next_command: `${name} <value>`,
     });
-  return { val: next ?? "", step: 2 };
+  return { val: next, step: 2 };
 }
 
-const extractBinFormat = (
-  argv: readonly string[],
-): { readonly rest: readonly string[]; readonly format: OutputFormat | undefined } | null => {
-  const isFormatToken = (token: string): boolean => token === "--format" || token.startsWith("--format=");
-  const formatIdx = argv.findIndex(isFormatToken);
-  if (formatIdx === -1) return { rest: argv, format: undefined };
-  if (argv.some((token, idx) => idx !== formatIdx && isFormatToken(token))) return null;
-  const token = argv[formatIdx] ?? "";
-  const format = token === "--format" ? argv[formatIdx + 1] : token.slice("--format=".length);
-  if (format === undefined || !isOutputFormat(format)) return null;
-  const rest = argv.filter((_, idx) => idx !== formatIdx && !(token === "--format" && idx === formatIdx + 1));
-  return { rest, format };
-};
+function parseBind(flag: "--webhook-addr" | "--mcp-addr", raw: string): McpHttpAddr {
+  const hint = `expected host:port with port 0..65535 (0 = ephemeral) for ${flag}; no scheme, path, query, fragment, or credentials`;
+  if (!/^([^/:\s?#]+:\d+|:\d+|\[[^\]]+\]:\d+)$/.test(raw)) throw contractError(`invalid ${flag} ${JSON.stringify(raw)}; ${hint}`);
+  let parsed: ReturnType<typeof parseBindAddr>;
+  try {
+    parsed = parseBindAddr(raw, { allow_zero_port: true });
+  } catch {
+    throw contractError(`invalid ${flag} ${JSON.stringify(raw)}; ${hint}`);
+  }
+  if (parsed.path !== "/") throw contractError(`invalid ${flag} ${JSON.stringify(raw)}; ${hint}`);
+  return { hostname: parsed.hostname, port: parsed.port };
+}
 
-const binVerbTokenOf = (rest: readonly string[]): string | undefined => {
-  if (rest[0] === "help") return rest[1];
-  return ["--help", "-h"].includes(rest[1] ?? "") ? rest[0] : undefined;
-};
+export function normalizeBindAddr(flag: "--webhook-addr" | "--mcp-addr", raw: string): string {
+  const parsed = parseBind(flag, raw);
+  return `${parsed.hostname.includes(":") ? `[${parsed.hostname}]` : parsed.hostname}:${parsed.port}`;
+}
 
-export function scanBinMeta(argv: readonly string[]): MetaAction {
-  const extracted = extractBinFormat(argv);
-  if (extracted === null) return { kind: "run", argv };
-  const { rest, format } = extracted;
-  const single = rest.length === 1 ? rest[0] : undefined;
-  if (rest.length === 0 || ["--help", "-h", "help"].includes(single ?? "")) return { kind: "help", verb: undefined, format };
-  if (["--version", "-V"].includes(single ?? "")) return { kind: "version", format };
-  const verb = rest.length === 2 ? resolveCommandSpec(binVerbTokenOf(rest))?.verb : undefined;
-  return verb === undefined ? { kind: "run", argv } : { kind: "help", verb, format };
+export function parseMcpHttpAddr(raw_addr: string): McpHttpAddr {
+  return parseBind("--mcp-addr", raw_addr);
+}
+
+export function rpcTlsOptionsFromWire(wire: Readonly<Record<string, JcsValue>>): RpcTlsFlagOptions | undefined {
+  const cert = wireStr(wire, "rpc_tls_cert");
+  const key = wireStr(wire, "rpc_tls_key");
+  const ca = wireStr(wire, "rpc_tls_ca");
+  const allow_plaintext_nonloopback = wire["rpc_allow_plaintext_nonloopback"] === true ? true : undefined;
+  if (cert === undefined && key === undefined && ca === undefined && allow_plaintext_nonloopback === undefined) return undefined;
+  return { cert, key, ca, allow_plaintext_nonloopback };
+}
+
+export function isAgentHarnessEnv(env: Readonly<Record<string, string | undefined>>): boolean {
+  return Object.keys(env).some((key) => {
+    const val = env[key];
+    return val !== undefined && val !== "" && (key.startsWith("CLAUDE_CODE_") || key.startsWith("CODEX_") || key === "CURSOR_AGENT");
+  });
+}
+
+export function resolveSessionId(explicit: string | undefined, env: Readonly<Record<string, string | undefined>>): string | undefined {
+  const candidate = explicit !== undefined && explicit.length > 0 ? explicit : env["CAPCLI_SESSION"];
+  if (candidate === undefined || candidate.length === 0) return undefined;
+  if (candidate.length > FROZEN_LIMITS.MAX_SESSION_ID_CHARS)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `session id exceeds ${FROZEN_LIMITS.MAX_SESSION_ID_CHARS} chars`,
+      culprit: "caller",
+      measured: candidate.length,
+      ceiling: FROZEN_LIMITS.MAX_SESSION_ID_CHARS,
+    });
+  if (!/^[A-Za-z0-9._:@/-]+$/.test(candidate))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: "session id contains disallowed characters",
+      culprit: "caller",
+    });
+  return candidate;
+}
+
+export function resolveClientTty(
+  is_tty: boolean,
+  env: Readonly<Record<string, string | undefined>>,
+  principal: Principal = "human",
+): boolean {
+  const set = (key: string): boolean => env[key] !== undefined && env[key] !== "";
+  return resolveEffectiveTty({
+    is_tty,
+    principal,
+    ci: set("CI"),
+    no_color: set("NO_COLOR"),
+    dumb_term: env["TERM"] === "dumb",
+    agent_harness: isAgentHarnessEnv(env),
+  });
+}
+
+interface GlobalScan {
+  readonly help: boolean | undefined;
+  readonly version: boolean;
+  readonly format: OutputFormat | undefined;
+  readonly rest: readonly string[];
 }
 
 function validateGlobalFlagValue(name: string, raw: string): void {
@@ -156,63 +187,40 @@ function validateGlobalFlagValue(name: string, raw: string): void {
   }
 }
 
-const GLOBAL_VALUE_FLAGS: readonly string[] = CLI_FLAG_SPECS.filter((spec) => spec.global_value === true).map((spec) => spec.cli_flag);
-
-interface GlobalScan {
-  readonly help: boolean | undefined;
-  readonly version: boolean;
-  readonly format: OutputFormat | undefined;
-  readonly rest: readonly string[];
-}
-
-function readGlobalValue(argv: readonly string[], idx: number, name: string): { readonly raw: string; readonly step: number } {
-  const { val, step } = readArgvFlagValue(argv, idx, name, "value", "global");
-  if (name === "--format") validateGlobalFlagValue(name, val);
-  return { raw: val, step };
-}
-
-function assertNotSeen(seen: readonly string[], name: string): void {
-  if (seen.includes(name)) throw contractError(`repeated flag ${name}; supply it once`, "capcli --help");
-}
-
 function scanGlobalTokens(argv: readonly string[]): GlobalScan {
   let help: boolean | undefined;
   let version = false;
   let format: OutputFormat | undefined;
   const rest: string[] = [];
-  const seen: string[] = [];
+  const seen = new Set<string>();
+  const claim = (name: string): void => {
+    if (seen.has(name)) throw contractError(`repeated flag ${name}; supply it once`, "capcli --help");
+    seen.add(name);
+  };
   for (let idx = 0; idx < argv.length; idx++) {
     const token = argv[idx] ?? "";
     const name = flagNameOf(token);
     if (name === "--help" || token === "-h") {
-      assertNotSeen(seen, "--help");
-      seen.push("--help");
-      const { val: raw, step } = readArgvFlagValue(argv, idx, "--help", "boolean", "global");
-      validateGlobalFlagValue("--help", raw);
-      help = raw === "true";
+      claim("--help");
+      const { val, step } = readFlagValue(argv, idx, "--help", "boolean", "global");
+      validateGlobalFlagValue("--help", val);
+      help = val === "true";
       idx += step - 1;
-      continue;
-    }
-    if (token === "--version" || token === "-V") {
-      assertNotSeen(seen, "--version");
-      seen.push("--version");
+    } else if (token === "--version" || token === "-V") {
+      claim("--version");
       version = true;
-      continue;
-    }
-    if (GLOBAL_VALUE_FLAGS.includes(name)) {
-      assertNotSeen(seen, name);
-      seen.push(name);
-      const { raw, step } = readGlobalValue(argv, idx, name);
-      if (name === "--format" && isOutputFormat(raw)) format = raw;
+    } else if (GLOBAL_VALUE_FLAGS.includes(name)) {
+      claim(name);
+      const { val, step } = readFlagValue(argv, idx, name, "value", "global");
+      if (name === "--format") {
+        validateGlobalFlagValue(name, val);
+        if (isOutputFormat(val)) format = val;
+      }
       idx += step - 1;
-      continue;
-    }
-    rest.push(token);
+    } else rest.push(token);
   }
   return { help, version, format, rest };
 }
-
-const validVerbs = (): readonly string[] => CLI_COMMAND_SPECS.map((cmd) => cmd.verb);
 
 const unknownVerbError = (verbToken: string, usage: string): CapcliDomainError =>
   contractError(
@@ -220,15 +228,7 @@ const unknownVerbError = (verbToken: string, usage: string): CapcliDomainError =
     usage,
   );
 
-const unknownGlobalFlagError = (token: string): CapcliDomainError => {
-  const name = token.includes("=") ? token.slice(0, token.indexOf("=")) : token;
-  return contractError(
-    `unknown flag ${name}${shortFlagHint(name) || suggestionSuffix(name, ["--help", "--version", "--format", "--state-dir"])}`,
-    "capcli --help",
-  );
-};
-
-function parseHelpVerb(argv: readonly string[]): MetaAction {
+function parseHelpVerb(argv: readonly string[]): ArgvAction {
   const scan = scanGlobalTokens(argv.slice(1));
   if (scan.version) throw contractError("--version cannot combine with help", "capcli --version");
   const extraFlag = scan.rest.find((token) => token.startsWith("-"));
@@ -246,279 +246,195 @@ function parseHelpVerb(argv: readonly string[]): MetaAction {
   return { kind: "help", verb: spec.verb, format: scan.format };
 }
 
-function parseVerbFirstMeta(argv: readonly string[]): MetaAction | undefined {
-  if (resolveCommandSpec(argv[0]) === undefined) return undefined;
-  const end = argv.indexOf("--");
-  const scanned = end === -1 ? argv : argv.slice(0, end);
-  if (scanned.some((token) => token === "--version" || token === "-V"))
-    throw contractError("--version takes no verb; usage: capcli --version [--format <compact|json|human>]", "capcli --version");
-  return { kind: "run", argv };
-}
-
-function parseHelpScan(argv: readonly string[], scan: GlobalScan): MetaAction {
-  const firstRest = scan.rest[0] ?? "";
-  if (!firstRest.startsWith("-") && resolveCommandSpec(firstRest) === undefined) return { kind: "run", argv };
-  if (!firstRest.startsWith("-") && scan.rest.length === 1)
-    return { kind: "help", verb: resolveCommandSpec(firstRest)?.verb, format: scan.format };
-  throw contractError(
-    `--help must be the only action flag besides --format; remove ${firstRest}`,
-    "capcli --help [--format <compact|json|human>]",
-  );
-}
-
-function parseRestMeta(scan: GlobalScan): MetaAction {
-  const first = scan.rest[0];
-  if (first === undefined || first.length === 0)
-    throw createCapcliError({
-      code: DiagCode.E_NEEDS_INPUT,
-      remedy: "missing <verb>; usage: capcli <verb> [args] [flags]",
-      culprit: "caller",
-      nextCommand: "capcli --help",
-    });
-  if (!first.startsWith("-")) throw unknownVerbError(first, "capcli --help");
-  const laterVerb = scan.rest.find((token) => resolveCommandSpec(token) !== undefined);
-  const flagName = first.includes("=") ? first.slice(0, first.indexOf("=")) : first;
-  const knownFlag = CLI_FLAG_SPECS.some((spec) => spec.cli_flag === flagName);
-  if (laterVerb !== undefined && knownFlag)
-    throw contractError(
-      `flag ${first} must come after the verb; only --format and --state-dir may precede it; usage: capcli ${laterVerb} ${first}`,
-      `capcli ${laterVerb} --help`,
-    );
-  throw unknownGlobalFlagError(first);
-}
-
-function parseScannedMeta(argv: readonly string[], scan: GlobalScan): MetaAction {
+function parseScannedMeta(scan: GlobalScan): ArgvAction {
   if (scan.help === true && scan.version) throw contractError("cannot supply both --help and --version", "capcli --help");
   if (scan.version && scan.rest.length > 0)
     throw contractError(
       `--version takes no verb or other flags besides --format; remove ${scan.rest[0]}`,
       "capcli --version [--format <compact|json|human>]",
     );
-  if (scan.help === true && scan.rest.length > 0) return parseHelpScan(argv, scan);
+  if (scan.help === true && scan.rest.length > 0) {
+    const first = scan.rest[0] ?? "";
+    if (!first.startsWith("-") && resolveCommandSpec(first) === undefined) throw unknownVerbError(first, "capcli --help");
+    if (!first.startsWith("-") && scan.rest.length === 1)
+      return { kind: "help", verb: resolveCommandSpec(first)?.verb, format: scan.format };
+    throw contractError(
+      `--help must be the only action flag besides --format; remove ${first}`,
+      "capcli --help [--format <compact|json|human>]",
+    );
+  }
   if (scan.help === true) return { kind: "help", format: scan.format };
   if (scan.version) return { kind: "version", format: scan.format };
-  return parseRestMeta(scan);
-}
-
-export function parseMetaAction(argv: readonly string[]): MetaAction {
-  if (argv.length === 0) return { kind: "help" };
-  if (argv[0] === "help") return parseHelpVerb(argv);
-  const verbFirst = parseVerbFirstMeta(argv);
-  if (verbFirst !== undefined) return verbFirst;
-  const normalized = normalizeGlobalPrefix(argv);
-  if (normalized !== undefined) return { kind: "run", argv: normalized };
-  return parseScannedMeta(argv, scanGlobalTokens(argv));
-}
-
-function globalPrefixStep(argv: readonly string[], idx: number): number {
-  const token = argv[idx] ?? "";
-  const eq = token.indexOf("=");
-  const name = flagNameOf(token);
-  if (token === "-h" || name === "--help") return 1;
-  if (!GLOBAL_VALUE_FLAGS.includes(name)) return 0;
-  const next = argv[idx + 1];
-  return eq === -1 && next !== undefined && !next.startsWith("--") ? 2 : 1;
+  const first = scan.rest[0];
+  if (first === undefined || first.length === 0)
+    throw createCapcliError({
+      code: DiagCode.E_NEEDS_INPUT,
+      remedy: "missing <verb>; usage: capcli <verb> [args] [flags]",
+      culprit: "caller",
+      next_command: "capcli --help",
+    });
+  if (!first.startsWith("-")) throw unknownVerbError(first, "capcli --help");
+  const laterVerb = scan.rest.find((token) => resolveCommandSpec(token) !== undefined);
+  const flagName = flagNameOf(first);
+  if (laterVerb !== undefined && CLI_FLAG_SPECS.some((spec) => spec.cli_flag === flagName))
+    throw contractError(
+      `flag ${first} must come after the verb; only --format and --state-dir may precede it; usage: capcli ${laterVerb} ${first}`,
+      `capcli ${laterVerb} --help`,
+    );
+  throw contractError(
+    `unknown flag ${flagName}${shortFlagHint(flagName) || suggestionSuffix(flagName, ["--help", "--version", "--format", "--state-dir"])}`,
+    "capcli --help",
+  );
 }
 
 function normalizeGlobalPrefix(argv: readonly string[]): readonly string[] | undefined {
-  const prefix: string[] = [];
   let idx = 0;
   for (;;) {
-    const step = globalPrefixStep(argv, idx);
-    if (step === 0) break;
-    prefix.push(...argv.slice(idx, idx + step));
-    idx += step;
+    const token = argv[idx] ?? "";
+    const name = flagNameOf(token);
+    if (token === "-h" || name === "--help") idx += 1;
+    else if (GLOBAL_VALUE_FLAGS.includes(name)) {
+      const next = argv[idx + 1];
+      idx += !token.includes("=") && next !== undefined && !next.startsWith("--") ? 2 : 1;
+    } else break;
   }
-  if (prefix.length === 0) return undefined;
-  const verbToken = argv[idx];
-  if (verbToken === undefined || resolveCommandSpec(verbToken) === undefined) return undefined;
-  return [verbToken, ...prefix, ...argv.slice(idx + 1)];
+  if (idx === 0 || resolveCommandSpec(argv[idx]) === undefined) return undefined;
+  return [argv[idx] ?? "", ...argv.slice(0, idx), ...argv.slice(idx + 1)];
 }
-
-interface ShellParseOptions {
-  readonly allowMissingRequired?: boolean | undefined;
-  readonly normalizeFlagValue?: ((verb: CapcliVerb, spec: CliFlagSpec, value: string) => string) | undefined;
-}
-
-export interface ShellInvocation {
-  readonly command: ParsedCommand;
-  readonly permitToken?: string | undefined;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly verb: CapcliVerb;
-  readonly positional: readonly string[];
-  readonly wireArgs: Readonly<Record<string, JcsValue>>;
-  readonly format?: OutputFormat | undefined;
-}
-
-interface ShellAcc {
-  readonly positional: readonly string[];
-  readonly wireArgs: Readonly<Record<string, JcsValue>>;
-  readonly format: OutputFormat | undefined;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly permitToken: string | undefined;
-  readonly rawOnly: boolean;
-  readonly seen: readonly string[];
-}
-
-const EMPTY_ACC: ShellAcc = {
-  positional: [],
-  wireArgs: {},
-  format: undefined,
-  headers: {},
-  permitToken: undefined,
-  rawOnly: false,
-  seen: [],
-};
-
-function throwUnknownFlag(verb: CapcliVerb, name: string): never {
-  const usage = `capcli ${verb} --help`;
-  const elsewhere = CLI_FLAG_SPECS.find((spec) => spec.cli_flag === name);
-  if (elsewhere !== undefined) {
-    const validOn = elsewhere.verbs === "universal" ? (elsewhere.universal_verbs?.join(", ") ?? "all verbs") : elsewhere.verbs.join(", ");
-    throw contractError(`flag ${name} is invalid for ${verb}; valid on: ${validOn}`, usage);
-  }
-  throw contractError(`unknown flag ${name}${suggestionSuffix(name, [...acceptedFlagsForVerb(verb), "--version"])}`, usage);
-}
-
-const nextHeadersForFlag = (
-  headers: Readonly<Record<string, string>>,
-  spec: CliFlagSpec,
-  val: string,
-): Readonly<Record<string, string>> => {
-  if (spec.cli_flag === "--format") return { ...headers, [TRANSPORT_HEADERS.EXPLICIT_FORMAT]: "1" };
-  return spec.header_key !== undefined ? { ...headers, [spec.header_key]: val } : headers;
-};
-
-interface ApplyTokenInput {
-  readonly verb: CapcliVerb;
-  readonly token: string;
-  readonly name: string;
-  readonly rawVal: string;
-  readonly acc: ShellAcc;
-  readonly opts: ShellParseOptions;
-}
-
-const resolveApplySpec = (input: ApplyTokenInput): CliFlagSpec => {
-  const spec = CLI_FLAG_SPECS.find(
-    (candidate) => candidate.wire_only !== true && candidate.cli_flag === input.name && specAppliesToVerb(candidate, input.verb),
-  );
-  if (spec === undefined) throwUnknownFlag(input.verb, input.name);
-  if (input.acc.seen.includes(input.name))
-    throw contractError(`repeated flag ${input.name}; supply it once`, `capcli ${input.verb} --help`);
-  return spec;
-};
 
 const ADDR_NORMALIZERS: Readonly<Record<string, (value: string) => string>> = {
-  "--rpc-addr": (value) => normalizeRpcAddrCore(value, { allowHttps: true }),
+  "--rpc-addr": (value) => normalizeRpcAddrCore(value, { allow_https: true }),
   "--webhook-addr": (value) => normalizeBindAddr("--webhook-addr", value),
   "--mcp-addr": (value) => normalizeBindAddr("--mcp-addr", value),
 };
 
-const normalizedFlagValue = (input: ApplyTokenInput, spec: CliFlagSpec): { readonly normalized: string; readonly wireVal: JcsValue } => {
-  const validated = validateCliFlagValueCore(spec, input.rawVal, input.verb);
-  const val = isArrayOf(validated) ? validated.join(",") : String(validated);
-  const normalize = input.opts.normalizeFlagValue;
-  const normalized = normalize !== undefined ? normalize(input.verb, spec, val) : (ADDR_NORMALIZERS[spec.cli_flag]?.(val) ?? val);
-  const wireVal = normalized === val ? validated : (coerceCliFlagValueCore(spec, normalized) ?? normalized);
-  return { normalized, wireVal };
-};
-
-function applyToken(input: ApplyTokenInput): ShellAcc {
-  const { token, name, acc } = input;
-  if (!token.startsWith("--")) return { ...acc, positional: [...acc.positional, token] };
-  const spec = resolveApplySpec(input);
-  const { normalized, wireVal } = normalizedFlagValue(input, spec);
-  return {
-    positional: acc.positional,
-    wireArgs: { ...acc.wireArgs, [spec.wire_key]: wireVal },
-    format: spec.cli_flag === "--format" && isOutputFormat(normalized) ? normalized : acc.format,
-    headers: nextHeadersForFlag(acc.headers, spec, normalized),
-    permitToken: spec.cli_flag === "--permit" ? normalized : acc.permitToken,
-    rawOnly: acc.rawOnly,
-    seen: [...acc.seen, name],
-  };
+function throwUnknownFlag(verb: CapcliVerb, name: string): never {
+  const elsewhere = CLI_FLAG_SPECS.find((spec) => spec.cli_flag === name);
+  if (elsewhere !== undefined) {
+    const validOn = elsewhere.verbs === "universal" ? (elsewhere.universal_verbs?.join(", ") ?? "all verbs") : elsewhere.verbs.join(", ");
+    throw contractError(`flag ${name} is invalid for ${verb}; valid on: ${validOn}`, `capcli ${verb} --help`);
+  }
+  throw contractError(
+    `unknown flag ${name}${suggestionSuffix(name, [...acceptedFlagsForVerb(verb), "--version"])}`,
+    `capcli ${verb} --help`,
+  );
 }
 
-const isPositionalToken = (acc: ShellAcc, token: string): boolean =>
-  acc.rawOnly || token === "-" || !token.startsWith("-") || /^-\d/.test(token);
+interface VerbAcc {
+  readonly positional: string[];
+  readonly wire: Record<string, JcsValue>;
+  readonly headers: Record<string, string>;
+  readonly seen: Set<string>;
+  format: OutputFormat | undefined;
+  permit_token: string | undefined;
+  raw_only: boolean;
+}
 
-function foldFlagToken(
-  argv: readonly string[],
-  idx: number,
-  verb: CapcliVerb,
-  acc: ShellAcc,
-  opts: ShellParseOptions,
-): readonly [ShellAcc, number] {
-  const token = argv[idx] ?? "";
-  if (token === "-h") return [applyToken({ verb, token: "--help", name: "--help", rawVal: "true", acc, opts }), 1];
-  if (!token.startsWith("--"))
-    throw contractError(
-      `unknown flag ${token}${shortFlagHint(token) || suggestionSuffix(token, ["--help", "--version"])}`,
-      `capcli ${verb} --help`,
-    );
-  const name = flagNameOf(token);
-  const spec = CLI_FLAG_SPECS.find(
+function flagSpecFor(verb: CapcliVerb, name: string): CliFlagSpec {
+  const spec: CliFlagSpec | undefined = CLI_FLAG_SPECS.find(
     (candidate) => candidate.wire_only !== true && candidate.cli_flag === name && specAppliesToVerb(candidate, verb),
   );
   if (spec === undefined) throwUnknownFlag(verb, name);
-  const { val, step } = readArgvFlagValue(argv, idx, name, spec.kind === "boolean" ? "boolean" : "value", "verb");
-  return [applyToken({ verb, token, name, rawVal: val, acc, opts }), step];
+  return spec;
 }
 
-function foldShellTokens(argv: readonly string[], verb: CapcliVerb, opts: ShellParseOptions): ShellAcc {
-  let acc = EMPTY_ACC;
+function applyFlag(verb: CapcliVerb, name: string, rawVal: string, acc: VerbAcc): void {
+  const spec = flagSpecFor(verb, name);
+  if (acc.seen.has(name)) throw contractError(`repeated flag ${name}; supply it once`, `capcli ${verb} --help`);
+  acc.seen.add(name);
+  const validated = validateCliFlagValueCore(spec, rawVal, verb);
+  const val = isArrayOf(validated) ? validated.join(",") : String(validated);
+  const normalized = ADDR_NORMALIZERS[spec.cli_flag]?.(val) ?? val;
+  acc.wire[spec.wire_key] = normalized === val ? validated : (coerceCliFlagValueCore(spec, normalized) ?? normalized);
+  if (spec.cli_flag === "--format" && isOutputFormat(normalized)) acc.format = normalized;
+  if (spec.cli_flag === "--permit") acc.permit_token = normalized;
+  if (spec.cli_flag === "--format") acc.headers[TRANSPORT_HEADERS.EXPLICIT_FORMAT] = "1";
+  else if (spec.header_key !== undefined) acc.headers[spec.header_key] = normalized;
+}
+
+function foldVerbTokens(argv: readonly string[], verb: CapcliVerb): VerbAcc {
+  const acc: VerbAcc = {
+    positional: [],
+    wire: {},
+    headers: {},
+    seen: new Set(),
+    format: undefined,
+    permit_token: undefined,
+    raw_only: false,
+  };
   for (let idx = 1; idx < argv.length; ) {
     const token = argv[idx];
     if (token === undefined) break;
-    if (!acc.rawOnly && token === "--") {
-      acc = { ...acc, rawOnly: true };
+    if (!acc.raw_only && token === "--") {
+      acc.raw_only = true;
       idx += 1;
-    } else if (isPositionalToken(acc, token)) {
-      acc = { ...acc, positional: [...acc.positional, token] };
+    } else if (acc.raw_only || token === "-" || !token.startsWith("-") || /^-\d/.test(token)) {
+      acc.positional.push(token);
       idx += 1;
+    } else if (token === "-h") {
+      applyFlag(verb, "--help", "true", acc);
+      idx += 1;
+    } else if (!token.startsWith("--")) {
+      throw contractError(
+        `unknown flag ${token}${shortFlagHint(token) || suggestionSuffix(token, ["--help", "--version"])}`,
+        `capcli ${verb} --help`,
+      );
     } else {
-      const [nextAcc, step] = foldFlagToken(argv, idx, verb, acc, opts);
-      acc = nextAcc;
+      const name = flagNameOf(token);
+      const spec = flagSpecFor(verb, name);
+      const { val, step } = readFlagValue(argv, idx, name, spec.kind === "boolean" ? "boolean" : "value", "verb");
+      applyFlag(verb, name, val, acc);
       idx += step;
     }
   }
   return acc;
 }
 
-function normalizeSubcommandPositionals(verb: CapcliVerb, raw: readonly string[]): readonly string[] {
-  const [p0, p1, ...rest] = raw;
-  if (verb === "permit" && p0 === "secret" && (p1 === "set" || p1 === "reload")) return [`secret-${p1}`, ...rest];
-  if (verb === "data" && p0 === "blob" && (p1 === "put" || p1 === "get")) return [`blob-${p1}`, ...rest];
-  return raw;
+const SYNC_WIRE_KEYS: readonly string[] = ["format", "since", "have", "repair", "fields", "budget", "after"];
+
+export function transportInputOf(
+  verb: CapcliVerb,
+  wire_args: Readonly<Record<string, JcsValue>>,
+  headers: Readonly<Record<string, string>>,
+  format: OutputFormat | undefined,
+): TransportInvocationInput | undefined {
+  const cmdSpec = CLI_COMMAND_SPECS.find((cmd) => cmd.verb === verb);
+  if (cmdSpec === undefined || (cmdSpec.kind !== "query" && cmdSpec.kind !== "mutate")) return undefined;
+  const excluded = new Set<string>([...SYNC_WIRE_KEYS, "permit"]);
+  for (const spec of CLI_FLAG_SPECS) {
+    if ((spec.header_key !== undefined || spec.cli_only === true) && specAppliesToVerb(spec, verb)) excluded.add(spec.wire_key);
+  }
+  const args: Record<string, JcsValue> = {};
+  for (const [key, value] of Object.entries(wire_args)) {
+    if (!excluded.has(key)) args[key] = value;
+  }
+  return {
+    command: verb,
+    args,
+    sync: { ...(format !== undefined ? { format } : {}), ...axisFlagFieldsCore(wire_args) },
+    traceId: "",
+    headers,
+  };
 }
 
-function resolveShellVerb(verbToken: string | undefined): CliCommandSpec {
-  const cmdSpec = resolveCommandSpec(verbToken);
-  if (cmdSpec !== undefined) return cmdSpec;
-  const valid = validVerbs();
-  if (verbToken === undefined || verbToken.length === 0)
-    throw createCapcliError({
-      code: DiagCode.E_NEEDS_INPUT,
-      remedy: `missing <verb>; usage: capcli <verb> [args] [flags]; valid verbs: ${valid.join(", ")}`,
-      culprit: "caller",
-      nextCommand: "capcli --help",
-    });
-  if (verbToken.startsWith("-"))
-    throw contractError(
-      `unknown flag ${verbToken}${shortFlagHint(verbToken) || suggestionSuffix(verbToken, ["--help", "--version", "--format", "--state-dir"])}`,
-      "capcli --help",
-    );
-  throw unknownVerbError(verbToken, "capcli --help");
+export function invocationWithWireArg(invocation: ClientInvocation, key: string, value: JcsValue): ClientInvocation {
+  const wire_args = { ...invocation.wire_args, [key]: value };
+  return {
+    ...invocation,
+    wire_args,
+    command: parsedCommandOfWireCore(invocation.verb, invocation.positional, wire_args),
+    transport: transportInputOf(invocation.verb, wire_args, invocation.headers, invocation.format),
+  };
 }
 
-function validateShellArgs(verb: CapcliVerb, wireArgs: JcsObject, headers: Readonly<Record<string, string>>, lenient: boolean): void {
-  if (verb === "up") validateUpTls(wireArgs);
+function validateVerbArgs(verb: CapcliVerb, wire: JcsObject, headers: Readonly<Record<string, string>>, lenient: boolean): void {
+  if (verb === "up") validateUpTls(wire);
   const cliOnlyKeys = new Set(
     CLI_FLAG_SPECS.filter((spec) => spec.cli_only === true && specAppliesToVerb(spec, verb)).map((spec) => spec.wire_key),
   );
   if (verb === "up") cliOnlyKeys.add("rpc_addr");
   const args: Record<string, JcsValue> = {};
-  for (const [key, value] of Object.entries(wireArgs)) {
+  for (const [key, value] of Object.entries(wire)) {
     if (!cliOnlyKeys.has(key)) args[key] = value;
   }
   try {
@@ -528,14 +444,44 @@ function validateShellArgs(verb: CapcliVerb, wireArgs: JcsObject, headers: Reado
   }
 }
 
-export function parseShellInvocation(argv: readonly string[], opts: ShellParseOptions = {}): ShellInvocation {
-  rejectBannedFlags(argv);
-  const cmdSpec = resolveShellVerb(argv[0]);
-  const acc = foldShellTokens(argv, cmdSpec.verb, opts);
-  const positional = resolveEmitPositionals(normalizeSubcommandPositionals(cmdSpec.verb, acc.positional), acc.wireArgs);
-  const openKeys = cmdSpec.positional_keys.filter((k) => acc.wireArgs[k] === undefined);
-  const mapped = positional.slice(0, openKeys.length).map((value, idx) => [openKeys[idx] ?? "", value] as const);
-  const wireArgs: Record<string, JcsValue> = { ...acc.wireArgs, ...fromEntries(mapped) };
+export function validateInvocation(invocation: ClientInvocation): void {
+  validateVerbArgs(invocation.verb, invocation.wire_args, invocation.headers, false);
+}
+
+function resolveVerbSpec(verbToken: string | undefined): CliCommandSpec {
+  const cmdSpec = resolveCommandSpec(verbToken);
+  if (cmdSpec !== undefined) return cmdSpec;
+  if (verbToken === undefined || verbToken.length === 0)
+    throw createCapcliError({
+      code: DiagCode.E_NEEDS_INPUT,
+      remedy: `missing <verb>; usage: capcli <verb> [args] [flags]; valid verbs: ${validVerbs().join(", ")}`,
+      culprit: "caller",
+      next_command: "capcli --help",
+    });
+  if (verbToken.startsWith("-"))
+    throw contractError(
+      `unknown flag ${verbToken}${shortFlagHint(verbToken) || suggestionSuffix(verbToken, ["--help", "--version", "--format", "--state-dir"])}`,
+      "capcli --help",
+    );
+  throw unknownVerbError(verbToken, "capcli --help");
+}
+
+function parseVerbInvocation(argv: readonly string[], opts: ParseArgvOptions): ClientInvocation {
+  const cmdSpec = resolveVerbSpec(argv[0]);
+  const acc = foldVerbTokens(argv, cmdSpec.verb);
+  const [p0, p1, ...restPos] = acc.positional;
+  const rawPositional =
+    cmdSpec.verb === "permit" && p0 === "secret" && (p1 === "set" || p1 === "reload")
+      ? [`secret-${p1}`, ...restPos]
+      : cmdSpec.verb === "data" && p0 === "blob" && (p1 === "put" || p1 === "get")
+        ? [`blob-${p1}`, ...restPos]
+        : acc.positional;
+  const positional = resolveEmitPositionals(rawPositional, acc.wire);
+  const openKeys = cmdSpec.positional_keys.filter((k) => acc.wire[k] === undefined);
+  const wire_args: Record<string, JcsValue> = {
+    ...acc.wire,
+    ...fromEntries(positional.slice(0, openKeys.length).map((value, idx) => [openKeys[idx] ?? "", value] as const)),
+  };
   const maxPositional =
     cmdSpec.verb === "inspect" || cmdSpec.verb === "verify" || cmdSpec.verb === "apply" ? 1 : cmdSpec.positional_keys.length;
   if (positional.length > maxPositional)
@@ -543,20 +489,40 @@ export function parseShellInvocation(argv: readonly string[], opts: ShellParseOp
       `unexpected positional argument ${JSON.stringify(positional[maxPositional])} for ${cmdSpec.verb}`,
       `capcli ${cmdSpec.verb} --help`,
     );
-  if (cmdSpec.verb === "emit" && acc.wireArgs["target"] !== undefined && positional.length > 1)
+  if (cmdSpec.verb === "emit" && acc.wire["target"] !== undefined && positional.length > 1)
     throw contractError(`unexpected positional argument ${JSON.stringify(positional[1])} for emit`, "capcli emit <target> [payload-json]");
-  validateShellArgs(cmdSpec.verb, wireArgs, acc.headers, opts.allowMissingRequired === true);
+  validateVerbArgs(cmdSpec.verb, wire_args, acc.headers, opts.allow_missing_required === true);
   return {
-    command: parsedCommandOfWireCore(cmdSpec.verb, positional, wireArgs),
-    permitToken: acc.permitToken,
-    headers: acc.headers,
     verb: cmdSpec.verb,
     positional,
-    wireArgs,
+    wire_args,
     format: acc.format,
+    permit_token: acc.permit_token,
+    headers: acc.headers,
+    command: parsedCommandOfWireCore(cmdSpec.verb, positional, wire_args),
+    transport: transportInputOf(cmdSpec.verb, wire_args, acc.headers, acc.format),
   };
 }
 
-export function validateShellInvocation(shell: ShellInvocation): void {
-  validateShellArgs(shell.verb, shell.wireArgs, shell.headers, false);
+export function parseArgv(argv: readonly string[], opts: ParseArgvOptions = {}): ArgvAction {
+  rejectBannedFlags(argv);
+  if (argv.length === 0) return { kind: "help" };
+  if (argv[0] === "help") return parseHelpVerb(argv);
+  let verbArgv: readonly string[] | undefined;
+  if (resolveCommandSpec(argv[0]) !== undefined) {
+    if (beforeDashDash(argv).some((token) => token === "--version" || token === "-V"))
+      throw contractError("--version takes no verb; usage: capcli --version [--format <compact|json|human>]", "capcli --version");
+    verbArgv = argv;
+  } else verbArgv = normalizeGlobalPrefix(argv);
+  if (verbArgv === undefined) return parseScannedMeta(scanGlobalTokens(argv));
+  const invocation = parseVerbInvocation(verbArgv, opts);
+  if (invocation.wire_args["help"] === true)
+    return {
+      kind: "help",
+      verb: invocation.verb,
+      format: invocation.format,
+      budget: typeof invocation.wire_args["budget"] === "number" ? invocation.wire_args["budget"] : undefined,
+      after: typeof invocation.wire_args["after"] === "string" ? invocation.wire_args["after"] : undefined,
+    };
+  return { kind: "run", invocation };
 }

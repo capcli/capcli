@@ -17,7 +17,7 @@ describe("worker c ext-sdk regressions", () => {
       .doc("taint")
       .mode("state")
       .source({ cells: ["note"], poison: "quarantine" })
-      .lifecycle({ open: () => null, onBatch: () => undefined })
+      .lifecycle({ open: () => null, on_batch: () => undefined })
       .views({
         search: {
           doc: "search",
@@ -51,7 +51,7 @@ describe("worker c ext-sdk regressions", () => {
       .mode("state")
       .source({ cells: ["note"], poison: "quarantine" })
       .limits({ max_query_ms: 10 })
-      .lifecycle({ open: () => null, onBatch: () => undefined })
+      .lifecycle({ open: () => null, on_batch: () => undefined })
       .views({
         search: {
           doc: "search",
@@ -87,7 +87,7 @@ describe("worker c ext-sdk regressions", () => {
       .source({ cells: ["note"], poison: "quarantine" })
       .lifecycle({
         open: () => rows,
-        onBatch: ({ handle, entries }) => {
+        on_batch: ({ handle, entries }) => {
           for (const entry of entries) {
             if (entry.kind !== "row") continue;
             if (entry.deleted_at !== null || entry.post_state === null) handle.delete(entry.partition_key);
@@ -137,8 +137,8 @@ describe("worker c ext-sdk regressions", () => {
       .limits({ checkpoint_every_ops: 100 })
       .lifecycle({
         open: () => null,
-        onBatch: () => undefined,
-        onCheckpoint: () => {
+        on_batch: () => undefined,
+        on_checkpoint: () => {
           cursorAtCheckpoint.push(transport.cursorText());
         },
       })
@@ -163,8 +163,8 @@ describe("worker c ext-sdk regressions", () => {
       .source({ cells: ["note"], poison: "quarantine" })
       .lifecycle({
         open: () => null,
-        onBatch: () => undefined,
-        onBundleChange: () => "noop" as const,
+        on_batch: () => undefined,
+        on_bundle_change: () => "noop" as const,
       })
       .views({
         search: {

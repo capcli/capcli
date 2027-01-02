@@ -19,16 +19,16 @@ describe("partition key grammar", () => {
   test("accepts entity-style partition keys", () => {
     expect(parseSignalTarget("escrow_order:ord_900.checkout_submitted")).toEqual({
       kind: "cell",
-      cellId: "escrow_order",
-      partitionKey: "ord_900",
-      msgName: "checkout_submitted",
+      cell_id: "escrow_order",
+      partition_key: "ord_900",
+      msg_name: "checkout_submitted",
     });
     expect(parseSignalTarget("escrow_order:ORD-1.checkout_submitted").kind).toBe("cell");
     expect(parseSignalTarget("escrow_order:ord.1.checkout_submitted")).toEqual({
       kind: "cell",
-      cellId: "escrow_order",
-      partitionKey: "ord.1",
-      msgName: "checkout_submitted",
+      cell_id: "escrow_order",
+      partition_key: "ord.1",
+      msg_name: "checkout_submitted",
     });
   });
 
@@ -67,9 +67,9 @@ describe("bind address and loopback", () => {
     for (const host of ["0.0.0.0", "192.168.1.1", "example.com", "localhost.evil.com", "::", "127.999.0.1"])
       expect(isLoopbackHost(host), host).toBe(false);
   });
-  test("parseBindAddrCore reports protocol and gates https on allowHttps", () => {
+  test("parseBindAddrCore reports protocol and gates https on allow_https", () => {
     expect(parseBindAddr("127.0.0.1:8080")).toEqual({ hostname: "127.0.0.1", port: 8080, path: "/", protocol: "http" });
-    expect(parseBindAddr("https://example.com:8443/hooks", { allowHttps: true }).protocol).toBe("https");
+    expect(parseBindAddr("https://example.com:8443/hooks", { allow_https: true }).protocol).toBe("https");
     expect(() => parseBindAddr("https://example.com:8443")).toThrow("unsupported rpc protocol");
   });
   test("BUNDLE_FILE_RE allows signature and vault refs, rejects other files", () => {
@@ -109,7 +109,7 @@ describe("rpc addr grammar", () => {
     expect(normalizeRpcAddrCore("127.0.0.1:9/rpc")).toBe("http://127.0.0.1:9/rpc");
     expect(normalizeRpcAddrCore("host:8080/x.sock")).toBe("http://host:8080/x.sock");
     expect(normalizeRpcAddrCore("[::1]:8080/x.sock")).toBe("http://[::1]:8080/x.sock");
-    expect(normalizeRpcAddrCore("https://example.com:8443/rpc", { allowHttps: true })).toBe("https://example.com:8443/rpc");
+    expect(normalizeRpcAddrCore("https://example.com:8443/rpc", { allow_https: true })).toBe("https://example.com:8443/rpc");
     expect(() => normalizeRpcAddrCore("https://example.com:8443/rpc")).toThrow("no query, fragment, or credentials");
   });
 

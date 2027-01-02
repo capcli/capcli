@@ -19,7 +19,8 @@
   },
   "dependencies": {
     "@capcli/protocol": "1.0.0",
-    "@capcli/runtime": "1.0.0"
+    "@capcli/runtime": "1.0.0",
+    "@capcli/wire": "1.0.0"
   },
   "exports": {
     ".": {

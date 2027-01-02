@@ -3,11 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodeIpcFrame } from "@capcli/protocol";
-import type { SqlScalar } from "@capcli/protocol";
-import { type SqliteSession, createIpcSocketTransport, encodeBase64, openSqliteDatabase } from "@capcli/runtime";
-import { createWireClient } from "@capcli/wire";
+import { type SqlScalar, type SqliteSession, createIpcSocketTransport, openSqliteDatabase } from "@capcli/runtime";
+import { createIpcFrameCodec, createWireClient } from "@capcli/wire";
 import { openSqlViewHandle, startSqlViewServer } from "../src/server.wire.js";
-import { bindViewScopeParamsCore, buildViewDefinitionCore, buildViewPaginationCore, sanitizeViewRowCore } from "../src/view.core.js";
+import { bindViewScopeParamsCore, buildViewDefinition, buildViewPaginationCore } from "../src/view.wire.js";
+import { sanitizeViewRow } from "../src/view.wire.js";
 
 const roots: string[] = [];
 const closers: Array<() => void> = [];
@@ -100,7 +100,13 @@ describe("socket wire transport", () => {
   test("serve + request round trip, cursor and quarantine files", async () => {
     const dir = makeDir();
     const sock = join(dir, "kernel.sock");
-    const transport = createIpcSocketTransport({ kernelSocketPath: sock, chanSocketPath: sock, dataDir: dir, token: "tok1" });
+    const transport = createIpcSocketTransport({
+      codec: createIpcFrameCodec(),
+      kernelSocketPath: sock,
+      chanSocketPath: sock,
+      dataDir: dir,
+      token: "tok1",
+    });
     const server = await transport.serve(async (frame) => frame);
     try {
       const frame = encodeIpcFrame({ id: "1", method: "health", params: {} });
@@ -120,13 +126,18 @@ describe("socket wire transport", () => {
   });
   test("request to missing socket rejects", async () => {
     const dir = makeDir();
-    const transport = createIpcSocketTransport({ kernelSocketPath: join(dir, "missing.sock"), dataDir: dir });
+    const transport = createIpcSocketTransport({ codec: createIpcFrameCodec(), kernelSocketPath: join(dir, "missing.sock"), dataDir: dir });
     await expect(transport.request(encodeIpcFrame({ id: "1", method: "health", params: {} }))).rejects.toThrow();
   });
   test("kernel client over served socket", async () => {
     const dir = makeDir();
     const sock = join(dir, "kernel.sock");
-    const transport = createIpcSocketTransport({ kernelSocketPath: sock, chanSocketPath: sock, dataDir: dir });
+    const transport = createIpcSocketTransport({
+      codec: createIpcFrameCodec(),
+      kernelSocketPath: sock,
+      chanSocketPath: sock,
+      dataDir: dir,
+    });
     const server = await transport.serve(async () =>
       encodeIpcFrame({
         id: "1",
@@ -143,10 +154,12 @@ describe("socket wire transport", () => {
       }),
     );
     try {
-      const client = createWireClient(createIpcSocketTransport({ kernelSocketPath: sock, dataDir: dir, token: "tok1" }));
+      const client = createWireClient(
+        createIpcSocketTransport({ codec: createIpcFrameCodec(), kernelSocketPath: sock, dataDir: dir, token: "tok1" }),
+      );
       const health = await client.health();
       expect(health.ok).toBe(true);
-      const bare = createWireClient(createIpcSocketTransport({ kernelSocketPath: sock, dataDir: dir }));
+      const bare = createWireClient(createIpcSocketTransport({ codec: createIpcFrameCodec(), kernelSocketPath: sock, dataDir: dir }));
       expect((await bare.health()).status).toBe("up");
     } finally {
       await server.stop();
@@ -164,9 +177,9 @@ describe("view core helpers", () => {
     secret_cols: [],
     root_only: false,
   };
-  test("buildViewDefinitionCore", () => {
-    expect(buildViewDefinitionCore("v1", "SELECT 1", entry)).toEqual({ id: "v1", sql: "SELECT 1", ...entry });
-    expect(() => buildViewDefinitionCore("", "SELECT 1", entry)).toThrow("invalid view definition");
+  test("buildViewDefinition", () => {
+    expect(buildViewDefinition("v1", "SELECT 1", entry)).toEqual({ id: "v1", sql: "SELECT 1", ...entry });
+    expect(() => buildViewDefinition("", "SELECT 1", entry)).toThrow("invalid view definition");
   });
   test("param type checks incl json/boolean/string/null and primitive guard", () => {
     const declared = [
@@ -186,15 +199,12 @@ describe("view core helpers", () => {
     expect(() => buildViewPaginationCore([], 0, "id")).toThrow("positive int");
     expect(() => buildViewPaginationCore([], 1.5, "id")).toThrow("positive int");
     const scalars: Record<string, SqlScalar> = JSON.parse('{"s":"x","n":5,"b":true,"z":null}');
-    const row = sanitizeViewRowCore(
-      {
-        ...scalars,
-        blob: new Uint8Array([104, 105]),
-        big: 42n,
-        huge: 9_007_199_254_740_993n,
-      },
-      encodeBase64,
-    );
+    const row = sanitizeViewRow({
+      ...scalars,
+      blob: new Uint8Array([104, 105]),
+      big: 42n,
+      huge: 9_007_199_254_740_993n,
+    });
     expect(row["s"]).toBe("x");
     expect(row["n"]).toBe(5);
     expect(row["b"]).toBe(true);

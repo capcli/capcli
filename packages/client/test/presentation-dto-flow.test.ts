@@ -88,7 +88,7 @@ const corr: InspectCorrResult = {
 const roundTripData = (data: JcsObject): JcsObject => {
   const encoded = encodeTransportResult({
     outcome: "OK",
-    exitCode: 0,
+    exit_code: 0,
     frame: { kind: "snapshot", token: null, text: "rendered", json: JSON.stringify(data) },
   });
   const decoded = decodeTransportResult(JSON.stringify(encoded));
@@ -117,10 +117,10 @@ describe("canonical presentation DTO field flow", () => {
     const result: VerbResult = {
       ok: true,
       verb: "inspect",
-      stateModified: false,
+      state_modified: false,
       data,
       presentation: { kind: "inspect_cell", value: inspectCell },
-      nextCommand: "capcli status --caps",
+      next_command: "capcli status --caps",
     };
     const text = formatSurfaceResult(result, false, width);
     for (const fragment of [
@@ -144,10 +144,10 @@ describe("canonical presentation DTO field flow", () => {
     const result: VerbResult = {
       ok: true,
       verb: "status",
-      stateModified: false,
+      state_modified: false,
       data,
       presentation: { kind: "caps", value: caps },
-      nextCommand: "capcli inspect pending_applies",
+      next_command: "capcli inspect pending_applies",
     };
     const text = formatSurfaceResult(result, false, width);
     expect(text).toContain("pending_apply apply_1  pending  additive_surface  env=prod  by=human_1");
@@ -160,10 +160,10 @@ describe("canonical presentation DTO field flow", () => {
     const result: VerbResult = {
       ok: true,
       verb: "inspect",
-      stateModified: false,
+      state_modified: false,
       data,
       presentation: { kind: "inspect_corr", value: corr },
-      nextCommand: "capcli status --caps",
+      next_command: "capcli status --caps",
     };
     const text = formatSurfaceResult(result, false, width);
     expect(text).toContain("1 signals, 1 pending");

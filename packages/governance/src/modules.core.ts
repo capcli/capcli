@@ -1,27 +1,29 @@
 import {
+  CapcliDomainError,
   DiagCode,
   type Diagnostic,
+  type DiagnosticCode,
+  type DiagnosticOptions,
   type EntityVisibility,
-  MODULE_SOURCE_DIRS,
   type ModuleManifestEntry,
   type RegistryJson,
   type SchemaNode,
   cmpLex,
-  createCapcliError,
   createDiagnostic,
+  failCore,
   isModuleIdCore,
   isModuleIdQualifiedCore,
+  isModuleSourcePath,
   objectEntries,
-  sha256BytesHexPure,
-  utf8Bytes,
 } from "@capcli/protocol";
 
-export type ModuleExportKind = "cells" | "views" | "external_views" | "resources";
+export const diagCore = (code: DiagnosticCode, remedy: string, extra?: DiagnosticOptions): Diagnostic =>
+  createDiagnostic({ code, remedy, culprit: extra?.culprit ?? "cell", ...extra });
 
-export interface ModuleDigestEntry {
-  readonly rel_path: string;
-  readonly bytes: Uint8Array;
-}
+export const toStageDiagnosticCore = (err: Error | string, fallbackCode: DiagnosticCode): Diagnostic =>
+  err instanceof CapcliDomainError ? err.diagnostic : diagCore(fallbackCode, String(err));
+
+type ModuleExportKind = "cells" | "views" | "external_views" | "resources";
 
 interface ModulePathClass {
   readonly module_id: string;
@@ -37,8 +39,7 @@ export function classifyModulePathCore(relPath: string): ModulePathClass | null 
   if (moduleId === undefined || segments.length < 3 || !isModuleIdCore(moduleId)) return null;
   const inner = segments.slice(2).join("/");
   const head = segments[2] ?? "";
-  const source =
-    (MODULE_SOURCE_DIRS.includes(head) && segments.length > 3) || (head === "contracts" && segments[3] === "views" && segments.length > 4);
+  const source = isModuleSourcePath(relPath);
   const excluded = head === "extensions" || inner === "tsconfig.json";
   return { module_id: moduleId, inner_path: inner, source, excluded };
 }
@@ -51,39 +52,6 @@ export function moduleOwnerOfPathCore(relPath: string): string | undefined {
   if (moduleId === undefined || !isModuleIdCore(moduleId)) return undefined;
   if (segments.length < modulesAt + 4) return undefined;
   return moduleId;
-}
-
-const normalizeLfBytes = (bytes: Uint8Array): Uint8Array => {
-  const out: number[] = [];
-  for (let i = 0; i < bytes.length; i += 1) {
-    const byte = bytes[i] ?? 0;
-    if (byte === 0x0d) {
-      out.push(0x0a);
-      if (bytes[i + 1] === 0x0a) i += 1;
-    } else {
-      out.push(byte);
-    }
-  }
-  return Uint8Array.from(out);
-};
-
-export function computeModuleDigestCore(entries: readonly ModuleDigestEntry[]): string {
-  const sorted = [...entries].sort((a, b) => cmpLex(a.rel_path, b.rel_path));
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (const entry of sorted) {
-    const body = normalizeLfBytes(entry.bytes);
-    const header = utf8Bytes(`${entry.rel_path}\n${body.byteLength}\n`);
-    chunks.push(header, body, utf8Bytes("\n"));
-    total += header.byteLength + body.byteLength + 1;
-  }
-  const joined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    joined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return sha256BytesHexPure(joined);
 }
 
 export interface ModuleIndexCore {
@@ -126,9 +94,8 @@ export function isPrivateModuleEntityCore(
   entityKey: string,
   callerModule: string | undefined,
 ): boolean {
-  const head = kind === "external_views" ? (entityKey.split(".")[0] ?? "") : entityKey;
-  const namespace = qualifiedModuleOfCore(head);
-  if (namespace === undefined || !index.by_id.has(namespace)) return false;
+  const namespace = ownerModuleOfCore(index, kind, entityKey);
+  if (namespace === undefined) return false;
   if (index.exports[kind].has(entityKey)) return false;
   return callerModule !== namespace;
 }
@@ -292,7 +259,7 @@ export const prefetchSlotsCore = (prefetch: PrefetchMapCore | undefined): readon
 
 export function assertNoDiagsCore(diags: readonly Diagnostic[]): void {
   const diag = diags[0];
-  if (diag !== undefined) throw createCapcliError({ code: diag.code, remedy: diag.remedy, culprit: "cell" });
+  if (diag !== undefined) failCore(diag.code, diag.remedy, "cell");
 }
 
 const checkCellScopeCore = (index: ModuleIndexCore, registry: RegistryJson, cellId: string): readonly Diagnostic[] => {
@@ -388,7 +355,7 @@ export function checkModuleScopeCore(
       .sort(cmpLex)
       .flatMap((resourceId) => checkResourceScopeCore(index, registry, resourceId, resourceOwners[resourceId])),
     ...objectEntries(registry.views).flatMap(([viewId, view]) =>
-      view.key_cell !== undefined && isPrivateModuleEntityCore(index, "cells", view.key_cell, view.module)
+      view.key_cell !== undefined && isPrivateModuleEntityCore(index, "cells", view.key_cell, ownerModuleOfCore(index, "views", viewId))
         ? [scopeDiagCore(`view ${viewId} key_cell references private module cell ${view.key_cell}`)]
         : [],
     ),
@@ -434,23 +401,33 @@ export function deriveStampCore(
   return { module: ownerModule, visibility };
 }
 
-export function checkSelfDeclaredStampCore(
-  label: string,
-  declared: { readonly module?: string | undefined; readonly visibility?: EntityVisibility | undefined },
-  derived: EntityStampCore | undefined,
-): readonly Diagnostic[] {
-  if (declared.module === undefined && declared.visibility === undefined) return [];
-  if (derived === undefined)
-    return [
-      compileDiagCore(
-        `${label} self-declares module/visibility outside a module; visibility derives solely from system.manifest modules[].exports`,
-      ),
-    ];
-  if (declared.module !== derived.module || declared.visibility !== derived.visibility)
-    return [
-      compileDiagCore(
-        `${label} self-declared module/visibility ${declared.module ?? "none"}/${declared.visibility ?? "none"} contradicts system.manifest modules[].exports ${derived.module}/${derived.visibility}`,
-      ),
-    ];
-  return [];
+function ownerModuleOfCore(index: ModuleIndexCore, kind: ModuleExportKind, entityKey: string): string | undefined {
+  const head = kind === "external_views" ? (entityKey.split(".")[0] ?? "") : entityKey;
+  const namespace = qualifiedModuleOfCore(head);
+  return namespace !== undefined && index.by_id.has(namespace) ? namespace : undefined;
+}
+
+export function stampOfCore(index: ModuleIndexCore, kind: ModuleExportKind, entityKey: string): EntityStampCore | undefined {
+  return deriveStampCore(index, kind, entityKey, ownerModuleOfCore(index, kind, entityKey));
+}
+
+export function stampOfRegistryCore(registry: RegistryJson | null, kind: ModuleExportKind, entityKey: string): EntityStampCore | undefined {
+  if (registry === null) return undefined;
+  const index = buildModuleIndexCore(registry.modules);
+  const derived = stampOfCore(index, kind, entityKey);
+  if (derived !== undefined) return derived;
+  const cell = kind === "cells" ? registry.cells[entityKey] : undefined;
+  return cell?.module === undefined ? undefined : { module: cell.module, visibility: cell.visibility ?? "private" };
+}
+
+export function entityVisibleCore(
+  index: ModuleIndexCore,
+  audience: { readonly kind: "public" } | { readonly kind: "module"; readonly module_id: string },
+  kind: ModuleExportKind,
+  entityKey: string,
+): boolean {
+  const stamp = stampOfCore(index, kind, entityKey);
+  if (stamp === undefined) return true;
+  if (audience.kind === "module" && audience.module_id === stamp.module) return true;
+  return stamp.visibility === "public";
 }

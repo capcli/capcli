@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { declaredModuleSpecifier } from "./gate/ast-shared.core.js";
 import { ALLOWED_WORKSPACE_DEPS, PACKAGE_TIER_RANK } from "./gate/types.core.js";
 import { packPackage } from "./pack-packages.wire.js";
 import {
@@ -81,12 +82,8 @@ function bareSpecifiersOf(text: string, file: string): string[] {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true);
   const specs: string[] = [];
   const visit = (node: ts.Node): void => {
-    if (
-      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-      node.moduleSpecifier !== undefined &&
-      ts.isStringLiteral(node.moduleSpecifier)
-    )
-      specs.push(node.moduleSpecifier.text);
+    const declared = declaredModuleSpecifier(node);
+    if (declared !== undefined) specs.push(declared.text);
     else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       const arg = node.arguments[0];
       if (arg !== undefined && ts.isStringLiteral(arg)) specs.push(arg.text);
@@ -262,7 +259,7 @@ function installGraphSmoke(name: string, tarballs: ReadonlyMap<string, string>, 
 }
 
 function checkEngineGraph(tarballs: ReadonlyMap<string, string>): void {
-  const dir = installGraphSmoke("engine", tarballs, ["protocol", "sdk", "runtime", "engine"]);
+  const dir = installGraphSmoke("engine", tarballs, ["protocol", "sdk", "runtime", "wire", "engine"]);
   const installed = readdirSync(join(dir, "node_modules", "@capcli"));
   for (const banned of ["client", "governance", "surface", "cli"]) {
     if (installed.includes(banned)) fail(`engine install graph contains @capcli/${banned}`);

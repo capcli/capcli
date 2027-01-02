@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DiagCode } from "@capcli/protocol";
 import type { WaitOutcome } from "@capcli/protocol";
-import { type WaitSignalRow, classifyWaitOutcomeCore } from "../src/wait-outcome.core.js";
+import { type WaitSignalRow, classifyWaitOutcomeCore } from "../src/log.wire.js";
 
 const row = (id: string, status: string, overrides: Partial<WaitSignalRow> = {}): WaitSignalRow => ({
   id,

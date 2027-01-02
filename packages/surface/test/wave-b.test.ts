@@ -13,8 +13,8 @@ import {
   pickJsonField,
 } from "@capcli/protocol";
 import { resolveStaticInspectTargetCore } from "../src/inspect.core.js";
+import { statusBlockingReasons } from "../src/projection.wire.js";
 import { startRpcSocketServer } from "../src/rpc-socket.wire.js";
-import { statusBlockingReasons } from "../src/status-verb.wire.js";
 
 import { openSyncCacheDb } from "../src/sync-cache.wire.js";
 import { buildSyncDbConfig } from "../src/sync.core.js";
@@ -34,10 +34,9 @@ describe("pick over full frame with numeric segments", () => {
   const result: VerbResult = {
     ok: true,
     verb: "query",
-    stateModified: false,
+    state_modified: false,
     data: { view: "starter" },
-    entities: [{ id: "row1", partition_key: "pk1" }],
-    syncFrame: {
+    sync_frame: {
       kind: "snapshot",
       token: "tok:5",
       text: "",
@@ -50,7 +49,7 @@ describe("pick over full frame with numeric segments", () => {
         view: "starter",
       }),
     },
-    nextCommand: "capcli status",
+    next_command: "capcli status",
   };
   test("items.0.partition_key traverses arrays", () => {
     expect(pickJsonField(pickSourceOf(result), "items.0.partition_key")).toBe("pk1");
@@ -163,17 +162,17 @@ describe("sync cache empty and foreign rebuild", () => {
     const base: VerbResult = {
       ok: true,
       verb: "query",
-      stateModified: false,
+      state_modified: false,
       data: { view: "starter" },
-      syncFrame: { kind: "snapshot", token: "t", text: "", json: JSON.stringify({ view: "starter" }) },
-      nextCommand: "capcli status",
+      sync_frame: { kind: "snapshot", token: "t", text: "", json: JSON.stringify({ view: "starter" }) },
+      next_command: "capcli status",
     };
     const once = withSyncCacheRebuildOutcome(deps, base);
     const rebuilt = once.data["sync_cache_rebuilt"];
     const quarantinePath = isJcsObject(rebuilt) && typeof rebuilt["quarantine_path"] === "string" ? rebuilt["quarantine_path"] : "";
     expect(existsSync(quarantinePath)).toBe(true);
     expect(rebuilt).toEqual({ reason: "empty_file", quarantine_path: quarantinePath });
-    const frame = parseJcs(once.syncFrame?.json ?? "{}");
+    const frame = parseJcs(once.sync_frame?.json ?? "{}");
     expect(isJcsObject(frame) ? frame["sync_cache_rebuilt"] : null).toEqual({
       reason: "empty_file",
       quarantine_path: quarantinePath,

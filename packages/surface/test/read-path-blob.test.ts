@@ -3,10 +3,10 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getDefaultViewEntryCore } from "@capcli/governance";
 import { DiagCode, type ViewSpec, assertBlobMimeMatches } from "@capcli/protocol";
-import { readFileBytes, readWorktreeBlobBytes } from "@capcli/runtime";
-import { parseAfterCursorCore } from "../src/args.core.js";
-import { getDefaultViewEntryCore } from "../src/default-views.core.js";
+import { readBlobSource, readFileBytes } from "@capcli/runtime";
+import { parseAfterCursorCore } from "../src/policy.core.js";
 import { mergeFenceFieldsCore, scalarFenceColsCore } from "../src/sync.core.js";
 import { receiptOutResult } from "../src/transport.wire.js";
 
@@ -61,7 +61,7 @@ describe("blob source regular-file enforcement", () => {
       expect(() => readFileBytes(join(dir, "subdir"))).toThrow(/not a regular file/);
       if (process.platform !== "win32") {
         expect(spawnSync("mkfifo", [join(dir, "pipe.pdf")]).status).toBe(0);
-        expect(() => readWorktreeBlobBytes("pipe.pdf", dir)).toThrow(/not a regular file/);
+        expect(() => readBlobSource(dir, "pipe.pdf")).toThrow(/not a regular file/);
         expect(() => readFileBytes(join(dir, "pipe.pdf"))).toThrow(/not a regular file/);
       }
       let linked = false;
@@ -71,15 +71,15 @@ describe("blob source regular-file enforcement", () => {
       } catch (err) {
         if (process.platform !== "win32") throw err;
       }
-      if (linked) expect(() => readWorktreeBlobBytes("link.pdf", dir)).toThrow(/symlink forbidden/);
+      if (linked) expect(() => readBlobSource(dir, "link.pdf")).toThrow(/symlink forbidden/);
       else {
         symlinkSync(outside, join(dir, "linkdir"), "junction");
-        expect(() => readWorktreeBlobBytes("linkdir/secret.pdf", dir)).toThrow(/escapes the workspace|symlink forbidden/);
+        expect(() => readBlobSource(dir, "linkdir/secret.pdf")).toThrow(/escapes the workspace|symlink forbidden/);
       }
-      expect(() => readWorktreeBlobBytes("/etc/passwd", dir)).toThrow(/relative path/);
-      expect(() => readWorktreeBlobBytes("C:\\Windows\\win.ini", dir)).toThrow(/relative path/);
-      expect(() => readWorktreeBlobBytes("../outside.pdf", dir)).toThrow(/relative path/);
-      expect(readWorktreeBlobBytes("real.pdf", dir).byteLength).toBeGreaterThan(0);
+      expect(() => readBlobSource(dir, "/etc/passwd")).toThrow(/absolute paths outside the workspace/);
+      expect(() => readBlobSource(dir, "C:\\Windows\\win.ini")).toThrow(/relative path|absolute paths/);
+      expect(() => readBlobSource(dir, "../outside.pdf")).toThrow(/relative path|\.\.\/ paths/);
+      expect(readBlobSource(dir, "real.pdf").byteLength).toBeGreaterThan(0);
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       rmSync(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -132,22 +132,22 @@ describe("out receipt replaces delivered payload locally", () => {
   const result = {
     ok: true as const,
     verb: "inspect" as const,
-    stateModified: false,
+    state_modified: false,
     data: { view: "cell_state" },
-    entities: [{ partition_key: "ord_big" }],
-    syncFrame: { kind: "snapshot" as const, token: "tok:1", text: "huge", json: '{"huge":true}' },
-    nextCommand: "capcli status",
+    render_entities: [{ partition_key: "ord_big" }],
+    sync_frame: { kind: "snapshot" as const, token: "tok:1", text: "huge", json: '{"huge":true}' },
+    next_command: "capcli status",
   };
   test("local out delivers receipt only, preserving sync token in json", () => {
     const receipt = receiptOutResult(result, { out: "big.json" }, false);
     expect(receipt.data).toEqual({ out: "big.json" });
-    expect(receipt.entities).toBeUndefined();
-    expect(receipt.syncFrame?.text).toBe('out="big.json"');
-    expect(JSON.parse(receipt.syncFrame?.json ?? "{}")).toEqual({ out: "big.json", token: "tok:1" });
+    expect(receipt.render_entities).toBeUndefined();
+    expect(receipt.sync_frame?.text).toBe('out="big.json"');
+    expect(JSON.parse(receipt.sync_frame?.json ?? "{}")).toEqual({ out: "big.json", token: "tok:1" });
   });
   test("remote mode and failures keep the full frame for transport/stdout error handling", () => {
     expect(receiptOutResult(result, { out: "big.json" }, true)).toBe(result);
-    const failed = { ...result, ok: false as const, failure: { code: DiagCode.E_WAIT_PARKED, exitCode: 6 as const, remedy: "parked" } };
+    const failed = { ...result, ok: false as const, failure: { code: DiagCode.E_WAIT_PARKED, exit_code: 6 as const, remedy: "parked" } };
     expect(receiptOutResult(failed, { out: "big.json" }, false)).toBe(failed);
     expect(receiptOutResult(result, {}, false)).toBe(result);
   });

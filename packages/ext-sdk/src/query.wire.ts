@@ -16,9 +16,9 @@ import {
 } from "@capcli/protocol";
 import type { QueryCtx, QueryState, ResolvedLimits, ResolvedViewDef, ViewExtensionSpec, ViewQueryOutput } from "./ext.types.js";
 
-const cursorOfRow = (def: ResolvedViewDef, row: JcsObject): string | undefined => {
-  if (def.cursorOf !== undefined) {
-    const cursor = def.cursorOf(row);
+const cursorFromRow = (def: ResolvedViewDef, row: JcsObject): string | undefined => {
+  if (def.cursor_of !== undefined) {
+    const cursor = def.cursor_of(row);
     return typeof cursor === "string" && cursor.length > 0 ? cursor : undefined;
   }
   if (def.key !== undefined) {
@@ -108,8 +108,8 @@ const nextCursorOf = (
   const declared: unknown = output.next_cursor;
   if (typeof declared === "string" && declared.length > 0) return declared;
   const last: JcsObject | undefined = items[items.length - 1];
-  const derived = last === undefined ? undefined : cursorOfRow(def, last);
-  if (derived === undefined) contractFail(`view ${viewLabel(req)} cannot derive next_cursor from key/cursorOf/next_cursor`);
+  const derived = last === undefined ? undefined : cursorFromRow(def, last);
+  if (derived === undefined) contractFail(`view ${viewLabel(req)} cannot derive next_cursor from key/cursor_of/next_cursor`);
   return derived;
 };
 

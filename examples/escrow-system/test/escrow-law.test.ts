@@ -27,8 +27,8 @@ const jcsValue = (value: unknown): JcsValue => {
   throw new Error(`value of type ${typeof value} is not a JCS value`);
 };
 
-const fraudCtx = (partitionKey: string): EscrowOrderCtx => {
-  const corrId = "corr_law_test";
+const fraudCtx = (partition_key: string): EscrowOrderCtx => {
+  const corr_id = "corr_law_test";
   const ts = 0;
   const logs: string[] = [];
   let uuidSeq = 0;
@@ -37,62 +37,62 @@ const fraudCtx = (partitionKey: string): EscrowOrderCtx => {
     return value;
   };
   const routeSelf = (target: string): string =>
-    partitionKey.length > 0 && target.startsWith("escrow_order.")
-      ? `escrow_order:${partitionKey}.${target.slice("escrow_order.".length)}`
+    partition_key.length > 0 && target.startsWith("escrow_order.")
+      ? `escrow_order:${partition_key}.${target.slice("escrow_order.".length)}`
       : target;
   const makeSend = (target: string, payload: unknown, opts?: CellSendOptions): Effect => {
     let resolved = target;
-    if (opts?.partitionKey !== undefined) {
+    if (opts?.partition_key !== undefined) {
       const dot = target.indexOf(".");
       const cellId = dot === -1 ? target : target.slice(0, dot);
       const msgName = dot === -1 ? "" : target.slice(dot + 1);
       if (cellId === "topic" || cellId.includes(":") || msgName.length === 0 || msgName.includes(".")) {
-        throw new Error(`invalid partitionKey override for ${target}`);
+        throw new Error(`invalid partition_key override for ${target}`);
       }
-      resolved = `${cellId}:${nonEmpty(opts.partitionKey, "send partitionKey")}.${msgName}`;
+      resolved = `${cellId}:${nonEmpty(opts.partition_key, "send partition_key")}.${msgName}`;
     }
-    if (opts?.deliverAt !== undefined && !Number.isFinite(opts.deliverAt)) throw new Error("deliverAt must be finite");
+    if (opts?.deliver_at !== undefined && !Number.isFinite(opts.deliver_at)) throw new Error("deliver_at must be finite");
     return {
       kind: "Send",
       target: resolved,
       payload: jcsValue(payload),
-      ...(opts?.deliverAt !== undefined ? { deliver_at: opts.deliverAt } : {}),
-      ...(opts?.replyTo !== undefined ? { reply_to: routeSelf(opts.replyTo) } : {}),
-      ...(opts?.cancelKey !== undefined ? { cancel_key: nonEmpty(opts.cancelKey, "cancelKey") } : {}),
-      ...(opts?.dedupKey !== undefined ? { dedup_key: nonEmpty(opts.dedupKey, "dedupKey") } : {}),
+      ...(opts?.deliver_at !== undefined ? { deliver_at: opts.deliver_at } : {}),
+      ...(opts?.reply_to !== undefined ? { reply_to: routeSelf(opts.reply_to) } : {}),
+      ...(opts?.cancel_key !== undefined ? { cancel_key: nonEmpty(opts.cancel_key, "cancel_key") } : {}),
+      ...(opts?.dedup_key !== undefined ? { dedup_key: nonEmpty(opts.dedup_key, "dedup_key") } : {}),
       ...(opts?.precondition !== undefined ? { precondition: opts.precondition } : {}),
     };
   };
-  const makeCancel = (matchKind: "cancel_key" | "corr_id", matchValue: string): Effect => ({
+  const makeCancel = (match_kind: "cancel_key" | "corr_id", match_value: string): Effect => ({
     kind: "Cancel",
-    match_kind: matchKind,
-    match_value: nonEmpty(matchValue, matchKind === "cancel_key" ? "cancelKey" : "corrId"),
+    match_kind,
+    match_value: nonEmpty(match_value, match_kind),
   });
-  const makeIo = (resourceId: string, op: string, request: unknown, replyTo: string): Effect => ({
+  const makeIo = (resource_id: string, op: string, request: unknown, reply_to: string): Effect => ({
     kind: "Io",
-    resource_id: nonEmpty(resourceId, "io resourceId"),
+    resource_id: nonEmpty(resource_id, "resource_id"),
     op: nonEmpty(op, "io op"),
     request: jcsValue(request),
-    reply_to: routeSelf(replyTo),
+    reply_to: routeSelf(reply_to),
   });
-  const makeAwaitTimeout = (slot: string, delayMs: number, onTimeout: string, payload: unknown): readonly Effect[] => {
-    if (!Number.isFinite(delayMs) || delayMs < 0) throw new Error("timeout delayMs must be >= 0");
-    return [makeCancel("cancel_key", slot), makeSend(routeSelf(onTimeout), payload, { deliverAt: ts + delayMs, cancelKey: slot })];
+  const makeAwaitTimeout = (slot: string, delay_ms: number, on_timeout: string, payload: unknown): readonly Effect[] => {
+    if (!Number.isFinite(delay_ms) || delay_ms < 0) throw new Error("timeout delay_ms must be >= 0");
+    return [makeCancel("cancel_key", slot), makeSend(routeSelf(on_timeout), payload, { deliver_at: ts + delay_ms, cancel_key: slot })];
   };
   const withTimeout = (
     first: Effect,
     opts: CellAwaitIoOptions<`escrow_order.${EscrowSelfMsg}`> | CellAwaitSendOptions<`escrow_order.${EscrowSelfMsg}`>,
   ): readonly Effect[] => [
     first,
-    ...(opts.timeoutSlot !== undefined ? makeAwaitTimeout(opts.timeoutSlot, opts.timeoutMs, opts.onTimeout, opts.timeoutPayload) : []),
+    ...(opts.timeout_slot !== undefined ? makeAwaitTimeout(opts.timeout_slot, opts.timeout_ms, opts.on_timeout, opts.timeout_payload) : []),
   ];
   return {
     ts,
-    scopeKey: "tenant_acme",
+    scope_key: "tenant_acme",
     taint: "clean",
-    corrId,
+    corr_id,
     epoch: 0,
-    partitionKey,
+    partition_key,
     uuid: () => {
       const seq = uuidSeq;
       uuidSeq += 1;
@@ -109,11 +109,11 @@ const fraudCtx = (partitionKey: string): EscrowOrderCtx => {
       payload: ContractSendMap[TTarget],
       opts?: CellSendOptions,
     ): Effect => makeSend(target, payload, opts),
-    cancel: (cancelKey: string): Effect => makeCancel("cancel_key", cancelKey),
-    cancelSelfCorr: (cancelCorrId?: string): Effect => makeCancel("corr_id", cancelCorrId ?? corrId),
-    io: (resourceId, op, request, replyTo) => makeIo(resourceId, op, request, replyTo),
+    cancel: (cancel_key: string): Effect => makeCancel("cancel_key", cancel_key),
+    cancelSelfCorr: (cancel_corr_id?: string): Effect => makeCancel("corr_id", cancel_corr_id ?? corr_id),
+    io: (resource_id, op, request, reply_to) => makeIo(resource_id, op, request, reply_to),
     fail: (reason: string): Effect => ({ kind: "Fail", terminal_reason: nonEmpty(reason, "fail reason") }),
-    awaitIo: (resourceId, op, request, opts) => withTimeout(makeIo(resourceId, op, request, opts.replyTo), opts),
+    awaitIo: (resource_id, op, request, opts) => withTimeout(makeIo(resource_id, op, request, opts.reply_to), opts),
     awaitSend: <TTarget extends keyof ContractSendMap & string, TTimeoutMsg extends EscrowSelfMsg = EscrowSelfMsg>(
       target: TTarget,
       payload: ContractSendMap[TTarget],
@@ -125,10 +125,10 @@ const fraudCtx = (partitionKey: string): EscrowOrderCtx => {
     ): readonly Effect[] => withTimeout(makeSend(target, payload, opts), opts),
     awaitTimeout: <TTimeoutMsg extends EscrowSelfMsg>(
       slot: string,
-      delayMs: number,
-      onTimeout: `escrow_order.${TTimeoutMsg}`,
+      delay_ms: number,
+      on_timeout: `escrow_order.${TTimeoutMsg}`,
       payload: ContractSendMap[`escrow_order.${TTimeoutMsg}`],
-    ): readonly Effect[] => makeAwaitTimeout(slot, delayMs, onTimeout, payload),
+    ): readonly Effect[] => makeAwaitTimeout(slot, delay_ms, on_timeout, payload),
   };
 };
 

@@ -27,8 +27,8 @@ import type { CellMountConfig, MountConfig } from "./mount-config.core.js";
 import { FsNfsServer } from "./nfs-server.wire.js";
 import { createRpcInvoker } from "./rpc-client.wire.js";
 import type { RpcClientConfig } from "./rpc-client.wire.js";
-import { asTransportError, decodeOpts, failTransport } from "./transport.core.js";
-import type { RpcInvoker } from "./transport.types.js";
+import { asFsDiagError, decodeOpts, failDiag, reqIntRange } from "./transport.core.js";
+import type { RpcInvoker } from "./transport.core.js";
 
 export interface FsCliConfig {
   readonly endpoint: string;
@@ -36,7 +36,7 @@ export interface FsCliConfig {
   readonly mount_token_env?: string | undefined;
   readonly port?: number | undefined;
   readonly scope_key: string;
-  readonly max_taint?: "clean" | "untrusted" | undefined;
+  readonly max_taint?: "clean" | undefined;
   readonly poll_interval_ms?: number | undefined;
   readonly mountpoint?: string | undefined;
   readonly owner_uid?: number | undefined;
@@ -106,14 +106,14 @@ const usage = (): string =>
   ].join("\n");
 
 function decodeCellMount(cellType: string, value: JcsValue): CellMountConfig {
-  if (!isJcsObject(value)) failTransport(`config mounts.${cellType} must be an object`);
-  assertClosedKeys(value, CELL_KEYS, `config mounts.${cellType}`, { fail: failTransport });
+  if (!isJcsObject(value)) failDiag(`config mounts.${cellType} must be an object`);
+  assertClosedKeys(value, CELL_KEYS, `config mounts.${cellType}`, { fail: failDiag });
   return {
     mode: reqEnum(value, "mode", ["ro", "rw"], decodeOpts(`config mounts.${cellType}.mode`)),
     format: optEnum(value, "format", ["json", "yaml"], decodeOpts(`config mounts.${cellType}.format`)),
-    create: optStr(value, "create", { ...decodeOpts(`config mounts.${cellType}.create`), nonEmpty: true }),
-    update: optStr(value, "update", { ...decodeOpts(`config mounts.${cellType}.update`), nonEmpty: true }),
-    delete: optStr(value, "delete", { ...decodeOpts(`config mounts.${cellType}.delete`), nonEmpty: true }),
+    create: optStr(value, "create", { ...decodeOpts(`config mounts.${cellType}.create`), non_empty: true }),
+    update: optStr(value, "update", { ...decodeOpts(`config mounts.${cellType}.update`), non_empty: true }),
+    delete: optStr(value, "delete", { ...decodeOpts(`config mounts.${cellType}.delete`), non_empty: true }),
     partial: optBool(value, "partial", decodeOpts(`config mounts.${cellType}.partial`)),
     recreate: optBool(value, "recreate", decodeOpts(`config mounts.${cellType}.recreate`)),
   };
@@ -121,7 +121,7 @@ function decodeCellMount(cellType: string, value: JcsValue): CellMountConfig {
 
 function decodeMounts(value: JcsValue | undefined): MountConfig | undefined {
   if (value === undefined) return undefined;
-  if (!isJcsObject(value)) failTransport("config mounts must be an object keyed by cell type");
+  if (!isJcsObject(value)) failDiag("config mounts must be an object keyed by cell type");
   return fromEntries(
     Object.entries(value).map(([cellType, cellConfig]): readonly [string, CellMountConfig] => [
       cellType,
@@ -131,8 +131,8 @@ function decodeMounts(value: JcsValue | undefined): MountConfig | undefined {
 }
 
 function decodeConfig(value: JcsValue): FsCliConfig {
-  if (!isJcsObject(value)) failTransport("config must be a JSON object");
-  assertClosedKeys(value, CONFIG_KEYS, "config", { fail: failTransport });
+  if (!isJcsObject(value)) failDiag("config must be a JSON object");
+  assertClosedKeys(value, CONFIG_KEYS, "config", { fail: failDiag });
   const allowedUidsRaw: JcsValue | undefined = value["allowed_uids"];
   const allowedUids: readonly number[] | undefined = isArrayOf<JcsValue>(allowedUidsRaw)
     ? allowedUidsRaw.filter((uid): uid is number => typeof uid === "number")
@@ -145,16 +145,16 @@ function decodeConfig(value: JcsValue): FsCliConfig {
       allowedUids.length === 0 ||
       allowedUids.some((uid) => !Number.isInteger(uid) || uid < 0 || uid > 4294967295))
   )
-    failTransport("config allowed_uids must be a non-empty array of integers 0..4294967295");
+    failDiag("config allowed_uids must be a non-empty array of integers 0..4294967295");
   return {
-    endpoint: optStr(value, "endpoint", { ...decodeOpts("config endpoint"), nonEmpty: true }) ?? "",
-    permit_env: optStr(value, "permit_env", { ...decodeOpts("config permit_env"), nonEmpty: true }),
-    mount_token_env: optStr(value, "mount_token_env", { ...decodeOpts("config mount_token_env"), nonEmpty: true }),
+    endpoint: optStr(value, "endpoint", { ...decodeOpts("config endpoint"), non_empty: true }) ?? "",
+    permit_env: optStr(value, "permit_env", { ...decodeOpts("config permit_env"), non_empty: true }),
+    mount_token_env: optStr(value, "mount_token_env", { ...decodeOpts("config mount_token_env"), non_empty: true }),
     port: optInt(value, "port", { ...decodeOpts("config port"), min: 0, max: 65535 }),
-    scope_key: optStr(value, "scope_key", { ...decodeOpts("config scope_key"), nonEmpty: true }) ?? "",
-    max_taint: optEnum(value, "max_taint", ["clean", "untrusted"], decodeOpts("config max_taint")),
+    scope_key: optStr(value, "scope_key", { ...decodeOpts("config scope_key"), non_empty: true }) ?? "",
+    max_taint: optEnum(value, "max_taint", ["clean"], decodeOpts("config max_taint (v1 is clean_only; untrusted rows are never exposed)")),
     poll_interval_ms: optInt(value, "poll_interval_ms", { ...decodeOpts("config poll_interval_ms"), min: 10, max: 86400000 }),
-    mountpoint: optStr(value, "mountpoint", { ...decodeOpts("config mountpoint"), nonEmpty: true }),
+    mountpoint: optStr(value, "mountpoint", { ...decodeOpts("config mountpoint"), non_empty: true }),
     owner_uid: optInt(value, "owner_uid", { ...decodeOpts("config owner_uid"), min: 0, max: 4294967295 }),
     owner_gid: optInt(value, "owner_gid", { ...decodeOpts("config owner_gid"), min: 0, max: 4294967295 }),
     allowed_uids: allowedUids,
@@ -162,11 +162,7 @@ function decodeConfig(value: JcsValue): FsCliConfig {
   };
 }
 
-const parsePort = (raw: string, where: string): number => {
-  const port = Number(raw);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) failTransport(`${where} must be an integer 0..65535`);
-  return port;
-};
+const parsePort = (raw: string, where: string): number => reqIntRange(Number(raw), where, 0, 65535);
 
 const VALUE_FLAGS: Readonly<Record<string, "configPath" | "endpoint" | "port" | "mountpoint">> = {
   "--config": "configPath",
@@ -185,9 +181,9 @@ function parseArgs(argv: readonly string[]): CliArgs {
       continue;
     }
     const key = Object.hasOwn(VALUE_FLAGS, flag) ? VALUE_FLAGS[flag] : undefined;
-    if (key === undefined) failTransport(`unknown argument ${JSON.stringify(flag)}; run with --help`);
+    if (key === undefined) failDiag(`unknown argument ${JSON.stringify(flag)}; run with --help`);
     const value = argv[index + 1];
-    if (value === undefined || value.length === 0) failTransport(`${flag} requires a value`);
+    if (value === undefined || value.length === 0) failDiag(`${flag} requires a value`);
     values[key] = value;
     index += 1;
   }
@@ -206,7 +202,7 @@ function readFileConfig(configPath: string | undefined, readConfigText: (path: s
   try {
     parsed = parseJcs(readConfigText(configPath));
   } catch (error) {
-    failTransport(`cannot load config ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
+    failDiag(`cannot load config ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
   }
   return decodeConfig(parsed);
 }
@@ -220,11 +216,11 @@ function loadConfig(
   const envPort = env["CAPCLI_FS_PORT"];
   const endpoint = args.endpoint ?? env["CAPCLI_FS_ENDPOINT"] ?? file.endpoint;
   if (endpoint.length === 0)
-    failTransport(
+    failDiag(
       "rpc endpoint is required: set config endpoint, CAPCLI_FS_ENDPOINT, or --endpoint to the daemon public/capcli.sock or --rpc-addr address",
     );
   if (file.scope_key.length === 0)
-    failTransport("config scope_key is required: the mount serves exactly one scope; set scope_key in the config file");
+    failDiag("config scope_key is required: the mount serves exactly one scope; set scope_key in the config file");
   return {
     ...file,
     endpoint,
@@ -245,8 +241,7 @@ async function serve(config: FsCliConfig, env: Readonly<Record<string, string | 
   const createInvoker = deps.createInvoker ?? createRpcInvoker;
   const invoker = createInvoker({ endpoint: config.endpoint, permitEnv: config.permit_env, env });
   const index = new FsStateIndex(invoker, {
-    scopeKey: config.scope_key,
-    maxTaint: config.max_taint,
+    scope_key: config.scope_key,
     pollIntervalMs: config.poll_interval_ms,
   });
   await index.bootstrap();
@@ -296,9 +291,9 @@ export async function runFsCli(argv: readonly string[], deps: FsCliDeps = {}): P
     const config = loadConfig(args, env, deps.readConfigText ?? readTextFile);
     return await serve(config, env, deps);
   } catch (error) {
-    const transport = asTransportError(error);
+    const transport = asFsDiagError(error);
     writeStderr(`capcli-ext-fs: ${transport.code} ${transport.message}\n`);
-    return transport.exitCode ?? 1;
+    return transport.exitCode;
   }
 }
 

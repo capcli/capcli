@@ -11,22 +11,22 @@ import {
   type SafeRetireMetrics,
   type SchemaNode,
 } from "@capcli/protocol";
-import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCeilingsCore } from "../src/ast-metrics.core.js";
-import { parseTsSource } from "../src/ast-util.core.js";
-import { assertFixtureExpectEffectsCore } from "../src/fixture-assert.core.js";
-import { assertOpenApiServersSafeCore, parseOpenApiJsonCore } from "../src/openapi-parse.core.js";
+import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCeilingsCore } from "../src/ast.core.js";
+import { parseTsSource } from "../src/ast.core.js";
+import { checkSafeRetireCore } from "../src/graph.core.js";
+import { assertOpenApiServersSafeCore, parseOpenApiJsonCore } from "../src/openapi.wire.js";
 import { syncOpenApiResource } from "../src/openapi.wire.js";
-import { checkSafeRetireCore } from "../src/safe-retire.core.js";
+import { assertFixtureExpectEffectsCore } from "../src/verify-views.wire.js";
 
 const strSchema: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
 
-const fixture = (expectEffects: CellFixtureTurn["expectEffects"]): CellFixtureTurn => ({
+const fixture = (expect_effects: CellFixtureTurn["expect_effects"]): CellFixtureTurn => ({
   name: "fx1",
   golden: true,
   state: null,
   message: "go",
   payload: {},
-  expectEffects,
+  expect_effects,
 });
 
 describe("fixture expect-effects assert", () => {

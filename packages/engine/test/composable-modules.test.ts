@@ -14,33 +14,29 @@ import {
   canonicalizeJcs,
 } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/runtime";
-import { repairQuarantinedCell } from "../src/cell-repair.wire.js";
 import {
   buildAdmissionContextCore,
   collectPreTurnDenialsCore,
   moduleTopicOfCore,
   privateModuleDenialCore,
   validateAdmissionChecks,
-} from "../src/dispatch-admit.core.js";
-import { admitSignal } from "../src/dispatch-admit.wire.js";
-import { readTurnRows } from "../src/dispatch-claim.wire.js";
-import { planTurnCommitCore } from "../src/dispatch-commit.core.js";
+} from "../src/admit.core.js";
+import { admitSignal, readTurnRows } from "../src/admit.wire.js";
+import { insertSignalInTxn, repairQuarantinedCell } from "../src/cell.wire.js";
+import { planTurnCommitCore } from "../src/dispatch.core.js";
+import type { ClaimedTurnContext, EngineExecDeps, EngineStore, PermitRow, SignalRow, TurnRows } from "../src/engine.types.js";
+import { evaluateDryRunWouldDenyCore } from "../src/exec.core.js";
 import {
   assertEffectsModuleTargetsCore,
   assertPreTurnPermitCore,
   buildClaimedTurnContextCore,
-  evaluateDryRunWouldDenyCore,
   validateTurnOutputEffects,
-} from "../src/dispatch-exec.core.js";
-import type { ClaimedTurnContext, EngineExecDeps, RawTurnRows } from "../src/driver.types.js";
+} from "../src/exec.core.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { handleLogSnapshot } from "../src/log.wire.js";
 import { grantPermit, revokePermitRow } from "../src/permit.wire.js";
 import { parseRegistryJsonCore } from "../src/registry.core.js";
-import { insertSignalInTxn } from "../src/signal-store.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { inImmediateTxn, withReadonlyViewDb } from "../src/store-txn.wire.js";
-import type { EngineStore, PermitRow, SignalRow } from "../src/store.types.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
+import { inImmediateTxn, withReadonlyViewDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {
@@ -97,9 +93,7 @@ const cellEntry = (opts: CellOpts): JcsObject => ({
   subscribes: Object.fromEntries((opts.subscribes ?? []).map((topic) => [topic, { schema: objSchemaJcs, require_clean: false }])),
 });
 
-const viewEntry = (module?: string, visibility?: string): JcsObject => ({
-  ...(module !== undefined ? { module } : {}),
-  ...(visibility !== undefined ? { visibility } : {}),
+const viewEntry = (): JcsObject => ({
   key_col: "id",
   optional_params: [],
   fence_cols: [],
@@ -108,11 +102,9 @@ const viewEntry = (module?: string, visibility?: string): JcsObject => ({
   root_only: false,
 });
 
-const externalEntry = (provider: string, view: string, module: string, visibility: string): JcsObject => ({
+const externalEntry = (provider: string, view: string): JcsObject => ({
   provider,
   view,
-  module,
-  visibility,
   doc: "external",
   taint_policy: "aggregate",
   params: objSchemaJcs,
@@ -157,13 +149,13 @@ const registryObject = (): JcsObject => ({
     wf__secret: cellEntry({ module: "wf", visibility: "private", subscribes: ["topic.wf__events"] }),
   },
   views: {
-    kb__summary: viewEntry("kb", "private"),
-    kb__open: viewEntry("kb", "public"),
+    kb__summary: viewEntry(),
+    kb__open: viewEntry(),
     root_view: viewEntry(),
   },
   external_views: {
-    "kb__graph.impact": externalEntry("kb__graph", "impact", "kb", "private"),
-    "kb__graph.open": externalEntry("kb__graph", "open", "kb", "public"),
+    "kb__graph.impact": externalEntry("kb__graph", "impact"),
+    "kb__graph.open": externalEntry("kb__graph", "open"),
   },
   resources: {
     probe: {
@@ -179,6 +171,20 @@ const registryObject = (): JcsObject => ({
       vault_refs: ["vault://probe/key"],
     },
   },
+  modules: [
+    {
+      id: "kb",
+      source: "modules/kb",
+      sha256: SHA,
+      exports: { cells: ["kb__public"], views: ["kb__open"], external_views: ["kb__graph.open"], resources: [] },
+    },
+    {
+      id: "wf",
+      source: "modules/wf",
+      sha256: "b".repeat(64),
+      exports: { cells: ["wf__public"], views: [], external_views: [], resources: [] },
+    },
+  ],
 });
 
 const registry = (): RegistryJson => parseRegistryJsonCore(canonicalizeJcs(registryObject()));
@@ -204,7 +210,7 @@ const exitOf = (fn: () => unknown): number => {
     fn();
     return 0;
   } catch (err) {
-    return err instanceof CapcliDomainError ? err.exitCode : -1;
+    return err instanceof CapcliDomainError ? err.exit_code : -1;
   }
 };
 
@@ -248,14 +254,14 @@ const permitRow = (rights: readonly string[]): PermitRow => ({
   revoked_at: null,
 });
 
-const rawTurn = (callerModule?: string): RawTurnRows => ({
+const rawTurn = (caller_module?: string): TurnRows => ({
   cell: null,
   liveEpoch: 0,
   permit: permitRow(["*"]),
   rootPermit: { ...permitRow(["*"]), id: "perm_root", root_id: "perm_root" },
   corrTurnCount: 0,
   registryJson: null,
-  callerModule,
+  caller_module,
 });
 
 const resolveViewDef =
@@ -265,11 +271,11 @@ const resolveViewDef =
     return def === undefined ? null : { id: viewId, sql: "SELECT id FROM cells", ...def };
   };
 
-const ctxFor = (reg: RegistryJson, target: string, callerModule?: string): ClaimedTurnContext =>
+const ctxFor = (reg: RegistryJson, target: string, caller_module?: string): ClaimedTurnContext =>
   buildClaimedTurnContextCore(
     signalRow({ target }),
     reg,
-    rawTurn(callerModule),
+    rawTurn(caller_module),
     { max_attempts: 3, max_call_egress_bytes: 65_536 },
     resolveViewDef(reg),
   );
@@ -318,28 +324,25 @@ const admitCode = async (
       },
       NOW + seq,
       DEPS,
-      opts?.callerModule !== undefined ? { callerModule: opts.callerModule } : undefined,
+      opts?.callerModule,
     );
     return "NO_ERROR";
   } catch (err) {
-    return err instanceof CapcliDomainError ? `${err.diagnostic.code}:${err.exitCode}` : "RAW";
+    return err instanceof CapcliDomainError ? `${err.diagnostic.code}:${err.exit_code}` : "RAW";
   }
 };
 
 describe("registry module/visibility decode", () => {
-  test("stamps preserved on cells, views, external_views; unstamped root stays bare", () => {
+  test("cell stamps preserved; views/external_views carry no stamps; modules[] is SSOT", () => {
     const reg = registry();
     expect(reg.cells["kb__secret"]?.module).toBe("kb");
     expect(reg.cells["kb__secret"]?.visibility).toBe("private");
     expect(reg.cells["kb__public"]?.visibility).toBe("public");
     expect(reg.cells["root_cell"]?.module).toBeUndefined();
     expect(reg.cells["root_cell"]?.visibility).toBeUndefined();
-    expect(reg.views["kb__summary"]?.module).toBe("kb");
-    expect(reg.views["kb__summary"]?.visibility).toBe("private");
-    expect(reg.views["root_view"]?.module).toBeUndefined();
-    expect(reg.external_views?.["kb__graph.impact"]?.module).toBe("kb");
-    expect(reg.external_views?.["kb__graph.impact"]?.visibility).toBe("private");
-    expect(reg.external_views?.["kb__graph.open"]?.visibility).toBe("public");
+    expect(reg.views["kb__summary"]).not.toHaveProperty("module");
+    expect(reg.external_views?.["kb__graph.impact"]).not.toHaveProperty("module");
+    expect(reg.modules?.map((m) => m.id)).toEqual(["kb", "wf"]);
   });
 
   test("registry modules decode exact entries including resource-only module", () => {
@@ -369,7 +372,7 @@ describe("registry module/visibility decode", () => {
     const reg = parseRegistryJsonCore(text);
     expect(reg.modules).toEqual([kb, wf, res]);
     expect(reg.resources["res__api"]?.id).toBe("res__api");
-    expect(registry().modules).toBeUndefined();
+    expect(registry().modules?.map((m) => m.id)).toEqual(["kb", "wf"]);
   });
 
   test("crafted registry modules fail closed: dup, bad sha, private source, visibility key, stamp mismatch", () => {
@@ -401,8 +404,6 @@ describe("registry module/visibility decode", () => {
       withModules([]),
       withModules([{ ...kb, exports: { ...kb.exports, cells: [] } }, wf]),
       withModules([{ ...kb, exports: { ...kb.exports, cells: ["kb__public", "kb__secret"] } }, wf]),
-      withModules([{ ...kb, exports: { ...kb.exports, views: [] } }, wf]),
-      withModules([{ ...kb, exports: { ...kb.exports, external_views: [] } }, wf]),
       withModules("kb"),
       withModules(null),
     ];
@@ -475,12 +476,6 @@ describe("registry module/visibility decode", () => {
         reg["views"] = views;
       }),
       mutate((reg) => {
-        const views: Record<string, Record<string, unknown>> = JSON.parse(JSON.stringify(reg["views"]));
-        const view = views["kb__summary"];
-        if (view !== undefined) Reflect.deleteProperty(view, "visibility");
-        reg["views"] = views;
-      }),
-      mutate((reg) => {
         const ext: Record<string, Record<string, unknown>> = JSON.parse(JSON.stringify(reg["external_views"]));
         const spec = ext["kb__graph.impact"];
         if (spec !== undefined) spec["module"] = "wf";
@@ -499,18 +494,18 @@ describe("registry module/visibility decode", () => {
 
 describe("private module auth helper", () => {
   test("external and cross-module denied, intra and public allowed, meta never consulted", () => {
-    const base = { entity: "kb__secret.go", targetModule: "kb", visibility: "private" as const };
+    const base = { entity: "kb__secret.go", target_module: "kb", visibility: "private" as const };
     expect(privateModuleDenialCore(base)?.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    expect(privateModuleDenialCore({ ...base, callerModule: "wf" })?.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    expect(privateModuleDenialCore({ ...base, callerModule: "kb" })).toBeNull();
+    expect(privateModuleDenialCore({ ...base, caller_module: "wf" })?.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    expect(privateModuleDenialCore({ ...base, caller_module: "kb" })).toBeNull();
     expect(privateModuleDenialCore({ ...base, visibility: "public" })).toBeNull();
     expect(privateModuleDenialCore({ entity: "root_cell.go" })).toBeNull();
-    expect(privateModuleDenialCore({ entity: "x.go", visibility: "private", callerModule: "kb" })?.code).toBe(
+    expect(privateModuleDenialCore({ entity: "x.go", visibility: "private", caller_module: "kb" })?.code).toBe(
       DiagCode.E_CONTRACT_VIOLATION,
     );
     const denial = privateModuleDenialCore(base);
     if (denial === null) throw new Error("expected denial");
-    expect(denial.error.exitCode).toBe(1);
+    expect(denial.error.exit_code).toBe(1);
     expect(denial.error.diagnostic.culprit).toBe("caller");
   });
 
@@ -581,7 +576,7 @@ describe("admission private gate before rights and wildcards", () => {
     }
   });
 
-  test("internal callerModule seam: own module scenario admitted, other module denied", async () => {
+  test("internal caller_module seam: own module scenario admitted, other module denied", async () => {
     const store = openSeededStore();
     try {
       const explicit = grant(store, ["emit:kb__secret.go"]);
@@ -599,8 +594,8 @@ describe("internal send, awaitSend, topic, io reply, fence view", () => {
   test("intra-module send succeeds and child inherits scope, taint, corr, causation, permit, root", () => {
     const reg = registry();
     const ctx = ctxFor(reg, "kb__public.go");
-    expect(ctx.cell.module).toBe("kb");
-    expect(ctx.routing.prefetchDefs.map((def) => def.def.id)).toEqual(["kb__summary"]);
+    expect(ctx.cellModule).toBe("kb");
+    expect(ctx.prefetchDefs.map((def) => def.def.id)).toEqual(["kb__summary"]);
     const output = { effects: [{ kind: "Send" as const, target: "kb__secret.go", payload: {} }], logs: [] };
     expect(validateTurnOutputEffects(ctx, output, reg)).toBeNull();
     const plan = planTurnCommitCore({
@@ -656,7 +651,7 @@ describe("internal send, awaitSend, topic, io reply, fence view", () => {
     const reg = registry();
     const wf = ctxFor(reg, "wf__public.go");
     expect(validateTurnOutputEffects(wf, { effects: [{ kind: "Send", target: "kb__public.go", payload: {} }], logs: [] }, reg)).toBeNull();
-    const stripped: ClaimedTurnContext = { ...wf, routing: { ...wf.routing, requiredRights: [] } };
+    const stripped: ClaimedTurnContext = { ...wf, requiredRights: [] };
     expect(
       codeOf(() =>
         validateTurnOutputEffects(stripped, { effects: [{ kind: "Send", target: "kb__public.go", payload: {} }], logs: [] }, reg),
@@ -724,7 +719,7 @@ describe("internal send, awaitSend, topic, io reply, fence view", () => {
   test("topic fan-out: intra allowed, cross and root denied, subscriber boundary enforced both ways", () => {
     const reg = registry();
     const kb = ctxFor(reg, "kb__public.go");
-    expect(kb.routing.topicSubscribers["topic.kb__events"]).toEqual(["kb__public", "kb__secret"]);
+    expect(kb.topicSubscribers["topic.kb__events"]).toEqual(["kb__public", "kb__secret"]);
     expect(
       validateTurnOutputEffects(kb, { effects: [{ kind: "Send", target: "topic.kb__events", payload: {} }], logs: [] }, reg),
     ).toBeNull();
@@ -761,8 +756,8 @@ describe("internal send, awaitSend, topic, io reply, fence view", () => {
 
   test("prefetch private view intra allowed, cross denied at context build, public view cross allowed", () => {
     const reg = registry();
-    expect(ctxFor(reg, "wf__public.go").routing.prefetchDefs.map((def) => def.def.id)).toEqual(["kb__open"]);
-    expect(ctxFor(reg, "kb__secret.go").routing.prefetchDefs.map((def) => def.def.id)).toEqual(["kb__summary"]);
+    expect(ctxFor(reg, "wf__public.go").prefetchDefs.map((def) => def.def.id)).toEqual(["kb__open"]);
+    expect(ctxFor(reg, "kb__secret.go").prefetchDefs.map((def) => def.def.id)).toEqual(["kb__summary"]);
     const crossRegObject: Record<string, unknown> = JSON.parse(JSON.stringify(registryObject()));
     const cells: Record<string, Record<string, unknown>> = JSON.parse(JSON.stringify(crossRegObject["cells"]));
     const wfCell = cells["wf__public"];
@@ -793,9 +788,9 @@ describe("pre-turn gate and dry-run parity", () => {
         { max_attempts: 3, max_call_egress_bytes: 65_536 },
         resolveViewDef(reg),
       );
-      expect(ctx.cell.module).toBe("kb");
-      expect(ctx.cell.visibility).toBe("private");
-      expect(ctx.routing.callerModule).toBe(caller);
+      expect(ctx.cellModule).toBe("kb");
+      expect(ctx.cellVisibility).toBe("private");
+      expect(ctx.caller_module).toBe(caller);
       expect(codeOf(() => assertPreTurnPermitCore(ctx, signal, NOW))).toBe(DiagCode.E_CONTRACT_VIOLATION);
       expect(exitOf(() => assertPreTurnPermitCore(ctx, signal, NOW))).toBe(1);
     }
@@ -837,15 +832,15 @@ describe("pre-turn gate and dry-run parity", () => {
       target: "kb__secret.go",
       liveEpoch: 0,
       nowMs: NOW,
-      targetModule: "kb",
-      targetVisibility: "private",
+      target_module: "kb",
+      target_visibility: "private",
     });
     expect(collected[0]?.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
     const rawAdm = { permit: permitRow(["*"]), liveEpoch: 0, corrTurnCount: 0, queueFull: false, registryJson: null };
-    const adm = buildAdmissionContextCore("sim", "kb__secret.go", {}, reg, rawAdm, { deferModuleDenial: true });
-    expect(adm.targetModule).toBe("kb");
-    expect(adm.targetVisibility).toBe("private");
-    expect(adm.callerModule).toBeUndefined();
+    const adm = buildAdmissionContextCore("sim", "kb__secret.go", {}, reg, rawAdm);
+    expect(adm.target_module).toBe("kb");
+    expect(adm.target_visibility).toBe("private");
+    expect(adm.caller_module).toBeUndefined();
     const signal = signalRow({ target: "kb__secret.go", taint: "clean" });
     const turnCtx = buildClaimedTurnContextCore(
       signal,
@@ -883,7 +878,7 @@ describe("pre-turn gate and dry-run parity", () => {
       ),
     ).toBe(dry[0] ?? "");
     expect(codeOf(() => assertPreTurnPermitCore(turnCtx, signal, NOW))).toBe(dry[0] ?? "");
-    const intraAdm = buildAdmissionContextCore("sim", "kb__secret.go", {}, reg, rawAdm, { callerModule: "kb" });
+    const intraAdm = buildAdmissionContextCore("sim", "kb__secret.go", {}, reg, rawAdm, "kb");
     const intraDry = evaluateDryRunWouldDenyCore({
       input: { target: "kb__secret.go", payload: {}, permit_id: "perm_1", scope_key: "tenant", taint: "clean" },
       adm: intraAdm,
@@ -896,7 +891,7 @@ describe("pre-turn gate and dry-run parity", () => {
     expect(intraDry).toEqual([]);
   });
 
-  test("callerModule derived from causation parent cell stamp, never meta; missing parent fail-closed", () => {
+  test("caller_module derived from causation parent module, never meta; missing parent fail-closed", () => {
     const store = openSeededStore();
     try {
       const insert = (row: SignalRow): void => {
@@ -906,11 +901,11 @@ describe("pre-turn gate and dry-run parity", () => {
       insert(signalRow({ id: "sig_wf_parent", target: "wf__public.go", status: "committed" }));
       insert(signalRow({ id: "sig_topic_parent", target: "topic.kb__events", target_cell: "kb__secret", status: "committed" }));
       const child = signalRow({ id: "sig_child", target: "kb__secret.go", causation_id: "sig_kb_parent" });
-      expect(readTurnRows(store, child).callerModule).toBe("kb");
-      expect(readTurnRows(store, { ...child, causation_id: "sig_wf_parent" }).callerModule).toBe("wf");
-      expect(readTurnRows(store, { ...child, causation_id: "sig_topic_parent" }).callerModule).toBe("kb");
-      expect(readTurnRows(store, { ...child, causation_id: "sig_missing" }).callerModule).toBeUndefined();
-      expect(readTurnRows(store, { ...child, causation_id: null }).callerModule).toBeUndefined();
+      expect(readTurnRows(store, child).caller_module).toBe("kb");
+      expect(readTurnRows(store, { ...child, causation_id: "sig_wf_parent" }).caller_module).toBe("wf");
+      expect(readTurnRows(store, { ...child, causation_id: "sig_topic_parent" }).caller_module).toBe("kb");
+      expect(readTurnRows(store, { ...child, causation_id: "sig_missing" }).caller_module).toBeUndefined();
+      expect(readTurnRows(store, { ...child, causation_id: null }).caller_module).toBeUndefined();
     } finally {
       store.close();
     }

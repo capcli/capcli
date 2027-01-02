@@ -4,18 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type QueryRouteRequest, type ServerConfig, utf8Bytes } from "@capcli/protocol";
 import { zstdCompressBytes } from "@capcli/runtime";
-import { createKernelBus } from "../src/bus-router.wire.js";
-import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
+import { assertServerDataDirCore } from "../src/bus.core.js";
+import { createKernelBus } from "../src/bus.wire.js";
+import type { EngineStore, JournalInsert } from "../src/engine.types.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { insertJournalInTxn } from "../src/journal.wire.js";
 import { handleLogSnapshot, handleLogTail } from "../src/log.wire.js";
-import { claimOutboxLeases, settleOutboxFromServer } from "../src/outbox-ops.wire.js";
-import { isKernelRightCore, matchPermitRightCore } from "../src/permit.core.js";
-import { grantPermit } from "../src/permit.wire.js";
-import { assertServerDataDirCore } from "../src/server-launch.core.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { bumpMutationSeq, inImmediateTxn, withReadonlyViewDb } from "../src/store-txn.wire.js";
-import type { EngineStore, JournalInsert } from "../src/store.types.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
+import { waitForCondition } from "../src/log.wire.js";
+import { claimOutboxLeases, settleOutboxFromServer } from "../src/outbox.wire.js";
+import { grantPermit, isKernelRightCore, matchPermitRightCore, recordDenialAndCheckThrash } from "../src/permit.wire.js";
+import { formatAmzDateCore } from "../src/s3.core.js";
+import { parseRuntimeInstanceConfigCore } from "../src/store.wire.js";
+import { bumpMutationSeq, inImmediateTxn, withReadonlyViewDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {
@@ -117,7 +117,7 @@ describe("log snapshot/tail changefeed", () => {
           turn_id: `bundle_changed_${seq}`,
           signal_id: "",
           corr_id: "",
-          target: "bundle.swap",
+          target: "bundle.changed",
           cell_type: "",
           partition_key: "",
           scope_key: "",
@@ -490,11 +490,72 @@ describe("instance config profile/servers and kernel rights", () => {
   });
 
   test("kernel rights recognized and matched exactly", () => {
-    for (const right of ["view:journal", "view:graph.nodes", "outbox:claim:probe", "bundle:swap"])
-      expect(isKernelRightCore(right)).toBe(true);
+    for (const right of ["view:journal", "view:graph.nodes", "outbox:claim:probe"]) expect(isKernelRightCore(right)).toBe(true);
     expect(isKernelRightCore("cell:order.go")).toBe(false);
     expect(matchPermitRightCore(["view:graph.nodes"], "view:graph.nodes")).toBe(true);
     expect(matchPermitRightCore(["view:graph.nodes"], "view:graph.edges")).toBe(false);
     expect(matchPermitRightCore(["outbox:claim:*"], "outbox:claim:probe")).toBe(true);
+  });
+});
+
+describe("dedup-6 adversarial", () => {
+  test("formatAmzDateCore epoch, pre-epoch, leap", () => {
+    expect(formatAmzDateCore(0)).toBe("19700101T000000Z");
+    expect(formatAmzDateCore(-1)).toBe("19691231T235959Z");
+    expect(formatAmzDateCore(1709210096789)).toBe("20240229T123456Z");
+  });
+
+  test("corrupt post_state_zst skipped under clean max_taint, throws unfiltered", () => {
+    const store = openStore(makeDir());
+    try {
+      commitCell(store, { turn_id: "t1", taint: "untrusted" }, JSON.stringify({ total: 1 }));
+      inImmediateTxn(store, (db) => db.run("UPDATE journal SET post_state_zst = X'00FF00FF'"));
+      const tail = handleLogTail(store, { after_seq: 0, limit: 10, mode: "state", max_taint: "clean" });
+      expect(tail.entries).toHaveLength(1);
+      expect(tail.entries[0]?.kind).toBe("row");
+      const history = handleLogSnapshot(store, { mode: "history", max_taint: "clean" });
+      expect(history.entries).toEqual([]);
+      expect(() => handleLogTail(store, { after_seq: 0, limit: 10, mode: "state" })).toThrow();
+    } finally {
+      store.close();
+    }
+  });
+
+  test("waitForCondition immediate, deadline null, commit wake", async () => {
+    const store = openStore(makeDir());
+    try {
+      expect(await waitForCondition(store, () => 7, 10)).toBe(7);
+      expect(await waitForCondition(store, () => null, 30)).toBeNull();
+      let ready = false;
+      const pending = waitForCondition(store, () => (ready ? "yes" : null), 5_000);
+      ready = true;
+      inImmediateTxn(store, (db) => bumpMutationSeq(db, "meta"));
+      expect(await pending).toBe("yes");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("thrash blocks at cutoff with paused_until", () => {
+    const store = openStore(makeDir());
+    try {
+      const granted = grantPermit(store, {
+        root_id: "root",
+        principal: "human",
+        taint: "clean",
+        rights: ["cell:order.go"],
+        scope_key: "tenant",
+        turn_budget: 100,
+      });
+      let last = recordDenialAndCheckThrash(store, granted.permit_id, "order.go", DiagCode.E_CONTRACT_VIOLATION, 2_000);
+      expect(last.blocked).toBe(false);
+      for (let i = 0; i < 20 && !last.blocked; i += 1) {
+        last = recordDenialAndCheckThrash(store, granted.permit_id, "order.go", DiagCode.E_CONTRACT_VIOLATION, 2_000);
+      }
+      expect(last.blocked).toBe(true);
+      expect(last.paused_until).toBeGreaterThan(2_000);
+    } finally {
+      store.close();
+    }
   });
 });

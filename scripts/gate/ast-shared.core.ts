@@ -62,10 +62,13 @@ export function foldStringExpr(node: ts.Node): string | null {
   return null;
 }
 
+export function declaredModuleSpecifier(node: ts.Node): ts.StringLiteral | undefined {
+  if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) return undefined;
+  return node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier : undefined;
+}
+
 export function moduleSpecifierOf(node: ts.Node, callArg: "literal" | "folded", includeImportType: boolean): string | null {
-  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-    return node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : null;
-  }
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return declaredModuleSpecifier(node)?.text ?? null;
   if (includeImportType && ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal))
     return node.argument.literal.text;
   if (!ts.isCallExpression(node)) return null;
@@ -78,7 +81,7 @@ export function moduleSpecifierOf(node: ts.Node, callArg: "literal" | "folded", 
   return ts.isStringLiteral(arg) ? arg.text : null;
 }
 
-export function isFunctionLikeDecl(node: ts.Node): node is ts.FunctionLikeDeclaration {
+function isFunctionLikeDecl(node: ts.Node): node is ts.FunctionLikeDeclaration {
   return (
     ts.isFunctionDeclaration(node) ||
     ts.isFunctionExpression(node) ||

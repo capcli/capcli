@@ -1,19 +1,18 @@
 import {
   DiagCode,
-  type SqlScalar,
   canonicalizeJcs,
-  createCapcliError,
   extractErrCode,
   isArrayOf,
   isJcsObject,
+  isTxnTimeoutError,
   parseJcs,
-  reqSqlNum,
-  reqSqlStr,
   stripUndefined,
 } from "@capcli/protocol";
 import {
+  type SqlScalar,
   type SqliteDatabase,
   type SqliteSession,
+  acquireExclusiveFileLock,
   currentPlatform,
   ensureDir,
   hasSqliteMagic,
@@ -28,15 +27,16 @@ import {
   readDirNames,
   readEnvVar,
   readTextFile,
+  reqSqlNum,
+  reqSqlStr,
   sha256Hex,
-  sleepSyncMs,
+  sleepMs,
   stat,
   unlinkFile,
-  withSqliteRebuildLock,
   writeNewFile,
 } from "@capcli/runtime";
 import { type CryptoProvider, type ScopeMetadata, findUniquePrefixHit } from "@dyffr/contracts";
-import { parseScopeMetadataCore } from "./sync.core.js";
+import { fail } from "./policy.core.js";
 import type {
   BaselineCandidateRow,
   CachedBaselineRecord,
@@ -44,48 +44,41 @@ import type {
   SurfaceSyncDbConfig,
   SyncDbHandle,
   SyncRebuildOutcome,
-} from "./transport.types.js";
+} from "./surface.types.js";
+import { parseScopeMetadataCore } from "./sync.core.js";
 
 export function assertHmacKeyPermissions(hmacKeyPath: string, mode: number, platform: string = currentPlatform()): void {
   if (platform === "win32") return;
   if ((mode & 0o077) !== 0)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `hmac key permissions too open: ${hmacKeyPath}; run: chmod 600 ${hmacKeyPath}`,
+    fail(DiagCode.E_CONTRACT_VIOLATION, `hmac key permissions too open: ${hmacKeyPath}; run: chmod 600 ${hmacKeyPath}`, {
       culprit: "engine",
     });
 }
 
 function readValidatedHmacKey(hmacKeyPath: string, platform: string): string {
   const st = lstat(hmacKeyPath);
-  if (!st.isFile)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `hmac key must be regular file: ${hmacKeyPath}`,
-      culprit: "engine",
-    });
+  if (!st.isFile) fail(DiagCode.E_CONTRACT_VIOLATION, `hmac key must be regular file: ${hmacKeyPath}`, { culprit: "engine" });
   assertHmacKeyPermissions(hmacKeyPath, st.mode, platform);
   const key = readTextFile(hmacKeyPath).trim();
-  if (key.length === 0)
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `empty hmac key file: ${hmacKeyPath}`, culprit: "engine" });
+  if (key.length === 0) fail(DiagCode.E_CONTRACT_VIOLATION, `empty hmac key file: ${hmacKeyPath}`, { culprit: "engine" });
   return key;
 }
 
-function readConcurrentlyCreatedKey(hmacKeyPath: string, platform: string): string {
+async function readConcurrentlyCreatedKey(hmacKeyPath: string, platform: string): Promise<string> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return readValidatedHmacKey(hmacKeyPath, platform);
     } catch (err) {
       const remedy = err instanceof Error ? err.message : "";
       if (platform !== "win32" || !remedy.startsWith(`empty hmac key file: ${hmacKeyPath}`) || attempt >= 50) throw err;
-      sleepSyncMs(100);
+      await sleepMs(100);
     }
   }
 }
 
-export function loadOrCreateHmacKey(hmacKeyPath: string, platform: string = currentPlatform()): string {
+export async function loadOrCreateHmacKey(hmacKeyPath: string, platform: string = currentPlatform()): Promise<string> {
   try {
-    return readConcurrentlyCreatedKey(hmacKeyPath, platform);
+    return await readConcurrentlyCreatedKey(hmacKeyPath, platform);
   } catch (err) {
     if (extractErrCode(err) !== "ENOENT") throw err;
   }
@@ -95,7 +88,7 @@ export function loadOrCreateHmacKey(hmacKeyPath: string, platform: string = curr
     writeNewFile(hmacKeyPath, generated, { mode: 0o600 });
     return readValidatedHmacKey(hmacKeyPath, platform);
   } catch (err) {
-    if (extractErrCode(err) === "EEXIST") return readConcurrentlyCreatedKey(hmacKeyPath, platform);
+    if (extractErrCode(err) === "EEXIST") return await readConcurrentlyCreatedKey(hmacKeyPath, platform);
     throw err;
   }
 }
@@ -189,24 +182,47 @@ function pruneQuarantines(dbPath: string): void {
   }
 }
 
+async function withSqliteRebuildLock<T>(dbPath: string, fn: () => T): Promise<T> {
+  const lockPath = `${dbPath}.rebuild.lock`;
+  let backoffMs = 10;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    let lock: ReturnType<typeof acquireExclusiveFileLock>;
+    try {
+      lock = acquireExclusiveFileLock(lockPath);
+    } catch (err) {
+      if (!isTxnTimeoutError(err)) throw err;
+      await sleepMs(backoffMs);
+      backoffMs = Math.min(200, backoffMs * 2);
+      continue;
+    }
+    try {
+      return fn();
+    } finally {
+      lock.release();
+    }
+  }
+  fail(DiagCode.E_TXN_TIMEOUT, `sync cache rebuild lock ${lockPath} stayed contended; retry shortly`, {
+    culprit: "engine",
+    retryable: true,
+  });
+}
+
 async function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): Promise<OpenCacheResult> {
   const first = attemptOpenCacheDb(dbPath, ddl);
   if (first.db !== null) return { db: first.db, rebuiltFromCorruption: null };
-  if (!allowRebuild)
-    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `sync cache rebuild refused (${first.reason})`, culprit: "engine" });
+  if (!allowRebuild) fail(DiagCode.E_SCHEMA_DRIFT, `sync cache rebuild refused (${first.reason})`, { culprit: "engine" });
   return withSqliteRebuildLock(dbPath, () => {
     const retry = attemptOpenCacheDb(dbPath, ddl);
     if (retry.db !== null) return { db: retry.db, rebuiltFromCorruption: null };
     const quarantinePath = quarantineCorruptDbFiles(dbPath);
     pruneQuarantines(dbPath);
     const fresh = attemptOpenCacheDb(dbPath, ddl);
-    if (fresh.db === null)
-      throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `sync cache rebuild failed (${fresh.reason})`, culprit: "engine" });
+    if (fresh.db === null) fail(DiagCode.E_SCHEMA_DRIFT, `sync cache rebuild failed (${fresh.reason})`, { culprit: "engine" });
     return { db: fresh.db, rebuiltFromCorruption: { quarantinePath, reason: retry.reason } };
   });
 }
 
-export async function openRawSyncCacheDb(
+async function openRawSyncCacheDb(
   dbPath: string,
   ddl: string,
   allowRebuild = true,
@@ -301,11 +317,11 @@ export async function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { r
     const attempt = attemptOpenCacheDb(config.dbPath, SYNC_CACHE_DDL);
     const db = attempt.db;
     if (db === null)
-      throw createCapcliError({
-        code: DiagCode.E_SCHEMA_DRIFT,
-        remedy: `sync cache rebuild required (${attempt.reason}); reopen the sync cache to rebuild under the async rebuild lock`,
-        culprit: "engine",
-      });
+      fail(
+        DiagCode.E_SCHEMA_DRIFT,
+        `sync cache rebuild required (${attempt.reason}); reopen the sync cache to rebuild under the async rebuild lock`,
+        { culprit: "engine" },
+      );
     opened = { connection: db.session, rebuiltFromCorruption: null, close: () => db.close() };
     return opened;
   };
@@ -315,31 +331,29 @@ export async function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { r
       rebuildReported = true;
       return opened.rebuiltFromCorruption;
     },
-    hmacKey: (): string => {
-      if (hmacKey === undefined) hmacKey = loadOrCreateHmacKey(config.hmacKeyPath);
+    hmacKey: async (): Promise<string> => {
+      if (hmacKey === undefined) hmacKey = await loadOrCreateHmacKey(config.hmacKeyPath);
       return hmacKey;
     },
     getBaseline: (scope: string, stateDigest: string): CachedBaselineRecord | null => {
       const rows = readBaselineCandidates(raw().connection, scope, stateDigest);
       const scopeHit = findUniquePrefixHit([...new Set(rows.map((r) => r.scope))], scope);
       if (scopeHit === "miss") return null;
-      if (scopeHit === "ambiguous")
-        throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `ambiguous baseline scope prefix ${scope}` });
+      if (scopeHit === "ambiguous") fail(DiagCode.E_CONTRACT_VIOLATION, `ambiguous baseline scope prefix ${scope}`);
       const scopedRows = rows.filter((r) => r.scope === scopeHit);
       const stateHit = findUniquePrefixHit(
         scopedRows.map((r) => r.state_digest),
         stateDigest,
       );
       if (stateHit === "miss") return null;
-      if (stateHit === "ambiguous")
-        throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `ambiguous baseline state prefix ${stateDigest}` });
+      if (stateHit === "ambiguous") fail(DiagCode.E_CONTRACT_VIOLATION, `ambiguous baseline state prefix ${stateDigest}`);
       const row = scopedRows.find((r) => r.state_digest === stateHit);
       if (row === undefined) return null;
       const entitiesJson = readBaselineEntities(raw().connection, row.scope, row.state_digest);
       if (entitiesJson === null) return null;
       const parsed = parseJcs(entitiesJson);
       if (!isArrayOf(parsed) || !parsed.every(isJcsObject)) {
-        throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt baseline entities_json", culprit: "engine" });
+        fail(DiagCode.E_SCHEMA_DRIFT, "corrupt baseline entities_json", { culprit: "engine" });
       }
       return { ...row, entities: parsed };
     },
@@ -350,8 +364,7 @@ export async function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { r
         scopeOrPrefix,
       );
       if (hit === "miss") return null;
-      if (hit === "ambiguous")
-        throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `ambiguous scope prefix ${scopeOrPrefix}` });
+      if (hit === "ambiguous") fail(DiagCode.E_CONTRACT_VIOLATION, `ambiguous scope prefix ${scopeOrPrefix}`);
       return parseScopeMetadataCore(rows.find((r) => r.scope === hit)?.meta_json ?? null);
     },
     putState: (meta: ScopeMetadata, record: CachedBaselineRecord): void =>
@@ -367,9 +380,9 @@ export async function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { r
   };
 }
 
-export function buildSyncCryptoProvider(db: SyncDbHandle): CryptoProvider {
+export async function buildSyncCryptoProvider(db: SyncDbHandle): Promise<CryptoProvider> {
   const masterKey = readEnvVar("CAPCLI_MASTER_KEY");
-  const key = masterKey !== undefined && masterKey.length > 0 ? sha256Hex(`capcli:sync_hmac:${masterKey}`) : db.hmacKey();
+  const key = masterKey !== undefined && masterKey.length > 0 ? sha256Hex(`capcli:sync_hmac:${masterKey}`) : await db.hmacKey();
   return {
     hmac: (value: string, fieldPath?: string): string => hmacSha256Hex(key, fieldPath !== undefined ? `${fieldPath}\0${value}` : value),
   };

@@ -2,15 +2,13 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type JcsValue, type SqlScalar, canonicalizeJcs } from "@capcli/protocol";
-import { simulateTurn } from "../src/dispatch-exec.wire.js";
-import { runDispatchTick } from "../src/dispatch.wire.js";
-import type { EngineExecDeps } from "../src/driver.types.js";
+import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type JcsValue, canonicalizeJcs } from "@capcli/protocol";
+import type { SqlScalar } from "@capcli/runtime";
+import type { EngineExecDeps, EngineStore } from "../src/engine.types.js";
+import { runDispatchTick, simulateTurn } from "../src/exec.wire.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { withReadonlyViewDb, withStoreDb } from "../src/store-txn.wire.js";
-import type { EngineStore } from "../src/store.types.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
+import { withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {

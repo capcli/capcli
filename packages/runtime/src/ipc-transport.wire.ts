@@ -1,4 +1,4 @@
-import { DiagCode, type WireTransport, concatBytes, createCapcliError, decodeIpcFrames, encodeIpcFrame, utf8Bytes } from "@capcli/protocol";
+import { DiagCode, type IpcFrameCodec, type WireTransport, concatBytes, createCapcliError, utf8Bytes } from "@capcli/protocol";
 import { timingSafeTokenEq } from "./crypto.adapter.js";
 import { appendTextFile, ensureDir, readOptionalTextFile, unlinkFile, writeAtomicBytes } from "./fs.adapter.js";
 import { parentDir } from "./path.adapter.js";
@@ -13,6 +13,7 @@ import {
 } from "./socket.adapter.js";
 
 interface IpcSocketTransportOptions {
+  readonly codec: IpcFrameCodec;
   readonly kernelSocketPath: string;
   readonly chanSocketPath?: string | undefined;
   readonly dataDir: string;
@@ -49,12 +50,15 @@ export class UnixSocketRequestError extends Error {
   }
 }
 
-interface UnixSocketRequestOptions {
-  readonly framing: "frame" | "line";
+interface UnixSocketRequestBase {
   readonly timeoutMs?: number | undefined;
   readonly connectTimeoutMs?: number | undefined;
   readonly maxBytes?: number | undefined;
 }
+
+type UnixSocketRequestOptions =
+  | (UnixSocketRequestBase & { readonly framing: "line" })
+  | (UnixSocketRequestBase & { readonly framing: "frame"; readonly codec: IpcFrameCodec });
 
 export function unixSocketRequest(socketPath: string, payload: Uint8Array, opts: UnixSocketRequestOptions): Promise<Uint8Array> {
   const timeoutMs = opts.timeoutMs ?? 10_000;
@@ -114,9 +118,9 @@ export function unixSocketRequest(socketPath: string, payload: Uint8Array, opts:
         if (nl !== -1) succeed(all.subarray(0, nl), sock);
         return;
       }
-      let decoded: ReturnType<typeof decodeIpcFrames>;
+      let decoded: ReturnType<IpcFrameCodec["decodeFrames"]>;
       try {
-        decoded = decodeIpcFrames(all);
+        decoded = opts.codec.decodeFrames(all);
       } catch (err) {
         fail("decode_error", err instanceof Error ? err : new Error(String(err)));
         sock.terminate();
@@ -157,9 +161,14 @@ export function unixSocketRequest(socketPath: string, payload: Uint8Array, opts:
   });
 }
 
-export async function ipcSocketRequest(socketPath: string, frame: Uint8Array, timeoutMs = 10_000): Promise<Uint8Array> {
+export async function ipcSocketRequest(
+  socketPath: string,
+  frame: Uint8Array,
+  codec: IpcFrameCodec,
+  timeoutMs = 10_000,
+): Promise<Uint8Array> {
   try {
-    return await unixSocketRequest(socketPath, frame, { framing: "frame", timeoutMs });
+    return await unixSocketRequest(socketPath, frame, { framing: "frame", codec, timeoutMs });
   } catch (err) {
     if (!(err instanceof UnixSocketRequestError)) throw err;
     if (err.phase === "decode_error") throw err.cause;
@@ -170,7 +179,11 @@ export async function ipcSocketRequest(socketPath: string, frame: Uint8Array, ti
   }
 }
 
-export async function serveIpcSocket(socketPath: string, handler: (frame: Uint8Array) => Promise<Uint8Array>): Promise<IpcServeHandle> {
+export async function serveIpcSocket(
+  socketPath: string,
+  handler: (frame: Uint8Array) => Promise<Uint8Array>,
+  codec: IpcFrameCodec,
+): Promise<IpcServeHandle> {
   ensurePrivateSocketDir(parentDir(socketPath));
   try {
     unlinkFile(socketPath);
@@ -184,10 +197,10 @@ export async function serveIpcSocket(socketPath: string, handler: (frame: Uint8A
       data: (socket, chunk) => {
         void (async () => {
           const prior = partials.get(socket) ?? new Uint8Array(0);
-          const decoded = decodeIpcFrames(concatBytes([prior, chunk]));
+          const decoded = codec.decodeFrames(concatBytes([prior, chunk]));
           if (decoded.rest.byteLength > 0) partials.set(socket, decoded.rest);
           else partials.delete(socket);
-          for (const value of decoded.values) socket.write(await handler(encodeIpcFrame(value)));
+          for (const value of decoded.values) socket.write(await handler(codec.encodeFrame(value)));
         })().catch(() => {
           partials.delete(socket);
           socket.terminate();
@@ -209,7 +222,7 @@ export function createIpcSocketTransport(options: IpcSocketTransportOptions): Wi
   return {
     ...(options.token !== undefined ? { token: options.token } : {}),
     compareToken: timingSafeTokenEq,
-    request: (frame: Uint8Array) => ipcSocketRequest(options.kernelSocketPath, frame, options.timeoutMs),
+    request: (frame: Uint8Array) => ipcSocketRequest(options.kernelSocketPath, frame, options.codec, options.timeoutMs),
     serve: (handler: (frame: Uint8Array) => Promise<Uint8Array>): Promise<IpcServeHandle> => {
       if (options.chanSocketPath === undefined)
         throw createCapcliError({
@@ -218,7 +231,7 @@ export function createIpcSocketTransport(options: IpcSocketTransportOptions): Wi
           culprit: "caller",
         });
       ensureDir(options.dataDir, { mode: 0o700 });
-      return serveIpcSocket(options.chanSocketPath, handler);
+      return serveIpcSocket(options.chanSocketPath, handler, options.codec);
     },
     loadCursor: async (): Promise<string | null> => readOptionalTextFile(cursorPath),
     saveCursorAtomic: async (text: string): Promise<void> => {

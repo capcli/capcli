@@ -58,7 +58,7 @@ const makeViewSpec = (
   opts: {
     readonly taint_policy?: "aggregate" | "clean_only";
     readonly scopes?: readonly string[];
-    readonly onBundleChange?: () => "rebuild" | "noop";
+    readonly on_bundle_change?: () => "rebuild" | "noop";
     readonly store?: RowStore;
   } = {},
 ) =>
@@ -75,7 +75,7 @@ const makeViewSpec = (
     .limits({ max_query_ms: 50, max_view_rows: 3, checkpoint_every_ops: 2 })
     .lifecycle({
       open: () => opts.store ?? createRowStore(),
-      onBatch: ({ handle, entries }) => {
+      on_batch: ({ handle, entries }) => {
         handle.batches.push(
           entries.map((entry) =>
             entry.kind === "row" ? `${entry.partition_key}:${entry.taint}:${entry.deleted_at === null ? "live" : "tomb"}` : entry.kind,
@@ -95,12 +95,12 @@ const makeViewSpec = (
           });
         }
       },
-      onRebuild: ({ handle }) => {
+      on_rebuild: ({ handle }) => {
         handle.rebuilds += 1;
         handle.rows.clear();
       },
-      ...(opts.onBundleChange !== undefined ? { onBundleChange: opts.onBundleChange } : {}),
-      onCheckpoint: ({ handle }) => {
+      ...(opts.on_bundle_change !== undefined ? { on_bundle_change: opts.on_bundle_change } : {}),
+      on_checkpoint: ({ handle }) => {
         handle.checkpoints += 1;
       },
       shutdown: ({ handle }) => {
@@ -180,7 +180,7 @@ describe("kv-index canonical example", () => {
 });
 
 describe("bootstrap and cursor", () => {
-  test("view snapshot persists cursor after onBatch with bundle_sha", async () => {
+  test("view snapshot persists cursor after on_batch with bundle_sha", async () => {
     const transport = createMemoryWireTransport();
     transport.pushRows([noteRow("a", "Alpha")]);
     transport.pushBundleChanged({ to_sha: "bundle-1" });
@@ -203,7 +203,7 @@ describe("bootstrap and cursor", () => {
         .doc("latest")
         .mode("state")
         .source({ cells: ["note"], ...{ start_from: "latest" } })
-        .lifecycle({ open: createRowStore, onBatch: () => undefined })
+        .lifecycle({ open: createRowStore, on_batch: () => undefined })
         .views({
           search: {
             doc: "search",
@@ -227,7 +227,7 @@ describe("bootstrap and cursor", () => {
       .source({ cells: ["note"] })
       .lifecycle({
         open: createRowStore,
-        onBatch: ({ entries, snapshot }) => {
+        on_batch: ({ entries, snapshot }) => {
           if (snapshot) seen += entries.length;
         },
       })
@@ -325,11 +325,11 @@ describe("sink runtime", () => {
       .limits({ checkpoint_every_ops: 2 })
       .lifecycle({
         open: () => exported,
-        onBatch: ({ handle, entries, idempotency_key }) => {
+        on_batch: ({ handle, entries, idempotency_key }) => {
           handle.keys.push(idempotency_key);
           for (const entry of entries) handle.seqs.push(entry.commit_seq);
         },
-        onCheckpoint: ({ handle, cursor }) => {
+        on_checkpoint: ({ handle, cursor }) => {
           handle.checkpoints.push(cursor.to_seq);
         },
       })
@@ -372,7 +372,7 @@ describe("sink runtime", () => {
       .source({ start_from: "beginning", poison: "quarantine" })
       .lifecycle({
         open: () => exported,
-        onBatch: ({ handle, entries }) => {
+        on_batch: ({ handle, entries }) => {
           for (const entry of entries) if (entry.kind === "row") handle.push(entry.commit_seq);
         },
       })
@@ -441,7 +441,7 @@ describe("poison modes", () => {
       .source({ start_from: "beginning", poison: "retry", max_retries: 3 })
       .lifecycle({
         open: () => exported,
-        onBatch: ({ handle, entries }) => {
+        on_batch: ({ handle, entries }) => {
           attempts += 1;
           if (attempts < 3) throw new Error("upstream down");
           for (const entry of entries) handle.push(entry.commit_seq);
@@ -466,7 +466,7 @@ describe("poison modes", () => {
       .source({ start_from: "beginning", poison: "retry", max_retries: 2 })
       .lifecycle({
         open: () => exported,
-        onBatch: ({ handle, entries }) => {
+        on_batch: ({ handle, entries }) => {
           if (failing) throw new Error("still down");
           for (const entry of entries) handle.push(entry.commit_seq);
         },
@@ -492,7 +492,7 @@ describe("poison modes", () => {
       .source({ start_from: "beginning", poison: "halt" })
       .lifecycle({
         open: () => undefined,
-        onBatch: () => {
+        on_batch: () => {
           throw new Error("boom");
         },
       })
@@ -516,7 +516,7 @@ describe("poison modes", () => {
       .source({ start_from: "beginning", poison: "quarantine" })
       .lifecycle({
         open: () => seen,
-        onBatch: ({ handle, entries }) => {
+        on_batch: ({ handle, entries }) => {
           for (const entry of entries) {
             if (
               entry.kind === "row" &&
@@ -554,7 +554,7 @@ describe("taint laws", () => {
     await harness.stop();
   });
 
-  test("tombstone only, untrusted live entry withheld from clean_only onBatch", async () => {
+  test("tombstone only, untrusted live entry withheld from clean_only on_batch", async () => {
     const batches: string[][] = [];
     const spec = viewExtension("flip_view")
       .doc("flip")
@@ -562,7 +562,7 @@ describe("taint laws", () => {
       .source({ cells: ["note"], poison: "quarantine" })
       .lifecycle({
         open: () => batches,
-        onBatch: ({ handle, entries }) => {
+        on_batch: ({ handle, entries }) => {
           handle.push(
             entries.map((entry) =>
               entry.kind === "row" ? `${entry.partition_key}:${entry.taint}:${entry.deleted_at === null ? "live" : "tomb"}` : entry.kind,
@@ -614,7 +614,7 @@ describe("taint laws", () => {
       .source({ cells: ["note"], poison: "quarantine" })
       .lifecycle({
         open: createRowStore,
-        onBatch: ({ handle, entries }) => {
+        on_batch: ({ handle, entries }) => {
           for (const entry of entries) {
             if (entry.kind === "row" && entry.post_state !== null)
               handle.rows.set(`${entry.scope_key}:${entry.partition_key}`, {
@@ -684,16 +684,16 @@ describe("query guardrails", () => {
     await harness.stop();
   });
 
-  test("cursorOf and handler nextCursor drive pagination", async () => {
+  test("cursor_of and handler nextCursor drive pagination", async () => {
     const spec = viewExtension("cursor_view")
       .doc("cursor")
       .mode("state")
       .source({ cells: ["note"] })
-      .lifecycle({ open: createRowStore, onBatch: () => undefined })
+      .lifecycle({ open: createRowStore, on_batch: () => undefined })
       .views((define) => ({
         byCursorOf: define({
-          doc: "by cursorOf",
-          cursorOf: (row) => `cur-${row.id}`,
+          doc: "by cursor_of",
+          cursor_of: (row) => `cur-${row.id}`,
           params: s.object({ prefix: s.string() }),
           row: s.object({ id: s.string() }),
           query: ({ ctx }) => ({ items: [{ id: "a" }, { id: "b" }].slice(0, ctx.fetch_limit) }),
@@ -721,7 +721,7 @@ describe("query guardrails", () => {
       .doc("bad")
       .mode("state")
       .source({ cells: ["note"] })
-      .lifecycle({ open: createRowStore, onBatch: () => undefined })
+      .lifecycle({ open: createRowStore, on_batch: () => undefined })
       .views((define) => ({
         invalid: define({
           doc: "invalid",
@@ -732,7 +732,7 @@ describe("query guardrails", () => {
         }),
         noCursor: define({
           doc: "no cursor",
-          cursorOf: () => "",
+          cursor_of: () => "",
           params: s.object({ prefix: s.string() }),
           row: s.object({ id: s.string() }),
           query: ({ ctx }) => ({ items: [{ id: "a" }, { id: "b" }].slice(0, ctx.fetch_limit) }),
@@ -795,7 +795,7 @@ describe("query guardrails", () => {
     const transport = createMemoryWireTransport();
     transport.pushRows([noteRow("a", "Alpha")]);
     transport.pushBundleChanged({ to_sha: "bundle-1", schema_hash: "schema-1" });
-    const harness = await testExtension(makeViewSpec({ onBundleChange: () => "noop" }), { transport });
+    const harness = await testExtension(makeViewSpec({ on_bundle_change: () => "noop" }), { transport });
     const snapshots = transport.snapshotCalls();
     harness.pushBundleChanged({ to_sha: "bundle-1", schema_hash: "schema-1" });
     await harness.catchUp();
@@ -844,8 +844,8 @@ describe("checkpoint, repair, stop, polling", () => {
       .limits({ checkpoint_every_ms: 500 })
       .lifecycle({
         open: () => checkpoints,
-        onBatch: () => undefined,
-        onCheckpoint: ({ handle, cursor }) => {
+        on_batch: () => undefined,
+        on_checkpoint: ({ handle, cursor }) => {
           handle.push(cursor.to_seq);
         },
       })
@@ -869,10 +869,10 @@ describe("checkpoint, repair, stop, polling", () => {
       .limits({ checkpoint_every_ops: 100 })
       .lifecycle({
         open: () => events,
-        onBatch: ({ handle }) => {
+        on_batch: ({ handle }) => {
           handle.push("batch");
         },
-        onCheckpoint: ({ handle, cursor }) => {
+        on_checkpoint: ({ handle, cursor }) => {
           handle.push(`checkpoint:${cursor.to_seq}`);
         },
         shutdown: ({ handle }) => {
@@ -943,7 +943,7 @@ describe("checkpoint, repair, stop, polling", () => {
     const spec = sinkExtension("heartbeat_sink")
       .doc("heartbeat")
       .source({ start_from: "latest" })
-      .lifecycle({ open: () => undefined, onBatch: () => undefined })
+      .lifecycle({ open: () => undefined, on_batch: () => undefined })
       .build();
     const runner = await runExtension(spec, { transport, client, auto_poll: false, heartbeat_every_polls: 1, now: Date.now });
     await runner.step();
@@ -959,7 +959,7 @@ describe("runtime build locks", () => {
       .doc("lock")
       .mode("state")
       .source({ cells: ["note"] })
-      .lifecycle({ open: createRowStore, onBatch: () => undefined })
+      .lifecycle({ open: createRowStore, on_batch: () => undefined })
       .views({
         search: {
           doc: "search",
@@ -976,7 +976,7 @@ describe("runtime build locks", () => {
         .doc("x")
         .mode("state")
         .source({})
-        .lifecycle({ open: createRowStore, onBatch: () => undefined })
+        .lifecycle({ open: createRowStore, on_batch: () => undefined })
         .views({
           search: {
             doc: "search",
@@ -993,7 +993,7 @@ describe("runtime build locks", () => {
         sinkExtension("lock_sink")
           .doc("x")
           .source({ batch_size: batchSize })
-          .lifecycle({ open: () => undefined, onBatch: () => undefined })
+          .lifecycle({ open: () => undefined, on_batch: () => undefined })
           .build(),
       ).toThrow("positive integer");
     }
@@ -1001,14 +1001,14 @@ describe("runtime build locks", () => {
       sinkExtension("lock_sink")
         .doc("x")
         .source({ poll_ms: 0 })
-        .lifecycle({ open: () => undefined, onBatch: () => undefined })
+        .lifecycle({ open: () => undefined, on_batch: () => undefined })
         .build(),
     ).toThrow("positive integer");
     expect(() =>
       sinkExtension("lock_sink")
         .doc("x")
         .source({ poison: "retry", max_retries: 0 })
-        .lifecycle({ open: () => undefined, onBatch: () => undefined })
+        .lifecycle({ open: () => undefined, on_batch: () => undefined })
         .build(),
     ).toThrow("positive integer");
     expect(() => validView().build()).not.toThrow();
@@ -1021,7 +1021,7 @@ describe("runtime build locks", () => {
         .doc("x")
         .mode("state")
         .source({})
-        .lifecycle({ open: createRowStore, onBatch: () => undefined })
+        .lifecycle({ open: createRowStore, on_batch: () => undefined })
         .views({ search: { doc: "search", key: "id", params, row, query: () => ({ items: [] }) } })
         .build();
     const err: unknown = (() => {
@@ -1048,7 +1048,7 @@ describe("runtime build locks", () => {
       sinkExtension("lock_sink")
         .doc("x")
         .source(bogusSource)
-        .lifecycle({ open: () => undefined, onBatch: () => undefined })
+        .lifecycle({ open: () => undefined, on_batch: () => undefined })
         .build(),
     ).toThrow("unknown source key");
     const bogusOutcomes: { outcomes: readonly ["committed"] } = { outcomes: ["committed"] };
@@ -1057,28 +1057,28 @@ describe("runtime build locks", () => {
       sinkExtension("lock_sink")
         .doc("x")
         .source(bogusOutcomes)
-        .lifecycle({ open: () => undefined, onBatch: () => undefined })
+        .lifecycle({ open: () => undefined, on_batch: () => undefined })
         .build(),
     ).toThrow("unknown outcome");
     expect(() =>
       sinkExtension("lock_sink")
         .doc("x")
         .source({ cells: ["note", "note"] })
-        .lifecycle({ open: () => undefined, onBatch: () => undefined })
+        .lifecycle({ open: () => undefined, on_batch: () => undefined })
         .build(),
     ).toThrow("duplicates");
     expect(() =>
       sinkExtension("lock_sink")
         .doc("x")
         .source({ meta: { indexed: Number.NaN } })
-        .lifecycle({ open: () => undefined, onBatch: () => undefined })
+        .lifecycle({ open: () => undefined, on_batch: () => undefined })
         .build(),
     ).toThrow("source.meta");
     expect(() =>
       sinkExtension("lock_sink")
         .doc("")
         .source({})
-        .lifecycle({ open: () => undefined, onBatch: () => undefined })
+        .lifecycle({ open: () => undefined, on_batch: () => undefined })
         .build(),
     ).toThrow("non-empty");
     const incomplete: unknown = sinkExtension("lock_sink").doc("x");
@@ -1094,7 +1094,7 @@ describe("runtime build locks", () => {
     const noSource = viewExtension("runtime_view").doc("x").mode("state");
     const lifecycleFn: unknown = Reflect.get(Object(noSource), "lifecycle");
     if (typeof lifecycleFn === "function")
-      expect(() => Reflect.apply(lifecycleFn, noSource, [{ open: createRowStore, onBatch: () => undefined }])).toThrow(
+      expect(() => Reflect.apply(lifecycleFn, noSource, [{ open: createRowStore, on_batch: () => undefined }])).toThrow(
         "requires .source()",
       );
     const sink = sinkExtension("runtime_sink").doc("x");
@@ -1111,28 +1111,28 @@ describe("runtime build locks", () => {
         .doc("x")
         .source({})
         .limits(sinkLimits)
-        .lifecycle({ open: () => undefined, onBatch: () => undefined, onCheckpoint: () => undefined })
+        .lifecycle({ open: () => undefined, on_batch: () => undefined, on_checkpoint: () => undefined })
         .build(),
     ).toThrow("must not set max_query_ms");
-    const sinkLifecycle = { open: () => undefined, onBatch: () => undefined, onRebuild: () => undefined };
-    expect(() => sinkExtension("lock_sink").doc("x").source({}).lifecycle(sinkLifecycle).build()).toThrow("must not set onRebuild");
-    const noCheckpoint = { open: () => undefined, onBatch: () => undefined, onCheckpoint: undefined };
+    const sinkLifecycle = { open: () => undefined, on_batch: () => undefined, on_rebuild: () => undefined };
+    expect(() => sinkExtension("lock_sink").doc("x").source({}).lifecycle(sinkLifecycle).build()).toThrow("must not set on_rebuild");
+    const noCheckpoint = { open: () => undefined, on_batch: () => undefined, on_checkpoint: undefined };
     const checkpointBuilder = sinkExtension("lock_sink").doc("x").source({}).limits({ checkpoint_every_ops: 1 });
     const lifecycleFn: unknown = Reflect.get(Object(checkpointBuilder), "lifecycle");
     if (typeof lifecycleFn === "function") {
       const withLifecycle: unknown = Reflect.apply(lifecycleFn, checkpointBuilder, [noCheckpoint]);
       const buildFn: unknown = Reflect.get(Object(withLifecycle), "build");
       if (typeof buildFn === "function")
-        expect(() => Reflect.apply(buildFn, withLifecycle, [])).toThrow("must provide lifecycle.onCheckpoint");
+        expect(() => Reflect.apply(buildFn, withLifecycle, [])).toThrow("must provide lifecycle.on_checkpoint");
     }
   });
 
-  test("view key, cursorOf, empty views, and taintPolicy validated at build", () => {
+  test("view key, cursor_of, empty views, and taintPolicy validated at build", () => {
     const emptyViewsBase = viewExtension("lock_view")
       .doc("x")
       .mode("state")
       .source({})
-      .lifecycle({ open: createRowStore, onBatch: () => undefined });
+      .lifecycle({ open: createRowStore, on_batch: () => undefined });
     const emptyViewsFn: unknown = Reflect.get(Object(emptyViewsBase), "views");
     if (typeof emptyViewsFn === "function") {
       const withViews: unknown = Reflect.apply(emptyViewsFn, emptyViewsBase, [() => ({})]);
@@ -1152,7 +1152,7 @@ describe("runtime build locks", () => {
         .doc("x")
         .mode("state")
         .source({})
-        .lifecycle({ open: createRowStore, onBatch: () => undefined })
+        .lifecycle({ open: createRowStore, on_batch: () => undefined })
         .views({ search: badKeyDef })
         .build(),
     ).toThrow("key must name a row field");
@@ -1170,7 +1170,7 @@ describe("runtime build locks", () => {
         .doc("x")
         .mode("state")
         .source({})
-        .lifecycle({ open: createRowStore, onBatch: () => undefined })
+        .lifecycle({ open: createRowStore, on_batch: () => undefined })
         .views({ search: badTaintDef })
         .build(),
     ).toThrow("taint_policy");
@@ -1192,7 +1192,7 @@ describe("fromContract", () => {
       .source({ cells: ["note"], poison: "quarantine" })
       .lifecycle({
         open: createRowStore,
-        onBatch: ({ handle, entries }) => {
+        on_batch: ({ handle, entries }) => {
           for (const entry of entries) {
             if (entry.kind === "row" && entry.post_state !== null)
               handle.rows.set(entry.partition_key, {
@@ -1237,7 +1237,7 @@ describe("fromContract", () => {
         .doc("rows")
         .mode("state")
         .source({})
-        .lifecycle({ open: createRowStore, onBatch: () => undefined })
+        .lifecycle({ open: createRowStore, on_batch: () => undefined })
         .views({ search: fromContract<RowStore>(secretContract, { key: "id", query: () => ({ items: [] }) }) })
         .build(),
     ).toThrow("secret");
@@ -1252,7 +1252,7 @@ describe("fromContract", () => {
         .doc("rows")
         .mode("state")
         .source({})
-        .lifecycle({ open: createRowStore, onBatch: () => undefined })
+        .lifecycle({ open: createRowStore, on_batch: () => undefined })
         .views({ search: fromContract<RowStore>(contract, { key: "missing", query: () => ({ items: [] }) }) })
         .build(),
     ).toThrow("key must name a row field");
@@ -1336,7 +1336,7 @@ describe("memory transport and harness surface", () => {
       .source({ start_from: "beginning", batch_size: 2 })
       .lifecycle({
         open: () => batchSizes,
-        onBatch: ({ handle, entries }) => {
+        on_batch: ({ handle, entries }) => {
           handle.push(entries.length);
         },
       })
@@ -1351,15 +1351,15 @@ describe("memory transport and harness surface", () => {
 });
 
 describe("failure paths", () => {
-  test("onBundleChange throw halts and keeps rebuilding", async () => {
+  test("on_bundle_change throw halts and keeps rebuilding", async () => {
     const spec = viewExtension("bundle_throw")
       .doc("bundle")
       .mode("state")
       .source({ cells: ["note"] })
       .lifecycle({
         open: createRowStore,
-        onBatch: () => undefined,
-        onBundleChange: () => {
+        on_batch: () => undefined,
+        on_bundle_change: () => {
           throw new Error("cannot decide");
         },
       })
@@ -1389,7 +1389,7 @@ describe("failure paths", () => {
       .source({ start_from: "latest" })
       .lifecycle({
         open: () => exported,
-        onBatch: ({ handle, entries }) => {
+        on_batch: ({ handle, entries }) => {
           for (const entry of entries) handle.push(entry.commit_seq);
         },
       })
@@ -1414,7 +1414,7 @@ describe("failure paths", () => {
       .source({ cells: ["note"], poison: "halt" })
       .lifecycle({
         open: createRowStore,
-        onBatch: () => {
+        on_batch: () => {
           if (failing) throw new Error("snapshot poison");
         },
       })
@@ -1459,7 +1459,7 @@ describe("failure paths", () => {
       .source({ cells: ["note"], poison: "halt" })
       .lifecycle({
         open: createRowStore,
-        onBatch: () => {
+        on_batch: () => {
           throw new Error("snapshot boom");
         },
       })
@@ -1515,7 +1515,7 @@ describe("failure paths", () => {
       .doc("numeric")
       .mode("state")
       .source({ cells: ["note"] })
-      .lifecycle({ open: createRowStore, onBatch: () => undefined })
+      .lifecycle({ open: createRowStore, on_batch: () => undefined })
       .views((define) => ({
         numeric: define({
           doc: "numeric",
@@ -1545,7 +1545,7 @@ describe("failure paths", () => {
       sinkExtension("lock_sink")
         .doc("x")
         .source(badPoison)
-        .lifecycle({ open: () => undefined, onBatch: () => undefined })
+        .lifecycle({ open: () => undefined, on_batch: () => undefined })
         .build(),
     ).toThrow("poison must be");
     const badStart: { start_from: "latest" } = { start_from: "latest" };
@@ -1554,11 +1554,11 @@ describe("failure paths", () => {
       sinkExtension("lock_sink")
         .doc("x")
         .source(badStart)
-        .lifecycle({ open: () => undefined, onBatch: () => undefined })
+        .lifecycle({ open: () => undefined, on_batch: () => undefined })
         .build(),
     ).toThrow("start_from must be");
-    const badLifecycle = { open: () => undefined, onBatch: () => undefined, onRebuild: () => undefined };
-    Reflect.set(badLifecycle, "onRebuild", "nope");
+    const badLifecycle = { open: () => undefined, on_batch: () => undefined, on_rebuild: () => undefined };
+    Reflect.set(badLifecycle, "on_rebuild", "nope");
     expect(() =>
       viewExtension("lock_view")
         .doc("x")
@@ -1575,7 +1575,7 @@ describe("failure paths", () => {
           },
         })
         .build(),
-    ).toThrow("onRebuild must be a function");
+    ).toThrow("on_rebuild must be a function");
     const contract = externalView("rows_view", "search")
       .doc("contract")
       .params(s.object({ prefix: s.string() }))
@@ -1589,12 +1589,12 @@ describe("failure paths", () => {
         .doc("rows")
         .mode("state")
         .source({})
-        .lifecycle({ open: createRowStore, onBatch: () => undefined })
+        .lifecycle({ open: createRowStore, on_batch: () => undefined })
         .views({ search: fromContract<RowStore>(badContract, { key: "id", query: () => ({ items: [] }) }) })
         .build(),
     ).toThrow("provider/view must be strings");
     const cursorContractDef = fromContract<RowStore>(contract, {
-      cursorOf: (row) => String(row["id"] ?? ""),
+      cursor_of: (row) => String(row["id"] ?? ""),
       query: () => ({ items: [{ id: "a" }] }),
     });
     expect(cursorContractDef.contract.view).toBe("search");
@@ -1645,7 +1645,7 @@ describe("dedup-4 runner laws", () => {
       .source({ start_from: "beginning", batch_size: 2, poison: "quarantine" })
       .lifecycle({
         open: () => exported,
-        onBatch: ({ handle, entries }) => {
+        on_batch: ({ handle, entries }) => {
           for (const entry of entries) if (entry.kind === "row") handle.push(entry.commit_seq);
         },
       })
@@ -1668,7 +1668,7 @@ describe("dedup-4 runner laws", () => {
   test("segment batch persists before bundle handling can halt the step", async () => {
     const transport = createMemoryWireTransport();
     const spec = makeViewSpec({
-      onBundleChange: () => {
+      on_bundle_change: () => {
         throw new Error("cannot decide");
       },
     });
@@ -1690,8 +1690,8 @@ describe("dedup-4 runner laws", () => {
       .limits({ checkpoint_every_ops: 1 })
       .lifecycle({
         open: () => cursors,
-        onBatch: () => undefined,
-        onCheckpoint: ({ handle, cursor }) => {
+        on_batch: () => undefined,
+        on_checkpoint: ({ handle, cursor }) => {
           handle.push(cursor);
         },
       })
@@ -1751,7 +1751,7 @@ describe("dedup-4 runner laws", () => {
       .source({ cells: ["note"], poison: "quarantine" })
       .lifecycle({
         open: () => seen,
-        onBatch: ({ handle, entries, snapshot }) => {
+        on_batch: ({ handle, entries, snapshot }) => {
           for (const entry of entries) if (entry.kind === "row") handle.push([snapshot, entry.state_epoch]);
         },
       })

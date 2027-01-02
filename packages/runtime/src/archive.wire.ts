@@ -4,29 +4,59 @@ import {
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
-  MODULE_SOURCE_DIRS,
   type SourceArchive,
   type SourceArchiveEntry,
   assertClosedKeys,
+  assertSafeRelativePath,
   createCapcliError,
+  decodeUtf8,
   fromEntries,
+  guardCallCore,
   isArrayOf,
   isJcsObject,
-  isModuleIdCore,
   isPortableRelativePathCore,
   mapBlobRefs,
   normalizeArchiveEntries,
   objectEntries,
   parseJcs,
   pathFoldKeyCore,
+  relativePathEscapes,
 } from "@capcli/protocol";
-import { readPayloadText, readWorktreeBlobBytes } from "./blob-source.wire.js";
 import { decodeBase64, encodeBase64 } from "./crypto.adapter.js";
-import { lstat, walkDir } from "./fs.adapter.js";
-import { joinPath } from "./path.adapter.js";
-import { walkWorktreeEntries } from "./worktree.wire.js";
+import { lstat, readConfinedBytes, resolveCanonicalPath, walkDir, wrapFsErr } from "./fs.adapter.js";
+import { joinPath, relativePath, relativizePath, resolvePath } from "./path.adapter.js";
 
-function assertArchiveFileCount(fileCount: number): void {
+export interface ArchiveWalkOptions {
+  readonly skipDirs?: ReadonlySet<string> | undefined;
+  readonly maxFiles?: number | undefined;
+  readonly maxBytes?: number | undefined;
+}
+
+export function walkArchiveEntries(rootDir: string, opts?: ArchiveWalkOptions): readonly SourceArchiveEntry[] {
+  const skip = opts?.skipDirs ?? new Set(ARCHIVE_LIMITS.SKIP_DIRS);
+  const maxFiles = opts?.maxFiles ?? ARCHIVE_LIMITS.MAX_FILES;
+  const maxBytes = opts?.maxBytes ?? ARCHIVE_LIMITS.MAX_BYTES;
+  const root = resolvePath(rootDir);
+  const out: SourceArchiveEntry[] = [];
+  let totalBytes = 0;
+  walkDir(
+    root,
+    (entry) => {
+      if (out.length >= maxFiles) return false;
+      if (entry.kind !== "file") return undefined;
+      const bytes = readConfinedBytes(root, entry.relPath, maxBytes);
+      totalBytes += bytes.byteLength;
+      if (totalBytes > maxBytes)
+        throw createCapcliError({ code: DiagCode.E_EGRESS_OVERFLOW, remedy: `archive walk exceeded ${maxBytes} bytes`, culprit: "engine" });
+      out.push({ path: assertSafeRelativePath(entry.relPath), bytes });
+      return undefined;
+    },
+    { skipDirs: skip },
+  );
+  return out;
+}
+
+const assertArchiveFileCount = (fileCount: number): void => {
   if (fileCount <= ARCHIVE_LIMITS.MAX_FILES) return;
   throw createCapcliError({
     code: DiagCode.E_EGRESS_OVERFLOW,
@@ -35,39 +65,13 @@ function assertArchiveFileCount(fileCount: number): void {
     measured: fileCount,
     ceiling: ARCHIVE_LIMITS.MAX_FILES,
   });
-}
-
-function archivePathModule(path: string): string | undefined {
-  const segments = path.split("/");
-  if (!isPortableRelativePathCore(path))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `forbidden archive path ${path}`, culprit: "caller" });
-  if (segments.some((segment) => segment.toLowerCase() === "private"))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `forbidden private archive path ${path}`, culprit: "caller" });
-  if (segments[0] !== "modules") {
-    if (segments[0]?.toLowerCase() === "modules")
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `malformed module archive path ${path}`,
-        culprit: "caller",
-      });
-    return undefined;
-  }
-  const moduleId = segments[1];
-  if (moduleId === undefined || segments.length < 3 || !isModuleIdCore(moduleId))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `malformed module archive path ${path}`, culprit: "caller" });
-  return moduleId;
-}
-
-const isModuleSourcePath = (path: string): boolean => {
-  const segments = path.split("/");
-  const head = segments[2];
-  if (head !== undefined && MODULE_SOURCE_DIRS.includes(head)) return segments.length > 3;
-  return head === "contracts" && segments[3] === "views" && segments.length > 4;
 };
 
-function filterArchiveEntries(entries: readonly SourceArchiveEntry[], slice?: string): readonly SourceArchiveEntry[] {
+const assertPortableArchiveEntries = (entries: readonly SourceArchiveEntry[]): void => {
   const folded = new Set<string>();
   for (const entry of entries) {
+    if (!isPortableRelativePathCore(entry.path))
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `forbidden archive path ${entry.path}`, culprit: "caller" });
     const key = pathFoldKeyCore(entry.path);
     if (folded.has(key))
       throw createCapcliError({
@@ -77,23 +81,21 @@ function filterArchiveEntries(entries: readonly SourceArchiveEntry[], slice?: st
       });
     folded.add(key);
   }
-  const classified = entries.map((entry) => ({ entry, module_id: archivePathModule(entry.path) }));
-  const sliceModule = slice !== undefined && slice.length > 0 && classified.some((item) => item.module_id === slice) ? slice : undefined;
-  return classified
-    .filter((item) => {
-      if (sliceModule !== undefined)
-        return item.entry.path === "system.manifest" || (item.module_id === sliceModule && isModuleSourcePath(item.entry.path));
-      return item.module_id === undefined || isModuleSourcePath(item.entry.path);
-    })
-    .map((item) => item.entry);
+};
+
+export interface ArchiveCollectOptions {
+  readonly include?: ((path: string) => boolean) | undefined;
+  readonly hardlinkOwner?: ((path: string) => string) | undefined;
+  readonly skipDirs?: ReadonlySet<string> | undefined;
 }
 
-function assertWorktreeConfinement(worktreeDir: string): void {
+export function collectArchiveEntries(rootDir: string, opts?: ArchiveCollectOptions): readonly SourceArchiveEntry[] {
+  const skipDirs = opts?.skipDirs ?? new Set(ARCHIVE_LIMITS.SKIP_DIRS);
   let fileCount = 0;
   walkDir(
-    worktreeDir,
+    rootDir,
     (entry) => {
-      if (ARCHIVE_LIMITS.SKIP_DIRS.includes(entry.name)) return undefined;
+      if (skipDirs.has(entry.name)) return undefined;
       if (entry.kind === "symlink")
         throw createCapcliError({
           code: DiagCode.E_CONTRACT_VIOLATION,
@@ -103,17 +105,16 @@ function assertWorktreeConfinement(worktreeDir: string): void {
       if (entry.kind === "file") fileCount += 1;
       return undefined;
     },
-    { skipDirs: new Set(ARCHIVE_LIMITS.SKIP_DIRS) },
+    { skipDirs },
   );
   assertArchiveFileCount(fileCount);
-}
-
-function assertNoCrossBoundaryHardlinks(worktreeDir: string, entries: readonly SourceArchiveEntry[]): void {
+  const entries = walkArchiveEntries(rootDir, { skipDirs });
+  assertPortableArchiveEntries(entries);
   const ownerByIno = new Map<number, string>();
   for (const entry of entries) {
-    const ino = lstat(joinPath(worktreeDir, ...entry.path.split("/"))).ino;
+    const ino = lstat(joinPath(rootDir, ...entry.path.split("/"))).ino;
     if (ino === 0) continue;
-    const owner = archivePathModule(entry.path) ?? "";
+    const owner = opts?.hardlinkOwner?.(entry.path) ?? entry.path;
     const seen = ownerByIno.get(ino);
     if (seen !== undefined && seen !== owner)
       throw createCapcliError({
@@ -123,13 +124,8 @@ function assertNoCrossBoundaryHardlinks(worktreeDir: string, entries: readonly S
       });
     ownerByIno.set(ino, owner);
   }
-}
-
-export function collectWorktreeArchive(worktreeDir: string, slice?: string): SourceArchive {
-  assertWorktreeConfinement(worktreeDir);
-  const entries = walkWorktreeEntries(worktreeDir);
-  assertNoCrossBoundaryHardlinks(worktreeDir, entries);
-  return normalizeArchiveEntries(filterArchiveEntries(entries, slice), slice);
+  const included = opts?.include === undefined ? entries : entries.filter((entry) => opts.include?.(entry.path) === true);
+  return normalizeArchiveEntries(included).entries;
 }
 
 export async function resolveBlobRefsAsync(value: JcsValue, readAndUpload: (blobPath: string) => Promise<string>): Promise<JcsValue> {
@@ -160,7 +156,9 @@ function assertArchiveShape(rawArchive: JcsValue): asserts rawArchive is JcsObje
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "invalid transport archive slice_cell", culprit: "caller" });
 }
 
-export function decodeTransportArchive(rawArchive: JcsValue | undefined): SourceArchive | undefined {
+export type ArchiveEntryFilter = (entries: readonly SourceArchiveEntry[], slice: string | undefined) => readonly SourceArchiveEntry[];
+
+export function decodeTransportArchive(rawArchive: JcsValue | undefined, filter?: ArchiveEntryFilter): SourceArchive | undefined {
   if (rawArchive === undefined) return undefined;
   if (rawArchive === null)
     throw createCapcliError({
@@ -170,9 +168,7 @@ export function decodeTransportArchive(rawArchive: JcsValue | undefined): Source
     });
   assertArchiveShape(rawArchive);
   const rawSlice = rawArchive["slice_cell"];
-  if (rawArchive["entries"].length > ARCHIVE_LIMITS.MAX_FILES) {
-    assertArchiveFileCount(rawArchive["entries"].length);
-  }
+  assertArchiveFileCount(rawArchive["entries"].length);
   let totalB64 = 0;
   const entries = rawArchive["entries"].map((e) => {
     if (!isJcsObject(e) || typeof e["path"] !== "string" || e["path"].length === 0 || typeof e["b64"] !== "string") {
@@ -190,13 +186,67 @@ export function decodeTransportArchive(rawArchive: JcsValue | undefined): Source
       });
     return { path: e["path"], bytes: decodeBase64(e["b64"]) };
   });
+  assertPortableArchiveEntries(entries);
   const slice = typeof rawSlice === "string" && rawSlice.length > 0 ? rawSlice : undefined;
-  const normalized = normalizeArchiveEntries(filterArchiveEntries(entries, slice), slice);
+  const filtered = filter === undefined ? entries : filter(entries, slice);
+  const normalized = normalizeArchiveEntries(filtered, slice);
   return { entries: normalized.entries, ...(slice !== undefined ? { slice } : {}) };
 }
 
-export function resolveClientPayloadInput(rawArg: string, worktreeDir: string, uploadBlob?: (bytes: Uint8Array) => string): JcsValue {
-  const text = rawArg.startsWith("@") ? readPayloadText(rawArg.slice(1), worktreeDir) : rawArg;
+const wrapBlobRead = <T>(rawPath: string, fn: () => T): T => guardCallCore(fn, (err) => wrapFsErr(err, rawPath));
+
+export function readPayloadText(rawPath: string, rootDir: string): string {
+  return wrapBlobRead(rawPath, () => decodeUtf8(readConfinedBytes(rootDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES)));
+}
+
+export interface ConfinedBlobOptions {
+  readonly excludePrefixes?: readonly string[] | undefined;
+}
+
+export function readConfinedBlobBytes(rawPath: string, rootDir: string, opts?: ConfinedBlobOptions): Uint8Array {
+  return wrapBlobRead(rawPath, () => {
+    const clean = assertSafeRelativePath(rawPath);
+    for (const prefix of opts?.excludePrefixes ?? []) {
+      if (clean === prefix || clean.startsWith(`${prefix}/`))
+        throw createCapcliError({
+          code: DiagCode.E_CONTRACT_VIOLATION,
+          remedy: `blob source ${JSON.stringify(rawPath)} is under ${prefix} and is rejected`,
+          culprit: "caller",
+        });
+    }
+    const realBase = resolveCanonicalPath(rootDir);
+    const realTarget = resolveCanonicalPath(joinPath(realBase, clean));
+    if (relativePathEscapes(relativePath(realBase, realTarget), false))
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `blob source ${JSON.stringify(rawPath)} escapes the workspace`,
+        culprit: "caller",
+      });
+    return readConfinedBytes(rootDir, clean, FROZEN_LIMITS.MAX_RPC_BYTES);
+  });
+}
+
+export function readBlobSource(rootDir: string, target: string, opts?: ConfinedBlobOptions): Uint8Array {
+  const relPath = relativizePath(rootDir, target, { realpathBase: true });
+  try {
+    assertSafeRelativePath(relPath);
+  } catch {
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `blob source ${JSON.stringify(target)} must be a regular file inside the workspace; absolute paths outside the workspace and ../ paths are rejected`,
+      culprit: "caller",
+    });
+  }
+  return readConfinedBlobBytes(relPath, rootDir, opts);
+}
+
+export function resolveClientPayloadInput(
+  rawArg: string,
+  rootDir: string,
+  uploadBlob?: (bytes: Uint8Array) => string,
+  opts?: ConfinedBlobOptions,
+): JcsValue {
+  const text = rawArg.startsWith("@") ? readPayloadText(rawArg.slice(1), rootDir) : rawArg;
   const parsed = parseJcs(text);
-  return uploadBlob !== undefined ? mapBlobRefs(parsed, (p) => `blob://${uploadBlob(readWorktreeBlobBytes(p, worktreeDir))}`) : parsed;
+  return uploadBlob !== undefined ? mapBlobRefs(parsed, (p) => `blob://${uploadBlob(readConfinedBlobBytes(p, rootDir, opts))}`) : parsed;
 }

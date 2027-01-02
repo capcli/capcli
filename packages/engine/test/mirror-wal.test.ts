@@ -6,15 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type MirrorLease } from "@capcli/protocol";
 import { zstdCompressBytes, zstdDecompressBytesCapped } from "@capcli/runtime";
-import type { S3Deps } from "../src/driver.types.js";
-import { decodeMirrorHeadExtCore, encodeMirrorHeadCore, planMirrorWalClaimCore } from "../src/mirror.core.js";
-import { claimMirrorOnBoot, initMirrorSeed, shipWalChunks } from "../src/mirror.wire.js";
-import { readS3CredentialsFromEnv } from "../src/s3.wire.js";
-import { checkpointSqliteTruncate } from "../src/sqlite-file.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { disableWalAutocheckpoint, withStoreDb } from "../src/store-txn.wire.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
-import { scanWalCore } from "../src/wal.core.js";
+import type { S3Deps } from "../src/engine.types.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
+import { decodeMirrorHeadExtCore, encodeMirrorHeadCore, planMirrorWalClaimCore, scanWalCore } from "../src/mirror.core.js";
+import { checkpointSqliteTruncate } from "../src/mirror.wire.js";
+import { claimMirrorOnBoot, initMirrorSeed, readS3CredentialsFromEnv, shipWalChunks } from "../src/mirror.wire.js";
+import { disableWalAutocheckpoint, withStoreDb } from "../src/store.wire.js";
 
 const s3Deps = (): S3Deps => ({ credentials: readS3CredentialsFromEnv(), nowMs: () => 1_700_000_000_000 });
 

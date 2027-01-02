@@ -42,7 +42,7 @@ describe("s.opaque and .meta", () => {
           state: null,
           message: "upsert",
           payload: { id: "n1", props: {} },
-          expectEffects: [{ kind: "Mutate" }],
+          expect_effects: [{ kind: "Mutate" }],
         }),
       ])
       .build();
@@ -64,7 +64,7 @@ describe("s.opaque and .meta", () => {
           },
         })
         .handlers({ ping: () => [] })
-        .fixtures((f) => [f.turn({ name: "p", golden: true, state: null, message: "ping", payload: { id: "n1" }, expectEffects: [] })])
+        .fixtures((f) => [f.turn({ name: "p", golden: true, state: null, message: "ping", payload: { id: "n1" }, expect_effects: [] })])
         .build(),
     ).toThrow("invalid");
   });

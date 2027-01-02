@@ -5,22 +5,18 @@ import { join } from "node:path";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs, deriveTurnUuid } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/runtime";
 import { writeAtomicBytes as writeFileAtomicAdapter } from "@capcli/runtime";
-import { createBackupSnapshot } from "../src/backup-snapshot.wire.js";
-import { insertDeniedJournal } from "../src/dispatch-admit.wire.js";
-import { claimNextSignals, reclaimExpiredLeases } from "../src/dispatch-claim.wire.js";
-import { planTurnFaultCore } from "../src/dispatch-commit.core.js";
-import { planTurnCommitCore } from "../src/dispatch-commit.core.js";
-import { buildClaimedTurnContextCore } from "../src/dispatch-exec.core.js";
-import { buildTurnInputCore } from "../src/dispatch-exec.core.js";
-import { readJournalByCorrScoped } from "../src/journal.wire.js";
-import { readCellCountByType, readCellCounts } from "../src/metrics-table.wire.js";
-import { readIoOutboxItem } from "../src/outbox.wire.js";
-import { insertSignalInTxn } from "../src/signal-store.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
+import { claimNextSignals, insertDeniedJournal, reclaimExpiredLeases } from "../src/admit.wire.js";
+
+import { insertSignalInTxn } from "../src/cell.wire.js";
+import { createBackupSnapshot } from "../src/cutover.wire.js";
+import { planTurnCommitCore, planTurnFaultCore } from "../src/dispatch.core.js";
+import type { EngineStore, JournalInsert, SignalRow } from "../src/engine.types.js";
+import { buildClaimedTurnContextCore, buildTurnInputCore } from "../src/exec.core.js";
+import { openEngineStore } from "../src/instance.wire.js";
+import { readCellCountByType, readCellCounts, readJournalByCorrScoped } from "../src/journal.wire.js";
+import { commitTurnFaultPlan, readIoOutboxItem } from "../src/outbox.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
-import { inImmediateTxn, withReadonlyViewDb, withStoreDb } from "../src/store-txn.wire.js";
-import type { EngineStore, JournalInsert, SignalRow } from "../src/store.types.js";
-import { commitTurnFaultPlan } from "../src/turn-commit.wire.js";
+import { inImmediateTxn, withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
 
 const tmpRoots: string[] = [];
 
@@ -158,12 +154,12 @@ describe("topic fan-out dispatch", () => {
       { cell: null, permit: null, rootPermit: null, corrTurnCount: 0, registryJson: registryWithSubscriber() },
       { max_attempts: 3, max_call_egress_bytes: 65_536 },
     );
-    expect(ctx.routing.requireClean).toBe(true);
-    expect(ctx.cell.cellMode).toBe("singleton");
-    expect(ctx.cell.partitionKey).toBe("_singleton");
-    expect(ctx.schemas.input).toEqual({ kind: "primitive", primitive: "string", meta: {} });
-    expect(ctx.routing.topicSubscribers["topic.order.created"]).toEqual(["subscriber"]);
-    expect(ctx.routing.cellSchemaVers["subscriber"]).toBe(3);
+    expect(ctx.requireClean).toBe(true);
+    expect(ctx.cellMode).toBe("singleton");
+    expect(ctx.partitionKey).toBe("_singleton");
+    expect(ctx.inputSchema).toEqual({ kind: "primitive", primitive: "string", meta: {} });
+    expect(ctx.topicSubscribers["topic.order.created"]).toEqual(["subscriber"]);
+    expect(ctx.cellSchemaVers["subscriber"]).toBe(3);
     const turnInput = buildTurnInputCore(signal, 1_000, ctx, {});
     expect(turnInput.message).toBe("topic.order.created");
     const plan = planTurnCommitCore({
@@ -329,9 +325,9 @@ describe("io quota self-exclusion", () => {
     });
     const rec = readIoOutboxItem(store, "io_a", 1_000);
     expect(rec.row.id).toBe("io_a");
-    expect(rec.permitId).toBe("perm_1");
-    expect(rec.minCount).toBe(1);
-    expect(rec.monthCount).toBe(2);
+    expect(rec.permit_id).toBe("perm_1");
+    expect(rec.min_count).toBe(1);
+    expect(rec.month_count).toBe(2);
     store.close();
   });
 });
@@ -383,3 +379,62 @@ describe("deterministic ids and atomic writer", () => {
 });
 
 const readText = (filePath: string): string => readFileSync(filePath, "utf8");
+
+describe("signal insert partition_key", () => {
+  test("embedded, payload-derived, and singleton partition keys are written at insert", () => {
+    const store = makeStore("signal-partition");
+    const sha = "d".repeat(64);
+    const cell = (concurrency: object) => ({
+      schema_ver: 1,
+      concurrency,
+      required_rights: [],
+      state_schema: null,
+      transitions: {},
+      messages: {},
+      subscribes: {},
+      prefetch: {},
+    });
+    const registry = canonicalizeJcs({
+      bundle_sha256: sha,
+      limits: DEFAULT_SYSTEM_LIMITS,
+      blobs: DEFAULT_SYSTEM_BLOBS,
+      cells: { order: cell({ mode: "partitioned", partition_by: "order_id" }), solo: cell({ mode: "singleton" }) },
+      views: {},
+      resources: {},
+    });
+    try {
+      inImmediateTxn(store, (db) => {
+        db.run(
+          "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', x'', 1)",
+          [sha, registry],
+        );
+        db.run("UPDATE runtime_meta SET active_bundle_sha = ? WHERE id = 1", [sha]);
+      });
+      inImmediateTxn(store, (txn) => {
+        insertSignalInTxn(
+          store,
+          txn,
+          syntheticSignal({ id: "s_embedded", target: "order:9.go", payload_ref: "{}", idempotency_key: "k1" }),
+        );
+        insertSignalInTxn(
+          store,
+          txn,
+          syntheticSignal({ id: "s_payload", target: "order.go", payload_ref: '{"order_id":"42"}', idempotency_key: "k2" }),
+        );
+        insertSignalInTxn(store, txn, syntheticSignal({ id: "s_solo", target: "solo.go", payload_ref: "{}", idempotency_key: "k3" }));
+      });
+      const rows = withReadonlyViewDb(store, (db) =>
+        db.all<{ readonly id: string; readonly target_cell: string; readonly partition_key: string }>(
+          "SELECT id, target_cell, partition_key FROM signals ORDER BY id",
+        ),
+      );
+      expect(rows).toEqual([
+        { id: "s_embedded", target_cell: "order", partition_key: "9" },
+        { id: "s_payload", target_cell: "order", partition_key: "42" },
+        { id: "s_solo", target_cell: "solo", partition_key: "_singleton" },
+      ]);
+    } finally {
+      store.close();
+    }
+  });
+});

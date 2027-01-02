@@ -4,14 +4,12 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type EngineStore, openEngineStore, readActiveRegistry, readRuntimeMeta, syncInstanceConfigFromFile } from "@capcli/engine";
-import { type RegistryJson, canonicalizeJcs, fromEntries, objectEntries } from "@capcli/protocol";
-import { sha256Hex } from "@capcli/runtime";
-import { createSurfaceBusClient } from "../src/bus-client.wire.js";
-import { runUpDaemon } from "../src/daemon-boot.wire.js";
-import { loadRuntimeSnapshot } from "../src/daemon-runtime.wire.js";
+import { loadRuntimeSnapshot } from "@capcli/governance";
+import type { RegistryJson } from "@capcli/protocol";
+import { runUpDaemon } from "../src/daemon.wire.js";
 import { dispatchVerb } from "../src/dispatch.wire.js";
-import { engineOptionsFor } from "../src/engine-options.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
+import { createSurfaceBusClient, engineOptionsFor } from "../src/rpc.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
 
 type Profile = "embedded" | "isolated";
@@ -99,7 +97,7 @@ export default cell("order").doc("Order parity cell.").summary("${summary}").par
  hook: ({ctx,payload}) => [ctx.mutate({ id: payload.id, status: "open", amount: payload.amount })],
  echo_ack: ({ctx,payload}) => payload.ok ? [] : [ctx.fail(payload.error_code)],
 })
-.fixtures((f)=>[f.turn({ name:"open_happy", golden:true, state:null, message:"open", payload:{id:"o1",amount:int(5)}, expectEffects:[{kind:"Mutate"},{kind:"Io"}] })])
+.fixtures((f)=>[f.turn({ name:"open_happy", golden:true, state:null, message:"open", payload:{id:"o1",amount:int(5)}, expect_effects:[{kind:"Mutate"},{kind:"Io"}] })])
 .build();
 `;
 
@@ -113,19 +111,6 @@ export default resource("api").http({ base_url_ref: "endpoint://api_base", auth:
 
 const ORDERS_VIEW =
   "SELECT partition_key, scope_key, json_extract(json_state,'$.status') AS status, CAST(json_extract(json_state,'$.amount') AS INTEGER) AS amount FROM cells WHERE cell_type='order' AND deleted_at IS NULL AND (:scope_key='*' OR scope_key=:scope_key) AND (:cursor IS NULL OR partition_key > :cursor) ORDER BY partition_key ASC LIMIT :limit\n";
-
-const schemaHashOf = (registry: RegistryJson): string =>
-  sha256Hex(
-    canonicalizeJcs({
-      cells: fromEntries(
-        objectEntries(registry.cells).map(([cellId, cell]) => [cellId, { schema_ver: cell.schema_ver, state_schema: cell.state_schema }]),
-      ),
-      views: fromEntries(objectEntries(registry.views).map(([viewId, view]) => [viewId, view.columns])),
-      external_views: fromEntries(
-        objectEntries(registry.external_views ?? {}).map(([key, spec]) => [key, { params: spec.params, row: spec.row }]),
-      ),
-    }),
-  );
 
 interface Workspace {
   readonly ws: string;
@@ -320,16 +305,13 @@ const runParity = async (profile: Profile): Promise<ParityOutcome> => {
     const unknown = await bus.outboxAuthorize({ io_id: "parity-missing-io" });
     expect(unknown.authorized).toBe(false);
     expect(unknown.error_code).toBe("E_CONTRACT_VIOLATION");
-    const rollback = await bus.bundleSwap({ bundle_sha256: v1.sha, direction: "rollback", schema_hash: schemaHashOf(v1.registry) });
-    expect(rollback.to_sha).toBe(v1.sha);
-    expect(rollback.from_sha).toBe(v2.sha);
-    expect(rollback.direction).toBe("rollback");
+    writeFileSync(join(space.ws, "cells", "order.ts"), orderCell("Orders v1"));
+    const rollback = await applyBundle(space, store);
+    expect(rollback.sha).toBe(v1.sha);
     expect(readRuntimeMeta(store).active_bundle_sha).toBe(v1.sha);
-    const forward = await bus.bundleSwap({ bundle_sha256: v2.sha, direction: "forward", schema_hash: schemaHashOf(v2.registry) });
-    expect(forward.to_sha).toBe(v2.sha);
-    expect(forward.from_sha).toBe(v1.sha);
-    expect(forward.direction).toBe("forward");
-    expect(forward.commit_seq).toBeGreaterThan(rollback.commit_seq);
+    writeFileSync(join(space.ws, "cells", "order.ts"), orderCell("Orders v2"));
+    const forward = await applyBundle(space, store);
+    expect(forward.sha).toBe(v2.sha);
     expect(readRuntimeMeta(store).active_bundle_sha).toBe(v2.sha);
     return {
       profile,
@@ -343,8 +325,8 @@ const runParity = async (profile: Profile): Promise<ParityOutcome> => {
       outbox_authorized: authorized,
       outbox_unknown_authorized: unknown.authorized,
       outbox_unknown_error_code: unknown.error_code ?? "",
-      bundle_rollback_applied: rollback.to_sha === v1.sha,
-      bundle_forward_applied: forward.to_sha === v2.sha,
+      bundle_rollback_applied: rollback.sha === v1.sha,
+      bundle_forward_applied: forward.sha === v2.sha,
     };
   } finally {
     await handle.stop();

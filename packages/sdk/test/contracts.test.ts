@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type ContractSendMap, type TypedCellRight, bind, cell, s } from "../src/index.js";
 
-declare module "../src/contracts.types.js" {
+declare module "../src/builder.types.js" {
   interface CellMessages {
     readonly "probe.ping": { readonly order_id: string };
   }
@@ -42,7 +42,7 @@ describe("contracts augmentation", () => {
         },
       })
       .handlers({ ping: ({ views }) => (views.risk.one()?.score === 1 ? [] : []) })
-      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload, expectEffects: [] })])
+      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload, expect_effects: [] })])
       .build();
     expect(built.manifest.messages["ping"]?.require_clean).toBe(true);
     expect(built.manifest.messages["ping"]?.prefetch).toEqual({

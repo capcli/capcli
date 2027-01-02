@@ -75,11 +75,11 @@ describe("parseRootConfig", () => {
   });
 });
 
-const cell = (partitionKey?: string): ParsedSignalTarget => ({
+const cell = (partition_key?: string): ParsedSignalTarget => ({
   kind: "cell",
-  cellId: "orders",
-  msgName: "place",
-  ...(partitionKey !== undefined ? { partitionKey } : {}),
+  cell_id: "orders",
+  msg_name: "place",
+  ...(partition_key !== undefined ? { partition_key } : {}),
 });
 const partitioned: CellConcurrency = { mode: "partitioned", partition_by: "tenant" };
 const stateless: CellConcurrency = { mode: "stateless" };

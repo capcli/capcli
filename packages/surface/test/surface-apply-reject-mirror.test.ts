@@ -2,9 +2,19 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type MirrorBinding, inImmediateTxn, initRuntimeMeta, openEngineStore, withTableOwnerDb } from "@capcli/engine";
-import { runApplyVerb } from "../src/surface-apply.wire.js";
+import { type MirrorBinding, initRuntimeMeta, openEngineStore } from "@capcli/engine";
+import { type SqliteSession, openSqliteDatabase } from "@capcli/runtime";
+import { runApplyVerb } from "../src/bundle.wire.js";
 import type { LocalSurfaceContext } from "../src/surface.types.js";
+
+const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+  try {
+    db.session.transaction(() => fn(db.session));
+  } finally {
+    db.close();
+  }
+};
 
 const roots: string[] = [];
 afterAll(() => {
@@ -60,14 +70,18 @@ const ctxFor = (stateDir: string, mirror: MirrorBinding | undefined): LocalSurfa
   ...(mirror !== undefined ? { mirror } : {}),
 });
 
-const pendingStatus = (store: ReturnType<typeof openEngineStore>): string =>
-  withTableOwnerDb(store, "pending_applies", "ro", (db) => {
-    const row: unknown = db.get("SELECT status FROM pending_applies WHERE id = ?", ["pending_mirror_reject"]);
+const pendingStatus = (store: ReturnType<typeof openEngineStore>): string => {
+  const db = openSqliteDatabase(store.dbPath, { readonly: true });
+  try {
+    const row: unknown = db.session.get("SELECT status FROM pending_applies WHERE id = ?", ["pending_mirror_reject"]);
     if (typeof row !== "object" || row === null) throw new Error("pending row missing");
     const status: unknown = Reflect.get(row, "status");
     if (typeof status !== "string") throw new Error("pending status missing");
     return status;
-  });
+  } finally {
+    db.close();
+  }
+};
 
 describe("apply reject mirror pass-through", () => {
   test("reject under mirror_sync without a mirror binding fences, pending row untouched", async () => {
@@ -88,7 +102,7 @@ describe("apply reject mirror pass-through", () => {
     const mirror: MirrorBinding = {
       config: { uri: "s3://mirror-bucket/prefix", sync: true },
       s3: {
-        credentials: { accessKeyId: "test-access", secretAccessKey: "test-secret", region: "us-east-1" },
+        credentials: { access_key_id: "test-access", secret_access_key: "test-secret", region: "us-east-1" },
         nowMs: () => 1_700_000_000_000,
         transport: async (req) => {
           reached.push(req.url);

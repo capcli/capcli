@@ -17,17 +17,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, SOCKET_PATH_MAX_BYTES } from "@capcli/protocol";
 import { detectStoreIsolation, prepareServerSpawn, prepareWorkerSpawn, probeUnixSocket, probeWorkerSandbox } from "../src/index.js";
-import {
-  type PipeSecurityLib,
-  type RuntimeSocket,
-  applyOwnerOnlyPipeDacl,
-  assertPipeFfiAbiSupported,
-  connectSocket,
-  ensurePrivateSocketDir,
-  listenSocket,
-  namedPipePath,
-} from "../src/socket.adapter.js";
-import type { StoreIsolationDeps } from "../src/store-isolation.adapter.js";
+import { type PipeSecurityLib, applyOwnerOnlyPipeDacl, assertPipeFfiAbiSupported } from "../src/pipe-security.adapter.js";
+import type { StoreIsolationDeps } from "../src/sandbox.adapter.js";
+import { type RuntimeSocket, connectSocket, ensurePrivateSocketDir, listenSocket, namedPipePath } from "../src/socket.adapter.js";
 import { fdIsOpen, readCappedStream, readFdText, writeFdText } from "../src/stream.adapter.js";
 
 const makeDir = (): string => mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-rt2-"));

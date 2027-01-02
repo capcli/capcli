@@ -6,7 +6,7 @@ import { authenticatePermit, openEngineStore, readInstanceConfig } from "@capcli
 import { createVaultCacheCore, writeVaultSecret } from "@capcli/io-server";
 import { CapcliDomainError, DiagCode, isJcsObject, parseJcs } from "@capcli/protocol";
 import { runInitVerb } from "../src/init.wire.js";
-import { runPermitSecretReloadVerb } from "../src/permit-secret.wire.js";
+import { runPermitSecretReloadVerb } from "../src/permit.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];
@@ -74,7 +74,7 @@ describe("instance.json explicit reload via init --refresh-surface", () => {
       expect(config.endpoints["stripe_api"]?.base_url).toBe("https://api.stripe.com/v1");
       writeVaultSecret(ctx.stateDir, "vault://stripe_sk", "sk_test", { backend: config.vault.backend }, createVaultCacheCore());
       const rootToken = readFileSync(join(ctx.stateDir, "private", "keys", "root.key"), "utf8");
-      const auth = authenticatePermit(store, { bearerToken: rootToken, hostUid: ctx.hostUid }, Date.now());
+      const auth = authenticatePermit(store, { bearer_token: rootToken, host_uid: ctx.hostUid }, Date.now());
       expect(await codeOf(runPermitSecretReloadVerb(store, auth, ctx, "vault://stripe_sk"))).toContain(DiagCode.E_IO_UPSTREAM);
     } finally {
       store.close();

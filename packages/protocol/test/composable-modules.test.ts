@@ -8,16 +8,15 @@ import {
   buildTransportCommands,
   decodeCellManifestCore,
   decodeExternalViewSpecCore,
-  decodeModuleFieldsCore,
   findCliFlagSpec,
   isModuleIdCore,
   isModuleIdQualifiedCore,
+  isModuleSourcePath,
   isPrivateModuleTargetCore,
   parseJcs,
   parseSystemManifest,
   parseSystemModulesCore,
   parsedCommandOfWireCore,
-  renderHelpTextCore,
   resolvedViewSpecOfJcsCore,
   validateCliFlagValueCore,
   validateMcpArgsCore,
@@ -126,18 +125,32 @@ describe("module id grammar", () => {
     expect(ENTITY_VISIBILITIES).toEqual(["public", "private"]);
   });
 
-  test("decodeModuleFieldsCore requires the module/visibility pair and prefix", () => {
-    expect(decodeModuleFieldsCore({}, "node", "cell")).toEqual({});
-    expect(decodeModuleFieldsCore({ module: "kb", visibility: "private" }, "kb__node", "cell")).toEqual({
-      module: "kb",
-      visibility: "private",
-    });
-    expect(() => decodeModuleFieldsCore({ visibility: "private" }, "kb__node", "cell")).toThrow("visibility requires module");
-    expect(() => decodeModuleFieldsCore({ module: "kb" }, "kb__node", "cell")).toThrow("module requires visibility");
-    expect(() => decodeModuleFieldsCore({ module: "kb", visibility: "isolated" }, "kb__node", "cell")).toThrow("visibility");
-    expect(() => decodeModuleFieldsCore({ module: "kb__x", visibility: "public" }, "kb__node", "cell")).toThrow("module id");
-    expect(() => decodeModuleFieldsCore({ module: "kb", visibility: "public" }, "wf__node", "cell")).toThrow("must be qualified");
-    expect(() => decodeModuleFieldsCore({ module: null, visibility: "public" }, "kb__node", "cell")).toThrow("module");
+  test("isModuleSourcePath matches archive source dirs and contracts views only", () => {
+    for (const ok of [
+      "modules/kb/cells/node.ts",
+      "modules/kb/views/v.sql",
+      "modules/kb/resources/r.ts",
+      "modules/kb/lib/util.ts",
+      "modules/kb/scenarios/s.ts",
+      "modules/kb/contracts/views/graph.ts",
+    ])
+      expect(isModuleSourcePath(ok)).toBe(true);
+    for (const bad of [
+      "modules/kb/cells",
+      "modules/kb/contracts/views",
+      "modules/kb/contracts/other.ts",
+      "modules/kb/extensions/ext.ts",
+      "modules/kb/tsconfig.json",
+      "modules/kb/system.manifest",
+      "cells/node.ts",
+      "system.manifest",
+    ])
+      expect(isModuleSourcePath(bad)).toBe(false);
+  });
+
+  test("input specs reject module self-stamps", () => {
+    expect(() => decodeCellManifestCore({ schema_ver: 1, module: "kb", visibility: "private" })).toThrow();
+    expect(() => decodeExternalViewSpecCore({ provider: "p", module: "kb", visibility: "private" })).toThrow();
   });
 });
 
@@ -234,11 +247,9 @@ describe("registry modules contract", () => {
   });
 });
 
-describe("entity decoders carry module and visibility", () => {
+describe("entity decoders reject module self-stamps", () => {
   const cellManifest = {
     id: "kb__node",
-    module: "kb",
-    visibility: "private",
     doc: "node",
     schema_ver: 1,
     concurrency: { mode: "partitioned", partition_by: "id" },
@@ -251,26 +262,18 @@ describe("entity decoders carry module and visibility", () => {
     subscribes: {},
   };
 
-  test("cell manifest decode accepts stamped fields, rejects unpaired or isolated", () => {
+  test("cell manifest decode rejects module self-stamps", () => {
     const decoded = decodeCellManifestCore(cellManifest);
-    expect(decoded.module).toBe("kb");
-    expect(decoded.visibility).toBe("private");
-    const { module: _module, visibility: _visibility, ...rootCell } = { ...cellManifest, id: "node" };
-    expect(decodeCellManifestCore(rootCell).module).toBeUndefined();
-    expect(() => decodeCellManifestCore({ ...cellManifest, visibility: "isolated" })).toThrow("visibility");
-    const { module: _droppedModule, ...noModuleCell } = cellManifest;
-    expect(() => decodeCellManifestCore(noModuleCell)).toThrow("visibility requires module");
-    const { visibility: _droppedVisibility, ...noVisibilityCell } = cellManifest;
-    expect(() => decodeCellManifestCore(noVisibilityCell)).toThrow("module requires visibility");
-    expect(() => decodeCellManifestCore({ ...cellManifest, id: "wf__node" })).toThrow("must be qualified");
+    expect(decoded.id).toBe("kb__node");
+    expect("module" in decoded).toBe(false);
+    expect(() => decodeCellManifestCore({ ...cellManifest, module: "kb", visibility: "private" })).toThrow("unknown cell manifest key");
+    expect(() => decodeCellManifestCore({ ...cellManifest, visibility: "private" })).toThrow("unknown cell manifest key");
   });
 
-  test("external view decode accepts stamped fields, rejects unpaired or unqualified provider", () => {
+  test("external view decode rejects module self-stamps", () => {
     const spec = {
       provider: "kb__graph",
       view: "impact",
-      module: "kb",
-      visibility: "public",
       doc: "impact",
       taint_policy: "aggregate",
       params: { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} },
@@ -278,19 +281,16 @@ describe("entity decoders carry module and visibility", () => {
       sim_mock: [],
     };
     const decoded = decodeExternalViewSpecCore(spec);
-    expect(decoded.module).toBe("kb");
-    expect(decoded.visibility).toBe("public");
-    expect(() => decodeExternalViewSpecCore({ ...spec, visibility: "isolated" })).toThrow("visibility");
-    expect(() => decodeExternalViewSpecCore({ ...spec, provider: "graph" })).toThrow("must be qualified");
-    const { module: _module, ...noModule } = spec;
-    expect(() => decodeExternalViewSpecCore(noModule)).toThrow("visibility requires module");
+    expect(decoded.provider).toBe("kb__graph");
+    expect("module" in decoded).toBe(false);
+    expect(() => decodeExternalViewSpecCore({ ...spec, module: "kb", visibility: "public" })).toThrow(
+      "unknown external view descriptor key",
+    );
   });
 
-  test("resolved view decode accepts stamped fields, rejects unpaired or unqualified id", () => {
+  test("resolved view decode rejects module self-stamps", () => {
     const def = {
       id: "kb__item_list",
-      module: "kb",
-      visibility: "private",
       sql: "SELECT id FROM kb__node",
       key_col: "id",
       optional_params: [],
@@ -301,12 +301,9 @@ describe("entity decoders carry module and visibility", () => {
       columns: [{ name: "id", type: "string", field_class: "key" }],
     };
     const decoded = resolvedViewSpecOfJcsCore(def);
-    expect(decoded?.module).toBe("kb");
-    expect(decoded?.visibility).toBe("private");
-    expect(() => resolvedViewSpecOfJcsCore({ ...def, visibility: "isolated" })).toThrow("visibility");
-    expect(() => resolvedViewSpecOfJcsCore({ ...def, id: "item_list" })).toThrow("must be qualified");
-    const { visibility: _visibility, ...noVisibility } = def;
-    expect(() => resolvedViewSpecOfJcsCore(noVisibility)).toThrow("module requires visibility");
+    expect(decoded?.id).toBe("kb__item_list");
+    expect(decoded !== undefined && "module" in decoded).toBe(false);
+    expect(() => resolvedViewSpecOfJcsCore({ ...def, module: "kb", visibility: "private" })).toThrow("unknown view def key");
   });
 
   test("composed types carry module fields without re-declaration", () => {
@@ -382,8 +379,7 @@ describe("status --module flag", () => {
     expect(findCliFlagSpec("query", "--module")).toBeUndefined();
     expect(acceptedFlagsForVerb("status")).toContain("--module");
     expect(acceptedFlagsForVerb("query")).not.toContain("--module");
-    expect(renderHelpTextCore({ verb: "status" })).toContain("--module <id>");
-    expect(renderHelpTextCore({ verb: "status" })).toContain("--module <id> requires --caps");
+    expect(spec?.description).toContain("module");
   });
 
   test("value rule accepts module ids and rejects qualified or reserved values", () => {

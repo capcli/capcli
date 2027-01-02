@@ -2,43 +2,77 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DiagCode, type SqlScalar, utf8Bytes } from "@capcli/protocol";
+import { DiagCode, utf8Bytes } from "@capcli/protocol";
+import type { SqlScalar } from "@capcli/runtime";
 import { sha256Bytes, zstdCompressBytes, zstdDecompressBytesCapped } from "@capcli/runtime";
-import { attachBlobRefRow, detachBlobRefsRow, detachSignalBlobs, getBlob, putBlob } from "../src/blob.wire.js";
-import { compressBundleCells, unpackBundleZst } from "../src/bundle-archive.wire.js";
-import { repairQuarantinedCell } from "../src/cell-repair.wire.js";
-import { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState } from "../src/cell.wire.js";
+import { compressBundleCells, unpackBundleZst } from "../src/bundle.wire.js";
+import {
+  attachBlobRefRow,
+  cancelSignal,
+  countAffectedCells,
+  countLiveCellsByType,
+  detachBlobRefsRow,
+  detachSignalBlobs,
+  findDedupSignalInTxn,
+  getBlob,
+  putBlob,
+  readActiveCells,
+  readCellJsonState,
+  readLeasedTurnCount,
+  readReplySourceInTxn,
+  readSignalsByCorrScoped,
+  repairQuarantinedCell,
+  replayDlqSignal,
+} from "../src/cell.wire.js";
 import { commitCutoverAtomic, expireStaleSignals, readPendingUpcastCells, readPendingUpcastSignals } from "../src/cutover.wire.js";
-import { runLifecycleSweep } from "../src/journal-archive.wire.js";
+import type { EngineStore, JournalInsert } from "../src/engine.types.js";
+import {
+  applyBootPragmas,
+  applyFreshSchema,
+  assertRuntimeMetaSeeded,
+  clearHeartbeat,
+  execSqliteDdl,
+  readBootPragmas,
+  readSchemaState,
+  reconcileCellIndexes,
+  seedRuntimeMeta,
+  setCutoverLocked,
+  touchHeartbeat,
+} from "../src/instance.wire.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import {
   deleteArchivedJournalRows,
   insertJournalInTxn,
+  readAmbiguousIoCountsByResource,
+  readCellCountByType,
+  readCellCounts,
   readColdJournalRows,
   readCommittedCellJournalRows,
   readCommittedTransitionCounts,
+  readEngineDbCounts,
+  readEngineScopedCounts,
   readJournalByCorrScoped,
   readJournalTailRows,
   readJournalTurnById,
   readLastJournalRow,
   readMinRetainedCommitSeq,
   readSessionJournalRows,
+  runLifecycleSweep,
 } from "../src/journal.wire.js";
-import {
-  readAmbiguousIoCountsByResource,
-  readCellCountByType,
-  readCellCounts,
-  readEngineDbCounts,
-  readEngineScopedCounts,
-} from "../src/metrics-table.wire.js";
-import { settleOutboxFromServer } from "../src/outbox-ops.wire.js";
 import {
   claimPendingIoOutboxIds,
   claimPendingScenarioOutbox,
   insertIoOutboxRowInTxn,
+  markIoOutboxResult,
   readIoOutboxItem,
   readOutboxReplyTargetInTxn,
+  reconcileAmbiguousIoRow,
+  settleOutboxFromServer,
+  settleScenarioOutboxItem,
 } from "../src/outbox.wire.js";
 import {
+  grantPermit,
+  grantPermitFromGrantor,
   grantPermitFromGrantorRow,
   inspectPermitRow,
   listPermitsRows,
@@ -46,36 +80,11 @@ import {
   readPermitByHash,
   readWebhookPermit,
   recordDenialAndCount,
-} from "../src/permit-table.wire.js";
-import { grantPermit, grantPermitFromGrantor, revokePermit, revokePermitRow } from "../src/permit.wire.js";
-import {
-  cancelSignal,
-  findDedupSignalInTxn,
-  readLeasedTurnCount,
-  readReplySourceInTxn,
-  readSignalsByCorrScoped,
-  replayDlqSignal,
-} from "../src/signal-store.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import {
-  applyBootPragmas,
-  applyFreshSchema,
-  assertRuntimeMetaSeeded,
-  clearHeartbeat,
-  execSqliteDdl,
-  readAppliedBundle,
-  readBootPragmas,
-  readRuntimeMeta,
-  readSchemaState,
-  reconcileCellIndexes,
-  seedRuntimeMeta,
-  setCutoverLocked,
-  touchHeartbeat,
-} from "../src/store-meta.wire.js";
-import { bumpMutationSeq, inImmediateTxn, withStoreDb } from "../src/store-txn.wire.js";
-import type { EngineStore, JournalInsert } from "../src/store.types.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
-import { markIoOutboxResult, reconcileAmbiguousIoRow, settleScenarioOutboxItem } from "../src/turn-commit.wire.js";
+  revokePermit,
+  revokePermitRow,
+} from "../src/permit.wire.js";
+import { readAppliedBundle, readRuntimeMeta } from "../src/store.wire.js";
+import { bumpMutationSeq, inImmediateTxn, withStoreDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {
@@ -310,7 +319,7 @@ describe("journal, metrics, signal repos", () => {
           turn_id: `bundle_changed_${seq + 100}`,
           signal_id: "",
           corr_id: "",
-          target: "bundle.swap",
+          target: "bundle.changed",
           cell_type: "",
           partition_key: "",
           scope_key: "",

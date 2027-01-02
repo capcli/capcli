@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ARCHIVE_LIMITS, parseTemplateManifestCore } from "@capcli/protocol";
-import { projectServersCore } from "../src/caps-projection.core.js";
 import {
   assertLocalTemplateDirCore,
   classifyTemplateFileCore,
@@ -14,6 +13,7 @@ import {
   templateDryRunResult,
 } from "../src/init-template.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
+import { projectServersCore } from "../src/projection.core.js";
 import type { LocalSurfaceContext, RemoteControlRpc } from "../src/surface.types.js";
 
 const noRpc: RemoteControlRpc = {
@@ -153,7 +153,7 @@ describe("init --template wire", () => {
     const { manifest, files } = sinkTemplate(entry);
     writeTemplate(join(root, "tpl"), manifest, files);
     const result = templateDryRunResult(ctxFor(workspace), { template: join(root, "tpl"), dry_run: true });
-    expect(result.stateModified).toBe(false);
+    expect(result.state_modified).toBe(false);
     expect(result.data["dry_run"]).toBe(true);
     const servers = result.data["servers"];
     expect(Array.isArray(servers) && servers[0]?.["bin_sha256"]).toBe(sha256(entry));

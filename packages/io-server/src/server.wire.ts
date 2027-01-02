@@ -1,51 +1,26 @@
-import {
-  DEFAULT_SYSTEM_LIMITS,
-  DiagCode,
-  type EndpointBinding,
-  type IoOutboxQuotaRecord,
-  type IpcRequestMap,
-  type IpcResponseMap,
-  type JcsObject,
-  type ResourceSpec,
-  type RuntimeEnv,
-  type SimMode,
-  type SystemLimits,
-  type VaultBackend,
-  type VaultRef,
-  type VaultScanResponse,
-  type WebhookEntry,
-  type WebhookServerHandle,
-  type WireServerHandle,
-  type WireTransport,
-  createCapcliError,
-  decodeIpcRequest,
-  outboxCompleteRequestCore,
-  quotaRecordOfLeaseCore,
-  stripUndefined,
-} from "@capcli/protocol";
-import { nowMs, sleepMs, writeStderrJsonLog } from "@capcli/runtime";
-import { type WireClient, handleIpcFrame } from "@capcli/wire";
+import { DEFAULT_SYSTEM_LIMITS, type EndpointBinding, type IoOutboxQuotaRecord, type IpcResponseMap } from "@capcli/protocol";
+import type { JcsObject, ResourceSpec, RuntimeEnv, SimMode, SystemLimits, VaultBackend } from "@capcli/protocol";
+import type { VaultMethod, VaultRef, VaultScanResponse, WebhookEntry, WebhookServerHandle } from "@capcli/protocol";
+import { type WireServerHandle, type WireTransport, ioUpstreamRetryableError, outboxCompleteRequestCore } from "@capcli/protocol";
+import { quotaRecordOfLeaseCore } from "@capcli/protocol";
+import { nowMs, sha256Hex, sleepMs, writeStderrJsonLog } from "@capcli/runtime";
+import { type IpcHandlerTable, type WireClient, createIpcServerRouter } from "@capcli/wire";
 import type { IoHost, VaultCache, WebhookHost } from "./driver.types.js";
 import { runIoOutboxTick } from "./io.wire.js";
-import { findVaultLeak, redactVaultFormsCore } from "./secret-leak.core.js";
-import { createVaultCacheCore } from "./vault-policy.core.js";
-import {
-  assertVaultBackendReady,
-  reloadVaultCache,
-  resolveAllVaultLeakForms,
-  resolveVaultSecrets,
-  writeVaultSecret,
-} from "./vault.wire.js";
-import { type StartWebhookServerOptions, startWebhookServer } from "./webhook.wire.js";
+import { createVaultCacheCore, findVaultLeak, redactVaultFormsCore } from "./vault.core.js";
+import { assertVaultBackendReady, reloadVaultCache, resolveAllVaultLeakForms, resolveVaultSecrets } from "./vault.wire.js";
+import { writeVaultSecret } from "./vault.wire.js";
+import { type StartWebhookServerOptions, deriveWebhookDedupKeyCore, startWebhookServer } from "./webhook.wire.js";
 
-export type VaultMethod = "health" | "vault.scan" | "vault.secret_set" | "vault.reload" | "vault.check";
+export const deriveWebhookDedupKey = (resourceId: string, rawBody: string): string =>
+  deriveWebhookDedupKeyCore(resourceId, {}, rawBody, sha256Hex);
 
-interface IoVaultContext {
+type IoVaultContext = {
   readonly stateDir: string;
   readonly backend: () => VaultBackend;
   readonly cache: VaultCache;
   readonly vaultRefs: () => readonly VaultRef[];
-}
+};
 
 export function createIoVaultContext(input: {
   readonly stateDir: string;
@@ -66,20 +41,11 @@ export function vaultScanText(ctx: IoVaultContext, text: string): VaultScanRespo
   const bundles = resolveAllVaultLeakForms(ctx.stateDir, ctx.vaultRefs(), { backend: ctx.backend() }, ctx.cache);
   const match = findVaultLeak(text, bundles, { shortSecrets: "contextual" });
   if (match === null) return { leaked: false };
-  return {
-    leaked: true,
-    redacted: redactVaultFormsCore(text, bundles).text,
-    confidence: match.confidence,
-    kind: match.kind,
-  };
+  return { leaked: true, redacted: redactVaultFormsCore(text, bundles).text, confidence: match.confidence, kind: match.kind };
 }
 
-type VaultHandlers = {
-  readonly [M in VaultMethod]: (ctx: IoVaultContext, req: IpcRequestMap[M]) => IpcResponseMap[M];
-};
-
-const VAULT_HANDLERS: VaultHandlers = {
-  health: (_ctx, req) => ({
+const vaultHandlers = (ctx: IoVaultContext): IpcHandlerTable<VaultMethod> => ({
+  health: (req) => ({
     ...(req.server_id !== undefined ? { id: req.server_id } : {}),
     status: "up",
     ok: true,
@@ -89,8 +55,8 @@ const VAULT_HANDLERS: VaultHandlers = {
     degraded: false,
     rebuilding: false,
   }),
-  "vault.scan": (ctx, req) => vaultScanText(ctx, req.text),
-  "vault.secret_set": (ctx, req) => {
+  "vault.scan": (req) => vaultScanText(ctx, req.text),
+  "vault.secret_set": (req) => {
     writeVaultSecret(ctx.stateDir, req.vault_ref, req.secret, { backend: ctx.backend() }, ctx.cache);
     return {
       vault_ref: req.vault_ref,
@@ -99,29 +65,32 @@ const VAULT_HANDLERS: VaultHandlers = {
       source: "vault_file",
     };
   },
-  "vault.reload": (ctx, req) => {
+  "vault.reload": (req) => {
     const reloaded = reloadVaultCache(req.vault_refs, ctx.stateDir, { backend: ctx.backend() }, ctx.cache);
-    return {
-      reloaded_count: reloaded.reloadedCount,
-      vault_backend: reloaded.backend,
-      env_sourced_refs: reloaded.envSourcedRefs,
-    };
+    return { reloaded_count: reloaded.reloadedCount, vault_backend: reloaded.backend, env_sourced_refs: reloaded.envSourcedRefs };
   },
-  "vault.check": (ctx, req) => {
+  "vault.check": (req) => {
     resolveVaultSecrets(req.vault_refs, ctx.stateDir, { backend: ctx.backend() }, ctx.cache);
     return { ok: true, checked_count: req.vault_refs.length };
   },
-};
+});
+
+const vaultRouter = (ctx: IoVaultContext, chan?: Pick<WireTransport, "token" | "compareToken">) =>
+  createIpcServerRouter<VaultMethod>(vaultHandlers(ctx), {
+    server_label: "io-server",
+    token: chan?.token,
+    compareToken: chan?.compareToken,
+  });
 
 export async function handleVaultMethod<M extends VaultMethod>(
   ctx: IoVaultContext,
   method: M,
   params: JcsObject,
 ): Promise<IpcResponseMap[M]> {
-  return VAULT_HANDLERS[method](ctx, decodeIpcRequest(method, params));
+  return vaultRouter(ctx).handle(method, params);
 }
 
-interface StartIoServerOptions {
+type StartIoServerOptions = {
   readonly vault: IoVaultContext;
   readonly resourcesOf: () => Readonly<Record<string, ResourceSpec>>;
   readonly endpointsOf: () => Readonly<Record<string, EndpointBinding>>;
@@ -143,38 +112,27 @@ interface StartIoServerOptions {
   readonly chan?: Pick<WireTransport, "serve" | "token" | "compareToken"> | undefined;
   readonly pollMs?: number | undefined;
   readonly nowMsOf?: (() => number) | undefined;
-}
-
-interface IoServerHandle extends WireServerHandle {
+};
+type IoServerHandle = WireServerHandle & {
   readonly host: IoHost;
   readonly tick: () => Promise<{ readonly processed: number }>;
   readonly vaultScan: (text: string) => VaultScanResponse;
   readonly handleVault: <M extends VaultMethod>(method: M, params: JcsObject) => Promise<IpcResponseMap[M]>;
-}
-
-const authorizeOutboxSlot = (options: StartIoServerOptions): Pick<IoHost, "authorizeOutbox"> => {
-  if (options.host?.authorizeOutbox !== undefined) return { authorizeOutbox: options.host.authorizeOutbox };
-  const client = options.client;
-  if (client === undefined) return {};
-  return { authorizeOutbox: async (outboxId: string) => client.outboxAuthorize({ io_id: outboxId }) };
 };
 
 const buildIoHost = (options: StartIoServerOptions, vault: IoVaultContext): IoHost => {
   const client = options.client;
+  const authorizeOutbox =
+    options.host?.authorizeOutbox ??
+    (client === undefined ? undefined : async (outboxId: string) => client.outboxAuthorize({ io_id: outboxId }));
   return {
     settle:
       options.host?.settle ??
       (async (outboxId, result, _nowMs, generation) => {
-        if (client === undefined)
-          throw createCapcliError({
-            code: DiagCode.E_IO_UPSTREAM,
-            remedy: "io-server settle requires a kernel client or embedded host",
-            culprit: "engine",
-            retryable: true,
-          });
+        if (client === undefined) throw ioUpstreamRetryableError("io-server settle requires a kernel client or embedded host");
         await client.outboxComplete(outboxCompleteRequestCore(outboxId, result, generation));
       }),
-    ...authorizeOutboxSlot(options),
+    ...(authorizeOutbox !== undefined ? { authorizeOutbox } : {}),
     ...(options.host?.revokePermit !== undefined ? { revokePermit: options.host.revokePermit } : {}),
     ...(options.host?.flushAtMostOnce !== undefined ? { flushAtMostOnce: options.host.flushAtMostOnce } : {}),
     vaultSecrets:
@@ -189,13 +147,7 @@ const buildIoClaim = (options: StartIoServerOptions): ((limit: number, nowMs: nu
   if (options.claim !== undefined) return options.claim;
   const client = options.client;
   return async (limit: number): Promise<readonly IoOutboxQuotaRecord[]> => {
-    if (client === undefined)
-      throw createCapcliError({
-        code: DiagCode.E_IO_UPSTREAM,
-        remedy: "io-server claim requires a kernel client or embedded claim callback",
-        culprit: "engine",
-        retryable: true,
-      });
+    if (client === undefined) throw ioUpstreamRetryableError("io-server claim requires a kernel client or embedded claim callback");
     const resourceIds = Object.keys(options.resourcesOf());
     if (resourceIds.length === 0) return [];
     const { leases } = await client.outboxClaim({ resource_ids: resourceIds, limit });
@@ -203,37 +155,12 @@ const buildIoClaim = (options: StartIoServerOptions): ((limit: number, nowMs: nu
   };
 };
 
-const serveVaultChan = async (vault: IoVaultContext, chan: StartIoServerOptions["chan"]): Promise<WireServerHandle | null> =>
-  chan === undefined
-    ? null
-    : chan.serve((frame) =>
-        handleIpcFrame(
-          frame,
-          async (request) => {
-            switch (request.method) {
-              case "health":
-              case "vault.scan":
-              case "vault.secret_set":
-              case "vault.reload":
-              case "vault.check":
-                return stripUndefined({ ...(await handleVaultMethod(vault, request.method, request.params)) });
-              default:
-                throw createCapcliError({
-                  code: DiagCode.E_CONTRACT_VIOLATION,
-                  remedy: `io-server does not serve ${request.method}`,
-                  culprit: "caller",
-                });
-            }
-          },
-          chan,
-        ),
-      );
-
 export async function startIoServer(options: StartIoServerOptions): Promise<IoServerHandle> {
   const now = options.nowMsOf ?? nowMs;
   const vault = options.vault;
   const host = buildIoHost(options, vault);
   const claim = buildIoClaim(options);
+  const router = vaultRouter(vault, options.chan);
   const tick = (): Promise<{ readonly processed: number }> =>
     runIoOutboxTick({
       host,
@@ -244,20 +171,16 @@ export async function startIoServer(options: StartIoServerOptions): Promise<IoSe
       maxWorkers: options.maxWorkersOf?.() ?? 4,
       nowMs: now(),
     });
-
   let stopped = false;
   let webhookHandle: WebhookServerHandle | null = null;
-  if (options.webhook !== undefined) {
+  if (options.webhook !== undefined)
     webhookHandle = await startWebhookServer(
       options.webhook.host,
       options.webhook.addr,
       options.webhook.entries(),
       options.webhook.options,
     );
-  }
-
-  const chanHandle = await serveVaultChan(vault, options.chan);
-
+  const chanHandle = options.chan === undefined ? null : await options.chan.serve(router.handleFrame);
   const pollMs = options.pollMs ?? 250;
   const pollLoop = async (): Promise<void> => {
     while (!stopped) {
@@ -270,12 +193,11 @@ export async function startIoServer(options: StartIoServerOptions): Promise<IoSe
     }
   };
   const pollDone: Promise<void> | null = pollMs > 0 ? pollLoop() : null;
-
   return {
     host,
     tick,
     vaultScan: (text) => vaultScanText(vault, text),
-    handleVault: (method, params) => handleVaultMethod(vault, method, params),
+    handleVault: (method, params) => router.handle(method, params),
     stop: async () => {
       stopped = true;
       if (pollDone !== null) await Promise.race([pollDone, sleepMs(2_000)]);

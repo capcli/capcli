@@ -1,8 +1,7 @@
-import { canonicalizeJcs, isArrayOf, isJcsObject, utf8Bytes } from "@capcli/protocol";
+import { canonicalizeJcs, hasOwn, isArrayOf, isJcsObject, utf8Bytes } from "@capcli/protocol";
 import type { JcsValue } from "@capcli/protocol";
 import { assertValidValue, defineCodec, invalid, notPermitted } from "./codec.core.js";
-import type { CodecOptions, FsCodec } from "./codec.types.js";
-import { ownValue } from "./schema.core.js";
+import type { CodecOptions, FsCodec } from "./codec.core.js";
 
 export const TOON_HEADER = "#!toon/1";
 
@@ -29,7 +28,7 @@ export function toonCodec<Doc = unknown>(options: CodecOptions = {}): FsCodec<Do
       for (const row of rows) {
         const value = assertValidValue(schema, row, validate);
         if (!isJcsObject(value)) return invalid("toon rows must be objects");
-        lines.push(columns.map((column) => encodeCell(ownValue(value, column))).join(","));
+        lines.push(columns.map((column) => encodeCell(hasOwn(value, column) ? value[column] : undefined)).join(","));
       }
       return utf8Bytes(`${lines.join("\n")}\n`);
     },

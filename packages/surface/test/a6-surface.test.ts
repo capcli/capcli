@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { renderPrometheusMetrics } from "@capcli/engine";
 import {
   type CapcliVerb,
   type CellMessageManifest,
@@ -13,8 +14,6 @@ import {
   rankApprovalGateMessage,
 } from "@capcli/protocol";
 import type { TransportInvocationInput } from "@dyffr/contracts";
-import { renderPrometheusMetrics } from "../src/metrics.core.js";
-import { createDaemonRpcLineHandler, trustedUidFromPeer } from "../src/rpc-server.wire.js";
 import {
   type RpcSocketFileDeps,
   assertRpcSocketUnbound,
@@ -23,6 +22,7 @@ import {
   normalizeRpcSocketPath,
   startRpcSocketServer,
 } from "../src/rpc-socket.wire.js";
+import { createDaemonRpcLineHandler, trustedUidFromPeer } from "../src/rpc.wire.js";
 
 import { buildParsedCommandFromTransport } from "../src/dispatch.wire.js";
 import { classifySyncError, mapViewSigCode } from "../src/sync.core.js";
@@ -331,14 +331,14 @@ describe("ParsedCommand discrimination", () => {
 
 describe("VerbResult discrimination", () => {
   test("ok narrows failure presence", () => {
-    const ok: VerbResult = { ok: true, verb: "status", stateModified: false, data: {}, nextCommand: "capcli status" };
+    const ok: VerbResult = { ok: true, verb: "status", state_modified: false, data: {}, next_command: "capcli status" };
     const failed: VerbResult = {
       ok: false,
       verb: "emit",
-      stateModified: false,
+      state_modified: false,
       data: {},
-      failure: { code: DiagCode.E_WAIT_PARKED, exitCode: 6, remedy: "parked" },
-      nextCommand: "capcli inspect corr_1",
+      failure: { code: DiagCode.E_WAIT_PARKED, exit_code: 6, remedy: "parked" },
+      next_command: "capcli inspect corr_1",
     };
     expect(ok.ok && ok.failure).toBeUndefined();
     expect(!failed.ok && failed.failure.code).toBe(DiagCode.E_WAIT_PARKED);

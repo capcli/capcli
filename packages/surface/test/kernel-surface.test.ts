@@ -13,10 +13,10 @@ import {
   parseExternalViewTargetCore,
 } from "@capcli/protocol";
 import { createIpcSocketTransport } from "@capcli/runtime";
-import { WireRpcError, createWireClient, createWireServer } from "@capcli/wire";
-import { projectServersCore, toCapsSyncEntitiesCore } from "../src/caps-projection.core.js";
+import { WireRpcError, createIpcFrameCodec, createWireClient, createWireServer } from "@capcli/wire";
+import { SKILL_MD_CARD, checkSkillDriftCore, renderSkillMd } from "../src/assets.wire.js";
 import { assertGrantableRightsCore } from "../src/permit.wire.js";
-import { SKILL_MD_CARD, checkSkillDriftCore, renderSkillMd } from "../src/skill.wire.js";
+import { projectServersCore, toCapsSyncEntitiesCore } from "../src/projection.core.js";
 import { externalViewEntryCore, resolveExternalViewSpecCore } from "../src/sync.core.js";
 
 const roots: string[] = [];
@@ -89,18 +89,14 @@ describe("skill card", () => {
 });
 
 describe("kernel rights", () => {
-  test("bundle:swap, view:journal, view:provider.view, outbox:claim are grantable", () => {
+  test("view:journal, view:provider.view, outbox:claim are grantable; bundle:swap is not", () => {
     const withExternal = registryWith(true);
     const authorize = (): boolean => true;
     expect(() =>
-      assertGrantableRightsCore(
-        withExternal,
-        ["*"],
-        ["bundle:swap", "view:journal", "view:graph.impact", "outbox:claim:stripe"],
-        authorize,
-      ),
+      assertGrantableRightsCore(withExternal, ["*"], ["view:journal", "view:graph.impact", "outbox:claim:stripe"], authorize),
     ).not.toThrow();
     expect(() => assertGrantableRightsCore(withExternal, ["*"], ["view:nope.nope"], authorize)).toThrow();
+    expect(() => assertGrantableRightsCore(withExternal, ["*"], ["bundle:swap"], authorize)).toThrow();
   });
 });
 
@@ -168,37 +164,41 @@ describe("bus transport roundtrip", () => {
     const root = tempRoot();
     const socketPath = join(root, "chan.sock");
     const transport = createIpcSocketTransport({
+      codec: createIpcFrameCodec(),
       kernelSocketPath: socketPath,
       chanSocketPath: socketPath,
       dataDir: root,
       token: "chan-token",
     });
-    const server = await createWireServer(transport, async (req) => {
-      if (req.method === "health")
-        return {
-          status: "degraded",
-          ok: true,
-          high_water_commit_seq: 7,
-          lag_commit_seq: 0,
-          quarantined_count: 1,
-          degraded: true,
-          rebuilding: false,
-        };
-      if (req.method === "repair") return { rebuilt: true, high_water_commit_seq: 7, quarantined_count: 1 };
-      return {
+    const server = await createWireServer(transport, {
+      health: async () => ({
+        status: "degraded",
+        ok: true,
+        high_water_commit_seq: 7,
+        lag_commit_seq: 0,
+        quarantined_count: 1,
+        degraded: true,
+        rebuilding: false,
+      }),
+      repair: async () => ({ rebuilt: true, high_water_commit_seq: 7, quarantined_count: 1 }),
+      "query.route": async () => ({
         items: [{ id: "n2", depth: 1 }],
         pagination: { has_more: false, next_cursor: null },
         read_epoch: 7,
         taint: "clean",
-      };
+      }),
     });
     try {
-      const client = createWireClient(createIpcSocketTransport({ kernelSocketPath: socketPath, dataDir: root, token: "chan-token" }));
+      const client = createWireClient(
+        createIpcSocketTransport({ codec: createIpcFrameCodec(), kernelSocketPath: socketPath, dataDir: root, token: "chan-token" }),
+      );
       expect((await client.health({ server_id: "graph" })).high_water_commit_seq).toBe(7);
       const routed = await client.queryRoute({ provider: "graph", view: "impact", scope_key: "tenant", params: { root: "n1" } });
       expect(routed.items).toEqual([{ id: "n2", depth: 1 }]);
       expect((await client.repair({ provider: "graph" })).rebuilt).toBe(true);
-      const wrong = createWireClient(createIpcSocketTransport({ kernelSocketPath: socketPath, dataDir: root, token: "wrong" }));
+      const wrong = createWireClient(
+        createIpcSocketTransport({ codec: createIpcFrameCodec(), kernelSocketPath: socketPath, dataDir: root, token: "wrong" }),
+      );
       let code: string | undefined;
       try {
         await wrong.health({});

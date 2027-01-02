@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type SchemaNode, utf8Bytes } from "@capcli/protocol";
-import { reproveBundleViewsCore } from "../src/bundle-views-reprove.core.js";
-import { SQL_PROOF_TABLES, proveViewEntryCore } from "../src/sql-proof.core.js";
+import { assertBundleViewsCanonicalCore } from "../src/bundle.core.js";
+import { SQL_TABLES } from "../src/sql-parse.core.js";
+import { proveViewEntryCore } from "../src/sql-proof.core.js";
 
 const BASE_SQL =
   "SELECT id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key ORDER BY id ASC LIMIT :limit";
@@ -18,7 +20,7 @@ const stateSchemas: Readonly<Record<string, SchemaNode>> = {
 
 describe("sql-proof TABLES sync with canonical engine DDL", () => {
   test("pending_applies table present with canonical columns", () => {
-    const cols = SQL_PROOF_TABLES["pending_applies"];
+    const cols = SQL_TABLES["pending_applies"];
     expect(Object.keys(cols ?? {}).length).toBe(9);
     for (const col of ["id", "root_id", "bundle_sha256", "base_bundle_sha", "env", "change_class", "proposed_by", "created_at", "status"]) {
       expect(hasCol(cols, col)).toBeTrue();
@@ -26,7 +28,7 @@ describe("sql-proof TABLES sync with canonical engine DDL", () => {
   });
 
   test("io_outbox carries the full outbox column set", () => {
-    const cols = SQL_PROOF_TABLES["io_outbox"];
+    const cols = SQL_TABLES["io_outbox"];
     expect(Object.keys(cols ?? {}).length).toBe(16);
     for (const col of [
       "permit_id",
@@ -45,8 +47,8 @@ describe("sql-proof TABLES sync with canonical engine DDL", () => {
   });
 
   test("deleted tables and columns stay out of the proof surface", () => {
-    expect(SQL_PROOF_TABLES["dedup_keys"]).toBeUndefined();
-    const signals = SQL_PROOF_TABLES["signals"];
+    expect(SQL_TABLES["dedup_keys"]).toBeUndefined();
+    const signals = SQL_TABLES["signals"];
     expect(hasCol(signals, "reply_to")).toBeFalse();
     expect(hasCol(signals, "target_cell")).toBeTrue();
   });
@@ -161,8 +163,17 @@ describe("proveViewEntryCore shared verify and apply proof", () => {
       cell_js_files: { "views/v_shared.sql": utf8Bytes(entry.canonical_sql) },
       vault_refs: [],
     };
-    expect(reproveBundleViewsCore(bundle).changed).toBeFalse();
+    const shaOf = (files: Readonly<Record<string, Uint8Array>>): string =>
+      createHash("sha256")
+        .update(JSON.stringify(Object.entries(files).map(([k, v]) => [k, Buffer.from(v).toString("utf8")])))
+        .digest("hex");
+    const verifySha = shaOf(bundle.cell_js_files);
+    assertBundleViewsCanonicalCore(bundle);
+    expect(shaOf(bundle.cell_js_files)).toBe(verifySha);
+    expect(bundle.bundle_sha256).toBe("aa".repeat(32));
+    const nonCanonical = { ...bundle, cell_js_files: { "views/v_shared.sql": utf8Bytes(BASE_SQL) } };
+    expect(() => assertBundleViewsCanonicalCore(nonCanonical)).toThrow();
     const drifted = { ...bundle, registry: { ...bundle.registry, views: { v_shared: { ...entry, secret_cols: ["id"] } } } };
-    expect(() => reproveBundleViewsCore(drifted)).toThrow("does not match re-proven view SQL");
+    expect(() => assertBundleViewsCanonicalCore(drifted)).toThrow("does not match re-proven view SQL");
   });
 });

@@ -240,7 +240,7 @@ describe("sync object and merge", () => {
     expect(() => validateSyncObjectCore({ verb: "status", kind: "mutate", mode: "mcp" }, { since: "tok" })).toThrow("unknown _sync key");
     expect(() => validateSyncObjectCore({ verb: "query", kind: "query", mode: "mcp" }, { budget: null })).toThrow("must not be null");
     expect(validateSyncObjectCore({ verb: "query", kind: "query", mode: "transport" }, { budget: undefined })).toEqual({});
-    expect(validateSyncObjectCore({ verb: "emit", kind: "mutate", mode: "mcp" }, { if_state: "tok1" })).toEqual({ ifState: "tok1" });
+    expect(validateSyncObjectCore({ verb: "emit", kind: "mutate", mode: "mcp" }, { if_state: "tok1" })).toEqual({ if_state: "tok1" });
   });
   test("mergeSyncArgsCore mcp and transport", () => {
     const mcp = mergeSyncArgsCore({ budget: 100 }, { view: "v1", budget: 100 }, "mcp");
@@ -252,7 +252,7 @@ describe("sync object and merge", () => {
     expect(() => mergeSyncArgsCore({ budget: 100 }, { budget: 200 }, "transport")).toThrow("conflicting budget");
   });
   test("validateWireArgsCore unknown keys and positional types", () => {
-    const spec = { allowedKeys: new Set(["view"]), skipKeys: [], knownFirst: false };
+    const spec = { allowed_keys: new Set(["view"]), skip_keys: [], known_first: false };
     expect(validateWireArgsCore("query", { view: "v1" }, spec)).toEqual({ view: "v1" });
     expect(() => validateWireArgsCore("query", { caps: true }, spec)).toThrow("invalid for query");
     expect(() => validateWireArgsCore("query", { bogus_key: "x" }, spec)).toThrow("unknown query argument");
@@ -264,21 +264,21 @@ describe("sync object and merge", () => {
       assertHelpOnlyWireCore("status", {
         mode: "transport",
         args: { help: true, format: "json" },
-        syncKeys: ["budget"],
-        headerKeys: ["x-capcli-tty"],
+        sync_keys: ["budget"],
+        header_keys: ["x-capcli-tty"],
       }),
     ).not.toThrow();
-    expect(() => assertHelpOnlyWireCore("status", { mode: "mcp", args: { help: true, caps: true }, syncKeys: [], headerKeys: [] })).toThrow(
-      "remove caps",
-    );
     expect(() =>
-      assertHelpOnlyWireCore("status", { mode: "transport", args: { help: true }, syncKeys: [], headerKeys: ["x-capcli-scope"] }),
+      assertHelpOnlyWireCore("status", { mode: "mcp", args: { help: true, caps: true }, sync_keys: [], header_keys: [] }),
+    ).toThrow("remove caps");
+    expect(() =>
+      assertHelpOnlyWireCore("status", { mode: "transport", args: { help: true }, sync_keys: [], header_keys: ["x-capcli-scope"] }),
     ).toThrow("remove x-capcli-scope");
     expect(() =>
-      assertHelpOnlyWireCore("status", { mode: "mcp", args: { help: true, _sync: {} }, syncKeys: ["since"], headerKeys: [] }),
+      assertHelpOnlyWireCore("status", { mode: "mcp", args: { help: true, _sync: {} }, sync_keys: ["since"], header_keys: [] }),
     ).toThrow("remove _sync.since");
     expect(() =>
-      assertHelpOnlyWireCore("status", { mode: "transport", args: { help: true }, syncKeys: ["since"], headerKeys: [] }),
+      assertHelpOnlyWireCore("status", { mode: "transport", args: { help: true }, sync_keys: ["since"], header_keys: [] }),
     ).toThrow("remove sync.since");
   });
   test("transport positional gap and mcp args", () => {

@@ -3,12 +3,12 @@ import { join, resolve } from "node:path";
 import { DiagCode, isJcsObject, parseJcs } from "@capcli/protocol";
 import type { JcsObject } from "@capcli/protocol";
 import { makeSocketSafeTempDir } from "@capcli/runtime";
+import { FsDiagError } from "../src/errno.core.js";
 import { FsStateIndex } from "../src/index-state.wire.js";
 import type { MountConfig } from "../src/mount-config.core.js";
 import { FsNfsServer } from "../src/nfs-server.wire.js";
 import { createRpcInvoker } from "../src/rpc-client.wire.js";
-import { FsTransportError } from "../src/transport.core.js";
-import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
+import type { RpcInvoker, RpcVerb } from "../src/transport.core.js";
 import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.wire.js";
 
 if (process.env["CAPCLI_EXT_FS_LIVE"] !== "1" && !process.argv.includes("--live")) {
@@ -33,7 +33,7 @@ const check = (name: string, condition: boolean, detail = ""): void => {
   if (!condition) failures += 1;
 };
 
-const liveError = (message: string): FsTransportError => new FsTransportError(DiagCode.E_IO_UPSTREAM, message);
+const liveError = (message: string): FsDiagError => new FsDiagError(DiagCode.E_IO_UPSTREAM, message);
 
 const mustObject = (value: unknown, label: string): JcsObject => {
   if (!isJcsObject(value)) throw liveError(`${label} is not a JSON object`);
@@ -185,7 +185,7 @@ export const { manifest, handle, fixtures } = cell("note")
     remove: { schema: s.object({}), require_clean: true },
   })
   .handlers({
-    create: ({ payload, ctx }) => (payload.id !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })]),
+    create: ({ payload, ctx }) => (payload.id !== ctx.partition_key ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })]),
     patch: ({ state, payload, ctx }) =>
       state ? [ctx.mutate({ ...state, title: payload.title ?? state.title, body: payload.body ?? state.body })] : [ctx.fail("note_missing")],
     bridge_patch: ({ state, payload, ctx }) =>
@@ -193,7 +193,7 @@ export const { manifest, handle, fixtures } = cell("note")
     remove: ({ state, ctx }) => (state ? [ctx.delete()] : []),
   })
   .fixtures((f) => [
-    f.turn({ name: "note_create", golden: false, state: null, message: "create", payload: { id: "n1", title: "T", body: "B", api_key: "k" }, expectEffects: [{ kind: "Mutate" }] }),
+    f.turn({ name: "note_create", golden: false, state: null, message: "create", payload: { id: "n1", title: "T", body: "B", api_key: "k" }, expect_effects: [{ kind: "Mutate" }] }),
   ])
   .build();
 `;
@@ -207,10 +207,10 @@ export const { manifest, handle, fixtures } = cell("audit_log")
   .rights([])
   .messages({ record: { schema: auditState, require_clean: true } })
   .handlers({
-    record: ({ payload, ctx }) => (payload.id !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })]),
+    record: ({ payload, ctx }) => (payload.id !== ctx.partition_key ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })]),
   })
   .fixtures((f) => [
-    f.turn({ name: "audit_record", golden: false, state: null, message: "record", payload: { id: "a1", event: "boot" }, expectEffects: [{ kind: "Mutate" }] }),
+    f.turn({ name: "audit_record", golden: false, state: null, message: "record", payload: { id: "a1", event: "boot" }, expect_effects: [{ kind: "Mutate" }] }),
   ])
   .build();
 `;
@@ -227,11 +227,11 @@ export const { manifest, handle, fixtures } = cell("settings")
     remove: { schema: s.object({}), require_clean: true },
   })
   .handlers({
-    configure: ({ payload, ctx }) => (payload.id !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })]),
+    configure: ({ payload, ctx }) => (payload.id !== ctx.partition_key ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })]),
     remove: ({ state, ctx }) => (state ? [ctx.delete()] : []),
   })
   .fixtures((f) => [
-    f.turn({ name: "settings_configure", golden: false, state: null, message: "configure", payload: { id: "cfg1", label: "Main", limit: int(5) }, expectEffects: [{ kind: "Mutate" }] }),
+    f.turn({ name: "settings_configure", golden: false, state: null, message: "configure", payload: { id: "cfg1", label: "Main", limit: int(5) }, expect_effects: [{ kind: "Mutate" }] }),
   ])
   .build();
 `;
@@ -418,7 +418,7 @@ async function seedAndBootstrap(tokens: LiveTokens): Promise<LiveCtx> {
     },
     settings: { mode: "rw", format: "yaml", create: "configure", update: "configure", delete: "remove" },
   };
-  const index = new FsStateIndex(invoker, { scopeKey: "tenant_a" });
+  const index = new FsStateIndex(invoker, { scope_key: "tenant_a" });
   await index.bootstrap();
   const schema = index.schema;
   check(
@@ -643,12 +643,12 @@ async function flowDedupPermit(ctx: LiveCtx): Promise<void> {
   if (createEmit === undefined) throw liveError("recorded create emit missing");
   const replay = mustObject(await ctx.invoker.invoke("emit", createEmit), "emit replay");
   check("6 dedup replay deduplicated, no epoch bump", replay["deduplicated"] === true && ctx.index.get("note", "new1")?.stateEpoch === 1);
-  const noJournalIndex = new FsStateIndex(ctx.noJournalInvoker, { scopeKey: "tenant_a" });
+  const noJournalIndex = new FsStateIndex(ctx.noJournalInvoker, { scope_key: "tenant_a" });
   let deniedCode = "";
   try {
     await noJournalIndex.bootstrap();
   } catch (error) {
-    deniedCode = error instanceof FsTransportError ? error.code : "";
+    deniedCode = error instanceof FsDiagError ? error.code : "";
   }
   check("7 permit without view:journal bootstrap rejects", deniedCode === "E_PERMISSION_DENIED", deniedCode);
   check("7 tenant_b row absent from index", ctx.index.get("note", "other1") === undefined);
@@ -751,11 +751,11 @@ async function flowYaml(ctx: LiveCtx, h: NfsHelpers): Promise<void> {
 
 async function flowTaint(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Array): Promise<void> {
   const untrustedInvoker = createRpcInvoker({ endpoint: sock, permitToken: ctx.untrustedToken });
-  const taintEmit = (dedupKey: string, intent: string) => ({
+  const taintEmit = (dedup_key: string, intent: string) => ({
     target: "note:taint1.create",
     payload: { id: "taint1", title: "Clean", body: "clean body", api_key: "sk-taint" },
     expected_epoch: 0,
-    dedup_key: dedupKey,
+    dedup_key,
     intent,
     wait: true,
   });
@@ -763,7 +763,7 @@ async function flowTaint(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Array): Prom
   try {
     await untrustedInvoker.invoke("emit", taintEmit("live-taint-reject-1", "fs:live-taint-reject"));
   } catch (error) {
-    taintCode = error instanceof FsTransportError ? error.code : "";
+    taintCode = error instanceof FsDiagError ? error.code : "";
   }
   check("13 untrusted emit to require_clean target E_TAINT_REJECTED", taintCode === "E_TAINT_REJECTED", taintCode);
   check("13 rejected emit created nothing", ctx.index.get("note", "taint1") === undefined);
@@ -838,7 +838,7 @@ async function flowBundleRebuild(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Arra
 async function restartPhase(ctx: LiveCtx): Promise<void> {
   await stopDaemon(ctx.root);
   await startDaemon(ctx.root);
-  const index2 = new FsStateIndex(ctx.invoker, { scopeKey: "tenant_a" });
+  const index2 = new FsStateIndex(ctx.invoker, { scope_key: "tenant_a" });
   await index2.bootstrap();
   check("9 restart data survives", index2.get("note", "seed1")?.stateEpoch === 5 && index2.get("note", "new1")?.stateEpoch === 3);
   check(

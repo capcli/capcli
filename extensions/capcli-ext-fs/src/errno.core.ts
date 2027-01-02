@@ -35,6 +35,7 @@ const CODE_TO_NFS: Readonly<Record<string, number>> = {
   [DiagCode.E_CAS_DRIFT]: NFS3ERR_STALE,
   [DiagCode.E_HIDDEN_TARGET]: NFS3ERR_STALE,
   [DiagCode.E_FIELD_MASKED]: NFS3ERR_STALE,
+  [DiagCode.E_CURSOR_EXPIRED]: NFS3ERR_STALE,
   [DiagCode.E_WORKER_TIMEOUT]: NFS3ERR_IO,
   [DiagCode.E_IO_UPSTREAM]: NFS3ERR_IO,
   [DiagCode.E_APPROVAL_REQUIRED]: NFS3ERR_JUKEBOX,
@@ -56,3 +57,74 @@ export function exitCodeForDiag(code: string, fallback?: number): number {
   const known = findDiagnosticCode(code);
   return known === undefined ? 5 : getDiagnosticExitCode(known);
 }
+
+export interface FsDiagErrorOptions {
+  readonly remedy?: string | undefined;
+  readonly nfsStatus?: number | undefined;
+  readonly exitCode?: number | undefined;
+  readonly expected?: string | undefined;
+  readonly actual?: string | undefined;
+  readonly nextCommand?: string | undefined;
+  readonly fieldPath?: string | undefined;
+  readonly line?: number | undefined;
+  readonly reported?: boolean | undefined;
+  readonly garbageArgs?: boolean | undefined;
+}
+
+export class FsDiagError extends Error {
+  readonly code: string;
+  readonly nfsStatus: number;
+  readonly exitCode: number;
+  readonly remedy: string | undefined;
+  readonly expected: string | undefined;
+  readonly actual: string | undefined;
+  readonly nextCommand: string | undefined;
+  readonly fieldPath: string | undefined;
+  readonly line: number | undefined;
+  readonly reported: boolean;
+  readonly garbageArgs: boolean;
+
+  constructor(code: string, message: string, options: FsDiagErrorOptions = {}) {
+    super(message);
+    this.name = "FsDiagError";
+    this.code = code;
+    this.exitCode = exitCodeForDiag(code, options.exitCode);
+    this.nfsStatus = options.nfsStatus ?? nfsStatusForDiag(code, this.exitCode);
+    this.remedy = options.remedy;
+    this.expected = options.expected;
+    this.actual = options.actual;
+    this.nextCommand = options.nextCommand;
+    this.fieldPath = options.fieldPath;
+    this.line = options.line;
+    this.reported = options.reported === true;
+    this.garbageArgs = options.garbageArgs === true;
+  }
+}
+
+const STATUS_TO_CODE: Readonly<Record<number, string>> = {
+  [NFS3ERR_PERM]: DiagCode.E_PERMISSION_DENIED,
+  [NFS3ERR_NOENT]: DiagCode.E_HIDDEN_TARGET,
+  [NFS3ERR_IO]: DiagCode.E_IO_UPSTREAM,
+  [NFS3ERR_ACCES]: DiagCode.E_PERMISSION_DENIED,
+  [NFS3ERR_EXIST]: DiagCode.E_CONTRACT_VIOLATION,
+  [NFS3ERR_NOTDIR]: DiagCode.E_CONTRACT_VIOLATION,
+  [NFS3ERR_ISDIR]: DiagCode.E_CONTRACT_VIOLATION,
+  [NFS3ERR_INVAL]: DiagCode.E_CONTRACT_VIOLATION,
+  [NFS3ERR_FBIG]: DiagCode.E_BUDGET_EXHAUSTED,
+  [NFS3ERR_ROFS]: DiagCode.E_PERMISSION_DENIED,
+  [NFS3ERR_NAMETOOLONG]: DiagCode.E_CONTRACT_VIOLATION,
+  [NFS3ERR_NOTEMPTY]: DiagCode.E_CONTRACT_VIOLATION,
+  [NFS3ERR_DQUOT]: DiagCode.E_BUDGET_EXHAUSTED,
+  [NFS3ERR_STALE]: DiagCode.E_STALE_FENCE,
+  [NFS3ERR_BADHANDLE]: DiagCode.E_STALE_FENCE,
+  [NFS3ERR_BAD_COOKIE]: DiagCode.E_STALE_FENCE,
+  [NFS3ERR_NOTSUPP]: DiagCode.E_CONTRACT_VIOLATION,
+  [NFS3ERR_TOOSMALL]: DiagCode.E_CONTRACT_VIOLATION,
+  [NFS3ERR_JUKEBOX]: DiagCode.E_WAIT_PARKED,
+};
+
+export const fsStatusError = (nfsStatus: number, message: string): FsDiagError =>
+  new FsDiagError(STATUS_TO_CODE[nfsStatus] ?? DiagCode.E_IO_UPSTREAM, message, {
+    nfsStatus,
+    exitCode: nfsStatus === NFS3ERR_STALE || nfsStatus === NFS3ERR_BADHANDLE ? 4 : nfsStatus === NFS3ERR_JUKEBOX ? 6 : 1,
+  });

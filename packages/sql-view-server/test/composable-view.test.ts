@@ -3,9 +3,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ResolvedViewSpec, type ViewSpec, parseJcs } from "@capcli/protocol";
-import { startSqlViewServer, validateViewDefParam } from "../src/server.wire.js";
-import { buildViewDefinitionCore } from "../src/view.core.js";
+import { type ResolvedViewSpec, type ViewSpec, parseJcs, resolvedViewSpecOfJcsCore } from "@capcli/protocol";
+import { startSqlViewServer } from "../src/server.wire.js";
 import { buildViewDefinition } from "../src/view.wire.js";
 
 const roots: string[] = [];
@@ -21,8 +20,6 @@ afterAll(() => {
 const SQL = "SELECT partition_key AS id, json_state, taint FROM cells WHERE scope_key = :scope_key ORDER BY id ASC LIMIT :limit";
 
 const moduleEntry: ViewSpec = {
-  module: "kb",
-  visibility: "private",
   key_col: "id",
   key_cell: "kb__node",
   optional_params: [],
@@ -50,42 +47,25 @@ const seedDb = (dir: string): string => {
   return dbPath;
 };
 
-describe("composable module view passthrough", () => {
-  test("buildViewDefinitionCore and buildViewDefinition carry module and visibility verbatim", () => {
-    expect(buildViewDefinitionCore("kb__node_list", SQL, moduleEntry)).toEqual(moduleDef);
+describe("composable module view without input stamps", () => {
+  test("buildViewDefinition carries the unstamped entry verbatim", () => {
     expect(buildViewDefinition("kb__node_list", SQL, moduleEntry)).toEqual(moduleDef);
-    const publicEntry: ViewSpec = { ...moduleEntry, visibility: "public" };
-    expect(buildViewDefinitionCore("kb__node_list", SQL, publicEntry)).toEqual({ ...moduleDef, visibility: "public" });
-    const { module: _module, visibility: _visibility, ...rootEntry } = moduleEntry;
-    const rootDef = buildViewDefinitionCore("node_list", SQL, rootEntry);
-    expect(rootDef.module).toBeUndefined();
-    expect(rootDef.visibility).toBeUndefined();
+    const rootDef = buildViewDefinition("node_list", SQL, moduleEntry);
     expect(Object.hasOwn(rootDef, "module")).toBe(false);
     expect(Object.hasOwn(rootDef, "visibility")).toBe(false);
   });
 
-  test("validateViewDefParam accepts stamped module defs and rejects unpaired or unqualified stamps", () => {
-    expect(validateViewDefParam(parseJcs(JSON.stringify({ ...moduleDef })))).toEqual(moduleDef);
-    expect(validateViewDefParam(parseJcs(JSON.stringify({ ...moduleDef, visibility: "public" })))).toEqual({
-      ...moduleDef,
-      visibility: "public",
-    });
-    const { visibility: _visibility, ...moduleOnly } = moduleDef;
-    expect(() => validateViewDefParam(parseJcs(JSON.stringify(moduleOnly)))).toThrow("module requires visibility");
-    const { module: _module, ...visibilityOnly } = moduleDef;
-    expect(() => validateViewDefParam(parseJcs(JSON.stringify(visibilityOnly)))).toThrow("visibility requires module");
-    expect(() => validateViewDefParam(parseJcs(JSON.stringify({ ...moduleDef, visibility: "isolated" })))).toThrow();
-    expect(() => validateViewDefParam(parseJcs(JSON.stringify({ ...moduleDef, module: "wf" })))).toThrow(
-      'must be qualified as "wf__<local>"',
+  test("resolvedViewSpecOfJcsCore accepts unstamped defs and rejects module stamps", () => {
+    expect(resolvedViewSpecOfJcsCore(parseJcs(JSON.stringify({ ...moduleDef })))).toEqual(moduleDef);
+    expect(() => resolvedViewSpecOfJcsCore(parseJcs(JSON.stringify({ ...moduleDef, module: "kb" })))).toThrow(
+      'unknown view def key "module"',
     );
-    expect(() => validateViewDefParam(parseJcs(JSON.stringify({ ...moduleDef, id: "node_list" })))).toThrow(
-      'must be qualified as "kb__<local>"',
+    expect(() => resolvedViewSpecOfJcsCore(parseJcs(JSON.stringify({ ...moduleDef, visibility: "private" })))).toThrow(
+      'unknown view def key "visibility"',
     );
-    expect(() => validateViewDefParam(parseJcs(JSON.stringify({ ...moduleDef, module: "KB" })))).toThrow("must be a module id");
-    expect(() => validateViewDefParam(parseJcs(JSON.stringify({ ...moduleDef, module: "" })))).toThrow();
   });
 
-  test("query.route serves a stamped private module view and rejects a def stamp mismatch", async () => {
+  test("query.route serves a module view and rejects def mismatch and stamped defs", async () => {
     const server = await startSqlViewServer({ dbPath: seedDb(makeDir()), defs: () => ({ kb__node_list: moduleDef }) });
     try {
       const result = await server.query({
@@ -104,8 +84,6 @@ describe("composable module view passthrough", () => {
         params: {},
         def: {
           id: "kb__node_list",
-          module: "kb",
-          visibility: "private",
           sql: SQL,
           key_col: "id",
           key_cell: "kb__node",
@@ -119,17 +97,35 @@ describe("composable module view passthrough", () => {
       });
       expect(viaIpc.items).toEqual(result.items);
       await expect(
+        server.handleMethod("query.route", {
+          provider: "view",
+          view: "kb__node_list",
+          scope_key: "tenant",
+          params: {},
+          def: {
+            id: "kb__node_list",
+            module: "kb",
+            visibility: "private",
+            sql: SQL,
+            key_col: "id",
+            key_cell: "kb__node",
+            optional_params: [],
+            columns: [],
+            fence_cols: ["id"],
+            volatile_cols: [],
+            secret_cols: [],
+            root_only: false,
+          },
+        }),
+      ).rejects.toThrow('unknown view def key "module"');
+      await expect(
         server.query({
           provider: "view",
           view: "kb__node_list",
           scope_key: "tenant",
           params: {},
-          def: { ...moduleDef, visibility: "public" },
+          def: { ...moduleDef, root_only: true },
         }),
-      ).rejects.toThrow("does not match the registered view definition");
-      const { module: _module, visibility: _visibility, ...unstamped } = moduleDef;
-      await expect(
-        server.query({ provider: "view", view: "kb__node_list", scope_key: "tenant", params: {}, def: unstamped }),
       ).rejects.toThrow("does not match the registered view definition");
     } finally {
       await server.stop();

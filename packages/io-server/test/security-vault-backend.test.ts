@@ -3,9 +3,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type VaultBackend, type VaultRef } from "@capcli/protocol";
-import { assertNoVaultLeak, buildSecretLeakFormsCore, findVaultLeak, redactVaultFormsCore } from "../src/secret-leak.core.js";
-import { createVaultCacheCore } from "../src/vault-policy.core.js";
-import { assertVaultBackendReady, reloadVaultCache, rotateVaultSecrets } from "../src/vault.wire.js";
+import { assertNoVaultLeak, findVaultLeak, redactVaultFormsCore } from "../src/vault.core.js";
+import { createVaultCacheCore } from "../src/vault.core.js";
+import { assertVaultBackendReady, buildSecretLeakFormsCore, reloadVaultCache, rotateVaultSecrets } from "../src/vault.wire.js";
 import { resolveVaultSecrets, resolveVaultSecretsWithSources, writeVaultSecret } from "../src/vault.wire.js";
 
 const formsOf = (...secrets: readonly string[]) => secrets.map(buildSecretLeakFormsCore);
@@ -217,7 +217,7 @@ describe("vault backend enforcement", () => {
       } catch (err) {
         if (err instanceof CapcliDomainError) {
           code = err.diagnostic.code;
-          exitCode = err.exitCode;
+          exitCode = err.exit_code;
           remedy = err.diagnostic.remedy;
         }
       }

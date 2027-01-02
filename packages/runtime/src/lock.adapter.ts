@@ -1,14 +1,9 @@
 import { FFIType, dlopen, ptr, read } from "bun:ffi";
 import { constants, closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
-import {
-  DiagCode,
-  createCapcliError,
-  errorMessageOfCore,
-  ioUpstreamError,
-  propertyValueCore,
-  sandboxUnavailableError,
-} from "@capcli/protocol";
+import { DiagCode, createCapcliError, errorMessageOfCore, ioUpstreamError, propertyValueCore } from "@capcli/protocol";
+import { assertFfiAbiSupported } from "./ffi.adapter.js";
+import { sandboxUnavailableError } from "./sandbox.adapter.js";
 
 export interface FileLockHandle {
   readonly release: () => void;
@@ -38,15 +33,11 @@ interface ExclusiveFileLockOptions {
   readonly lockOffset?: bigint | undefined;
 }
 
-const LOCK_FFI_SUPPORTED_ARCHES: ReadonlySet<string> = new Set(["x64", "arm64"]);
-
 export function assertLockFfiAbiSupported(arch: string, lockPath: string): void {
-  if (LOCK_FFI_SUPPORTED_ARCHES.has(arch)) return;
-  throw createCapcliError({
-    code: DiagCode.E_SANDBOX_UNAVAILABLE,
-    remedy: `exclusive file lock unavailable on ${arch} (unsupported pointer-width ABI; requires a 64-bit x64/arm64 process); refusing to run unlocked against ${lockPath}`,
-    culprit: "engine",
-  });
+  assertFfiAbiSupported(
+    arch,
+    `exclusive file lock unavailable on ${arch} (unsupported pointer-width ABI; requires a 64-bit x64/arm64 process); refusing to run unlocked against ${lockPath}`,
+  );
 }
 
 const LOCK_EX = 2;

@@ -3,6 +3,8 @@ import { existsSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type JournalRow, openEngineStore } from "@capcli/engine";
+import { renderPrometheusMetrics } from "@capcli/engine";
+import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "@capcli/governance";
 import {
   type CaughtFailure,
   DEFAULT_SYSTEM_BLOBS,
@@ -16,25 +18,29 @@ import {
   type VerbResult,
   type ViewSpec,
   parseExternalViewTargetCore,
-  renderHelpTextCore,
 } from "@capcli/protocol";
 import { createAsyncLock, wrapFsErr } from "@capcli/runtime";
-import { BUNDLE_ENTRY_RE, validateBundleExportFilesCore, writeBundleExportFiles } from "../src/archive.wire.js";
-import { embeddedAssetsDir } from "../src/assets-integrity.wire.js";
-import { readExportedBundleBytes, readExportedBundleDir, readLatestBundleSha } from "../src/bundle.wire.js";
+import { embeddedAssetsDir } from "../src/assets.wire.js";
+import { materializeWorktreeSdk, writeBundleFiles } from "../src/assets.wire.js";
+import { readSkillMdFile, syncSkillMd } from "../src/assets.wire.js";
+import { createMirrorController, createS3Deps, isFatalMirrorFailure, startDispatchInterval } from "../src/daemon-runtime.wire.js";
+import { flushMirrorOnStop, resolveWorkspaceMirror, syncMirrorOnCommit } from "../src/daemon-runtime.wire.js";
 import {
-  CAPS_VIEW_ENTRY,
-  computeSnapshotSha,
-  projectCaps,
-  projectDrift,
-  projectServersCore,
-  summarizeCoverage,
-  toCapsSyncEntitiesCore,
-} from "../src/caps-projection.core.js";
-import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "../src/default-views.core.js";
-import { readPipedStdin, scheduleAfterReply, startDispatchInterval } from "../src/dispatch-timer.wire.js";
-import { buildPagedHelpResult } from "../src/dispatch.wire.js";
-import { extractFenceTargetKeyCore } from "../src/fence-key.core.js";
+  BUNDLE_ENTRY_RE,
+  readExportedBundleBytes,
+  readExportedBundleDir,
+  readLatestBundleSha,
+  validateBundleExportFilesCore,
+  writeBundleExportFiles,
+} from "../src/data.wire.js";
+import {
+  renderInstanceConfig,
+  renderRootConfig,
+  renderScaffoldFromCorr,
+  renderScaffoldTarget,
+  renderWorkspaceManifest,
+  renderWorktreeTsconfig,
+} from "../src/init-template.wire.js";
 import {
   projectDryRunMatch,
   projectInspectCell,
@@ -46,20 +52,8 @@ import {
   resolveInspectTargetCore,
   resolveStaticInspectTargetCore,
 } from "../src/inspect.core.js";
-import { mergeBoundaryPaginationCore, toJcsObjectCore, withCursorFooterCore, withFrameMetaCore } from "../src/jcs-payload.core.js";
-import { materializeWorktreeSdk, writeBundleFiles } from "../src/materialize.wire.js";
-import { projectAttentionSnapshot, renderPrometheusMetrics } from "../src/metrics.core.js";
-import { createMirrorController, createS3Deps, isFatalMirrorFailure } from "../src/mirror-controller.wire.js";
-import { flushMirrorOnStop, resolveWorkspaceMirror, syncMirrorOnCommit } from "../src/mirror-sync.wire.js";
-import {
-  renderInstanceConfig,
-  renderRootConfig,
-  renderScaffoldFromCorr,
-  renderScaffoldTarget,
-  renderWorkspaceManifest,
-  renderWorktreeTsconfig,
-} from "../src/scaffold.core.js";
-import { readSkillMdFile, syncSkillMd } from "../src/skill.wire.js";
+import { extractFenceTargetKeyCore } from "../src/policy.core.js";
+import { mergeBoundaryPaginationCore, toJcsObjectCore, withCursorFooterCore, withFrameMetaCore } from "../src/policy.core.js";
 import {
   assertInspectFlagApplicabilityCore,
   assertKnownSlice,
@@ -69,11 +63,23 @@ import {
   resolveMirrorUriCore,
   resolveTransportAuthTokenCore,
   resolveTransportCommandSpecCore,
-} from "../src/surface-policy.core.js";
+} from "../src/policy.core.js";
+import {
+  CAPS_VIEW_ENTRY,
+  computeSnapshotSha,
+  projectCaps,
+  projectDrift,
+  projectServersCore,
+  summarizeCoverage,
+  toCapsSyncEntitiesCore,
+} from "../src/projection.core.js";
+import { projectAttentionSnapshot } from "../src/projection.core.js";
 import { openSyncCacheDb } from "../src/sync-cache.wire.js";
 import { buildSyncDbConfig } from "../src/sync.core.js";
 import { receiptOutResult } from "../src/transport.wire.js";
 
+import { readPipedStdin, scheduleAfterReply } from "../src/rpc.wire.js";
+import type { SyncSession } from "../src/surface.types.js";
 import { buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "../src/sync-read.wire.js";
 import {
   compileEntityPolicyConfigCore,
@@ -91,7 +97,6 @@ import {
   mergeKnownFieldsCore,
   parseScopeMetadataCore,
 } from "../src/sync.core.js";
-import type { SyncSession } from "../src/transport.types.js";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -736,7 +741,7 @@ describe("jcs payload + surface policy cores", () => {
     expect(resolveMirrorUriCore("none", undefined, null)).toBeUndefined();
     expect(() => resolveMirrorUriCore(undefined, "", null)).toThrow(/CAPCLI_MIRROR is empty/);
     const outcome = okTransportOutcomeCore(
-      { ok: true, verb: "status", stateModified: false, data: {}, nextCommand: "capcli status" },
+      { ok: true, verb: "status", state_modified: false, data: {}, next_command: "capcli status" },
       { verb: "status", positional: [], options: {} },
       false,
     );
@@ -853,7 +858,7 @@ describe("sync scope meta + entity policy cores", () => {
       crypto: { hmac: (value: string): string => `sig:${value}` },
       syncDb: {
         consumeRebuildOutcome: (): null => null,
-        hmacKey: (): string => "key",
+        hmacKey: async (): Promise<string> => "key",
         getBaseline: (): null => null,
         getScopeMeta: (): null => null,
         putState: (meta: unknown, record: unknown): void => {
@@ -910,21 +915,21 @@ describe("metrics, receipt, scaffold, help, default views", () => {
     const result: VerbResult = {
       ok: true,
       verb: "query",
-      stateModified: false,
+      state_modified: false,
       data: { rows: 1 },
-      nextCommand: "capcli query",
-      syncFrame: { kind: "snapshot", token: "tok", text: "rows", json: "{}" },
+      next_command: "capcli query",
+      sync_frame: { kind: "snapshot", token: "tok", text: "rows", json: "{}" },
     };
     const receipt = receiptOutResult(result, { out: "out.json" }, false);
     expect(receipt.data).toEqual({ out: "out.json" });
-    expect(receipt.syncFrame?.token).toBe("tok");
-    expect(receipt.syncFrame?.text).toContain("out.json");
+    expect(receipt.sync_frame?.token).toBe("tok");
+    expect(receipt.sync_frame?.text).toContain("out.json");
     expect(receiptOutResult(result, { out: "out.json" }, true)).toBe(result);
     expect(receiptOutResult(result, {}, false)).toBe(result);
     const failedResult: VerbResult = {
       ...result,
       ok: false,
-      failure: { code: DiagCode.E_CONTRACT_VIOLATION, exitCode: 1, remedy: "bad query", nextCommand: "capcli query" },
+      failure: { code: DiagCode.E_CONTRACT_VIOLATION, exit_code: 1, remedy: "bad query", next_command: "capcli query" },
     };
     expect(receiptOutResult(failedResult, { out: "out.json" }, false).ok).toBe(false);
   });
@@ -944,17 +949,6 @@ describe("metrics, receipt, scaffold, help, default views", () => {
     }
   });
 
-  test("help text + paged help offsets and budgets", () => {
-    expect(renderHelpTextCore({ verb: "status" })).toContain("capcli status");
-    expect(renderHelpTextCore({ verb: "emit" })).toContain("Usage: capcli emit");
-    const page = buildPagedHelpResult("emit", { format: "json", budget: 40 });
-    expect(Number(page.data["help_total_lines"])).toBeGreaterThan(1);
-    const tail = buildPagedHelpResult("emit", { format: "json", after: "2" });
-    expect(tail.data["help_offset"]).toBe(2);
-    expect(() => buildPagedHelpResult("emit", { format: "json", after: "nope" })).toThrow();
-    expect(() => buildPagedHelpResult("emit", { format: "json", after: "9999" })).toThrow();
-  });
-
   test("default view entries and sql for every id", () => {
     for (const id of ["inbox", "dlq", "quarantined", "ambiguous", "pending_applies", "cell_state", "turns", "subsequences"] as const) {
       expect(isDefaultViewIdCore(id)).toBe(true);
@@ -970,7 +964,7 @@ describe("metrics, receipt, scaffold, help, default views", () => {
     expect(readSkillMdFile(dir)).toBeUndefined();
     syncSkillMd(dir);
     expect(readSkillMdFile(dir)).toContain("capcli");
-    syncSkillMd(dir, registry());
+    syncSkillMd(dir);
     const sdkDir = join(dir, "sdk");
     materializeWorktreeSdk(sdkDir, "declare const x: number;");
     expect(existsSync(sdkDir)).toBe(true);
@@ -1008,7 +1002,7 @@ describe("mirror controller/lock + dispatch timer", () => {
       const fenced: CaughtFailure = {
         kind: "capcli",
         diagnostic: { code: DiagCode.E_MIRROR_FENCED, domain: "store", culprit: "engine", remedy: "fenced" },
-        exitCode: 1,
+        exit_code: 1,
       };
       expect(isFatalMirrorFailure(fenced)).toBe(true);
       controller.recordFailure(fenced);

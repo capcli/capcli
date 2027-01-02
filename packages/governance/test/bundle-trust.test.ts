@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateEd25519KeyPairSync, writePrivateKeyFileAtomic } from "@capcli/runtime";
-import { localBundleSigningKeyPath } from "../src/bundle-env.wire.js";
+import { localBundleSigningKeyPath } from "../src/bundle-trust.wire.js";
 import {
   type TrustBundleFilesInput,
   assertUnsignedBundleAllowed,
@@ -49,7 +49,7 @@ const makeStateDir = (diskEnv: string | null = null): string => {
 };
 
 const files = (): TrustBundleFilesInput => ({
-  bundleSha256: "c".repeat(64),
+  bundle_sha256: "c".repeat(64),
   files: {
     "registry.json": enc.encode(`{"bundle_sha256":"${"c".repeat(64)}"}`),
     "contracts.d.ts": enc.encode('declare module "@capcli/sdk" {}\nexport {};\n'),
@@ -242,7 +242,7 @@ describe("bundle trust sign/verify", () => {
         const sigText = signBundleFiles(files(), trust);
         const tampered = files();
         const bad: TrustBundleFilesInput = {
-          bundleSha256: tampered.bundleSha256,
+          bundle_sha256: tampered.bundle_sha256,
           files: { ...tampered.files, "cells/order.js": enc.encode("export const x = 1;\n") },
         };
         expect(() => verifyBundleFiles({ ...bad, sigText }, trust)).toThrow("bundle signature");

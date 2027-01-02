@@ -6,8 +6,7 @@ import { join } from "node:path";
 import type { ResolvedViewSpec } from "@capcli/protocol";
 import { openSqliteDatabase } from "@capcli/runtime";
 import { openSqlViewHandle, startSqlViewServer } from "../src/server.wire.js";
-import { executeReadonlyViewQuery } from "../src/view-table.wire.js";
-import { executeViewQuery } from "../src/view.wire.js";
+import { executeReadonlyViewQuery, executeViewQuery } from "../src/view.wire.js";
 
 const roots: string[] = [];
 afterAll(() => {

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { flattenEffects } from "../src/builder.core.js";
 import {
   normalizeFixture,
   normalizeIndex,
@@ -6,13 +7,12 @@ import {
   normalizeMessages,
   normalizePrefetch,
   normalizeSubscribes,
-} from "../src/cell-normalize.core.js";
-import { flattenEffects } from "../src/effects.core.js";
+} from "../src/cell-builder.core.js";
+import { executeWorkerUpcastCore, makeUpcastFrom, runUpcastChain } from "../src/cell-runtime.core.js";
 import { bind, cell, int, resource, runSerializedTurn, s, scenario } from "../src/index.js";
-import { normalizePrefetchParams } from "../src/prefetch-bind.core.js";
-import { executeWorkerUpcastCore, makeUpcastFrom, runUpcastChain } from "../src/upcast.core.js";
+import { normalizePrefetchParams } from "../src/schema.core.js";
 
-declare module "../src/contracts.types.js" {
+declare module "../src/builder.types.js" {
   interface IoOperations {
     readonly stripe: {
       readonly capture: {
@@ -42,7 +42,7 @@ const invalidHandlerReturn = (value: unknown): readonly never[] => {
   return box["value"] ?? [];
 };
 
-const turnRaw = (message: string, prefetched: Record<string, unknown> = {}, partitionKey = "tenant1") =>
+const turnRaw = (message: string, prefetched: Record<string, unknown> = {}, partition_key = "tenant1") =>
   JSON.stringify({
     state: { status: "open", tenant: "tenant1" },
     message,
@@ -54,7 +54,7 @@ const turnRaw = (message: string, prefetched: Record<string, unknown> = {}, part
       taint: "clean",
       corr_id: "corr1",
       epoch: 1,
-      partition_key: partitionKey,
+      partition_key: partition_key,
       permit_id: "permit1",
       signal_id: "sig1",
     },
@@ -68,7 +68,7 @@ describe("builder index/summary/stateless/prefetch order", () => {
       .state(s.object({ status: s.string(), tenant: s.string() }), (cfg) => cfg.index("status").index(["tenant", "status"]))
       .messages({ ping: { schema: s.object({}) } })
       .handlers({ ping: () => [] })
-      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: {}, expectEffects: [] })])
+      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: {}, expect_effects: [] })])
       .build();
     expect(built.manifest.indexes).toEqual(["status", ["tenant", "status"]]);
   });
@@ -92,7 +92,7 @@ describe("builder index/summary/stateless/prefetch order", () => {
           return [];
         },
       })
-      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: {}, expectEffects: [] })])
+      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: {}, expect_effects: [] })])
       .build();
     expect(built.manifest.concurrency).toEqual({ mode: "stateless" });
     expect(() => runSerializedTurn(built, "turn", turnRaw("ping"))).toThrow("stateless cell cannot mutate");
@@ -158,21 +158,29 @@ describe("normalize helpers error paths", () => {
       message: "ping",
       state: null,
       payload: {},
-      expectEffects: [{ kind: "Send", target: "other.msg" }],
+      expect_effects: [{ kind: "Send", target: "other.msg" }],
       prefetched: { slot: { items: [{ id: 1 }] } },
     });
     expect(fixture.prefetched?.["slot"]?.items).toEqual([{ id: 1 }]);
     expect(() =>
-      normalizeFixture({ name: "fx", golden: true, message: "ping", state: null, payload: {}, expectEffects: [{ kind: "Bogus" }] }),
+      normalizeFixture({ name: "fx", golden: true, message: "ping", state: null, payload: {}, expect_effects: [{ kind: "Bogus" }] }),
     ).toThrow("invalid effect kind");
     expect(() =>
-      normalizeFixture({ name: "fx", golden: true, message: "ping", state: null, payload: {}, expectEffects: [], prefetched: "nope" }),
+      normalizeFixture({ name: "fx", golden: true, message: "ping", state: null, payload: {}, expect_effects: [], prefetched: "nope" }),
     ).toThrow("prefetched must be a plain object");
     expect(() =>
-      normalizeFixture({ name: "fx", golden: true, message: "ping", state: null, payload: {}, expectEffects: [], prefetched: { slot: 5 } }),
+      normalizeFixture({
+        name: "fx",
+        golden: true,
+        message: "ping",
+        state: null,
+        payload: {},
+        expect_effects: [],
+        prefetched: { slot: 5 },
+      }),
     ).toThrow("must be { items }");
   });
-  test("stale fixture schemaVer and upcastSignal on built module", () => {
+  test("stale fixture schema_ver and upcastSignal on built module", () => {
     expect(() =>
       cell("stale_cell")
         .doc("stale")
@@ -181,7 +189,7 @@ describe("normalize helpers error paths", () => {
         .messages({ ping: { schema: s.object({}) } })
         .handlers({ ping: () => [] })
         .fixtures((f) => [
-          f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: {}, expectEffects: [], schemaVer: 5 }),
+          f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: {}, expect_effects: [], schema_ver: 5 }),
         ])
         .build(),
     ).toThrow("exceeds cell schema_ver");
@@ -196,7 +204,7 @@ describe("normalize helpers error paths", () => {
         },
       })
       .handlers({ go: () => [] })
-      .fixtures((f) => [f.turn({ name: "go", golden: true, state: null, message: "go", payload: { v: int(1) }, expectEffects: [] })])
+      .fixtures((f) => [f.turn({ name: "go", golden: true, state: null, message: "go", payload: { v: int(1) }, expect_effects: [] })])
       .build();
     expect(built.upcastSignal?.("go", 1, { v: 1 })).toEqual({ v: 11 });
     expect(built.upcastSignal?.("unknown", 1, { v: 1 })).toEqual({ v: 1 });
@@ -208,7 +216,7 @@ describe("normalize helpers error paths", () => {
       .state(s.opaque())
       .messages({ ping: { schema: s.object({}) } })
       .handlers({ ping: () => [] })
-      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: {}, expectEffects: [] })])
+      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: {}, expect_effects: [] })])
       .build();
     expect(built.manifest.id).toBe("opaque_cell");
   });
@@ -239,11 +247,11 @@ describe("cell runtime ctx effects", () => {
               "other_cell.notify",
               { tenant: "tenant1" },
               {
-                partitionKey: "tenant9",
-                deliverAt: 2000,
-                replyTo: "runtime_cell.act",
-                cancelKey: "ck1",
-                dedupKey: "dk1",
+                partition_key: "tenant9",
+                deliver_at: 2000,
+                reply_to: "runtime_cell.act",
+                cancel_key: "ck1",
+                dedup_key: "dk1",
                 precondition: { expected_epoch: 1 },
               },
             ),
@@ -258,38 +266,38 @@ describe("cell runtime ctx effects", () => {
               "capture",
               { amount: 5 },
               {
-                replyTo: "runtime_cell.act",
-                timeoutSlot: "slot2",
-                timeoutMs: 100,
-                onTimeout: "runtime_cell.act",
-                timeoutPayload: { tenant: "tenant1" },
+                reply_to: "runtime_cell.act",
+                timeout_slot: "slot2",
+                timeout_ms: 100,
+                on_timeout: "runtime_cell.act",
+                timeout_payload: { tenant: "tenant1" },
               },
             ),
-            ...ctx.awaitIo("stripe", "capture", { amount: 5 }, { replyTo: "runtime_cell.act" }),
+            ...ctx.awaitIo("stripe", "capture", { amount: 5 }, { reply_to: "runtime_cell.act" }),
             ...ctx.awaitSend(
               "other_cell.notify",
               { tenant: "tenant1" },
               {
-                replyTo: "runtime_cell.act",
-                timeoutSlot: "slot3",
-                timeoutMs: 100,
-                onTimeout: "runtime_cell.act",
-                timeoutPayload: { tenant: "tenant1" },
+                reply_to: "runtime_cell.act",
+                timeout_slot: "slot3",
+                timeout_ms: 100,
+                on_timeout: "runtime_cell.act",
+                timeout_payload: { tenant: "tenant1" },
               },
             ),
-            ...ctx.awaitSend("other_cell.notify", { tenant: "tenant1" }, { replyTo: "runtime_cell.act" }),
+            ...ctx.awaitSend("other_cell.notify", { tenant: "tenant1" }, { reply_to: "runtime_cell.act" }),
             ctx.send("other_cell.notify", { fence: fence?.view_id ?? "none", one: slot?.one()?.score ?? null }),
             ctx.delete(),
           ];
         },
-        bad_send: ({ ctx }) => [ctx.send("topic.news", {}, { partitionKey: "k1" })],
-        bad_deliver: ({ ctx }) => [ctx.send("other_cell.notify", {}, { deliverAt: Number.NaN })],
+        bad_send: ({ ctx }) => [ctx.send("topic.news", {}, { partition_key: "k1" })],
+        bad_deliver: ({ ctx }) => [ctx.send("other_cell.notify", {}, { deliver_at: Number.NaN })],
         bad_timeout: ({ ctx }) => [...ctx.awaitTimeout("slot", -1, "runtime_cell.act", {})],
         async_ret: () => invalidHandlerReturn(Promise.resolve([])),
         scalar_ret: () => invalidHandlerReturn(42),
       })
       .fixtures((f) => [
-        f.turn({ name: "act", golden: true, state: null, message: "act", payload: { tenant: "tenant1" }, expectEffects: [] }),
+        f.turn({ name: "act", golden: true, state: null, message: "act", payload: { tenant: "tenant1" }, expect_effects: [] }),
       ])
       .build();
 
@@ -325,9 +333,9 @@ describe("cell runtime ctx effects", () => {
   });
   test("ctx error paths and handler return validation", () => {
     const built = buildRuntimeCell();
-    expect(() => runSerializedTurn(built, "turn", turnRaw("bad_send"))).toThrow("invalid partitionKey override");
-    expect(() => runSerializedTurn(built, "turn", turnRaw("bad_deliver"))).toThrow("deliverAt must be finite");
-    expect(() => runSerializedTurn(built, "turn", turnRaw("bad_timeout"))).toThrow("timeout delayMs");
+    expect(() => runSerializedTurn(built, "turn", turnRaw("bad_send"))).toThrow("invalid partition_key override");
+    expect(() => runSerializedTurn(built, "turn", turnRaw("bad_deliver"))).toThrow("deliver_at must be finite");
+    expect(() => runSerializedTurn(built, "turn", turnRaw("bad_timeout"))).toThrow("timeout delay_ms");
     expect(() => runSerializedTurn(built, "turn", turnRaw("async_ret"))).toThrow("synchronous and pure");
     expect(() => runSerializedTurn(built, "turn", turnRaw("scalar_ret"))).toThrow("must return EffectLike[]");
     expect(() => flattenEffects(Promise.resolve([]))).toThrow("synchronous and pure");
@@ -360,7 +368,7 @@ describe("schema composites, scenario, prefetch bind, resource webhook", () => {
       .scope("tenant1")
       .run(() => undefined);
     expect(spec.id).toBe("escrow_e2e");
-    expect(spec.scopeKey).toBe("tenant1");
+    expect(spec.scope_key).toBe("tenant1");
     expect(typeof spec.run).toBe("function");
     expect(() => scenario("../evil")).toThrow("invalid scenario id");
     expect(() => scenario("a/b")).toThrow("invalid scenario id");
@@ -438,7 +446,7 @@ describe("upcast chain core", () => {
         go: { schema: s.object({ v: s.int() }), upcast: (u) => u.from(1, s.object({ v: s.int() }), (old) => ({ v: old.v + 1 })) },
       })
       .handlers({ go: () => [] })
-      .fixtures((f) => [f.turn({ name: "go", golden: true, state: null, message: "go", payload: { v: int(1) }, expectEffects: [] })])
+      .fixtures((f) => [f.turn({ name: "go", golden: true, state: null, message: "go", payload: { v: int(1) }, expect_effects: [] })])
       .build();
     expect(executeWorkerUpcastCore(built, { kind: "signal", message: "go", from_ver: 1, to_ver: 2, value: { v: 1 } })).toEqual({
       value: { v: 2 },

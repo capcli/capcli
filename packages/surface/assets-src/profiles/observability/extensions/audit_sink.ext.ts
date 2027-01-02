@@ -19,11 +19,11 @@ export default sinkExtension("audit_sink")
   .limits({ checkpoint_every_ops: 1_000 })
   .lifecycle({
     open: createAuditExporter,
-    onBatch: ({ handle, entries, idempotency_key }) => {
+    on_batch: ({ handle, entries, idempotency_key }) => {
       if (handle.seen.has(idempotency_key)) return;
       if (entries.length > 0) handle.seen.add(idempotency_key);
     },
-    onCheckpoint: ({ handle }) => {
+    on_checkpoint: ({ handle }) => {
       handle.seen.clear();
     },
     shutdown: ({ handle }) => {

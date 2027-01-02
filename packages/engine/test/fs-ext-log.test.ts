@@ -5,17 +5,14 @@ import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs, utf8Bytes } from "@capcli/protocol";
 import { matchesMetaTagsCore } from "@capcli/protocol";
 import { hmacSha256Hex, zstdCompressBytes } from "@capcli/runtime";
-import { planTurnCommitCore } from "../src/dispatch-commit.core.js";
-import type { ClaimedTurnContext } from "../src/driver.types.js";
+import { insertSignalInTxn } from "../src/cell.wire.js";
+import { planTurnCommitCore } from "../src/dispatch.core.js";
+import type { ClaimedTurnContext, EngineStore, JournalInsert, JournalRow, SignalRow } from "../src/engine.types.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { insertJournalInTxn } from "../src/journal.wire.js";
-import { bundleChangedEntryCore } from "../src/log.core.js";
-import { handleLogSnapshot, handleLogTail } from "../src/log.wire.js";
-import { insertSignalInTxn } from "../src/signal-store.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { bumpMutationSeq, inImmediateTxn, withReadonlyViewDb, withStoreDb } from "../src/store-txn.wire.js";
-import type { EngineStore, JournalInsert, JournalRow, SignalRow } from "../src/store.types.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
-import { commitTurnPlan } from "../src/turn-commit.wire.js";
+import { bundleChangedEntryCore, handleLogSnapshot, handleLogTail } from "../src/log.wire.js";
+import { commitTurnPlan } from "../src/outbox.wire.js";
+import { bumpMutationSeq, inImmediateTxn, withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {
@@ -272,7 +269,7 @@ describe("fs-ext taint wall", () => {
           turn_id: `bundle_changed_${seq}`,
           signal_id: "",
           corr_id: "",
-          target: "bundle.swap",
+          target: "bundle.changed",
           cell_type: "",
           partition_key: "",
           scope_key: "",
@@ -398,7 +395,7 @@ describe("fs-ext secret masking, tombstones, isolation, cursor expiry", () => {
           turn_id: `bundle_changed_${seq}`,
           signal_id: "",
           corr_id: "",
-          target: "bundle.swap",
+          target: "bundle.changed",
           cell_type: "",
           partition_key: "",
           scope_key: "",
@@ -464,7 +461,7 @@ describe("fs-ext log core helpers", () => {
       turn_id: "turn_1",
       signal_id: "sig_1",
       corr_id: "corr_1",
-      target: "bundle.swap",
+      target: "bundle.changed",
       cell_type: "",
       partition_key: "",
       scope_key: "*",
@@ -497,32 +494,41 @@ describe("fs-ext log core helpers", () => {
 
 describe("fs-ext real delete turn tombstone", () => {
   const turnCtx = (liveEpoch: number): ClaimedTurnContext => ({
-    cell: {
-      cellType: "order",
-      cellMode: "partitioned",
-      partitionKey: "ord_1",
-      taint: "clean",
-      lastTs: 0,
-      preStateJson: null,
-      preStateStatus: null,
-      allowedTransitions: [],
-    },
-    permit: { scopeKey: "tenant_a", rights: ["*"], revoked: false, pausedUntil: null, budget: 100, expiresAt: null },
-    root: { revoked: false, budget: 100 },
-    budget: { corrTurnCount: 0, turnBudgetCeiling: null, maxAttempts: 3, wireBytesCeiling: 65_536 },
-    fence: { spec: null, liveEpoch },
-    schemas: { state: null, input: null, outbound: {}, ioRequest: {} },
-    routing: {
-      requiredRights: [],
-      requireClean: false,
-      signalTaint: "clean",
-      signalScopeKey: "tenant_a",
-      prefetchDefs: [],
-      topicSubscribers: {},
-      partitionedByCell: {},
-      cellSchemaVers: {},
-      vaultRefs: [],
-    },
+    cellType: "order",
+    cellMode: "partitioned",
+    partitionKey: "ord_1",
+    cellTaint: "clean",
+    lastTs: 0,
+    preStateJson: null,
+    preStateStatus: null,
+    allowedTransitions: [],
+    permitScopeKey: "tenant_a",
+    permitRights: ["*"],
+    permitRevoked: false,
+    permitPausedUntil: null,
+    permitBudget: 100,
+    permitExpiresAt: null,
+    rootRevoked: false,
+    rootBudget: 100,
+    corrTurnCount: 0,
+    turnBudgetCeiling: null,
+    maxAttempts: 3,
+    wireBytesCeiling: 65_536,
+    fenceSpec: null,
+    liveEpoch,
+    stateSchema: null,
+    inputSchema: null,
+    outboundSchemas: {},
+    ioRequestSchemas: {},
+    requiredRights: [],
+    requireClean: false,
+    signalTaint: "clean",
+    signalScopeKey: "tenant_a",
+    prefetchDefs: [],
+    topicSubscribers: {},
+    partitionedByCell: {},
+    cellSchemaVers: {},
+    vaultRefs: [],
   });
   const runTurn = (store: EngineStore, signalId: string, mode: "set" | "delete", liveEpoch: number, nowMs: number): void => {
     const signal: SignalRow = {

@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_SYSTEM_LIMITS, type ResourceSpec, type SchemaNode, decodeIpcFrames, encodeIpcFrame } from "@capcli/protocol";
 import { connectSocket, createIpcSocketTransport, hmacSha256Hex } from "@capcli/runtime";
-import type { WireClient } from "@capcli/wire";
+import { type WireClient, createIpcFrameCodec } from "@capcli/wire";
 import { createIoVaultContext, createIsolatedWebhookHost, handleVaultMethod, startIoServer, vaultScanText } from "../src/server.wire.js";
-import { createVaultCacheCore } from "../src/vault-policy.core.js";
+import { createVaultCacheCore } from "../src/vault.core.js";
 import { writeVaultSecret } from "../src/vault.wire.js";
 
 const roots: string[] = [];
@@ -57,9 +57,9 @@ const record = {
     attempts: 1,
     leased_until: 999999,
   },
-  permitId: "",
-  minCount: 0,
-  monthCount: 0,
+  permit_id: "",
+  min_count: 0,
+  month_count: 0,
 };
 
 describe("io vault context and methods", () => {
@@ -107,7 +107,13 @@ describe("startIoServer embedded and isolated seams", () => {
       envOf: () => "sim",
       maxWorkersOf: () => 2,
       pollMs: 0,
-      chan: createIpcSocketTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir, token: "chan-token" }),
+      chan: createIpcSocketTransport({
+        codec: createIpcFrameCodec(),
+        kernelSocketPath: chanPath,
+        chanSocketPath: chanPath,
+        dataDir: dir,
+        token: "chan-token",
+      }),
       claim: async () => {
         if (claimed) return [];
         claimed = true;
@@ -191,7 +197,6 @@ describe("startIoServer embedded and isolated seams", () => {
         authorizeReqs.push(req);
         return req.io_id === "out9" ? { authorized: true } : { authorized: false, error_code: "E_PERMIT_REVOKED" };
       },
-      bundleSwap: unused,
       serverRegister: unused,
       queryRoute: unused,
       health: unused,

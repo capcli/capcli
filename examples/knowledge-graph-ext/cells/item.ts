@@ -74,7 +74,7 @@ interface UpsertPayload {
 }
 
 interface UpsertCtx<TEffect> {
-  readonly partitionKey: string;
+  readonly partition_key: string;
   readonly fail: (reason: string) => TEffect;
   readonly mutate: (state: UpsertPayload & { readonly note: string | null }) => TEffect;
 }
@@ -89,7 +89,7 @@ const upsertItem = <TEffect>(input: {
   readonly ctx: UpsertCtx<TEffect>;
 }): readonly TEffect[] => {
   const { state, payload, views, ctx } = input;
-  if (payload.id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+  if (payload.id !== ctx.partition_key) return [ctx.fail("partition_key_mismatch")];
   const def = schemaDefOf(views.schema.items, payload.kind);
   if (!def) return [ctx.fail("unknown_schema_kind")];
   if (!isJcsObject(def) || !isValidOpaque(payload.props, def["fields"])) return [ctx.fail("invalid_soft_props")];
@@ -130,7 +130,7 @@ export const { manifest, handle, fixtures } = cell("item")
     ingest_untrusted: upsertItem,
     ext_patch: ({ state, payload, ctx }) => {
       if (!state) return [ctx.fail("unknown_item")];
-      if (payload.id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+      if (payload.id !== ctx.partition_key) return [ctx.fail("partition_key_mismatch")];
       return [ctx.mutate({ ...state, note: payload.note })];
     },
   })
@@ -144,7 +144,7 @@ export const { manifest, handle, fixtures } = cell("item")
       prefetched: {
         schema: { items: [{ kind: "note", fields: [{ name: "priority", type: "number", required: true }], row_epoch: int(1) }] },
       },
-      expectEffects: [{ kind: "Mutate" }],
+      expect_effects: [{ kind: "Mutate" }],
     }),
   ])
   .build();

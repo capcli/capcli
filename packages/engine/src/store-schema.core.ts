@@ -1,5 +1,38 @@
-import { DEFAULT_SYSTEM_LIMITS, DiagCode, ENTITY_ID_RE, FIELD_PATH_RE, type HashFn, createCapcliError, isArrayOf } from "@capcli/protocol";
-import type { SchemaStateCore } from "./store.types.js";
+import {
+  CELL_STATUSES,
+  DEFAULT_SYSTEM_LIMITS,
+  DiagCode,
+  ENTITY_ID_RE,
+  FIELD_PATH_RE,
+  type HashFn,
+  IO_OUTBOX_STATUSES,
+  JOURNAL_OUTCOMES,
+  PRINCIPALS,
+  type RuntimeEnv,
+  SIGNAL_PRIORITIES,
+  SIGNAL_STATUSES,
+  TAINT_VALUES,
+  type TopologyMode,
+  UnimplementedError,
+  decodeStruct,
+  failCore,
+  isArrayOf,
+} from "@capcli/protocol";
+import type { SqlScalar } from "@capcli/runtime";
+import type {
+  CellRow,
+  CellSqlRow,
+  IoOutboxRow,
+  IoOutboxSqlRow,
+  JournalRow,
+  JournalSqlRow,
+  PermitRow,
+  PermitSqlRow,
+  SchemaStateCore,
+  SignalRow,
+  SignalSqlRow,
+} from "./engine.types.js";
+
 const SIGNALS_PARTITION_INDEX_SQL =
   "CREATE INDEX IF NOT EXISTS idx_signals_partition ON signals(status, target_cell, partition_key) WHERE partition_key IS NOT NULL";
 const CORE_SCHEMA_DDL: readonly string[] = [
@@ -46,10 +79,9 @@ export function buildJournalIndexDdlCore(): readonly string[] {
 
 export function assertSafeDbPathCore(dbPath: string): string {
   if (dbPath.length === 0 || dbPath.trim() !== dbPath || dbPath.includes("\0") || dbPath === ":memory:" || dbPath.startsWith("file:")) {
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unsafe db path ${dbPath}`, culprit: "caller" });
+    failCore(DiagCode.E_CONTRACT_VIOLATION, `unsafe db path ${dbPath}`, "caller");
   }
-  if (dbPath.split(/[\\/]/).includes(".."))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `db path traversal ${dbPath}`, culprit: "caller" });
+  if (dbPath.split(/[\\/]/).includes("..")) failCore(DiagCode.E_CONTRACT_VIOLATION, `db path traversal ${dbPath}`, "caller");
   return dbPath;
 }
 
@@ -59,12 +91,9 @@ export function buildCellIndexDdlCore(
   sha256: HashFn,
   maxIndexes: number = DEFAULT_SYSTEM_LIMITS.max_indexes,
 ): readonly string[] {
-  if (!ENTITY_ID_RE.test(cellId)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid cell id ${cellId}` });
+  if (!ENTITY_ID_RE.test(cellId)) failCore(DiagCode.E_CONTRACT_VIOLATION, `invalid cell id ${cellId}`, "caller");
   if (indexes.length > maxIndexes) {
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `cell ${cellId} exceeds ${maxIndexes} indexes`,
-      culprit: "cell",
+    failCore(DiagCode.E_CONTRACT_VIOLATION, `cell ${cellId} exceeds ${maxIndexes} indexes`, "cell", {
       measured: indexes.length,
       ceiling: maxIndexes,
     });
@@ -73,7 +102,7 @@ export function buildCellIndexDdlCore(
   return indexes.map((spec, idx) => {
     const fields = isArrayOf(spec) ? spec : [spec];
     if (fields.length === 0 || !fields.every((f) => typeof f === "string" && FIELD_PATH_RE.test(f))) {
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid index field on ${cellId}` });
+      failCore(DiagCode.E_CONTRACT_VIOLATION, `invalid index field on ${cellId}`, "caller");
     }
     const cols = fields.map((f) => `json_extract(json_state, '$.${f}')`).join(", ");
     return `CREATE INDEX IF NOT EXISTS idx_cell_${prefix}_${idx} ON cells(scope_key, ${cols}) WHERE cell_type = '${cellId}' AND deleted_at IS NULL`;
@@ -85,26 +114,16 @@ export const ENGINE_SCHEMA_VERSION = 4;
 export function schemaBootKindCore(state: SchemaStateCore): "fresh" | "current" {
   const { userVersion, tableCount } = state;
   if (!Number.isInteger(userVersion) || userVersion < 0 || tableCount < 0)
-    throw createCapcliError({
-      code: DiagCode.E_SCHEMA_DRIFT,
-      remedy: `invalid schema state v${userVersion} tables=${tableCount}`,
-      culprit: "engine",
-    });
+    failCore(DiagCode.E_SCHEMA_DRIFT, `invalid schema state v${userVersion} tables=${tableCount}`, "engine");
   if (tableCount === 0 && userVersion === 0) return "fresh";
-  if (userVersion === 0)
-    throw createCapcliError({
-      code: DiagCode.E_SCHEMA_DRIFT,
-      remedy: "foreign database: user_version 0 with existing tables",
-      culprit: "engine",
-    });
-  if (tableCount === 0)
-    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `schema v${userVersion} with no tables`, culprit: "engine" });
+  if (userVersion === 0) failCore(DiagCode.E_SCHEMA_DRIFT, "foreign database: user_version 0 with existing tables", "engine");
+  if (tableCount === 0) failCore(DiagCode.E_SCHEMA_DRIFT, `schema v${userVersion} with no tables`, "engine");
   if (userVersion !== ENGINE_SCHEMA_VERSION)
-    throw createCapcliError({
-      code: DiagCode.E_SCHEMA_DRIFT,
-      remedy: `schema v${userVersion} unsupported; supported schema is v${ENGINE_SCHEMA_VERSION}; restore a v${ENGINE_SCHEMA_VERSION} database or reinitialize`,
-      culprit: "engine",
-    });
+    failCore(
+      DiagCode.E_SCHEMA_DRIFT,
+      `schema v${userVersion} unsupported; supported schema is v${ENGINE_SCHEMA_VERSION}; restore a v${ENGINE_SCHEMA_VERSION} database or reinitialize`,
+      "engine",
+    );
   return "current";
 }
 
@@ -126,10 +145,237 @@ const expectedSchemaFingerprintCore = (sha256: HashFn): string =>
 export function assertSchemaFingerprintCore(schemaSql: readonly string[], sha256: HashFn): void {
   const actual = schemaFingerprintCore(schemaSql, sha256);
   const expected = expectedSchemaFingerprintCore(sha256);
-  if (actual !== expected)
-    throw createCapcliError({
-      code: DiagCode.E_SCHEMA_DRIFT,
-      remedy: `schema fingerprint ${actual} != expected ${expected}`,
-      culprit: "engine",
-    });
+  if (actual !== expected) failCore(DiagCode.E_SCHEMA_DRIFT, `schema fingerprint ${actual} != expected ${expected}`, "engine");
 }
+
+export function assertBootPragmaCore(journalMode: string, synchronous: number, userVersion: number, expectedVersion: number): void {
+  if (journalMode.toLowerCase() !== "wal") failCore(DiagCode.E_SCHEMA_DRIFT, `expected WAL, got ${journalMode}`, "engine");
+  if (synchronous < 2) failCore(DiagCode.E_SCHEMA_DRIFT, `expected synchronous>=FULL, got ${synchronous}`, "engine");
+  if (userVersion !== expectedVersion) {
+    failCore(DiagCode.E_SCHEMA_DRIFT, `schema user_version ${userVersion} != ${expectedVersion}`, "engine", {
+      measured: userVersion,
+      ceiling: expectedVersion,
+    });
+  }
+}
+
+export function assertEnvMatchCore(actualEnv: RuntimeEnv, requestedEnv?: RuntimeEnv): RuntimeEnv {
+  if (requestedEnv !== undefined && requestedEnv !== actualEnv) {
+    failCore(DiagCode.E_ENV_MISMATCH, `requested env ${requestedEnv} mismatches pinned instance env ${actualEnv}`, "caller");
+  }
+  return actualEnv;
+}
+
+export function assertDiskMarginCore(freePct: number, minFreePct: number): void {
+  if (!Number.isFinite(freePct) || freePct < minFreePct) {
+    failCore(DiagCode.E_DISK_MARGIN, `free disk ${freePct}% below ${minFreePct}%`, "engine", { measured: freePct, ceiling: minFreePct });
+  }
+}
+
+export function deriveStateDirFromDbPathCore(dbPath: string): string {
+  const norm = dbPath.replace(/\\/g, "/");
+  const priv = norm.lastIndexOf("/private/");
+  if (priv > 0) return norm.slice(0, priv);
+  const slash = norm.lastIndexOf("/");
+  return slash > 0 ? norm.slice(0, slash) : ".";
+}
+
+export function buildJournalArchiveFilenameCore(fromSeq: number, toSeq: number): string {
+  if (!Number.isSafeInteger(fromSeq) || !Number.isSafeInteger(toSeq) || fromSeq < 0 || toSeq < fromSeq) {
+    failCore(DiagCode.E_CONTRACT_VIOLATION, `invalid archive seq range ${fromSeq}..${toSeq}`, "engine");
+  }
+  return `journal-${String(fromSeq).padStart(16, "0")}-${String(toSeq).padStart(16, "0")}.json.zst`;
+}
+
+export function assertTopologySupportedCore(topologyMode: TopologyMode): void {
+  if (topologyMode === "sharded") throw new UnimplementedError("topology_mode sharded");
+}
+
+export function isLiveDbPathCore(dbPath: string): boolean {
+  const norm = dbPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const base = norm.slice(norm.lastIndexOf("/") + 1).toLowerCase();
+  return base === "capcli.db";
+}
+
+export function liveDbLockPathCore(dbPath: string): string {
+  return `${deriveStateDirFromDbPathCore(dbPath)}/private/capcli.lock`;
+}
+
+export function assertMirrorNotFencedCore(fenced: boolean): void {
+  if (fenced)
+    failCore(DiagCode.E_MIRROR_FENCED, "mirror fenced: this holder lost the mirror epoch; restart to re-claim before writing", "engine");
+}
+
+export function assertMirrorWriteGateCore(fenced: boolean, mirrorSync: boolean, leaseArmed: boolean): void {
+  assertMirrorNotFencedCore(fenced);
+  if (mirrorSync && !leaseArmed)
+    failCore(
+      DiagCode.E_MIRROR_FENCED,
+      "mirror_sync is on and no verified mirror lease is bound to this store; refusing to write unfenced",
+      "engine",
+    );
+}
+
+const rowOpts = (label: string) => ({ label, code: DiagCode.E_SCHEMA_DRIFT, culprit: "engine" as const });
+
+export function decodePermitRow(row: PermitSqlRow): PermitRow {
+  return decodeStruct(
+    row,
+    {
+      id: { kind: "string" },
+      root_id: { kind: "string" },
+      token_hash: { kind: "string" },
+      principal: { kind: "enum", values: PRINCIPALS },
+      taint: { kind: "enum", values: TAINT_VALUES },
+      scope_key: { kind: "string" },
+      rights_json: { kind: "string" },
+      webhook_resource: { kind: "string", nullable: true },
+      turn_budget: { kind: "int" },
+      paused_until: { kind: "int", nullable: true },
+      expires_at: { kind: "int", nullable: true },
+      revoked_at: { kind: "int", nullable: true },
+    },
+    rowOpts("corrupt permit row"),
+  );
+}
+
+export function decodeCellRow(row: CellSqlRow): CellRow {
+  return decodeStruct(
+    row,
+    {
+      cell_type: { kind: "string" },
+      scope_key: { kind: "string" },
+      partition_key: { kind: "string" },
+      schema_ver: { kind: "int" },
+      state_epoch: { kind: "int" },
+      taint: { kind: "enum", values: TAINT_VALUES },
+      json_state: { kind: "string" },
+      status: { kind: "enum", values: CELL_STATUSES },
+      paused_until: { kind: "int", nullable: true },
+      retired_at: { kind: "int", nullable: true },
+      deleted_at: { kind: "int", nullable: true },
+      last_ts: { kind: "int" },
+    },
+    rowOpts("corrupt cell row"),
+  );
+}
+
+export function decodeSignalRow(row: SignalSqlRow): SignalRow {
+  const decoded = decodeStruct(
+    row,
+    {
+      id: { kind: "string" },
+      target: { kind: "string" },
+      target_cell: { kind: "string", nullable: true },
+      partition_key: { kind: "string", nullable: true, optional: true },
+      payload_ref: { kind: "string" },
+      permit_id: { kind: "string" },
+      root_id: { kind: "string" },
+      scope_key: { kind: "string" },
+      corr_id: { kind: "string" },
+      causation_id: { kind: "string", nullable: true },
+      cancel_key: { kind: "string", nullable: true },
+      deliver_at: { kind: "int" },
+      idempotency_key: { kind: "string" },
+      priority: { kind: "enum", values: SIGNAL_PRIORITIES },
+      schema_ver: { kind: "int" },
+      precondition_json: { kind: "string", nullable: true },
+      taint: { kind: "enum", values: TAINT_VALUES },
+      attempts: { kind: "int" },
+      leased_until: { kind: "int", nullable: true },
+      status: { kind: "enum", values: SIGNAL_STATUSES },
+      audit_meta_json: { kind: "string", nullable: true },
+    },
+    rowOpts("corrupt signal row"),
+  );
+  return { ...decoded, partition_key: decoded.partition_key ?? null };
+}
+
+export function decodeJournalRow(row: JournalSqlRow): JournalRow {
+  return decodeStruct(
+    row,
+    {
+      seq: { kind: "int" },
+      turn_id: { kind: "string" },
+      signal_id: { kind: "string" },
+      corr_id: { kind: "string" },
+      target: { kind: "string" },
+      cell_type: { kind: "string" },
+      partition_key: { kind: "string" },
+      scope_key: { kind: "string" },
+      permit_id: { kind: "string" },
+      audit_meta_json: { kind: "string", nullable: true },
+      input_json: { kind: "string" },
+      pre_state_json: { kind: "string", nullable: true },
+      prefetched_json: { kind: "string", nullable: true },
+      ctx_ts: { kind: "int" },
+      outcome: { kind: "enum", values: JOURNAL_OUTCOMES },
+      duration_ms: { kind: "int" },
+      attempts: { kind: "int" },
+      budget_spent: { kind: "int" },
+      error_code: { kind: "string", nullable: true },
+      state_diff_json: { kind: "string", nullable: true },
+      effects_json: { kind: "string" },
+      logs_json: { kind: "string" },
+      ingest_ts: { kind: "int" },
+      commit_seq: { kind: "int", nullable: true },
+      state_epoch: { kind: "int" },
+      schema_ver: { kind: "int" },
+      taint: { kind: "enum", values: TAINT_VALUES },
+      deleted_at: { kind: "int", nullable: true },
+      post_state_zst: {
+        kind: "custom",
+        nullable: true,
+        decode: (value, label, fail) => (value instanceof Uint8Array ? value : fail(`${label} must be blob`)),
+      },
+    },
+    rowOpts("corrupt journal row"),
+  );
+}
+
+export function decodeIoOutboxRow(row: IoOutboxSqlRow): IoOutboxRow {
+  return decodeStruct(
+    row,
+    {
+      id: { kind: "string" },
+      signal_id: { kind: "string" },
+      permit_id: { kind: "string" },
+      resource_id: { kind: "string" },
+      op: { kind: "string" },
+      scope_key: { kind: "string" },
+      req_json: { kind: "string" },
+      reply_to: { kind: "string" },
+      idempotency_key: { kind: "string" },
+      deliver_at: { kind: "int" },
+      attempts: { kind: "int" },
+      leased_until: { kind: "int", nullable: true },
+      http_status: { kind: "int", nullable: true },
+      error_code: { kind: "string", nullable: true },
+      created_at: { kind: "int" },
+      status: { kind: "enum", values: IO_OUTBOX_STATUSES },
+    },
+    rowOpts("corrupt io_outbox row"),
+  );
+}
+
+interface SqlClauseSet {
+  readonly clauses: readonly string[];
+  readonly params: readonly SqlScalar[];
+}
+
+export const withScopeClauseCore = (clauses: readonly string[], params: readonly SqlScalar[], scopeKey: string): SqlClauseSet =>
+  scopeKey === "*" ? { clauses, params } : { clauses: [...clauses, "scope_key = ?"], params: [...params, scopeKey] };
+
+export const whereSqlOf = (clauses: readonly string[]): string => (clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "");
+
+export const inFilterClauseCore = (column: string, values: readonly string[] | undefined, includeEmpty = false): SqlClauseSet => {
+  if (values === undefined || values.length === 0) return { clauses: [], params: [] };
+  const placeholders = values.map(() => "?").join(", ");
+  const clause = includeEmpty ? `(${column} IN (${placeholders}) OR ${column} = '')` : `${column} IN (${placeholders})`;
+  return { clauses: [clause], params: [...values] };
+};
+
+export const mergeClauseSetsCore = (...sets: readonly SqlClauseSet[]): SqlClauseSet => ({
+  clauses: sets.flatMap((set) => set.clauses),
+  params: sets.flatMap((set) => set.params),
+});

@@ -2,9 +2,9 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SURFACE_ASSETS_MANIFEST_SHA256 } from "../src/assets-anchor.core.js";
-import { assertSurfaceAssetsIntegrity } from "../src/assets-integrity.wire.js";
-import { materializeEmbeddedSdk } from "../src/materialize.wire.js";
+import { SURFACE_ASSETS_MANIFEST_SHA256 } from "../src/assets.wire.js";
+import { assertSurfaceAssetsIntegrity } from "../src/assets.wire.js";
+import { materializeEmbeddedSdk } from "../src/assets.wire.js";
 
 const tmpRoots: string[] = [];
 afterAll(() => {

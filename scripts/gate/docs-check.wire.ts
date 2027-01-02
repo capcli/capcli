@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import type ts from "typescript";
+import ts from "typescript";
 import type { SourceEntry } from "./ast-shared.core.js";
 import { OWNER_RULES, declaredSymbolNames } from "./owners.core.js";
 import { type GateIssue, listFilesByExtension, relPosix } from "./types.core.js";
@@ -19,14 +19,39 @@ const JSCPD_IGNORE_LOCK: readonly string[] = [
   "**/contracts.d.ts",
 ];
 
+interface DocFile {
+  readonly rel: string;
+  readonly lines: readonly string[];
+}
+
+function docFiles(rootDir: string): DocFile[] {
+  return listFilesByExtension(join(rootDir, "docs"), ".md").map((file) => ({
+    rel: relPosix(rootDir, file),
+    lines: readFileSync(file, "utf8").split("\n"),
+  }));
+}
+
+const GHOST_REF_SPECS: readonly {
+  readonly pattern: RegExp;
+  readonly col: (match: RegExpMatchArray) => number;
+  readonly message: (ref: string) => string;
+}[] = [
+  { pattern: /docs\/[A-Za-z0-9_./-]+\.md/g, col: () => 1, message: (ref) => `referenced doc '${ref}' does not exist` },
+  {
+    pattern: /(?:packages|extensions)\/[A-Za-z0-9_-]+\/src\/[A-Za-z0-9_./-]+\.ts/g,
+    col: (match) => (match.index ?? 0) + 1,
+    message: (ref) => `cited source path '${ref}' does not exist on disk`,
+  },
+];
+
 function checkGhostDocRefs(rootDir: string, issues: GateIssue[]): void {
-  for (const file of listFilesByExtension(join(rootDir, "docs"), ".md")) {
-    const rel = relPosix(rootDir, file);
-    const lines = readFileSync(file, "utf8").split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      for (const match of (lines[i] ?? "").matchAll(/docs\/[A-Za-z0-9_./-]+\.md/g)) {
-        if (!existsSync(join(rootDir, match[0])))
-          issues.push({ file: rel, line: i + 1, col: 1, rule: "docs-ghost-ref", message: `referenced doc '${match[0]}' does not exist` });
+  for (const { rel, lines } of docFiles(rootDir)) {
+    for (const [i, line] of lines.entries()) {
+      for (const spec of GHOST_REF_SPECS) {
+        for (const match of line.matchAll(spec.pattern)) {
+          if (!existsSync(join(rootDir, match[0])))
+            issues.push({ file: rel, line: i + 1, col: spec.col(match), rule: "docs-ghost-ref", message: spec.message(match[0]) });
+        }
       }
     }
   }
@@ -75,11 +100,65 @@ function checkDemoHeading(rootDir: string, lines: readonly string[], i: number, 
   return block.end;
 }
 
+function demoMessageCount(rootDir: string): number | null {
+  const indexPath = join(rootDir, "examples", "escrow-system", "cells", "escrow_order", "index.ts");
+  if (!existsSync(indexPath)) return null;
+  const sf = ts.createSourceFile(indexPath, readFileSync(indexPath, "utf8"), ts.ScriptTarget.ESNext, true);
+  let count: number | null = null;
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "messages" &&
+      node.arguments[0] !== undefined &&
+      ts.isObjectLiteralExpression(node.arguments[0])
+    )
+      count = node.arguments[0].properties.length;
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return count;
+}
+
+function checkDemoCoverage(rootDir: string, lines: readonly string[], issues: GateIssue[]): void {
+  const text = lines.join("\n");
+  const viewsDir = join(rootDir, "examples", "escrow-system", "views");
+  if (existsSync(viewsDir)) {
+    for (const entry of readdirSync(viewsDir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith(".sql") && !text.includes(`views/${entry.name}`))
+        issues.push({
+          file: "docs/capcli.demo.md",
+          line: 1,
+          col: 1,
+          rule: "demo-drift",
+          message: `demo never cites examples/escrow-system/views/${entry.name}; view coverage drifted`,
+        });
+    }
+  }
+  const messages = demoMessageCount(rootDir);
+  if (messages === null) return;
+  for (let i = 0; i < lines.length; i++) {
+    for (const match of (lines[i] ?? "").matchAll(/can_invoke (\d+)\/(\d+)/g)) {
+      const numerator = Number(match[1]);
+      const denominator = Number(match[2]);
+      if (denominator !== messages || numerator > denominator)
+        issues.push({
+          file: "docs/capcli.demo.md",
+          line: i + 1,
+          col: 1,
+          rule: "demo-drift",
+          message: `demo can_invoke ${numerator}/${denominator} drifts from escrow_order message count ${messages}`,
+        });
+    }
+  }
+}
+
 function checkDemoDrift(rootDir: string, issues: GateIssue[]): void {
   const demoPath = join(rootDir, "docs", "capcli.demo.md");
   if (!existsSync(demoPath)) return;
   const lines = readFileSync(demoPath, "utf8").split("\n");
   for (let i = 0; i < lines.length; i++) i = checkDemoHeading(rootDir, lines, i, issues);
+  checkDemoCoverage(rootDir, lines, issues);
 }
 
 function checkJscpdIgnoreLock(rootDir: string, issues: GateIssue[]): void {
@@ -105,7 +184,7 @@ function checkGateAllowlistPathsExist(rootDir: string, issues: GateIssue[]): voi
     const rel = `scripts/gate/${entry.name}`;
     const lines = readFileSync(join(gateDir, entry.name), "utf8").split("\n");
     for (let i = 0; i < lines.length; i++) {
-      for (const match of (lines[i] ?? "").matchAll(/"(packages\/[A-Za-z0-9_./-]+\.ts)"/g)) {
+      for (const match of (lines[i] ?? "").matchAll(/["']((?:packages|extensions)\/[A-Za-z0-9_./-]+\.ts)["']/g)) {
         const target = match[1] ?? "";
         if (!existsSync(join(rootDir, target)))
           issues.push({
@@ -135,8 +214,130 @@ function checkOwnerRulesLive(programSfs: ReadonlyMap<string, ts.SourceFile>, iss
   }
 }
 
+function interfaceFields(programSfs: ReadonlyMap<string, ts.SourceFile>, rel: string, name: string): string[] | null {
+  const sf = programSfs.get(rel);
+  if (sf === undefined) return null;
+  for (const stmt of sf.statements) {
+    if (ts.isInterfaceDeclaration(stmt) && stmt.name.text === name)
+      return stmt.members.flatMap((member) =>
+        member.name !== undefined && (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) ? [member.name.text] : [],
+      );
+  }
+  return null;
+}
+
+function setDiff(expected: readonly string[], actual: readonly string[]): string {
+  const missing = expected.filter((field) => !actual.includes(field));
+  const extra = actual.filter((field) => !expected.includes(field));
+  return `missing [${missing.join(", ")}] extra [${extra.join(", ")}]`;
+}
+
+function docTableColumns(line: string, table: string): string[] | null {
+  if (!line.startsWith(`| \`${table}\` |`)) return null;
+  const paren = /\`\(([^)]*)\)\`/.exec(line);
+  if (paren === null) return null;
+  return (paren[1] ?? "")
+    .split(",")
+    .map((segment) => /^\s*([a-z_][a-z0-9_]*)/.exec(segment)?.[1] ?? "")
+    .filter((column) => column.length > 0);
+}
+
+function pushSchemaDrift(issues: GateIssue[], rel: string, line: number, message: string): void {
+  issues.push({ file: rel, line, col: 1, rule: "docs-schema-drift", message });
+}
+
+function checkFieldCountClaims(
+  rel: string,
+  lines: readonly string[],
+  label: string,
+  pattern: RegExp,
+  expected: number,
+  issues: GateIssue[],
+): void {
+  for (const [i, line] of lines.entries()) {
+    for (const match of line.matchAll(pattern)) {
+      const claimed = Number(match[1] ?? match[2]);
+      if (claimed !== expected)
+        pushSchemaDrift(issues, rel, i + 1, `${label} field count ${claimed} in docs drifts from ${expected} fields in code`);
+    }
+  }
+}
+
+function checkSignalTable(rel: string, lines: readonly string[], signalFields: readonly string[], issues: GateIssue[]): void {
+  let inSignalSection = false;
+  let rows: string[] = [];
+  let startLine = 1;
+  const flush = (): void => {
+    if (rows.length >= 5 && setDiff(signalFields, rows) !== "missing [] extra []")
+      pushSchemaDrift(issues, rel, startLine, `SignalRecord field table drifts from code: ${setDiff(signalFields, rows)}`);
+    rows = [];
+  };
+  for (const [i, line] of lines.entries()) {
+    if (/^#{1,4} /.test(line)) {
+      flush();
+      inSignalSection = /Signal/.test(line);
+      startLine = i + 1;
+      continue;
+    }
+    if (!inSignalSection) continue;
+    const row = /^\| `([a-z_][a-z0-9_]*)` \|/.exec(line);
+    if (row !== null && row[1] !== undefined) rows.push(row[1]);
+  }
+  flush();
+}
+
+function checkDocsSchema(rootDir: string, programSfs: ReadonlyMap<string, ts.SourceFile>, issues: GateIssue[]): void {
+  const signalFields = interfaceFields(programSfs, "packages/protocol/src/wire.types.ts", "SignalRecord");
+  const metaFields = interfaceFields(programSfs, "packages/protocol/src/engine.types.ts", "RuntimeMetaRow");
+  if (signalFields === null || metaFields === null) {
+    issues.push({
+      file: "packages/protocol/src/wire.types.ts",
+      line: 1,
+      col: 1,
+      rule: "docs-schema-drift",
+      message: "SignalRecord/RuntimeMetaRow not found in gate program; docs schema check cannot verify, failing closed",
+    });
+    return;
+  }
+  const signalColumns = signalFields.map((field) => (field === "precondition" ? "precondition_json" : field));
+  const expectedSignalColumns = [...signalColumns, "attempts", "leased_until", "status"];
+  const expectedMetaColumns = [...metaFields, "cutover_locked", "mirror_fenced"];
+  for (const { rel, lines } of docFiles(rootDir)) {
+    checkFieldCountClaims(
+      rel,
+      lines,
+      "SignalRecord",
+      /(\d+) fields[^\n]*SignalRecord|SignalRecord[^\n]*(\d+) fields/g,
+      signalFields.length,
+      issues,
+    );
+    checkFieldCountClaims(rel, lines, "Signal", /Signal fields \| \*\*(\d+)\*\*/g, signalFields.length, issues);
+    checkFieldCountClaims(
+      rel,
+      lines,
+      "RuntimeMetaRow",
+      /(\d+) fields[^\n]*RuntimeMetaRow|RuntimeMetaRow[^\n]*(\d+) fields/g,
+      metaFields.length,
+      issues,
+    );
+    checkSignalTable(rel, lines, signalFields, issues);
+    const tableSpecs = [
+      { table: "signals", expected: expectedSignalColumns, label: "signals table columns drift from SignalRecord" },
+      { table: "runtime_meta", expected: expectedMetaColumns, label: "runtime_meta table columns drift from RuntimeMetaRow" },
+    ];
+    for (const [i, line] of lines.entries()) {
+      for (const spec of tableSpecs) {
+        const columns = docTableColumns(line, spec.table);
+        if (columns !== null && setDiff(spec.expected, columns) !== "missing [] extra []")
+          pushSchemaDrift(issues, rel, i + 1, `${spec.label}: ${setDiff(spec.expected, columns)}`);
+      }
+    }
+  }
+}
+
 export function checkDocsAndGateLocks(rootDir: string, programSfs: ReadonlyMap<string, ts.SourceFile>, issues: GateIssue[]): void {
   checkGhostDocRefs(rootDir, issues);
+  checkDocsSchema(rootDir, programSfs, issues);
   checkDemoDrift(rootDir, issues);
   checkJscpdIgnoreLock(rootDir, issues);
   checkGateAllowlistPathsExist(rootDir, issues);

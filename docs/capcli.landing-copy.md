@@ -3,7 +3,7 @@
 
 ---
 
-`Open-source` · `Single binary` · `Zero-trust commitment plane`
+`Single binary` · `Zero-trust commitment plane`
 
 # Build agents that can't break promises.
 
@@ -37,11 +37,10 @@ Let agents think anywhere—without handing them API keys, blind retries, or sta
   • Sandbox crash divorces disk from DB
 ```
 
-| `~35 ms` `[MOCK]` | `> 200 turns/s` `[MOCK]` | `0` secrets in DB | `< 160 MiB` |
+| `≤ 2 s` target | `100 turns/s` target | `0` secrets in DB | `< 160 MiB` |
 |---|---|---|---|
-| Cold worker spawn + turn (p99) | Sustained @ 8 workers | Vault lives only in `io-server` | Single static binary |
+| Cold worker spawn + turn budget (architecture target, unmeasured) | Sustained throughput (architecture target, unmeasured) | Vault lives only in `io-server` | Single static binary |
 
-<sub>`[MOCK]` = wireframe layout placeholders. Replace with real `capcli bench` numbers on published hardware before launch.</sub>
 
 ---
 
@@ -66,15 +65,14 @@ Every wallet has a `$500` auto-limit, a sealed Stripe key, and one ledger. Try t
 
 ## Start in ten lines.
 
-> **Launch gate (unshipped, strip before publishing):** `--profile gateway`, `--approve-over`, and `--token-only` in the block below are not shipped flags; the block publishes verbatim only after they ship.
-
 No rewrite, no migration, no `Cell` boilerplate on day one.
 
 ```bash
-capcli init --profile gateway && capcli up
+capcli init --profile minimal && capcli up
 echo "$STRIPE_KEY" | capcli permit secret set vault://stripe_sk
-capcli init resource stripe --openapi ./stripe.json --ops create_refund --approve-over amount=50000
-export CAPCLI_PERMIT=$(capcli permit grant --scope-key acme --turn-budget 50 --rights "io:stripe.create_refund" --token-only)
+capcli init resource stripe --openapi ./stripe.json --ops create_refund
+capcli permit grant --scope-key acme --turn-budget 50 --rights "io:stripe.create_refund,approve:stripe.refund"
+# grant prints the one-time bearer token once; export it as CAPCLI_PERMIT
 capcli mcp
 ```
 
@@ -120,7 +118,7 @@ export const { manifest, handle, fixtures } = cell("wallet")
         : [ctx.mutate({ ...state, balance: state.balance - payload.amount })],
   })
   .fixtures((f) => [
-    f.turn({ name: "spend_50", golden: true, state: { wallet_id: "w1", status: "active", balance: 100 }, message: "spend", payload: { wallet_id: "w1", amount: 50 }, expectEffects: [{ kind: "Mutate" }] }),
+    f.turn({ name: "spend_50", golden: true, state: { wallet_id: "w1", status: "active", balance: 100 }, message: "spend", payload: { wallet_id: "w1", amount: 50 }, expect_effects: [{ kind: "Mutate" }] }),
   ])
   .build();
 ```
@@ -137,7 +135,7 @@ export default viewExtension("graph")
   .source({ cells: ["node"] })
   .lifecycle({
     open: () => new Map<string, string[]>(),
-    onBatch: ({ handle, entries }) => { /* update index from ChangefeedEntry[] */ },
+    on_batch: ({ handle, entries }) => { /* update index from ChangefeedEntry[] */ },
   })
   .views({
     impact: {
@@ -309,4 +307,3 @@ Single-node standalone. Configuring `topology_mode: "sharded"` fails loudly. Opt
 
 ---
 
-<sub>**Launch gates (strip before publishing):** replace `[MOCK]` metrics with measured `capcli bench` + `capcli redteam` output; ship `--profile gateway`, `--approve-over`, and `--token-only` before publishing the 10-line block verbatim; wire the 4-button wallet widget to a live sandbox or deterministic simulator.</sub>

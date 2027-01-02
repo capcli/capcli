@@ -10,7 +10,8 @@ import {
   createCapcliError,
   parseUrl,
 } from "@capcli/protocol";
-import type { CollectCappedBytesFn, TimerHandle } from "./runtime.types.js";
+import type { TimerHandle } from "./process.adapter.js";
+import { collectCappedBytes } from "./stream.adapter.js";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
 const HANDLER_TIMEOUT_MS = 120_000;
@@ -61,17 +62,16 @@ const declaredBodyTooLarge = (headers: Readonly<Record<string, string>>, maxBody
 
 const isOverflowError = (err: unknown): boolean => err instanceof CapcliDomainError && err.diagnostic.code === DiagCode.E_EGRESS_OVERFLOW;
 
-export function startHttpServerWithDeps(
-  collectCappedBytes: CollectCappedBytesFn,
+export function startHttpServer(
   options: RawHttpServerOptions,
   handler: RawHttpHandler,
   formatError: RawHttpErrorFormatter,
 ): RawHttpServerHandle {
-  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const idleTimeoutMs = options.idle_timeout_ms ?? DEFAULT_IDLE_TIMEOUT_MS;
   const idleTimeoutSeconds = Math.min(MAX_IDLE_TIMEOUT_SECONDS, Math.max(1, Math.ceil(idleTimeoutMs / 1000)));
   const errorResponse = (status: number, message: string): Response => toResponse(formatError(status, message));
   const readBody = async (req: Request, headers: Readonly<Record<string, string>>): Promise<Uint8Array | Response> => {
-    if (declaredBodyTooLarge(headers, options.maxBodyBytes)) {
+    if (declaredBodyTooLarge(headers, options.max_body_bytes)) {
       await req.body?.cancel().catch(() => undefined);
       return errorResponse(413, "request body too large");
     }
@@ -79,7 +79,7 @@ export function startHttpServerWithDeps(
     const reader = req.body.getReader();
     let outcome: RaceOutcome<Uint8Array>;
     try {
-      outcome = await raceTimeout(collectCappedBytes(reader, options.maxBodyBytes, "request body too large"), idleTimeoutMs, () => {
+      outcome = await raceTimeout(collectCappedBytes(reader, options.max_body_bytes, "request body too large"), idleTimeoutMs, () => {
         void reader.cancel().catch(() => undefined);
       });
     } catch (err) {
@@ -126,7 +126,7 @@ export function startHttpServerWithDeps(
     port: options.port,
     development: false,
     idleTimeout: idleTimeoutSeconds,
-    maxRequestBodySize: options.maxBodyBytes + BODY_SIZE_SLACK_BYTES,
+    maxRequestBodySize: options.max_body_bytes + BODY_SIZE_SLACK_BYTES,
     ...(options.tls !== undefined
       ? {
           tls: {

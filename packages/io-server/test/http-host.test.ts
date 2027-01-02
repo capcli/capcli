@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createConnection } from "node:net";
-import { startWebhookHttpServer } from "../src/webhook-http.wire.js";
+import { startWebhookHttpServer } from "../src/webhook.wire.js";
 
 const rawHttp = (port: number, request: string): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -26,7 +26,6 @@ describe("webhook and metrics host validation", () => {
       },
       onMetrics: () => "capcli_test 1\n",
       getMaxWebhookBytes: () => 1_048_576,
-      deps: { nowMs: () => 1_700_000_000_000 },
       opts: { metrics_token: "metrics-token" },
     });
     try {
@@ -104,7 +103,6 @@ describe("webhook and metrics host validation", () => {
       },
       onMetrics: () => "capcli_test 1\n",
       getMaxWebhookBytes: () => 8,
-      deps: { nowMs: () => 1_700_000_000_000 },
       opts: { metrics_token: "metrics-token" },
     });
     try {
@@ -143,7 +141,6 @@ describe("webhook and metrics host validation", () => {
         onWebhook: async () => ({ http_status: 202 }),
         onMetrics: () => "",
         getMaxWebhookBytes: () => 1_048_576,
-        deps: { nowMs: () => 0 },
         opts: { metrics_token: "metrics-token" },
       }),
     ).rejects.toThrow("does not authorize a non-loopback webhook bind");

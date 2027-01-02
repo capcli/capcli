@@ -3,11 +3,21 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inImmediateTxn, initRuntimeMeta, openEngineStore, withReadonlyViewDb } from "@capcli/engine";
+import { initRuntimeMeta, openEngineStore, withReadonlyViewDb } from "@capcli/engine";
 import type { SchemaNode } from "@capcli/protocol";
+import { type SqliteSession, openSqliteDatabase } from "@capcli/runtime";
 import { buildViewDefinition, executeViewQuery } from "@capcli/sql-view-server";
 import { SQL_TABLES } from "../src/sql-parse.core.js";
 import { proveViewEntryCore } from "../src/sql-proof.core.js";
+
+const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+  try {
+    db.session.transaction(() => fn(db.session));
+  } finally {
+    db.close();
+  }
+};
 
 const prim = (primitive: "string" | "int" | "boolean"): SchemaNode => ({ kind: "primitive", primitive, meta: {} });
 const obj = (properties: Readonly<Record<string, SchemaNode>>): SchemaNode => ({

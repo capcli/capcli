@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type EngineStore, type ServerSupervisor, initRuntimeMeta, openEngineStore } from "@capcli/engine";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
-import { createSurfaceBusClient } from "../src/bus-client.wire.js";
-import { runPermitSecretReloadVerb } from "../src/permit-secret.wire.js";
-import { readServerProjections } from "../src/registry-projection.wire.js";
+import { runPermitSecretReloadVerb } from "../src/permit.wire.js";
+import { readServerProjections } from "../src/projection.wire.js";
+import { createSurfaceBusClient } from "../src/rpc.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
 
 const roots: string[] = [];

@@ -47,16 +47,16 @@ const canonicalPath = (path: string): string => {
   }
 };
 
-export function relativizeWorkspacePath(workspaceDir: string, target: string, opts?: { readonly realpathBase?: boolean }): string {
+export function relativizePath(rootDir: string, target: string, opts?: { readonly realpathBase?: boolean }): string {
   if (!isAbsolute(target)) return target;
-  if (opts?.realpathBase === true) return relOrTarget(canonicalPath(workspaceDir), canonicalPath(target), target);
-  return relOrTarget(resolve(workspaceDir), resolve(target), target);
+  if (opts?.realpathBase === true) return relOrTarget(canonicalPath(rootDir), canonicalPath(target), target);
+  return relOrTarget(resolve(rootDir), resolve(target), target);
 }
 
-export function resolveWorkspaceDir(startDir: string = process.cwd()): string {
+export function resolveAncestorDir(startDir: string, markerFile: string): string {
   const base = resolve(startDir);
   for (let cur = base; ; ) {
-    if (existsSync(resolve(cur, ".capcli-root"))) return cur;
+    if (existsSync(resolve(cur, markerFile))) return cur;
     const parent = dirname(cur);
     if (parent === cur) return base;
     cur = parent;

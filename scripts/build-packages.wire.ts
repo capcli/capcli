@@ -16,7 +16,6 @@ import {
 
 const SPAWNED_ENTRYPOINTS: Readonly<Record<string, readonly string[]>> = {
   cli: ["channel.wire.ts"],
-  client: ["remote-main.wire.ts"],
 };
 
 const SURFACE_ASSET_PACKAGES: readonly string[] = ["protocol", "sdk", "wire", "ext-sdk"];
@@ -48,7 +47,12 @@ function anchorValueOf(anchorPath: string): string | null {
 function emitAnchor(anchorPath: string, exportName: string, manifestText: string): void {
   const hash = sha256Hex(manifestText);
   if (anchorsMode) {
-    writeFileSync(anchorPath, `export const ${exportName} = "${hash}" as const;\n`);
+    const marker = `export const ${exportName} = "`;
+    const text = existsSync(anchorPath) ? readFileSync(anchorPath, "utf8") : "";
+    const at = text.indexOf(marker);
+    const current = at === -1 ? "" : text.slice(at + marker.length, at + marker.length + 64);
+    if (!/^[0-9a-f]{64}$/.test(current)) throw new Error(`build-packages: ${exportName} anchor declaration not found in ${anchorPath}`);
+    writeFileSync(anchorPath, `${text.slice(0, at + marker.length)}${hash}${text.slice(at + marker.length + 64)}`);
     chmodSync(anchorPath, 0o644);
     console.log(`build-packages: anchor ${exportName} = ${hash}`);
     return;
@@ -153,7 +157,7 @@ async function emitSurfaceAssets(rootDir: string): Promise<void> {
   for (const rel of relFiles) files[rel] = sha256Hex(readFileSync(join(assetsRoot, rel)));
   const manifestText = `${JSON.stringify({ version: 1, files }, null, 2)}\n`;
   writeFileSync(join(assetsRoot, "manifest.json"), manifestText);
-  emitAnchor(join(packagesRoot, "surface", "src", "assets-anchor.core.ts"), "SURFACE_ASSETS_MANIFEST_SHA256", manifestText);
+  emitAnchor(join(packagesRoot, "surface", "src", "assets.wire.ts"), "SURFACE_ASSETS_MANIFEST_SHA256", manifestText);
 }
 
 function emitGovernanceAssets(rootDir: string): void {
@@ -173,7 +177,7 @@ function emitGovernanceAssets(rootDir: string): void {
   }
   const manifestText = `${JSON.stringify({ version: ts.version, files }, null, 2)}\n`;
   writeFileSync(join(tsLibAssets, "manifest.json"), manifestText);
-  emitAnchor(join(packagesRoot, "governance", "src", "ts-lib-anchor.core.ts"), "TS_LIB_MANIFEST_SHA256", manifestText);
+  emitAnchor(join(packagesRoot, "governance", "src", "verify-compile.wire.ts"), "TS_LIB_MANIFEST_SHA256", manifestText);
 }
 
 function collectTsSources(dir: string, out: string[]): void {

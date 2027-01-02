@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type VaultRef } from "@capcli/protocol";
 import { acquireExclusiveFileLock } from "@capcli/runtime";
-import { assertNoVaultLeak, buildSecretLeakFormsCore, findVaultLeak, redactVaultFormsCore } from "../src/secret-leak.core.js";
-import { createVaultCacheCore } from "../src/vault-policy.core.js";
-import { resolveVaultSecrets, writeVaultSecret } from "../src/vault.wire.js";
+import { assertNoVaultLeak, findVaultLeak, redactVaultFormsCore } from "../src/vault.core.js";
+import { createVaultCacheCore } from "../src/vault.core.js";
+import { buildSecretLeakFormsCore, resolveVaultSecrets, writeVaultSecret } from "../src/vault.wire.js";
 
 const formsOf = (...secrets: readonly string[]) => secrets.map(buildSecretLeakFormsCore);
 const vaultCache = createVaultCacheCore();

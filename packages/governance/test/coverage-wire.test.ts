@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeResourceSpecCore, inImmediateTxn, initRuntimeMeta, openEngineStore, withTableOwnerDb } from "@capcli/engine";
+import { decodeResourceSpecCore, initRuntimeMeta, openEngineStore } from "@capcli/engine";
 import {
   DEFAULT_SYSTEM_BLOBS,
   DEFAULT_SYSTEM_LIMITS,
@@ -14,9 +14,11 @@ import {
   createCapcliError,
   utf8Bytes,
 } from "@capcli/protocol";
-import { generateEd25519KeyPairSync } from "@capcli/runtime";
+import { type SqliteSession, generateEd25519KeyPairSync, openSqliteDatabase } from "@capcli/runtime";
 import { applyBundleCutover, assertBundleVaultSecretsResolvable, resolveQueuedApply } from "../src/apply.wire.js";
-import { localBundleSigningKeyPath, readBundleTrustEnv } from "../src/bundle-env.wire.js";
+import { insertPendingApply, listPendingApplies } from "../src/apply.wire.js";
+import { collectPendingUpcasts } from "../src/apply.wire.js";
+import { localBundleSigningKeyPath, readBundleTrustEnv } from "../src/bundle-trust.wire.js";
 import {
   materializeBundleDir,
   promotePublicSdkContracts,
@@ -25,7 +27,7 @@ import {
   readStagedBundleDir,
   stateDirFromBundlesDir,
   writeContractsDts,
-} from "../src/bundle-fs.wire.js";
+} from "../src/bundle.wire.js";
 import {
   buildBundleMetadata,
   bundleArtifactsWithSig,
@@ -33,8 +35,8 @@ import {
   materializeStagedBundle,
   signStagedBundle,
   stageArchiveToDir,
+  verifyAndSignBundle,
   verifyHydratedBundleDir,
-  verifyReproveAndSignBundle,
   verifyStagedBundleSignature,
 } from "../src/bundle.wire.js";
 import { bundleCellWorkers, loadStagedExports, runScenarioBundle } from "../src/bundler.wire.js";
@@ -44,10 +46,9 @@ import {
   parseLoadedCellsCore,
   parseLoadedExternalViewsCore,
   parseLoadedResourcesCore,
-} from "../src/loaded-cells.core.js";
+} from "../src/bundler.wire.js";
 import { syncOpenApiResource } from "../src/openapi.wire.js";
-import { insertPendingApply, listPendingApplies } from "../src/pending-apply.wire.js";
-import { createScenarioHarness } from "../src/scenario-run.wire.js";
+import { createScenarioHarness } from "../src/scenario.wire.js";
 import {
   cleanupStagingDir,
   collectTypecheckSupportFiles,
@@ -56,8 +57,16 @@ import {
   resolveInstalledPkgRoot,
   resolveRepoPackagesDir,
 } from "../src/staging.wire.js";
-import { collectPendingUpcasts } from "../src/upcast.wire.js";
 import type { ScenarioHarnessArtifacts, SignedStagedBundle } from "../src/verify.types.js";
+
+const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+  try {
+    db.session.transaction(() => fn(db.session));
+  } finally {
+    db.close();
+  }
+};
 
 const roots: string[] = [];
 const priorAllowUnsigned = process.env["CAPCLI_ALLOW_UNSIGNED_BUNDLE"];
@@ -230,15 +239,15 @@ describe("staging and bundle fs", () => {
     const signed = { ...staged, bundle_sig_json: sig };
     expect(verifyStagedBundleSignature(signed, stateDir, "dev").unsigned).toBe(false);
     expect(typeof buildBundleMetadata).toBe("function");
-    const reproved = verifyReproveAndSignBundle(
+    const reproved = verifyAndSignBundle(
       staged,
       {
         principal: "human",
-        rootId: "root",
-        proposedBy: "test",
-        stateDir,
-        bundlesDir: join(stateDir, "private", "bundles"),
-        snapshotDir: join(stateDir, "private", "snapshots"),
+        root_id: "root",
+        proposed_by: "test",
+        state_dir: stateDir,
+        bundles_dir: join(stateDir, "private", "bundles"),
+        snapshot_dir: join(stateDir, "private", "snapshots"),
       },
       "dev",
     );
@@ -258,11 +267,11 @@ describe("apply cutover and queued apply", () => {
       const options = {
         env: "dev" as const,
         principal: "human" as const,
-        rootId: "root",
-        proposedBy: "test",
-        stateDir,
-        bundlesDir,
-        snapshotDir,
+        root_id: "root",
+        proposed_by: "test",
+        state_dir: stateDir,
+        bundles_dir: bundlesDir,
+        snapshot_dir: snapshotDir,
       };
       await assertBundleVaultSecretsResolvable(staged1);
       const stagedResult = await applyBundleCutover(store, staged1, null, { ...options, stage: true });
@@ -271,41 +280,49 @@ describe("apply cutover and queued apply", () => {
       await expect(
         resolveQueuedApply({
           store,
-          pendingId: stagedResult.pending_id ?? "",
+          pending_id: stagedResult.pending_id ?? "",
           action: "reject",
           principal: "agent",
-          stateDir,
-          bundlesDir,
-          snapshotDir,
+          state_dir: stateDir,
+          bundles_dir: bundlesDir,
+          snapshot_dir: snapshotDir,
         }),
       ).rejects.toThrow("human");
       const rejected = await resolveQueuedApply({
         store,
-        pendingId: stagedResult.pending_id ?? "",
+        pending_id: stagedResult.pending_id ?? "",
         action: "reject",
         principal: "human",
-        stateDir,
-        bundlesDir,
-        snapshotDir,
+        state_dir: stateDir,
+        bundles_dir: bundlesDir,
+        snapshot_dir: snapshotDir,
       });
       expect(rejected.outcome).toBe("rejected");
       await expect(
-        resolveQueuedApply({ store, pendingId: "missing", action: "reject", principal: "human", stateDir, bundlesDir, snapshotDir }),
+        resolveQueuedApply({
+          store,
+          pending_id: "missing",
+          action: "reject",
+          principal: "human",
+          state_dir: stateDir,
+          bundles_dir: bundlesDir,
+          snapshot_dir: snapshotDir,
+        }),
       ).rejects.toThrow("not found");
       const applied = await applyBundleCutover(store, staged1, null, options);
       expect(applied.outcome).toBe("applied");
       const sha2 = "d".repeat(64);
       const staged2 = makeStaged(stateDir, sha2, 2);
-      const pending2 = await applyBundleCutover(store, staged2, registry(sha1), { ...options, stage: true, baseBundleSha: sha1 });
+      const pending2 = await applyBundleCutover(store, staged2, registry(sha1), { ...options, stage: true, base_bundle_sha: sha1 });
       expect(pending2.outcome).toBe("staged");
       const approved = await resolveQueuedApply({
         store,
-        pendingId: pending2.pending_id ?? "",
+        pending_id: pending2.pending_id ?? "",
         action: "approve",
         principal: "human",
-        stateDir,
-        bundlesDir,
-        snapshotDir,
+        state_dir: stateDir,
+        bundles_dir: bundlesDir,
+        snapshot_dir: snapshotDir,
       });
       expect(approved.outcome).toBe("applied");
     } finally {
@@ -324,15 +341,15 @@ describe("apply cutover and queued apply", () => {
         applyBundleCutover(stageStore, staged, null, {
           env: "dev",
           principal: "human",
-          rootId: "root",
-          proposedBy: "test",
-          stateDir: stageDir,
-          bundlesDir: join(stageDir, "private", "bundles"),
-          snapshotDir: join(stageDir, "private", "snapshots"),
+          root_id: "root",
+          proposed_by: "test",
+          state_dir: stageDir,
+          bundles_dir: join(stageDir, "private", "bundles"),
+          snapshot_dir: join(stageDir, "private", "snapshots"),
           stage: true,
         }),
       ).rejects.toThrow(/mirror_sync is on but no mirror binding/);
-      expect(withTableOwnerDb(stageStore, "pending_applies", "ro", (db) => listPendingApplies(db))).toEqual([]);
+      expect(listPendingApplies(stageStore)).toEqual([]);
     } finally {
       stageStore.close();
     }
@@ -340,36 +357,34 @@ describe("apply cutover and queued apply", () => {
     const rejectDir = makeDir();
     const rejectStore = makeStore(rejectDir);
     try {
-      withTableOwnerDb(rejectStore, "pending_applies", "rw", (db) =>
-        insertPendingApply(
-          db,
-          {
-            id: "pending_mirror",
-            root_id: "root",
-            bundle_sha256: "8".repeat(64),
-            base_bundle_sha: null,
-            env: "dev",
-            change_class: "additive_surface",
-            proposed_by: "test",
-            created_at: 1,
-            status: "pending",
-          },
-          1,
-        ),
+      insertPendingApply(
+        rejectStore,
+        {
+          id: "pending_mirror",
+          root_id: "root",
+          bundle_sha256: "8".repeat(64),
+          base_bundle_sha: null,
+          env: "dev",
+          change_class: "additive_surface",
+          proposed_by: "test",
+          created_at: 1,
+          status: "pending",
+        },
+        1,
       );
       inImmediateTxn(rejectStore, (db) => db.run("UPDATE runtime_meta SET instance_config_json = ? WHERE id = 1", [mirrorConfig]));
       await expect(
         resolveQueuedApply({
           store: rejectStore,
-          pendingId: "pending_mirror",
+          pending_id: "pending_mirror",
           action: "reject",
           principal: "human",
-          stateDir: rejectDir,
-          bundlesDir: join(rejectDir, "private", "bundles"),
-          snapshotDir: join(rejectDir, "private", "snapshots"),
+          state_dir: rejectDir,
+          bundles_dir: join(rejectDir, "private", "bundles"),
+          snapshot_dir: join(rejectDir, "private", "snapshots"),
         }),
       ).rejects.toThrow(/mirror_sync is on but no mirror binding/);
-      const rows = withTableOwnerDb(rejectStore, "pending_applies", "ro", (db) => listPendingApplies(db));
+      const rows = listPendingApplies(rejectStore);
       expect(rows.map((row) => row.status)).toEqual(["pending"]);
     } finally {
       rejectStore.close();
@@ -526,7 +541,7 @@ describe("bundler wire and loaded cells", () => {
         { path: "resources/probe.ts", bytes: utf8Bytes(resourceSource) },
         {
           path: "scenarios/basic.ts",
-          bytes: utf8Bytes('export default { id: "basic", scopeKey: "tenant", run: (t) => { t.assert(true, "ok"); } };\n'),
+          bytes: utf8Bytes('export default { id: "basic", scope_key: "tenant", run: (t) => { t.assert(true, "ok"); } };\n'),
         },
       ],
     });

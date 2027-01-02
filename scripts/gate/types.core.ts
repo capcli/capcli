@@ -8,6 +8,14 @@ export interface GateIssue {
   col: number;
   rule: string;
   message: string;
+  severity?: "warn" | "error";
+}
+
+export interface GateLockCtx {
+  readonly sf: ts.SourceFile;
+  readonly rel: string;
+  readonly checker: ts.TypeChecker;
+  readonly issues: GateIssue[];
 }
 
 export interface PackageContext {
@@ -33,7 +41,7 @@ export const ZERO_EXT_DEP_PKGS: ReadonlySet<string> = new Set(["@capcli/protocol
 
 export const CODE_EXTS: ReadonlySet<string> = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 
-export const TRANSPORT_CONSOLE_ALLOW: ReadonlySet<string> = new Set(["packages/runtime/src/terminal.adapter.ts"]);
+export const TRANSPORT_CONSOLE_ALLOW: ReadonlySet<string> = new Set(["packages/runtime/src/stream.adapter.ts"]);
 
 export function isRuntimeAdapterPath(relPath: string): boolean {
   return /^packages\/runtime\/src\/[^/]+\.adapter\.ts$/.test(relPath);
@@ -158,22 +166,6 @@ export const BANNED_NPM_DEPS: ReadonlySet<string> = new Set([
   "yargs",
 ]);
 
-export const MUTATING_METHODS: ReadonlySet<string> = new Set([
-  "add",
-  "clear",
-  "copyWithin",
-  "delete",
-  "fill",
-  "pop",
-  "push",
-  "reverse",
-  "set",
-  "shift",
-  "sort",
-  "splice",
-  "unshift",
-]);
-
 export const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 export const WEAK_MATCHERS: ReadonlySet<string> = new Set(["toBeDefined", "toBeTruthy", "toBeFalsy", "toBeTypeOf"]);
 export const MOCK_TEST_IMPORTS: ReadonlySet<string> = new Set(["mock", "spyOn"]);
@@ -201,7 +193,7 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
   "@capcli/sdk": ["@capcli/protocol"],
   "@capcli/wire": ["@capcli/protocol"],
   "@capcli/ext-sdk": ["@capcli/protocol", "@capcli/sdk", "@capcli/wire"],
-  "@capcli/engine": ["@capcli/protocol", "@capcli/runtime"],
+  "@capcli/engine": ["@capcli/protocol", "@capcli/runtime", "@capcli/wire"],
   "@capcli/io-server": ["@capcli/protocol", "@capcli/runtime", "@capcli/wire"],
   "@capcli/sql-view-server": ["@capcli/protocol", "@capcli/runtime", "@capcli/wire"],
   "@capcli/governance": [
@@ -217,7 +209,6 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
     "@capcli/runtime",
     "@capcli/engine",
     "@capcli/governance",
-    "@capcli/sdk",
     "@capcli/wire",
     "@capcli/io-server",
     "@capcli/sql-view-server",
@@ -231,17 +222,23 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
     "@capcli/protocol",
     "@capcli/runtime",
     "@capcli/wire",
+    "@capcli/engine",
+    "@capcli/governance",
     "@capcli/client",
     "@capcli/surface",
     "@capcli/io-server",
     "@capcli/sql-view-server",
   ],
-  "capcli-ext-fs": ["@capcli/protocol", "@capcli/runtime", "@capcli/client"],
+  "capcli-ext-fs": ["@capcli/protocol", "@capcli/runtime", "@capcli/wire", "@capcli/client"],
 };
 
 export const SINGLE_OWNER_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   "bun:sqlite": ["packages/runtime/src/sqlite.adapter.ts"],
-  "bun:ffi": ["packages/runtime/src/socket.adapter.ts", "packages/runtime/src/lock.adapter.ts"],
+  "bun:ffi": [
+    "packages/runtime/src/ffi.adapter.ts",
+    "packages/runtime/src/lock.adapter.ts",
+    "packages/runtime/src/pipe-security.adapter.ts",
+  ],
   crypto: ["packages/runtime/src/crypto.adapter.ts"],
   "node:crypto": ["packages/runtime/src/crypto.adapter.ts"],
   "node:dns": ["packages/runtime/src/http-client.adapter.ts"],
@@ -249,14 +246,14 @@ export const SINGLE_OWNER_IMPORTS: Readonly<Record<string, readonly string[]>> =
   "node:module": ["packages/runtime/src/module-loader.adapter.ts"],
   "node:tls": ["packages/runtime/src/tls.wire.ts"],
   "node:url": ["packages/runtime/src/module-loader.adapter.ts"],
-  "node:zlib": ["packages/runtime/src/compress.adapter.ts"],
-  zlib: ["packages/runtime/src/compress.adapter.ts"],
+  "node:zlib": ["packages/runtime/src/crypto.adapter.ts"],
+  zlib: ["packages/runtime/src/crypto.adapter.ts"],
 };
 
 export const SINGLE_OWNER_CALLS: Readonly<Record<string, readonly string[]>> = {
   "JSON.parse": ["packages/protocol/src/decode.core.ts"],
-  "new TextEncoder": ["packages/protocol/src/utf8.core.ts"],
-  "new TextDecoder": ["packages/protocol/src/utf8.core.ts"],
+  "new TextEncoder": ["packages/protocol/src/primitives.core.ts"],
+  "new TextDecoder": ["packages/protocol/src/primitives.core.ts"],
   "Bun.serve": ["packages/runtime/src/http-server.adapter.ts"],
   "Date.now": ["packages/runtime/src/process.adapter.ts"],
   setTimeout: ["packages/runtime/src/process.adapter.ts"],
@@ -270,7 +267,7 @@ export const SINGLE_OWNER_MEMBER_READS: Readonly<Record<string, readonly string[
 };
 
 export const SINGLE_OWNER_LITERALS: Readonly<Record<string, readonly string[]>> = {
-  "SKILL.md": ["packages/protocol/src/limits.core.ts"],
+  "SKILL.md": ["packages/protocol/src/constants.core.ts"],
 };
 
 const CORE_CAPCLI_KEYS: ReadonlySet<string> = new Set([
@@ -337,4 +334,10 @@ export function addNodeIssue(sf: ts.SourceFile, relPath: string, node: ts.Node, 
 
 export function relPosix(rootDir: string, filePath: string): string {
   return relative(rootDir, filePath).replaceAll("\\", "/");
+}
+
+export function countLines(text: string): number {
+  if (text.length === 0) return 0;
+  const parts = text.split("\n").length;
+  return text.endsWith("\n") ? parts - 1 : parts;
 }

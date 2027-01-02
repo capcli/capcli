@@ -4,14 +4,12 @@ import {
   IPC_METHODS,
   STATE_EPOCH_SEMANTICS,
   assertTokenCage,
-  bunExecutableNotFoundError,
   contractFail,
   daysFromCivilCore,
   decodeExternalViewSpecCore,
   decodeIpcRequest,
   estimateTokenCountCore,
   floorDivCore,
-  formatAmzDateCore,
   frozen,
   hasRequestedOutFileCore,
   ignoreEnoentCore,
@@ -32,7 +30,6 @@ import {
   parseServerEnvSpec,
   propertyValueCore,
   registeredViewKeyCore,
-  renderHelpTextCore,
   reqBool,
   reqEnum,
   reqInt,
@@ -42,7 +39,6 @@ import {
   reqStr,
   resolvePartition,
   resolvedViewSpecOfJcsCore,
-  retryOnWindowsBusyCore,
   secretPathsCore,
   viewColCore,
   wireStr,
@@ -55,8 +51,8 @@ describe("unified decoders", () => {
     expect(() => reqStr({ a: 1 }, "a", { label: "thing.a" })).toThrow("thing.a must be a string");
     expect(optStr({}, "a")).toBeUndefined();
     expect(optStr({ a: null }, "a", { nullable: true })).toBeUndefined();
-    expect(() => optStr({ a: null }, "a", { nullMessage: "a must not be null" })).toThrow("a must not be null");
-    expect(() => optStr({ a: "" }, "a", { nonEmpty: true })).toThrow("non-empty string");
+    expect(() => optStr({ a: null }, "a", { null_message: "a must not be null" })).toThrow("a must not be null");
+    expect(() => optStr({ a: "" }, "a", { non_empty: true })).toThrow("non-empty string");
     expect(reqBool({ b: true }, "b")).toBe(true);
     expect(optBool({}, "b")).toBeUndefined();
     expect(() => optBool({ b: "yes" }, "b")).toThrow("must be a boolean");
@@ -108,9 +104,6 @@ describe("canonical helpers", () => {
     expect(parseHttpDateMsCore("Saturday, 26-Dec-26 10:30:00 GMT")).toBe(expected);
     expect(parseHttpDateMsCore("Sat Dec 26 10:30:00 2026")).toBe(expected);
     expect(parseHttpDateMsCore("Sat, 29 Feb 2025 10:30:00 GMT")).toBeNaN();
-    expect(formatAmzDateCore(expected)).toBe("20261226T103000Z");
-    expect(formatAmzDateCore(0)).toBe("19700101T000000Z");
-    expect(formatAmzDateCore(-1)).toBe("19691231T235959Z");
   });
   test("meta tags, registered view key, token cage skill", () => {
     expect(matchesMetaTagsCore(undefined, undefined)).toBe(true);
@@ -234,16 +227,16 @@ describe("template server specs", () => {
     expect(
       parseServerBinSpec(
         { bin: "private/extensions/graph/entry.js" },
-        { id: "graph", kind: "view", label: "servers[graph]", requireExtensionBin: true },
+        { id: "graph", kind: "view", label: "servers[graph]", require_extension_bin: true },
       ),
     ).toEqual({ bin: "private/extensions/graph/entry.js" });
     expect(() =>
-      parseServerBinSpec({ bin: "/abs/entry.js" }, { id: "graph", kind: "view", label: "servers[graph]", requireExtensionBin: true }),
+      parseServerBinSpec({ bin: "/abs/entry.js" }, { id: "graph", kind: "view", label: "servers[graph]", require_extension_bin: true }),
     ).toThrow("unsafe relative path");
     expect(parseServerBinSpec({}, { id: "io1", kind: "io", label: "servers[io1]" })).toEqual({});
     expect(() => parseServerBinSpec({ bin: "bare" }, { id: "io1", kind: "io", label: "servers[io1]" })).toThrow("absolute path");
     expect(() =>
-      parseServerBinSpec({ bin: "/abs/entry.js" }, { id: "graph", kind: "view", label: "servers[graph]", requireBinSha: true }),
+      parseServerBinSpec({ bin: "/abs/entry.js" }, { id: "graph", kind: "view", label: "servers[graph]", require_bin_sha: true }),
     ).toThrow("requires bin_sha256");
   });
 });
@@ -264,18 +257,14 @@ describe("command wire and help", () => {
     expect(wireStr({ b: "" }, "b")).toBeUndefined();
     const parsed: ParsedCommand = { verb: "emit", positional: ["orders.place"], options: { dedup_key: "k1" } };
     expect(parsed.verb).toBe("emit");
-    expect(renderHelpTextCore()).toContain("capcli — deterministic signal ledger");
-    expect(renderHelpTextCore({ verb: "query" })).toContain("capcli query");
-    expect(renderHelpTextCore({ verb: "init", remote: true })).toContain("capcli-remote init — unavailable");
-    expect(renderHelpTextCore({ remote: true })).toContain("capcli-remote —");
   });
 });
 
 describe("partition named functions", () => {
   test("claim stored wins, insert stored wins", () => {
-    const parsed = { kind: "cell", cellId: "orders", msgName: "place" } as const;
+    const parsed = { kind: "cell", cell_id: "orders", msg_name: "place" } as const;
     expect(resolvePartition({ parsed, stored: "tenant1" }, "claim")).toEqual({ cell_id: "orders", partition_key: "tenant1" });
-    expect(resolvePartition({ parsed: { kind: "io", resourceId: "r1", op: "get" } }, "claim")).toEqual({
+    expect(resolvePartition({ parsed: { kind: "io", resource_id: "r1", op: "get" } }, "claim")).toEqual({
       cell_id: null,
       partition_key: null,
     });
@@ -302,12 +291,11 @@ describe("ipc contract", () => {
 });
 
 describe("canonical error and io helpers", () => {
-  test("contractFail, ioUpstreamError, bunExecutableNotFoundError", () => {
+  test("contractFail and ioUpstreamError", () => {
     expect(() => contractFail("boom")).toThrow("boom");
     const io = ioUpstreamError("spawn failed", Object.assign(new Error("nope"), { code: "ENOENT" }));
     expect(io.diagnostic.code).toBe("E_IO_UPSTREAM");
     expect(io.diagnostic.remedy).toBe("spawn failed (ENOENT): nope");
-    expect(bunExecutableNotFoundError("/x/bun").diagnostic.remedy).toContain("bun executable not found (process.execPath=/x/bun)");
   });
 
   test("ignoreEnoentCore swallows missing, rethrows other", () => {
@@ -322,31 +310,6 @@ describe("canonical error and io helpers", () => {
         throw Object.assign(new Error("denied"), { code: "EACCES" });
       }),
     ).toThrow("denied");
-  });
-
-  test("retryOnWindowsBusyCore retries busy on windows only", () => {
-    let attempts = 0;
-    const sleeps: number[] = [];
-    const out = retryOnWindowsBusyCore(
-      () => {
-        attempts += 1;
-        if (attempts < 3) throw Object.assign(new Error("busy"), { code: "EBUSY" });
-        return "ok";
-      },
-      (ms) => sleeps.push(ms),
-      true,
-    );
-    expect(out).toBe("ok");
-    expect(sleeps).toEqual([25, 25]);
-    expect(() =>
-      retryOnWindowsBusyCore(
-        () => {
-          throw Object.assign(new Error("busy"), { code: "EBUSY" });
-        },
-        () => undefined,
-        false,
-      ),
-    ).toThrow("busy");
   });
 
   test("parseJcsObjectCore and archive skip dirs", () => {

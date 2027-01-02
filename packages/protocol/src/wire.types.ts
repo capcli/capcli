@@ -70,17 +70,20 @@ export interface DiagnosticDetailFields {
   readonly actual?: string | undefined;
 }
 
-export interface Diagnostic extends DiagnosticDetailFields {
+export interface DiagnosticTraceFields {
+  readonly next_command?: string | undefined;
+  readonly op_id?: string | undefined;
+  readonly retry_after_ms?: number | undefined;
+  readonly trace_id?: string | undefined;
+}
+
+export interface Diagnostic extends DiagnosticDetailFields, DiagnosticTraceFields {
   readonly code: DiagnosticCode;
   readonly domain: DiagnosticDomain;
   readonly culprit: Culprit;
   readonly span?: SourceSpan | undefined;
   readonly remedy: string;
   readonly fix_hint?: string | undefined;
-  readonly next_command?: string | undefined;
-  readonly op_id?: string | undefined;
-  readonly retry_after_ms?: number | undefined;
-  readonly trace_id?: string | undefined;
 }
 
 export type SecretLeakConfidence = "high" | "low";
@@ -144,19 +147,18 @@ export interface SignalRecord {
   readonly audit_meta_json: string | null;
 }
 
+export interface SendDeliveryFields {
+  readonly deliver_at?: number | undefined;
+  readonly reply_to?: string | undefined;
+  readonly cancel_key?: string | undefined;
+  readonly dedup_key?: string | undefined;
+  readonly precondition?: SignalPrecondition | undefined;
+}
+
 export type Effect =
   | { readonly kind: "Mutate"; readonly mode: "set"; readonly next_state: JcsValue }
   | { readonly kind: "Mutate"; readonly mode: "delete" }
-  | {
-      readonly kind: "Send";
-      readonly target: string;
-      readonly payload: JcsValue;
-      readonly deliver_at?: number | undefined;
-      readonly reply_to?: string | undefined;
-      readonly cancel_key?: string | undefined;
-      readonly dedup_key?: string | undefined;
-      readonly precondition?: SignalPrecondition | undefined;
-    }
+  | ({ readonly kind: "Send"; readonly target: string; readonly payload: JcsValue } & SendDeliveryFields)
   | { readonly kind: "Cancel"; readonly match_kind: "cancel_key" | "corr_id"; readonly match_value: string }
   | { readonly kind: "Io"; readonly resource_id: string; readonly op: string; readonly request: JcsValue; readonly reply_to: string }
   | { readonly kind: "Fail"; readonly terminal_reason: string };
@@ -206,8 +208,8 @@ export interface UpcastOutputEnvelope {
 }
 
 export type ParsedSignalTarget =
-  | { readonly kind: "cell"; readonly cellId: string; readonly partitionKey?: string | undefined; readonly msgName: string }
-  | { readonly kind: "io"; readonly resourceId: string; readonly op: string }
+  | { readonly kind: "cell"; readonly cell_id: string; readonly partition_key?: string | undefined; readonly msg_name: string }
+  | { readonly kind: "io"; readonly resource_id: string; readonly op: string }
   | { readonly kind: "topic"; readonly topic: string };
 
 export type ClockFn = () => number;
@@ -222,12 +224,10 @@ export type LogFn = (event: string, fields: Readonly<Record<string, string | num
 
 export type LookupResult<T> = { readonly found: true; readonly value: T } | { readonly found: false };
 
-export type SqlScalar = string | number | bigint | Uint8Array | null;
-
 export interface PreconditionDecodeOpts {
   readonly code?: DiagnosticCode | undefined;
   readonly culprit?: Culprit | undefined;
-  readonly requireSha64?: boolean | undefined;
+  readonly require_sha64?: boolean | undefined;
 }
 
 export type SyncFrameKind = "snapshot" | "delta" | "unchanged" | "plan" | "ambiguous";
@@ -254,14 +254,14 @@ export interface RpcErrorPayload extends Pick<Diagnostic, "trace_id" | "retry_af
 
 export interface TransportInvocationResult<Frame extends SyncFrameShape = SyncFrameShape> {
   readonly outcome: TransportOutcome;
-  readonly exitCode: ExitCode;
+  readonly exit_code: ExitCode;
   readonly frame?: Frame | undefined;
-  readonly renderEntities?: readonly JcsObject[] | undefined;
+  readonly render_entities?: readonly JcsObject[] | undefined;
   readonly error?: RpcErrorPayload | undefined;
 }
 
 export type CaughtFailure =
-  | { readonly kind: "capcli"; readonly diagnostic: Diagnostic; readonly exitCode: ExitCode }
+  | { readonly kind: "capcli"; readonly diagnostic: Diagnostic; readonly exit_code: ExitCode }
   | { readonly kind: "other"; readonly message: string };
 
 export interface RpcRemoteResult {
@@ -276,3 +276,62 @@ export interface Semaphore {
   readonly run: <T>(fn: () => Promise<T>) => Promise<T>;
   readonly tryAcquire: () => (() => void) | null;
 }
+
+export interface DiagnosticOptions extends DiagnosticDetailFields, DiagnosticTraceFields {
+  readonly culprit?: Culprit | undefined;
+  readonly span?: SourceSpan | undefined;
+}
+
+export type DiagnosticInput = { readonly code: DiagnosticCode; readonly remedy: string } & DiagnosticOptions;
+
+export type SchemaPrimitiveKind = "string" | "int" | "number" | "boolean";
+
+export type Int = number & { readonly __capcliIntBrand: "int" };
+
+export type SchemaLiteral = string | number | boolean;
+
+export type SchemaMetaMap = Readonly<Record<string, string | number | boolean>>;
+
+export interface SchemaMeta {
+  readonly pii?: boolean | undefined;
+  readonly secret?: boolean | undefined;
+  readonly volatile?: boolean | undefined;
+  readonly noise?: boolean | undefined;
+  readonly indexed?: boolean | undefined;
+  readonly ref_cell?: string | undefined;
+  readonly doc?: string | undefined;
+  readonly tags?: SchemaMetaMap | undefined;
+}
+
+export type SchemaNode =
+  | { readonly kind: "primitive"; readonly primitive: SchemaPrimitiveKind; readonly meta: SchemaMeta }
+  | { readonly kind: "enum"; readonly values: readonly [SchemaLiteral, ...SchemaLiteral[]]; readonly meta: SchemaMeta }
+  | { readonly kind: "literal"; readonly value: SchemaLiteral; readonly meta: SchemaMeta }
+  | { readonly kind: "array"; readonly items: SchemaNode; readonly meta: SchemaMeta }
+  | {
+      readonly kind: "object";
+      readonly properties: Readonly<Record<string, SchemaNode>>;
+      readonly required: readonly string[];
+      readonly additional_properties: false;
+      readonly meta: SchemaMeta;
+    }
+  | { readonly kind: "optional"; readonly inner: SchemaNode; readonly meta: SchemaMeta }
+  | { readonly kind: "nullable"; readonly inner: SchemaNode; readonly meta: SchemaMeta }
+  | { readonly kind: "io_reply"; readonly resource: string; readonly op: string; readonly meta: SchemaMeta }
+  | { readonly kind: "opaque"; readonly meta: SchemaMeta };
+
+export interface SchemaDef<TOutput = JcsValue> {
+  readonly node: SchemaNode;
+  readonly _infer?: (() => TOutput) | undefined;
+  readonly optional: () => SchemaDef<TOutput | undefined>;
+  readonly nullable: () => SchemaDef<TOutput | null>;
+  readonly index: () => SchemaDef<TOutput>;
+  readonly pii: () => SchemaDef<TOutput>;
+  readonly secret: () => SchemaDef<TOutput>;
+  readonly volatile: () => SchemaDef<TOutput>;
+  readonly noise: () => SchemaDef<TOutput>;
+  readonly doc: (text: string) => SchemaDef<TOutput>;
+  readonly meta: (key: string, value: string | number | boolean) => SchemaDef<TOutput>;
+}
+
+export type InferSchema<TSchema> = TSchema extends SchemaDef<infer TOutput> ? TOutput : never;

@@ -13,7 +13,7 @@ const buildUpcastCell = () =>
     )
     .messages({ ping: { schema: s.object({}) } })
     .handlers({ ping: () => [] })
-    .fixtures((f) => [f.turn({ name: "ping_ok", golden: true, state: null, message: "ping", payload: {}, expectEffects: [] })])
+    .fixtures((f) => [f.turn({ name: "ping_ok", golden: true, state: null, message: "ping", payload: {}, expect_effects: [] })])
     .build();
 
 describe("worker bundle entry", () => {
@@ -102,7 +102,7 @@ describe("worker IO injection and HMAC turn uuid", () => {
       .state(s.object({ status: s.string() }))
       .messages({ ping: { schema: s.object({}) } })
       .handlers({ ping: ({ ctx }) => [ctx.fail(ctx.uuid())] })
-      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: {}, expectEffects: [] })])
+      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: {}, expect_effects: [] })])
       .build();
     const raw = JSON.stringify({
       state: null,

@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "@capcli/protocol";
-import { parseShellInvocation } from "../src/cli-parse.core.js";
+import { parseArgv } from "../src/cli-parse.core.js";
 import type { TransportApp } from "../src/client.types.js";
-import { emitHelp } from "../src/control-emit.wire.js";
-import { handleMcpLine } from "../src/mcp-jsonrpc.wire.js";
+import { handleMcpLine } from "../src/mcp.wire.js";
+import { emitHelp } from "../src/shell.wire.js";
+
+const runOf = (argv: readonly string[], opts?: { readonly allow_missing_required?: boolean }) => {
+  const action = parseArgv(argv, opts);
+  if (action.kind !== "run") throw new Error(`expected run, got ${action.kind}`);
+  return action.invocation;
+};
 
 const app: TransportApp = {
   name: "capcli",
@@ -12,9 +18,9 @@ const app: TransportApp = {
   commands: buildTransportCommands(),
   invoke: async (input) => ({
     outcome: "OK" as const,
-    exitCode: 0 as const,
+    exit_code: 0 as const,
     frame: { kind: "snapshot" as const, token: "tok", text: `ran ${input.command}`, json: JSON.stringify({ command: input.command }) },
-    renderEntities: [],
+    render_entities: [],
   }),
 };
 
@@ -61,7 +67,7 @@ describe("client strict surfaces", () => {
   });
 
   test("shell invocation carries parsed command from one argv parse", () => {
-    const shell = parseShellInvocation(["emit", "orders.place", "--dedup-key", "k1", "--wait"]);
+    const shell = runOf(["emit", "orders.place", "--dedup-key", "k1", "--wait"]);
     expect(shell.command.verb).toBe("emit");
     if (shell.command.verb === "emit") {
       expect(shell.command.positional).toEqual(["orders.place"]);

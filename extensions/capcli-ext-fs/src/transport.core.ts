@@ -1,86 +1,76 @@
 import { DiagCode, propertyValueCore } from "@capcli/protocol";
-import type { FsTransportErrorOptions } from "./transport.types.js";
+import type { JcsObject } from "@capcli/protocol";
+import { FsDiagError } from "./errno.core.js";
 
-export class FsTransportError extends Error {
-  readonly code: string;
-  readonly remedy: string | undefined;
-  readonly exitCode: number | undefined;
-  readonly expected: string | undefined;
-  readonly actual: string | undefined;
-  readonly nextCommand: string | undefined;
+export type RpcVerb = "bundle.schema" | "log.snapshot" | "log.tail" | "query" | "emit";
 
-  constructor(code: string, message: string, remedy?: string, options: FsTransportErrorOptions = {}) {
-    super(message);
-    this.name = "FsTransportError";
-    this.code = code;
-    this.remedy = remedy;
-    this.exitCode = options.exitCode;
-    this.expected = options.expected;
-    this.actual = options.actual;
-    this.nextCommand = options.nextCommand;
-  }
+export interface RpcInvoker {
+  invoke(verb: RpcVerb, payload: JcsObject): Promise<unknown>;
 }
 
-export function failTransport(message: string): never {
-  throw new FsTransportError(DiagCode.E_CONTRACT_VIOLATION, message);
+export function failDiag(message: string): never {
+  throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, message);
+}
+
+export function reqIntRange(value: number, name: string, min: number, max: number): number {
+  if (!Number.isInteger(value) || value < min || value > max) failDiag(`${name} must be an integer ${min}..${max}`);
+  return value;
 }
 
 export const decodeOpts = (label: string): { readonly label: string; readonly fail: (message: string) => never } => ({
   label,
-  fail: failTransport,
+  fail: failDiag,
 });
 
 export const prefixedDecodeOpts = (
   prefix: string,
 ): ((label: string) => { readonly label: string; readonly fail: (message: string) => never }) => {
-  const fail = (message: string): never => failTransport(`${prefix}: ${message}`);
+  const fail = (message: string): never => failDiag(`${prefix}: ${message}`);
   return (label: string) => ({ label, fail });
 };
 
-const strField = (record: unknown, key: string): string | undefined => {
+const stringProp = (record: unknown, key: string): string | undefined => {
   const value = propertyValueCore(record, key);
   return typeof value === "string" ? value : undefined;
 };
 
-const numField = (record: unknown, key: string): number | undefined => {
+const numberProp = (record: unknown, key: string): number | undefined => {
   const value = propertyValueCore(record, key);
   return typeof value === "number" ? value : undefined;
 };
 
-const strOrStringified = (record: unknown, primary: string, fallback: string): string | undefined => {
+const stringifiedProp = (record: unknown, primary: string, fallback: string): string | undefined => {
   const value = propertyValueCore(record, primary);
-  return value !== undefined ? String(value) : strField(record, fallback);
+  return value !== undefined ? String(value) : stringProp(record, fallback);
 };
 
-function diagnosticError(record: unknown, diagnostic: unknown): FsTransportError | null {
-  const code = strField(diagnostic, "code");
+function diagnosticError(record: unknown, diagnostic: unknown): FsDiagError | null {
+  const code = stringProp(diagnostic, "code");
   if (code === undefined) return null;
-  return new FsTransportError(code, strField(diagnostic, "remedy") ?? code, strField(diagnostic, "remedy"), {
-    exitCode: numField(record, "exitCode"),
-    expected: strOrStringified(diagnostic, "ceiling", "expected"),
-    actual: strOrStringified(diagnostic, "measured", "actual"),
-    nextCommand: strField(diagnostic, "next_command"),
+  const remedy = stringProp(diagnostic, "remedy");
+  return new FsDiagError(code, remedy ?? code, {
+    remedy,
+    exitCode: numberProp(record, "exit_code") ?? numberProp(diagnostic, "exit_code"),
+    expected: stringifiedProp(diagnostic, "ceiling", "expected"),
+    actual: stringifiedProp(diagnostic, "measured", "actual"),
+    nextCommand: stringProp(diagnostic, "next_command"),
   });
 }
 
-function codedError(record: unknown, error: unknown): FsTransportError | null {
-  const code = strField(record, "code");
+function codedError(record: unknown, error: unknown): FsDiagError | null {
+  const code = stringProp(record, "code");
   if (code === undefined) return null;
-  return new FsTransportError(
-    code,
-    error instanceof Error ? error.message : code,
-    strField(record, "message") ?? strField(record, "remedy"),
-    {
-      exitCode: numField(record, "exitCode"),
-      expected: strField(record, "expected"),
-      actual: strField(record, "actual"),
-      nextCommand: strField(record, "next_command"),
-    },
-  );
+  return new FsDiagError(code, error instanceof Error ? error.message : code, {
+    remedy: stringProp(record, "message") ?? stringProp(record, "remedy"),
+    exitCode: numberProp(record, "exit_code"),
+    expected: stringProp(record, "expected"),
+    actual: stringProp(record, "actual"),
+    nextCommand: stringProp(record, "next_command"),
+  });
 }
 
-export function asTransportError(error: unknown): FsTransportError {
-  if (error instanceof FsTransportError) return error;
+export function asFsDiagError(error: unknown): FsDiagError {
+  if (error instanceof FsDiagError) return error;
   const diagnostic = propertyValueCore(error, "diagnostic");
   if (diagnostic !== undefined) {
     const fromDiagnostic = diagnosticError(error, diagnostic);
@@ -88,5 +78,11 @@ export function asTransportError(error: unknown): FsTransportError {
   }
   const coded = codedError(error, error);
   if (coded !== null) return coded;
-  return new FsTransportError(DiagCode.E_IO_UPSTREAM, error instanceof Error ? error.message : String(error));
+  return new FsDiagError(DiagCode.E_IO_UPSTREAM, error instanceof Error ? error.message : String(error));
+}
+
+export function cursorExpiredDiag(error: unknown): FsDiagError {
+  const diag = asFsDiagError(error);
+  if (diag.code !== DiagCode.E_CURSOR_EXPIRED) throw diag;
+  return diag;
 }

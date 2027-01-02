@@ -1,3 +1,4 @@
+import { buildViewSpecCore, getDefaultViewEntryCore, isDefaultViewIdCore } from "@capcli/governance";
 import {
   CapcliDomainError,
   type CaughtFailure,
@@ -44,19 +45,14 @@ import {
   type TransportInvocationInput,
   ViewSigError,
 } from "@dyffr/contracts";
-import { assertBudgetCore } from "./args.core.js";
-import { buildViewSpecCore, getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core.js";
-import type { SurfaceSyncDbConfig } from "./transport.types.js";
+import { assertBudgetCore, fail } from "./policy.core.js";
+import type { SurfaceSyncDbConfig } from "./surface.types.js";
 
 function extractViewSpecCore(registry: RegistryJson | null, viewId: string): ViewSpec {
   if (registry === null)
-    throw createCapcliError({
-      code: DiagCode.E_NEEDS_INPUT,
-      remedy: `no active bundle for view ${viewId}; run capcli verify && capcli apply`,
-      culprit: "caller",
-    });
+    fail(DiagCode.E_NEEDS_INPUT, `no active bundle for view ${viewId}; run capcli verify && capcli apply`, { culprit: "caller" });
   const entry = registry.views[viewId];
-  if (entry === undefined) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown view ${viewId}` });
+  if (entry === undefined) fail(DiagCode.E_CONTRACT_VIOLATION, `unknown view ${viewId}`);
   return entry;
 }
 export function compileEntityPolicyConfigCore(entry: ViewSpec): EntityPolicyConfig<EntityRecord> {
@@ -118,16 +114,10 @@ export function resolveRegisteredViewEntryCore(registry: RegistryJson | null, vi
 
 export function resolveExternalViewSpecCore(registry: RegistryJson | null, target: string): ExternalViewSpec {
   if (registry === null)
-    throw createCapcliError({
-      code: DiagCode.E_NEEDS_INPUT,
-      remedy: `no active bundle for view ${target}; run capcli verify && capcli apply`,
-      culprit: "caller",
-    });
+    fail(DiagCode.E_NEEDS_INPUT, `no active bundle for view ${target}; run capcli verify && capcli apply`, { culprit: "caller" });
   const spec = registry.external_views?.[target];
   if (spec === undefined)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `unknown external view ${target}; declare contracts/views/*.ts and run capcli verify`,
+    fail(DiagCode.E_CONTRACT_VIOLATION, `unknown external view ${target}; declare contracts/views/*.ts and run capcli verify`, {
       culprit: "caller",
     });
   return spec;
@@ -154,11 +144,7 @@ export function externalViewEntryCore(spec: ExternalViewSpec): ViewSpec {
   return buildViewSpecCore({
     key_col: keyCol,
     optional_params: Object.keys(paramProps).filter((name) => !required.includes(name)),
-    params: objectEntries(paramProps).map(([name, node]) => ({
-      name,
-      type: schemaColumnType(node),
-      optional: !required.includes(name),
-    })),
+    params: objectEntries(paramProps).map(([name, node]) => ({ name, type: schemaColumnType(node), optional: !required.includes(name) })),
     fence_cols: [],
     columns: columns.length > 0 ? columns : [{ name: keyCol, type: "string", field_class: "key" }],
   });
@@ -213,8 +199,8 @@ function decodeSyncInput(syncObj: JcsObject): TransportInvocationInput["sync"] {
 
 export function decodeTransportInput(value: JcsValue | undefined): TransportInvocationInput {
   const obj = assertJcsObject(value ?? null);
-  assertClosedKeys(obj, ["command", "args", "headers", "traceId", "authHeader", "sync"], "transport input");
-  const command = optStr(obj, "command", { label: "command", nullMessage: "command must not be null; omit it instead" });
+  assertClosedKeys(obj, ["command", "args", "headers", "trace_id", "auth_header", "sync"], "transport input");
+  const command = optStr(obj, "command", { label: "command", null_message: "command must not be null; omit it instead" });
   if (command === undefined || command.length === 0) throw contractError("command must be a non-empty string");
   if (obj["args"] === null) throw contractError("args must not be null; omit it instead");
   if (obj["sync"] === null) throw contractError("sync must not be null; omit it instead");
@@ -222,11 +208,11 @@ export function decodeTransportInput(value: JcsValue | undefined): TransportInvo
     command,
     args: obj["args"] === undefined ? {} : assertJcsObject(obj["args"]),
     headers: toStringRecord(obj["headers"]),
-    traceId: optStr(obj, "traceId", { label: "traceId", nullMessage: "traceId must not be null; omit it instead" }) ?? "",
-    authHeader: optStr(obj, "authHeader", {
-      label: "authHeader",
+    traceId: optStr(obj, "trace_id", { label: "trace_id", null_message: "trace_id must not be null; omit it instead" }) ?? "",
+    authHeader: optStr(obj, "auth_header", {
+      label: "auth_header",
       nullable: true,
-      nullMessage: "authHeader must not be null; omit it instead",
+      null_message: "auth_header must not be null; omit it instead",
     }),
     sync: decodeSyncInput(obj["sync"] === undefined ? {} : assertJcsObject(obj["sync"])),
   };
@@ -304,7 +290,7 @@ export function classifySyncError(error: unknown, fallbackMessage: string): Caug
       remedy: shape.details.hint ?? message,
       culprit: "caller",
       retryable: shape.retryable,
-      ...(shape.details.opId !== undefined ? { opId: shape.details.opId } : {}),
+      ...(shape.details.opId !== undefined ? { op_id: shape.details.opId } : {}),
     });
     return classifyErrorInstance(mapped, fallbackMessage);
   }

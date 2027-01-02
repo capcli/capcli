@@ -1,9 +1,21 @@
 import { invokeRpcControlVerb, invokeRpcSocket } from "@capcli/client";
-import { DiagCode, buildWireEnvelopeCore, canonicalizeJcs, decodeRpcErrorPayload, isJcsObject, parseJcs } from "@capcli/protocol";
-import type { JcsObject, JcsValue } from "@capcli/protocol";
+import {
+  DiagCode,
+  buildWireEnvelopeCore,
+  canonicalizeJcs,
+  decodeRpcErrorPayload,
+  isJcsObject,
+  parseJcs,
+  reqInt,
+  reqNonEmptyStr,
+  reqObj,
+} from "@capcli/protocol";
+import type { BundleSchema, JcsObject, JcsValue } from "@capcli/protocol";
 import { newTraceId, readEnvMap } from "@capcli/runtime";
-import { FsTransportError, asTransportError } from "./transport.core.js";
-import type { RpcInvoker, RpcVerb } from "./transport.types.js";
+import { FsDiagError } from "./errno.core.js";
+import { decodeBundleSchema } from "./schema.core.js";
+import { asFsDiagError, decodeOpts } from "./transport.core.js";
+import type { RpcInvoker, RpcVerb } from "./transport.core.js";
 
 export interface RpcClientConfig {
   readonly endpoint: string;
@@ -41,21 +53,22 @@ async function transportCall(
         args,
         headers,
         sync: {},
-        traceId: newTraceId(),
-        authHeader: token,
+        trace_id: newTraceId(),
+        auth_header: token,
       },
     ),
   );
   const raw = await invokeRpcSocket(endpoint, line);
   const record = parseJcs(raw);
-  if (!isJcsObject(record)) throw new FsTransportError(DiagCode.E_IO_UPSTREAM, `${command} response is not a JSON object`);
+  if (!isJcsObject(record)) throw new FsDiagError(DiagCode.E_IO_UPSTREAM, `${command} response is not a JSON object`);
   const frame = isJcsObject(record["frame"]) ? record["frame"] : undefined;
   const frameJson = frame !== undefined && typeof frame["json"] === "string" ? parseJcs(frame["json"]) : undefined;
   if (record["outcome"] !== "OK") {
     const error = decodeRpcErrorPayload(record["error"]);
     const message = error.message.length > 0 ? error.message : `${command} failed`;
-    throw new FsTransportError(error.code, message, message, {
-      exitCode: typeof record["exitCode"] === "number" ? record["exitCode"] : undefined,
+    throw new FsDiagError(error.code, message, {
+      remedy: message,
+      exitCode: typeof record["exit_code"] === "number" ? record["exit_code"] : undefined,
       expected: error.expected,
       actual: error.actual,
     });
@@ -64,25 +77,16 @@ async function transportCall(
 }
 
 function parseEmitFields(payload: JcsObject): EmitFields {
-  const target = payload["target"];
   const emitPayload = payload["payload"];
-  const expectedEpoch = payload["expected_epoch"];
-  const dedupKey = payload["dedup_key"];
-  const intent = payload["intent"];
-  if (
-    typeof target !== "string" ||
-    target.length === 0 ||
-    emitPayload === undefined ||
-    typeof expectedEpoch !== "number" ||
-    !Number.isInteger(expectedEpoch) ||
-    expectedEpoch < 0 ||
-    typeof dedupKey !== "string" ||
-    dedupKey.length === 0 ||
-    typeof intent !== "string" ||
-    intent.length === 0
-  )
-    throw new FsTransportError(DiagCode.E_CONTRACT_VIOLATION, "emit payload must carry target, payload, expected_epoch, dedup_key, intent");
-  return { target, payload: emitPayload, expectedEpoch, dedupKey, intent };
+  if (emitPayload === undefined)
+    throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, "emit payload must carry target, payload, expected_epoch, dedup_key, intent");
+  return {
+    target: reqNonEmptyStr(payload, "target", decodeOpts("emit target")),
+    payload: emitPayload,
+    expectedEpoch: reqInt(payload, "expected_epoch", { ...decodeOpts("emit expected_epoch"), min: 0 }),
+    dedupKey: reqNonEmptyStr(payload, "dedup_key", decodeOpts("emit dedup_key")),
+    intent: reqNonEmptyStr(payload, "intent", decodeOpts("emit intent")),
+  };
 }
 
 async function invokeEmit(endpoint: string, token: string, payload: JcsObject): Promise<unknown> {
@@ -100,31 +104,26 @@ async function invokeEmit(endpoint: string, token: string, payload: JcsObject): 
     },
     { "x-capcli-intent": fields.intent },
   );
-  if (!isJcsObject(frameJson)) throw new FsTransportError(DiagCode.E_IO_UPSTREAM, "emit response carries no data object");
+  if (!isJcsObject(frameJson)) throw new FsDiagError(DiagCode.E_IO_UPSTREAM, "emit response carries no data object");
   return frameJson;
 }
 
 async function invokeQuery(endpoint: string, token: string, payload: JcsObject): Promise<unknown> {
-  const view = payload["view"];
-  const params = payload["params"];
-  if (typeof view !== "string" || view.length === 0 || !isJcsObject(params))
-    throw new FsTransportError(DiagCode.E_CONTRACT_VIOLATION, "query payload must carry view and params");
+  const view = reqNonEmptyStr(payload, "view", decodeOpts("query view"));
+  const params = reqObj(payload, "params", decodeOpts("query params"));
   const { record, frameJson } = await transportCall(endpoint, token, "query", { view, params: canonicalizeJcs(params) }, {});
-  if (isJcsObject(frameJson)) {
-    if (Array.isArray(frameJson["items"])) return frameJson["items"];
-    if (Array.isArray(frameJson["entities"])) return frameJson["entities"];
-  }
-  if (Array.isArray(record["renderEntities"])) return record["renderEntities"];
-  throw new FsTransportError(DiagCode.E_IO_UPSTREAM, "query response carries no items array");
+  if (isJcsObject(frameJson) && Array.isArray(frameJson["items"])) return frameJson["items"];
+  if (Array.isArray(record["render_entities"])) return record["render_entities"];
+  throw new FsDiagError(DiagCode.E_IO_UPSTREAM, "query response carries no items array");
 }
 
 export function createRpcInvoker(config: RpcClientConfig): RpcInvoker {
   const permitEnv = config.permitEnv ?? "CAPCLI_FS_PERMIT";
   const env = config.env ?? readEnvMap();
   const token = config.permitToken ?? env[permitEnv];
-  if (config.endpoint.length === 0) throw new FsTransportError(DiagCode.E_CONTRACT_VIOLATION, "rpc endpoint must be a non-empty address");
+  if (config.endpoint.length === 0) throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, "rpc endpoint must be a non-empty address");
   if (token === undefined || token.length === 0)
-    throw new FsTransportError(DiagCode.E_PERMIT_INVALID, `permit token missing: set ${permitEnv} or pass permitToken`);
+    throw new FsDiagError(DiagCode.E_PERMIT_INVALID, `permit token missing: set ${permitEnv} or pass permitToken`);
   return {
     async invoke(verb: RpcVerb, payload: JcsObject): Promise<unknown> {
       try {
@@ -133,8 +132,25 @@ export function createRpcInvoker(config: RpcClientConfig): RpcInvoker {
         const result = await invokeRpcControlVerb(config.endpoint, verb, payload, token);
         return result.data;
       } catch (error) {
-        throw asTransportError(error);
+        throw asFsDiagError(error);
       }
     },
   };
+}
+
+export async function fetchBundleSchema(
+  invoker: RpcInvoker,
+  filters: { readonly cellTypes?: readonly string[]; readonly views?: readonly string[] } = {},
+): Promise<BundleSchema> {
+  const payload: JcsObject = {
+    ...(filters.cellTypes !== undefined ? { cell_types: [...filters.cellTypes] } : {}),
+    ...(filters.views !== undefined ? { views: [...filters.views] } : {}),
+  };
+  let raw: unknown;
+  try {
+    raw = await invoker.invoke("bundle.schema", payload);
+  } catch (error) {
+    throw asFsDiagError(error);
+  }
+  return decodeBundleSchema(raw);
 }

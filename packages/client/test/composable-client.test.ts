@@ -1,8 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { type CapsResult, type VerbResult, buildTransportCommands } from "@capcli/protocol";
-import { parseShellInvocation } from "../src/cli-parse.core.js";
+import { parseArgv } from "../src/cli-parse.core.js";
 import { formatCapsResult, formatControlResult, formatSurfaceResult } from "../src/format.core.js";
-import { prepareMcpToolCall, transformMcpTools } from "../src/mcp-tools.core.js";
+import { prepareMcpToolCall, transformMcpTools } from "../src/mcp.wire.js";
+
+const runOf = (argv: readonly string[], opts?: { readonly allow_missing_required?: boolean }) => {
+  const action = parseArgv(argv, opts);
+  if (action.kind !== "run") throw new Error(`expected run, got ${action.kind}`);
+  return action.invocation;
+};
 
 const width = (text: string): number => text.length;
 
@@ -35,27 +41,27 @@ const caps: CapsResult = {
 };
 
 describe("client --module wiring", () => {
-  test("parseShellInvocation routes --module through protocol flag specs into ParsedCommand", () => {
-    const shell = parseShellInvocation(["status", "--caps", "--module", "kb"]);
-    expect(shell.wireArgs["module"]).toBe("kb");
+  test("runOf routes --module through protocol flag specs into ParsedCommand", () => {
+    const shell = runOf(["status", "--caps", "--module", "kb"]);
+    expect(shell.wire_args["module"]).toBe("kb");
     expect(shell.command.verb).toBe("status");
     if (shell.command.verb === "status") {
       expect(shell.command.options.caps).toBe(true);
       expect(shell.command.options.module).toBe("kb");
     }
-    const eq = parseShellInvocation(["status", "--caps", "--module=wf", "--format", "json"]);
-    expect(eq.wireArgs["module"]).toBe("wf");
+    const eq = runOf(["status", "--caps", "--module=wf", "--format", "json"]);
+    expect(eq.wire_args["module"]).toBe("wf");
     expect(eq.format).toBe("json");
-    const human = parseShellInvocation(["status", "--caps", "--module", "kb", "--format", "human"]);
+    const human = runOf(["status", "--caps", "--module", "kb", "--format", "human"]);
     expect(human.format).toBe("human");
-    const compact = parseShellInvocation(["status", "--caps", "--module", "kb", "--format", "compact"]);
+    const compact = runOf(["status", "--caps", "--module", "kb", "--format", "compact"]);
     expect(compact.format).toBe("compact");
   });
 
   test("--module without --caps and malformed module ids reject", () => {
-    expect(() => parseShellInvocation(["status", "--module", "kb"])).toThrow(/--module requires --caps/);
-    expect(() => parseShellInvocation(["status", "--caps", "--module", "kb__node"])).toThrow(/module id/);
-    expect(() => parseShellInvocation(["emit", "app.ping", "--module", "kb"])).toThrow(/--module/);
+    expect(() => runOf(["status", "--module", "kb"])).toThrow(/--module requires --caps/);
+    expect(() => runOf(["status", "--caps", "--module", "kb__node"])).toThrow(/module id/);
+    expect(() => runOf(["emit", "app.ping", "--module", "kb"])).toThrow(/--module/);
   });
 
   test("MCP status tool exposes module from the same flag table", () => {
@@ -78,13 +84,13 @@ describe("client --module wiring", () => {
     const result: VerbResult = {
       ok: true,
       verb: "status",
-      stateModified: false,
+      state_modified: false,
       data: {
         module_filter: "kb",
         modules: [{ id: "kb", cells_total: 2, exported_cells: 1, quarantined: 2, dlq: 1, ambiguous: 5 }],
       },
       presentation: { kind: "caps", value: caps },
-      nextCommand: "capcli status --caps",
+      next_command: "capcli status --caps",
     };
     expect(formatSurfaceResult(result, false, width)).toContain("modules (2)");
     const compact = formatControlResult(result, false, width);

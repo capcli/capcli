@@ -64,7 +64,7 @@ export default scenario("escrow_lifecycle_full")
 
     t.mockIo("stripe", "create_intent", { id: "pi_wh_1", client_secret: "sk_test_wh" });
     await t.emit("escrow_order:ord_wh.checkout_submitted", checkoutOrder("ord_wh", 12_000));
-    await t.drain({ holdIo: [["stripe", "capture"]] });
+    await t.drain({ hold_io: [["stripe", "capture"]] });
     const webhookBody = {
       id: "evt_wh_1",
       created: Math.floor(t.nowMs() / 1000),

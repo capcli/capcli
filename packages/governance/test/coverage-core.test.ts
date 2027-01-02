@@ -8,35 +8,30 @@ import {
   type SchemaNode,
   sortRecord,
 } from "@capcli/protocol";
-import {
-  assertBaseBundleCasCore,
-  assertQueuedApplyQuota,
-  buildApplyDecisionCore,
-  evaluateApplyGateMatrixCore,
-} from "../src/apply-gate.core.js";
-import { parseLoadResult, parseScenarioOutcomes } from "../src/bundler.core.js";
-import { emitContractsDtsCore } from "../src/contracts-dts.core.js";
-import { analyzeDeltaCore, diffGoldenNamesCore } from "../src/diff-delta.core.js";
-import { checkFixturesCore, checkPartitionAndIndexesCore } from "../src/graph-fixtures.core.js";
+import { assertBaseBundleCasCore, assertQueuedApplyQuota, buildApplyDecisionCore, evaluateApplyGateMatrixCore } from "../src/apply.wire.js";
+import { countCodeLoc, externalViewSourceId, isExternalViewSourcePath, parseCellPath } from "../src/bundle.core.js";
+import { emitContractsDtsCore } from "../src/bundle.core.js";
+import { parseLoadResult, parseScenarioOutcomes } from "../src/bundler.wire.js";
+import { toRegistryCell } from "../src/bundler.wire.js";
+import { analyzeDeltaCore, diffGoldenNamesCore } from "../src/diff.core.js";
+import { classifySchemaChangeCore, classifyViewChangeCore, diffTransitions, setDelta } from "../src/diff.core.js";
+import { checkFixturesCore, checkPartitionAndIndexesCore } from "../src/graph.core.js";
 import {
   checkExternalViewProvidersCore,
   checkPrefetchParamsCore,
   checkRefReachabilityCore,
   detectNearDuplicateCellsCore,
   goldenFixtureMapCore,
-  graphDiagCore,
-} from "../src/graph-refs.core.js";
-import { checkInternalSendersCore, checkRightsVsSendsCore } from "../src/graph-security.core.js";
+} from "../src/graph.core.js";
+import { checkInternalSendersCore, checkRightsVsSendsCore } from "../src/graph.core.js";
+import { diagCore } from "../src/modules.core.js";
 import {
   assertOpenApiServersSafeCore,
   assertOpenApiSsrfSafeCore,
   assertResourceEntityIdCore,
   parseOpenApiJsonCore,
-} from "../src/openapi-parse.core.js";
-import { toRegistryCell } from "../src/registry-mapper.core.js";
-import { classifySchemaChangeCore, classifyViewChangeCore, diffTransitions, setDelta } from "../src/schema-diff.core.js";
-import { countCodeLoc, externalViewSourceId, isExternalViewSourcePath, parseCellPath } from "../src/staging.core.js";
-import { assertViewTenantIsolationCore, buildViewTestParamsCore } from "../src/view-isolation.core.js";
+} from "../src/openapi.wire.js";
+import { assertViewTenantIsolationCore, buildViewTestParamsCore } from "../src/verify-views.wire.js";
 
 const strSchema: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
 const intSchema: SchemaNode = { kind: "primitive", primitive: "int", meta: {} };
@@ -209,7 +204,7 @@ describe("diff delta and graph checks", () => {
   });
   test("graph refs, fixtures, security", () => {
     const reg = registry({ order: richCell, user: cellEntry(), orders: cellEntry() });
-    expect(graphDiagCore(DiagCode.E_VERIFY_COMPILE, "boom").code).toBe(DiagCode.E_VERIFY_COMPILE);
+    expect(diagCore(DiagCode.E_VERIFY_COMPILE, "boom").code).toBe(DiagCode.E_VERIFY_COMPILE);
     expect(checkRefReachabilityCore(reg)).toEqual([]);
     expect(checkRefReachabilityCore(reg, true)).toEqual([]);
     expect(checkRefReachabilityCore(registry({ order: cellEntry({ refs: [{ path: "$.x", target_cell: "missing" }] }) }))).toMatchObject([
@@ -265,7 +260,7 @@ describe("diff delta and graph checks", () => {
         messages: { create: { schema: objSchema({ id: strSchema }), require_clean: true, transitions: [["init", "open"]] } },
         subscribes: {},
       },
-      fixtures: [{ name: "f1", golden: true, state: null, message: "create", payload: {}, expectEffects: [] }],
+      fixtures: [{ name: "f1", golden: true, state: null, message: "create", payload: {}, expect_effects: [] }],
     });
     expect(mapped.outbound_edges).toEqual(["user"]);
     expect(mapped.refs.length).toBe(2);

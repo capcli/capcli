@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ServerSupervisor, inImmediateTxn, initRuntimeMeta, openEngineStore } from "@capcli/engine";
+import { type ServerSupervisor, initRuntimeMeta, openEngineStore } from "@capcli/engine";
 import {
   CapcliDomainError,
   DEFAULT_SYSTEM_BLOBS,
@@ -14,8 +14,18 @@ import {
   type SchemaNode,
   canonicalizeJcs,
 } from "@capcli/protocol";
+import { type SqliteSession, openSqliteDatabase } from "@capcli/runtime";
 import { runDataVerb } from "../src/data.wire.js";
 import type { SurfaceContext } from "../src/surface.types.js";
+
+const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+  try {
+    db.session.transaction(() => fn(db.session));
+  } finally {
+    db.close();
+  }
+};
 
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
 const obj = (properties: Readonly<Record<string, SchemaNode>>, required: readonly string[]): SchemaNode => ({

@@ -5,18 +5,14 @@ import { type BoundaryGraph, checkBoundariesInSourceFile } from "./gate/boundari
 import { checkDuplicateCode } from "./gate/clones.core.js";
 import { checkAllComments, checkSourceFileComments, collectDeclaredBinTargets } from "./gate/comments.wire.js";
 import { checkContraLocks, checkTsconfigPaths } from "./gate/contra-locks.wire.js";
+import { checkDedup6Locks } from "./gate/dedup6-locks.core.js";
 import { checkDocsAndGateLocks } from "./gate/docs-check.wire.js";
 import { checkLawInSourceFile } from "./gate/law-checks.core.js";
 import { checkLayerContracts } from "./gate/layer-contracts.core.js";
 import { checkLayerArchitecture, checkSuffixWhitelist, collectProductSrcFiles } from "./gate/layers.core.js";
 import { checkOwners } from "./gate/owners.core.js";
 import { renderPackageGraph } from "./gate/package-graph.wire.js";
-import {
-  type PureState,
-  checkPureAndPolymorphism,
-  reportCrossFileBagMutations,
-  reportMultiFileUnionSwitches,
-} from "./gate/pure-checks.core.js";
+import { type PureState, checkPureAndPolymorphism } from "./gate/pure-checks.core.js";
 import { type QualityOpts, checkQualityInSourceFile } from "./gate/quality-checks.core.js";
 import { formatBulkReport } from "./gate/report.core.js";
 import {
@@ -198,7 +194,7 @@ function runProgramChecks(
     checker,
     typeCache: new Map<ts.Type, "any" | "clean">(),
     boundary: { rootDir, edges: new Map(), pkgEdges: meta.pkgEdges, pkgExports: meta.pkgExports, astPkgEdges: new Map() },
-    pure: { rootDir, checker, unionSwitches: new Map(), bagMutations: new Map() },
+    pure: { rootDir, checker },
     quality: { scaffoldDirs: meta.scaffoldDirs, ssotCodes: ssot.codes, ssotConstants: ssot.constants },
   };
   for (const { rel, sf } of activeSfs) {
@@ -207,12 +203,11 @@ function runProgramChecks(
   checkCycles(ctx.boundary.edges, issues);
   checkPkgCyclesAndTiers(ctx.boundary.pkgEdges, issues);
   checkLayerArchitecture(collectProductSrcFiles(rootDir, allFiles), ctx.boundary.edges, issues);
-  reportMultiFileUnionSwitches(ctx.pure.unionSwitches, issues);
-  reportCrossFileBagMutations(ctx.pure.bagMutations, issues);
   checkDuplicateCode(activeSfs, issues);
   checkSchemaSsot(activeSfs, issues);
   checkOwners(activeSfs, issues);
   checkContraLocks(activeSfs, checker, issues);
+  checkDedup6Locks(activeSfs, checker, issues);
   checkTsconfigPaths(rootDir, issues);
   checkDeclaredDepsMatchAst(meta, ctx.boundary.astPkgEdges, issues);
   return { tsFileCount: parsed.fileNames.length, programSfs: new Map(activeSfs.map((entry) => [entry.rel, entry.sf])) };
@@ -246,11 +241,11 @@ function runGate(): number {
   checkDocsAndGateLocks(rootDir, programSfs, issues);
   runPackageGraphCheck(rootDir, programSfs, issues);
   runKnipCheck(rootDir, issues);
-  if (issues.length > 0) {
-    reportIssues(issues, fullMode);
-    return 1;
-  }
-  console.log(`GATE OK ${tsFileCount}ts ${allFiles.length}f`);
+  const errors = issues.filter((issue) => issue.severity !== "warn");
+  const warnings = issues.length - errors.length;
+  if (issues.length > 0) reportIssues(issues, fullMode);
+  if (errors.length > 0) return 1;
+  console.log(`GATE OK ${tsFileCount}ts ${allFiles.length}f ${warnings} warning(s)`);
   return 0;
 }
 

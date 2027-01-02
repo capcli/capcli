@@ -2,11 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initRuntimeMeta, openEngineStore, withTableOwnerDb } from "@capcli/engine";
+import { initRuntimeMeta, openEngineStore } from "@capcli/engine";
 import { canonicalizeJcs, parseSystemManifest } from "@capcli/protocol";
 import { generateEd25519KeyPairSync } from "@capcli/runtime";
+import { insertPendingApply, refreshPendingApplyBase, transitionPendingApply } from "../src/apply.wire.js";
 import { buildBundleMetadata, loadStagedBundle, materializeStagedBundle, signStagedBundle } from "../src/bundle.wire.js";
-import { insertPendingApply, refreshPendingApplyBase, transitionPendingApply } from "../src/pending-apply.wire.js";
 import { proveViewEntryCore } from "../src/sql-proof.core.js";
 
 const enc = new TextEncoder();
@@ -131,19 +131,13 @@ describe("bundle byte integrity", () => {
         created_at: 1,
         status: "pending" as const,
       };
-      withTableOwnerDb(store, "pending_applies", "rw", (db) => insertPendingApply(db, row, 1));
-      const refreshed = withTableOwnerDb(store, "pending_applies", "rw", (db) =>
-        refreshPendingApplyBase(db, "pending_x", "c".repeat(64), 2),
-      );
+      insertPendingApply(store, row, 1);
+      const refreshed = refreshPendingApplyBase(store, "pending_x", "c".repeat(64), 2);
       expect(refreshed.base_bundle_sha).toBe("c".repeat(64));
       expect(refreshed.created_at).toBe(2);
-      withTableOwnerDb(store, "pending_applies", "rw", (db) => transitionPendingApply(db, "pending_x", "rejected", 3));
-      expect(() => withTableOwnerDb(store, "pending_applies", "rw", (db) => refreshPendingApplyBase(db, "pending_x", null, 4))).toThrow(
-        "is not pending",
-      );
-      expect(() => withTableOwnerDb(store, "pending_applies", "rw", (db) => refreshPendingApplyBase(db, "pending_x", null, -1))).toThrow(
-        "now_ms",
-      );
+      transitionPendingApply(store, "pending_x", "rejected", 3);
+      expect(() => refreshPendingApplyBase(store, "pending_x", null, 4)).toThrow("is not pending");
+      expect(() => refreshPendingApplyBase(store, "pending_x", null, -1)).toThrow("now_ms");
     } finally {
       store.close();
       rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

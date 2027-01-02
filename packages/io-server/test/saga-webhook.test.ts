@@ -3,19 +3,10 @@ import { createHmac } from "node:crypto";
 import { createConnection } from "node:net";
 import { sha256Hex } from "@capcli/runtime";
 import { resolveIoTargetUrlCore } from "../src/io.core.js";
-import { startWebhookHttpServer } from "../src/webhook-http.wire.js";
-import { buildWebhookSignaturePayloadCore, deriveWebhookDedupKeyCore, isWebhookJsonContentTypeCore } from "../src/webhook-parse.core.js";
-import { type WebhookCryptoDeps, assertWebhookSignature } from "../src/webhook-verify.wire.js";
+import { buildWebhookSignaturePayloadCore, deriveWebhookDedupKeyCore, isWebhookJsonContentTypeCore } from "../src/webhook.wire.js";
+import { assertWebhookSignature, startWebhookHttpServer } from "../src/webhook.wire.js";
 
 describe("webhook ingress law", () => {
-  const cryptoDeps: WebhookCryptoDeps = {
-    hmacSha256Hex: (key, message) => createHmac("sha256", key).update(message).digest("hex"),
-    hmacSha256Bytes: (key, message) => new Uint8Array(createHmac("sha256", Buffer.from(key)).update(message).digest()),
-    timingSafeEqBuf: (a, b) => a.length === b.length && a.every((v, i) => v === b[i]),
-    decodeBase64: (encoded) => new Uint8Array(Buffer.from(encoded, "base64")),
-    decodeHex: (encoded) => new Uint8Array(Buffer.from(encoded, "hex")),
-    verify_ed25519_sig: () => Promise.resolve(false),
-  };
   const stripeHeaders = (ts: number, body: string, secret: string): Record<string, string> => ({
     "content-type": "application/json",
     "stripe-signature": `t=${ts},v1=${createHmac("sha256", secret).update(`${ts}.${body}`).digest("hex")}`,
@@ -35,7 +26,6 @@ describe("webhook ingress law", () => {
           secrets: ["whsec_x"],
           toleranceSeconds: 300,
           nowMs,
-          deps: cryptoDeps,
         }),
       ).resolves.toBeUndefined();
     }
@@ -50,7 +40,6 @@ describe("webhook ingress law", () => {
           secrets: ["whsec_x"],
           toleranceSeconds: 300,
           nowMs,
-          deps: cryptoDeps,
         }),
       ).rejects.toThrow("webhook timestamp outside tolerance");
     }
@@ -72,7 +61,6 @@ describe("webhook ingress law", () => {
               secrets: ["whsec_x"],
               toleranceSeconds: 300,
               nowMs: clientMs + delayMs,
-              deps: cryptoDeps,
             }),
           ).resolves.toBeUndefined();
         }
@@ -87,7 +75,6 @@ describe("webhook ingress law", () => {
               secrets: ["whsec_x"],
               toleranceSeconds: 300,
               nowMs: clientMs + delayMs,
-              deps: cryptoDeps,
             }),
           ).rejects.toThrow("webhook timestamp outside tolerance");
         }
@@ -122,10 +109,6 @@ describe("webhook ingress law", () => {
 });
 
 describe("webhook server metrics and bind policy", () => {
-  const deps = {
-    readCappedStream: async (stream: ReadableStream<Uint8Array> | null) => new Uint8Array(await new Response(stream).arrayBuffer()),
-    nowMs: () => 1_000,
-  };
   const onWebhook = () => Promise.resolve({ http_status: 202 as const });
   test("non-loopback metrics require bearer; loopback metrics are open", async () => {
     const server = await startWebhookHttpServer({
@@ -133,7 +116,6 @@ describe("webhook server metrics and bind policy", () => {
       onWebhook,
       onMetrics: () => "metric 1\n",
       getMaxWebhookBytes: () => 1024,
-      deps,
       opts: {
         allow_plaintext_non_loopback: true,
         metrics_token: "metrics-secret",
@@ -153,7 +135,6 @@ describe("webhook server metrics and bind policy", () => {
       onWebhook,
       onMetrics: () => "metric 2\n",
       getMaxWebhookBytes: () => 1024,
-      deps,
     });
     try {
       expect((await fetch(`http://${loopback.addr}/metrics`)).status).toBe(200);
@@ -163,10 +144,10 @@ describe("webhook server metrics and bind policy", () => {
   });
   test("plaintext non-loopback and https without TLS are refused", async () => {
     await expect(
-      startWebhookHttpServer({ addr: "0.0.0.0:0", onWebhook, onMetrics: () => "", getMaxWebhookBytes: () => 1024, deps }),
+      startWebhookHttpServer({ addr: "0.0.0.0:0", onWebhook, onMetrics: () => "", getMaxWebhookBytes: () => 1024 }),
     ).rejects.toThrow("refusing plaintext non-loopback webhook bind");
     await expect(
-      startWebhookHttpServer({ addr: "https://127.0.0.1:0", onWebhook, onMetrics: () => "", getMaxWebhookBytes: () => 1024, deps }),
+      startWebhookHttpServer({ addr: "https://127.0.0.1:0", onWebhook, onMetrics: () => "", getMaxWebhookBytes: () => 1024 }),
     ).rejects.toThrow("requires TLS");
   });
 });
@@ -182,10 +163,6 @@ describe("io https_only and registry root_only", () => {
 });
 
 describe("webhook and metrics host, origin, and bearer grammar", () => {
-  const deps = {
-    readCappedStream: async (stream: ReadableStream<Uint8Array> | null) => new Uint8Array(await new Response(stream).arrayBuffer()),
-    nowMs: () => 1_000,
-  };
   const rawStatus = (port: number, request: string): Promise<number> =>
     new Promise((resolve, reject) => {
       const socket = createConnection(port, "127.0.0.1", () => socket.write(request));
@@ -206,7 +183,6 @@ describe("webhook and metrics host, origin, and bearer grammar", () => {
       },
       onMetrics: () => "metric 1\n",
       getMaxWebhookBytes: () => 1024,
-      deps,
       opts: { metrics_token: "metrics-secret" },
     });
     try {

@@ -5,9 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodeUtf8, parseManifestAnchorCore, utf8Bytes } from "@capcli/protocol";
 
-import { startHttpServerWithDeps } from "../src/http-server.adapter.js";
+import { startHttpServer } from "../src/http-server.adapter.js";
 import {
-  collectCappedBytes,
   connectSocket,
   createSocketWriter,
   ensureDir,
@@ -24,7 +23,7 @@ import {
   sha256Bytes,
   startPolicyHttpServer,
   verifyAnchoredDirectory,
-  walkWorktreeEntries,
+  walkArchiveEntries,
   whichExecutable,
 } from "../src/index.js";
 
@@ -245,9 +244,8 @@ const statusOf = (raw: string): number => Number(/HTTP\/1\.1 (\d+)/.exec(raw)?.[
 
 describe("bun http server", () => {
   test("handler throw, HEAD, oversize formatted 413, expect-continue", async () => {
-    const server = startHttpServerWithDeps(
-      collectCappedBytes,
-      { hostname: "127.0.0.1", port: 0, maxBodyBytes: 64 },
+    const server = startHttpServer(
+      { hostname: "127.0.0.1", port: 0, max_body_bytes: 64 },
       async (req) => {
         if (req.path === "/boom") throw new Error("handler boom");
         return { status: 200, headers: { "content-type": "text/plain" }, body: utf8Bytes(`path=${req.path}`) };
@@ -280,7 +278,7 @@ describe("bun http server", () => {
   });
   test("streaming chunked overflow is capped mid-stream with formatted 413", async () => {
     const server = startPolicyHttpServer(
-      { hostname: "127.0.0.1", port: 0, maxBodyBytes: 64 },
+      { hostname: "127.0.0.1", port: 0, max_body_bytes: 64 },
       async () => ({ status: 200, headers: {}, body: utf8Bytes("unreachable") }),
       formatHttpErrorJson,
     );
@@ -303,7 +301,7 @@ describe("bun http server", () => {
   });
   test("saturation rejects extra in-flight requests with 503", async () => {
     const server = startPolicyHttpServer(
-      { hostname: "127.0.0.1", port: 0, maxConnections: 1 },
+      { hostname: "127.0.0.1", port: 0, max_connections: 1 },
       async () => {
         await sleep(300);
         return { status: 200, headers: {}, body: utf8Bytes("slow") };
@@ -328,7 +326,7 @@ describe("bun http server", () => {
   });
   test("malformed chunked, CL+TE smuggling, bare LF, dup/absent host, oversized headers rejected", async () => {
     const server = startPolicyHttpServer(
-      { hostname: "127.0.0.1", port: 0, maxBodyBytes: 1024 },
+      { hostname: "127.0.0.1", port: 0, max_body_bytes: 1024 },
       async () => ({ status: 200, headers: {}, body: utf8Bytes("ok") }),
       formatHttpErrorJson,
     );
@@ -362,9 +360,8 @@ describe("bun http server", () => {
   });
   test("slow drip body hits idle timeout with 408 and handler never runs", async () => {
     let handled = false;
-    const server = startHttpServerWithDeps(
-      collectCappedBytes,
-      { hostname: "127.0.0.1", port: 0, maxBodyBytes: 1024, idleTimeoutMs: 300 },
+    const server = startHttpServer(
+      { hostname: "127.0.0.1", port: 0, max_body_bytes: 1024, idle_timeout_ms: 300 },
       async () => {
         handled = true;
         return { status: 200, headers: {}, body: utf8Bytes("ok") };
@@ -461,9 +458,8 @@ describe("policy http server", () => {
 
 describe("pinned http request", () => {
   test("loopback round trip via injected lookup and rejections", async () => {
-    const server = startHttpServerWithDeps(
-      collectCappedBytes,
-      { hostname: "127.0.0.1", port: 0, maxBodyBytes: 4096 },
+    const server = startHttpServer(
+      { hostname: "127.0.0.1", port: 0, max_body_bytes: 4096 },
       async (req) => ({
         status: 201,
         headers: { "x-echo": req.path },
@@ -553,7 +549,7 @@ describe("manifest anchor, module loader, worktree", () => {
     writeFileSync(join(dir, "manifest.json"), manifestText);
     const manifestSha = sha256Bytes(utf8Bytes(manifestText));
     expect(verifyAnchoredDirectory(dir, manifestSha, "1.0.0")).toEqual(manifest.files);
-    expect(parseManifestAnchorCore(manifestText, { label: "anchored directory", expectedVersion: "1.0.0" }).version).toBe("1.0.0");
+    expect(parseManifestAnchorCore(manifestText, { label: "anchored directory", expected_version: "1.0.0" }).version).toBe("1.0.0");
     expect(() => verifyAnchoredDirectory(dir, "0".repeat(64))).toThrow("mismatch");
     const empty = makeDir();
     expect(() => verifyAnchoredDirectory(empty, manifestSha)).toThrow("manifest.json missing");
@@ -579,16 +575,16 @@ describe("manifest anchor, module loader, worktree", () => {
     expect(resolvePkgRoot(null, "my-pkg")).toBeNull();
     expect(resolvePkgRoot("/$bunfs/root/index.js", "my-pkg")).toBeNull();
   });
-  test("walkWorktreeEntries caps and confined text", () => {
+  test("walkArchiveEntries caps and confined text", () => {
     const dir = makeDir();
     writeFileSync(join(dir, "a.txt"), "alpha");
     writeFileSync(join(dir, "b.txt"), "beta!");
     mkdirSync(join(dir, "node_modules"));
     writeFileSync(join(dir, "node_modules", "dep.js"), "dep");
-    const entries = walkWorktreeEntries(dir);
+    const entries = walkArchiveEntries(dir);
     expect(entries.map((e) => e.path).sort()).toEqual(["a.txt", "b.txt"]);
-    expect(walkWorktreeEntries(dir, { maxFiles: 1 }).length).toBe(1);
-    expect(() => walkWorktreeEntries(dir, { maxBytes: 6 })).toThrow("exceeded 6 bytes");
+    expect(walkArchiveEntries(dir, { maxFiles: 1 }).length).toBe(1);
+    expect(() => walkArchiveEntries(dir, { maxBytes: 6 })).toThrow("exceeded 6 bytes");
     expect(decodeUtf8(readConfinedBytes(dir, "a.txt", 100))).toBe("alpha");
   });
 });

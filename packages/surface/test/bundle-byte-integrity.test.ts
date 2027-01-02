@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerSupervisor } from "@capcli/engine";
-import { readLatestBundleSha } from "../src/bundle.wire.js";
-import { restartBundlePeers } from "../src/daemon-loop.wire.js";
+import { restartBundlePeers } from "../src/daemon-runtime.wire.js";
+import { readLatestBundleSha } from "../src/data.wire.js";
 
 describe("surface bundle byte integrity", () => {
   test("readLatestBundleSha ignores mtime: touched old bundle does not become latest", () => {

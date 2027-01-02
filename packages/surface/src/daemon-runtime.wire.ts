@@ -1,139 +1,48 @@
 import {
   type EngineStore,
+  type MirrorBinding,
+  type MirrorTarget,
+  type S3Deps,
+  type ServerSupervisor,
   assertEnvMatch,
   assertInstanceConfigNoDrift,
   claimMirrorOnBoot,
   clearHeartbeat,
   disableWalAutocheckpoint,
+  flushMirrorCheckpoint,
   openEngineStore,
   readActiveBundle,
-  readActiveRegistry,
-  readEngineMetricsSnapshot,
   readInstanceConfig,
   readRuntimeMeta,
+  readS3CredentialsFromEnv,
+  refreshMirrorHeartbeat,
+  runDispatchTick,
+  runLifecycleSweep,
+  shipMirrorForWrite,
+  shipWalChunks,
+  touchHeartbeat,
 } from "@capcli/engine";
-import { loadStagedBundle } from "@capcli/governance";
+import type { RuntimeSnapshot } from "@capcli/governance";
 import {
-  DEFAULT_SYSTEM_LIMITS,
+  type CapcliVerb,
+  type CaughtFailure,
   DiagCode,
+  FROZEN_LIMITS,
   type MirrorLease,
-  type RegistryJson,
-  type ResolvedViewSpec,
+  type ResourceSpec,
   type Semaphore,
-  type ViewSpec,
+  type ServerConfig,
+  type VerbResult,
   type WebhookEntry,
-  type WebhookServerHandle,
-  createCapcliError,
-  decodeUtf8,
-  objectEntries,
-  objectValues,
+  assertMirrorUri,
   parseRootConfig,
-  parseSignalTarget,
 } from "@capcli/protocol";
-import { fileExists, joinPath, nowMs, readOptionalTextFile, resolveCanonicalPath, writeTextFile } from "@capcli/runtime";
-import { buildViewDefinition } from "@capcli/sql-view-server";
-import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core.js";
-import { materializeEmbeddedSdk } from "./materialize.wire.js";
-import { renderPrometheusMetrics } from "./metrics.core.js";
-import { type MirrorController, createS3Deps } from "./mirror-controller.wire.js";
-import { flushMirrorOnStop } from "./mirror-sync.wire.js";
-import { hydrateBundleDir } from "./store.wire.js";
-import type { DaemonHandle, DaemonStartOptions, RuntimeSnapshot } from "./surface.types.js";
-
-function webhookEntriesOf(registry: RegistryJson | null): readonly WebhookEntry[] {
-  const entries: WebhookEntry[] = [];
-  for (const res of objectValues(registry?.resources ?? {})) {
-    if (res.webhook === undefined) continue;
-    const parsed = parseSignalTarget(res.webhook.target);
-    const msgSpec = parsed.kind === "cell" ? registry?.cells[parsed.cellId]?.messages[parsed.msgName] : undefined;
-    if (msgSpec !== undefined) entries.push({ resource: res, target_schema: msgSpec.schema, require_clean: msgSpec.require_clean });
-  }
-  return entries;
-}
-
-function viewDefsOf(
-  registryViews: Readonly<Record<string, ViewSpec>>,
-  cellJsFiles: Readonly<Record<string, Uint8Array>>,
-): Readonly<Record<string, ResolvedViewSpec>> {
-  const defs: Record<string, ResolvedViewSpec> = {};
-  for (const [viewId, entry] of objectEntries(registryViews)) {
-    const bundleSql = cellJsFiles[`views/${viewId}.sql`];
-    if (bundleSql !== undefined && bundleSql.byteLength > 0) {
-      defs[viewId] = buildViewDefinition(viewId, decodeUtf8(bundleSql), entry);
-    } else if (isDefaultViewIdCore(viewId)) {
-      defs[viewId] = buildViewDefinition(viewId, getDefaultViewsSqlCore()[viewId], entry);
-    } else {
-      throw createCapcliError({
-        code: DiagCode.E_SCHEMA_DRIFT,
-        remedy: `active bundle view ${viewId} has no verified views/${viewId}.sql; refusing disk fallback`,
-        culprit: "engine",
-      });
-    }
-  }
-  for (const viewId of Object.keys(getDefaultViewsSqlCore())) {
-    if (defs[viewId] !== undefined || !isDefaultViewIdCore(viewId)) continue;
-    defs[viewId] = buildViewDefinition(viewId, getDefaultViewsSqlCore()[viewId], getDefaultViewEntryCore(viewId));
-  }
-  return defs;
-}
-
-export function loadRuntimeSnapshot(
-  store: EngineStore,
-  stateDir: string,
-  opts?: { readonly hydrate?: boolean | undefined },
-): RuntimeSnapshot {
-  const instance = readInstanceConfig(store);
-  const journalArchiveDir = instance.journal_archive_mode === "archive" ? `${stateDir}/private/archive` : null;
-  const { meta, bundle } = readActiveBundle(store);
-  const activeBundleSha = meta.active_bundle_sha !== null && bundle !== null ? meta.active_bundle_sha : null;
-  if (activeBundleSha !== null && opts?.hydrate !== false)
-    hydrateBundleDir(store, activeBundleSha, `${stateDir}/public/bundles/${activeBundleSha}`);
-  const registry = activeBundleSha !== null ? readActiveRegistry(store) : null;
-  const staged = activeBundleSha === null ? null : loadStagedBundle(joinPath(stateDir, "public", "bundles"), activeBundleSha, instance.env);
-  const resources = registry?.resources ?? {};
-  return {
-    activeBundleSha: registry === null ? null : activeBundleSha,
-    journalArchiveDir,
-    instance,
-    endpoints: instance.endpoints,
-    simMode: instance.sim.mode,
-    env: instance.env,
-    resources,
-    maxWorkers: instance.max_workers,
-    limits: registry?.limits ?? DEFAULT_SYSTEM_LIMITS,
-    vaultBackend: instance.vault.backend,
-    vaultRefs: objectValues(resources).flatMap((res) => res.vault_refs ?? []),
-    webhooks: webhookEntriesOf(registry),
-    viewDefs: viewDefsOf(registry?.views ?? {}, staged?.cell_js_files ?? {}),
-    dbPath: store.dbPath,
-  };
-}
-
-export function loadRuntimeSnapshotFromStateDir(stateDir: string): RuntimeSnapshot {
-  const store = openEngineStore(joinPath(stateDir, "private", "capcli.db"), { kind: "readonly", stateDir });
-  try {
-    return loadRuntimeSnapshot(store, stateDir, { hydrate: false });
-  } finally {
-    store.close();
-  }
-}
-
-export function renderReadonlySvcMetrics(dbPath: string): string {
-  if (!fileExists(dbPath))
-    throw createCapcliError({
-      code: DiagCode.E_IO_UPSTREAM,
-      remedy: `svc metrics snapshot unavailable: daemon store ${dbPath} does not exist; run capcli init and capcli up`,
-      culprit: "engine",
-      retryable: true,
-      nextCommand: "capcli up",
-    });
-  const store = openEngineStore(dbPath, { kind: "readonly" });
-  try {
-    return renderPrometheusMetrics(readEngineMetricsSnapshot(store));
-  } finally {
-    store.close();
-  }
-}
+import { afterMs, nowMs, readEnvVar, readOptionalTextFile, resolveCanonicalPath, writeStderrJsonLog, writeTextFile } from "@capcli/runtime";
+import { materializeEmbeddedSdk } from "./assets.wire.js";
+import { fail, resolveMirrorUriCore, verbOk } from "./policy.core.js";
+import { engineOptionsFor } from "./rpc.wire.js";
+import type { DaemonHandle, DaemonStartOptions } from "./surface.types.js";
+import { classifySyncError } from "./sync.core.js";
 
 export async function bootDaemonStore(
   store: EngineStore,
@@ -185,14 +94,14 @@ interface DaemonHandleInput {
   readonly rpcStop: () => Promise<void>;
   readonly stopLoop: () => void;
   readonly waitActive: () => Promise<void>;
-  readonly webhookRef: { current: WebhookServerHandle | undefined };
+  readonly stopWebhooks: () => Promise<void>;
   readonly mirrorUri: string | undefined;
   readonly mirror: MirrorController;
   readonly withMirrorLock: Semaphore["run"];
 }
 
 export function createDaemonHandle(input: DaemonHandleInput): DaemonHandle {
-  const { store, activeStore, rpcEndpoint, webhookAddr, rpcStop, stopLoop, waitActive, webhookRef, mirrorUri, mirror, withMirrorLock } =
+  const { store, activeStore, rpcEndpoint, webhookAddr, rpcStop, stopLoop, waitActive, stopWebhooks, mirrorUri, mirror, withMirrorLock } =
     input;
   const { promise: stoppedPromise, resolve: resolveStopped } = Promise.withResolvers<void>();
   let stopped = false;
@@ -214,7 +123,7 @@ export function createDaemonHandle(input: DaemonHandleInput): DaemonHandle {
         await flushMirrorOnStop(activeStore, mirrorUri, mirror, withMirrorLock);
       } finally {
         try {
-          await webhookRef.current?.stop();
+          await stopWebhooks();
         } finally {
           closeDaemonStoreQuietly(store, activeStore);
           resolveStopped();
@@ -223,11 +132,7 @@ export function createDaemonHandle(input: DaemonHandleInput): DaemonHandle {
       const failure = mirror.failure();
       if (failure !== undefined) {
         const msg = failure.kind === "capcli" ? failure.diagnostic.remedy : failure.message;
-        throw createCapcliError({
-          code: failure.kind === "capcli" ? failure.diagnostic.code : DiagCode.E_IO_UPSTREAM,
-          remedy: msg,
-          culprit: "engine",
-        });
+        fail(failure.kind === "capcli" ? failure.diagnostic.code : DiagCode.E_IO_UPSTREAM, msg, { culprit: "engine" });
       }
       if (tickErr !== undefined) throw tickErr;
     },
@@ -243,4 +148,339 @@ export function prepareDaemonBoot(
   const prevHeartbeatTs = readRuntimeMeta(store).heartbeat_ts;
   assertInstanceConfigNoDrift(store, opts.stateDir);
   return { prevHeartbeatTs, mirrorUri, effectiveOpts: { ...opts, mirrorUri } };
+}
+
+export async function restartBundlePeers(supervisor: ServerSupervisor, servers: readonly ServerConfig[]): Promise<void> {
+  const ids = ["io", "sql_view", ...servers.map((server) => server.id)];
+  const failures: string[] = [];
+  for (const id of [...new Set(ids)]) {
+    if (supervisor.serverConfig(id) === undefined) continue;
+    try {
+      await supervisor.restartServer(id);
+    } catch (err) {
+      failures.push(`${id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (failures.length > 0)
+    fail(DiagCode.E_IO_UPSTREAM, `bundle peer restart failed: ${failures.join("; ")}`, { culprit: "engine", retryable: true });
+}
+
+interface DaemonLoopInput {
+  readonly activeStore: EngineStore;
+  readonly supervisor?: ServerSupervisor | undefined;
+  readonly opts: DaemonStartOptions;
+  readonly bundlesDir: string;
+  readonly journalArchiveDir: string | null;
+  readonly initialBundleSha: string | null;
+  readonly initialResources: Readonly<Record<string, ResourceSpec>>;
+  readonly mirror: MirrorController;
+  readonly withMirrorLock: Semaphore["run"];
+  readonly reloadRuntime: () => RuntimeSnapshot;
+  readonly onReloadWebhooks: (entries: readonly WebhookEntry[]) => Promise<void>;
+  readonly onFatal: () => void;
+}
+
+interface RetryBackoff {
+  readonly sha: () => string | null;
+  readonly due: (sha: string | null, now: number) => boolean;
+  readonly arm: (sha: string | null) => void;
+  readonly fail: (now: number, event: string, err: unknown) => void;
+}
+
+const MAX_RETRY_ATTEMPTS = 5;
+
+function createRetryBackoff(): RetryBackoff {
+  const state: { sha: string | null; attempts: number; nextAt: number } = { sha: null, attempts: 0, nextAt: 0 };
+  return {
+    sha: () => state.sha,
+    due: (sha, now) => state.sha !== sha || (state.attempts < MAX_RETRY_ATTEMPTS && now >= state.nextAt),
+    arm: (sha) => {
+      state.sha = sha;
+      state.attempts = 0;
+      state.nextAt = 0;
+    },
+    fail: (now, event, err) => {
+      state.attempts += 1;
+      state.nextAt = now + Math.min(30_000, 1_000 * 2 ** state.attempts);
+      writeStderrJsonLog(event, { attempts: state.attempts, message: err instanceof Error ? err.message : String(err) });
+    },
+  };
+}
+
+interface LoopRuntime {
+  bundleSha: string | null;
+  resources: Readonly<Record<string, ResourceSpec>>;
+  activeTick: Promise<void>;
+}
+
+async function attemptBundleReload(
+  input: DaemonLoopInput,
+  rt: LoopRuntime,
+  bundleReload: RetryBackoff,
+  peerRestart: RetryBackoff,
+  currSha: string | null,
+  now: number,
+): Promise<void> {
+  if (currSha === rt.bundleSha || !bundleReload.due(currSha, now)) return;
+  if (bundleReload.sha() !== currSha) bundleReload.arm(currSha);
+  try {
+    const reloaded = input.reloadRuntime();
+    rt.bundleSha = reloaded.activeBundleSha;
+    rt.resources = reloaded.resources;
+    peerRestart.arm(reloaded.activeBundleSha);
+    await input.onReloadWebhooks(reloaded.webhooks);
+    bundleReload.arm(null);
+  } catch (err) {
+    bundleReload.fail(now, "daemon_bundle_reload_error", err);
+  }
+}
+
+async function attemptPeerRestart(input: DaemonLoopInput, peerRestart: RetryBackoff, now: number): Promise<void> {
+  const sha = peerRestart.sha();
+  if (input.supervisor === undefined || sha === null) return;
+  if (!peerRestart.due(sha, now)) return;
+  try {
+    await restartBundlePeers(input.supervisor, readInstanceConfig(input.activeStore).servers);
+    peerRestart.arm(null);
+  } catch (err) {
+    peerRestart.fail(now, "daemon_peer_restart_error", err);
+  }
+}
+
+export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => void; readonly waitActive: () => Promise<void> } {
+  const {
+    activeStore,
+    supervisor,
+    opts,
+    bundlesDir,
+    journalArchiveDir,
+    initialBundleSha,
+    initialResources,
+    mirror,
+    withMirrorLock,
+    onFatal,
+  } = input;
+  if (opts.recovery === true) {
+    return { stop: () => undefined, waitActive: () => Promise.resolve() };
+  }
+  let lastHeartbeat = 0;
+  let lastConfigSync = 0;
+  let lastSweep = 0;
+  let driftFatal = false;
+  const peerRestart = createRetryBackoff();
+  const bundleReload = createRetryBackoff();
+  const rt: LoopRuntime = { bundleSha: initialBundleSha, resources: initialResources, activeTick: Promise.resolve() };
+  const stopTimer = startDispatchInterval(
+    async (now) => {
+      const tick = (async () => {
+        if (now - lastConfigSync >= 5000) {
+          lastConfigSync = now;
+          try {
+            assertInstanceConfigNoDrift(activeStore, opts.stateDir);
+          } catch (err) {
+            writeStderrJsonLog("instance_config_drift", {
+              message: err instanceof Error ? err.message : String(err),
+            });
+            if (!driftFatal) {
+              driftFatal = true;
+              onFatal();
+            }
+          }
+        }
+        const currSha = readRuntimeMeta(activeStore).active_bundle_sha;
+        await attemptBundleReload(input, rt, bundleReload, peerRestart, currSha, now);
+        await attemptPeerRestart(input, peerRestart, now);
+        const bundleDir = rt.bundleSha !== null ? `${bundlesDir}/${rt.bundleSha}` : bundlesDir;
+        const mirrorUri = opts.mirrorUri;
+        const activeMirror = () => mirror.activeMirror(mirrorUri);
+        await runDispatchTick(
+          activeStore,
+          bundleDir,
+          now,
+          undefined,
+          engineOptionsFor(activeStore, opts.stateDir, supervisor, activeMirror()),
+        );
+        if (mirrorUri !== undefined && mirror.lease() !== undefined) {
+          await withMirrorLock(async () => {
+            let lease = mirror.lease();
+            if (lease === undefined) return;
+            lease = await shipWalChunks({ uri: mirrorUri }, activeStore.dbPath, lease, now, mirror.s3Deps());
+            if (lease.head.wal_bytes >= FROZEN_LIMITS.WAL_CHECKPOINT_TARGET_BYTES)
+              lease = await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.dbPath, lease, now, mirror.s3Deps());
+            if (now - lastHeartbeat >= FROZEN_LIMITS.MIRROR_HEARTBEAT_MS) {
+              lease = await refreshMirrorHeartbeat({ uri: mirrorUri }, lease, now, mirror.s3Deps());
+              lastHeartbeat = now;
+            }
+            mirror.setLease(lease);
+          });
+        }
+        if (now - lastSweep >= 60_000) {
+          if (mirrorUri !== undefined && mirror.lease() !== undefined) {
+            await withMirrorLock(async () => {
+              await runLifecycleSweep(activeStore, now, journalArchiveDir, activeMirror());
+            });
+          } else {
+            await runLifecycleSweep(activeStore, now, journalArchiveDir);
+          }
+          lastSweep = now;
+        }
+      })();
+      Object.assign(rt, { activeTick: tick });
+      await tick;
+    },
+    FROZEN_LIMITS.DISPATCH_INTERVAL_MS,
+    (failure) => {
+      mirror.recordFailure(failure);
+      writeStderrJsonLog("daemon_tick_error", {
+        code: failure.kind === "capcli" ? failure.diagnostic.code : failure.kind,
+        message: failure.kind === "capcli" ? failure.diagnostic.remedy : failure.message,
+      });
+      if (isFatalMirrorFailure(failure)) onFatal();
+    },
+  );
+  const stopHeartbeat = startDispatchInterval(
+    async (now) => {
+      touchHeartbeat(activeStore, now);
+    },
+    1_000,
+    (failure) => {
+      writeStderrJsonLog("daemon_heartbeat_error", { message: failure.kind === "capcli" ? failure.diagnostic.remedy : failure.message });
+    },
+  );
+  return {
+    stop: () => {
+      stopHeartbeat();
+      stopTimer();
+    },
+    waitActive: () => rt.activeTick,
+  };
+}
+
+export interface MirrorController {
+  readonly lease: () => MirrorLease | undefined;
+  readonly failure: () => CaughtFailure | undefined;
+  readonly setLease: (lease: MirrorLease) => void;
+  readonly adoptLease: (lease: MirrorLease | undefined) => void;
+  readonly recordFailure: (failure: CaughtFailure) => void;
+  readonly s3Deps: () => S3Deps;
+  readonly target: (mirrorUri: string) => MirrorTarget;
+  readonly activeMirror: (mirrorUri: string | undefined) => MirrorBinding | undefined;
+  readonly hasFatalFailure: () => boolean;
+}
+
+export function isFatalMirrorFailure(failure: CaughtFailure | undefined): boolean {
+  if (failure === undefined || failure.kind !== "capcli") return false;
+  return failure.diagnostic.code === DiagCode.E_MIRROR_FENCED || failure.diagnostic.code === DiagCode.E_MIRROR_IO;
+}
+
+export function createS3Deps(): S3Deps {
+  return { credentials: readS3CredentialsFromEnv(), nowMs };
+}
+
+export function createMirrorController(initialLease: MirrorLease | undefined): MirrorController {
+  const state: { lease: MirrorLease | undefined; failure: CaughtFailure | undefined; s3: S3Deps | undefined } = {
+    lease: initialLease,
+    failure: undefined,
+    s3: undefined,
+  };
+  const s3Deps = (): S3Deps => {
+    if (state.s3 === undefined) state.s3 = createS3Deps();
+    return state.s3;
+  };
+  const setLease = (lease: MirrorLease): void => {
+    state.lease = lease;
+  };
+  return {
+    lease: () => state.lease,
+    failure: () => state.failure,
+    setLease,
+    adoptLease: (lease) => {
+      if (lease !== undefined) state.lease = lease;
+    },
+    recordFailure: (failure) => {
+      state.failure = failure;
+    },
+    s3Deps,
+    target: (mirrorUri) => ({ config: { uri: mirrorUri }, s3: s3Deps() }),
+    activeMirror: (mirrorUri) =>
+      mirrorUri !== undefined && state.lease !== undefined
+        ? { config: { uri: mirrorUri }, lease: state.lease, s3: s3Deps(), onLease: setLease }
+        : undefined,
+    hasFatalFailure: () => isFatalMirrorFailure(state.failure),
+  };
+}
+
+export async function shipMirrorWriteVerbResult(input: {
+  readonly store: EngineStore;
+  readonly mirror: MirrorBinding | undefined;
+  readonly lease: MirrorLease | undefined;
+  readonly verb: CapcliVerb;
+  readonly data: VerbResult["data"];
+  readonly next_command: string;
+}): Promise<VerbResult> {
+  await shipMirrorForWrite(input.store, input.mirror, nowMs(), input.lease);
+  return verbOk(input.verb, input.data, input.next_command, { state_modified: true });
+}
+
+export function resolveWorkspaceMirror(workspaceDir: string, explicitMirror?: string): string | undefined {
+  const chosen = resolveMirrorUriCore(explicitMirror, readEnvVar("CAPCLI_MIRROR"), readOptionalTextFile(`${workspaceDir}/.capcli-root`));
+  return chosen === undefined ? undefined : assertMirrorUri(chosen);
+}
+export async function syncMirrorOnCommit(
+  store: EngineStore,
+  mirrorUri: string | undefined,
+  mirror: MirrorController,
+  withMirrorLock: Semaphore["run"],
+  force = false,
+): Promise<void> {
+  if (mirrorUri !== undefined && mirror.lease() !== undefined && (force || readInstanceConfig(store).mirror_sync)) {
+    await withMirrorLock(async () => {
+      const lease = mirror.lease();
+      if (lease !== undefined) mirror.setLease(await shipWalChunks({ uri: mirrorUri }, store.dbPath, lease, nowMs(), mirror.s3Deps()));
+    });
+  }
+}
+
+export async function flushMirrorOnStop(
+  activeStore: EngineStore,
+  mirrorUri: string | undefined,
+  mirror: MirrorController,
+  withMirrorLock: Semaphore["run"],
+): Promise<void> {
+  await withMirrorLock(async () => {
+    const lease = mirror.lease();
+    if (mirrorUri !== undefined && lease !== undefined && !mirror.hasFatalFailure()) {
+      mirror.setLease(await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.dbPath, lease, nowMs(), mirror.s3Deps()));
+    }
+  });
+}
+
+export function startDispatchInterval<T>(
+  tick: (nowMs: number) => Promise<T>,
+  intervalMs: number,
+  onError: (failure: CaughtFailure) => void,
+): () => void {
+  let inFlight = false;
+  let stopped = false;
+  let handle: { readonly cancel: () => void } | null = null;
+  const schedule = (): void => {
+    handle = afterMs(intervalMs, () => {
+      if (stopped) return;
+      schedule();
+      if (inFlight) return;
+      inFlight = true;
+      void tick(nowMs())
+        .catch((err: unknown) => {
+          onError(classifySyncError(err, err instanceof Error ? err.message : String(err)));
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    });
+  };
+  schedule();
+  return () => {
+    stopped = true;
+    handle?.cancel();
+  };
 }

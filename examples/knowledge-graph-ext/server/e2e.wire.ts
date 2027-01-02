@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { createE2eHarness, isRecord, makeE2eWork } from "../../escrow-system/server/e2e-harness.wire.js";
 
 const h = createE2eHarness({ label: "knowledge-graph", exampleDir: import.meta.dir, workPrefix: "capcli-graph-e2e-" });
-const scriptDir = h.scriptDir;
+const scriptDir = h.script_dir;
 const work = h.work;
 const binWork = makeE2eWork("capcli-graph-bin-");
-const stateDir = h.stateDir;
-const daemonLog = h.daemonLog;
+const stateDir = h.state_dir;
+const daemonLog = h.daemon_log;
 
 const main = async (): Promise<void> => {
   h.copyExample(["cells", "contracts", "views", "scenarios"], ["system.manifest", "tsconfig.json", "contracts.d.ts", "SKILL.md"]);
@@ -21,7 +21,7 @@ const main = async (): Promise<void> => {
     {
       cwd: work,
       encoding: "utf8",
-      env: h.baseEnv,
+      env: h.base_env,
       maxBuffer: 64 * 1024 * 1024,
     },
   );
@@ -51,14 +51,14 @@ const main = async (): Promise<void> => {
 
   const agentPermit = h.grant({
     principal: "agent",
-    scopeKey: "tenant_acme",
-    turnBudget: 500,
+    scope_key: "tenant_acme",
+    turn_budget: 500,
     rights: "emit:schema_def.*,emit:item.upsert,view:item_list,view:graph.impact",
   }).token;
   const extPermit = h.grant({
     principal: "service",
-    scopeKey: "tenant_acme",
-    turnBudget: 500,
+    scope_key: "tenant_acme",
+    turn_budget: 500,
     rights: "emit:item.ingest_untrusted,emit:item.ext_patch",
     extra: ["--taint", "untrusted"],
   }).token;

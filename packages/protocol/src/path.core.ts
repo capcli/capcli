@@ -1,6 +1,17 @@
-import { createCapcliError } from "./diagnostics.core.js";
-import { hasCtrlChar } from "./ids.core.js";
-import { FROZEN_LIMITS } from "./limits.core.js";
+import { parseJcs } from "./codec.core.js";
+import {
+  ARCHIVE_LIMITS,
+  FROZEN_LIMITS,
+  SHA256_HEX_RE,
+  assertEntityId,
+  hasCtrlChar,
+  isModuleIdCore,
+  isModuleSourcePath,
+} from "./constants.core.js";
+import { DiagCode, createCapcliError, failCore } from "./diagnostics.core.js";
+import { cmpLex, fromEntries, isArrayOf, isJcsObject, objectEntries } from "./primitives.core.js";
+import type { SourceArchive, SourceArchiveEntry } from "./protocol.types.js";
+import type { JcsObject, JcsValue } from "./wire.types.js";
 
 const hasUnsafePathPrefix = (rawPath: string): boolean =>
   hasCtrlChar(rawPath) || rawPath.includes("\\") || rawPath.startsWith("/") || /^[a-zA-Z]:/.test(rawPath);
@@ -152,4 +163,191 @@ export function relativePosix(from: string, to: string): string {
   const rel = [...Array.from({ length: fromSegments.length - common }, () => ".."), ...toSegments.slice(common)].join("/");
   if (rel === "" || rel.startsWith(".")) return rel;
   return `./${rel}`;
+}
+
+export const BUNDLE_FILE_RE: RegExp =
+  /^(?:registry\.json|contracts\.d\.ts|bundle\.sig\.json|vault_refs\.json|cells\/[A-Za-z0-9_-]+\.js|views\/[A-Za-z0-9_-]+\.sql)$/;
+
+const assertArchiveEntryPath = (entry: SourceArchiveEntry, seen: ReadonlySet<string>): string => {
+  const path = assertSafeRelativePath(entry.path);
+  if (path.split("/").some((seg) => ARCHIVE_LIMITS.SKIP_DIRS.includes(seg))) {
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `forbidden archive path ${path}`, culprit: "caller" });
+  }
+  if (seen.has(path))
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `duplicate archive path ${path}`, culprit: "caller" });
+  return path;
+};
+
+export function normalizeArchiveEntries(entries: readonly SourceArchiveEntry[], sliceCell?: string): SourceArchive {
+  const slice = sliceCell !== undefined && sliceCell.length > 0 ? assertEntityId(sliceCell, "slice cell") : undefined;
+  if (entries.length > ARCHIVE_LIMITS.MAX_FILES) {
+    throw createCapcliError({
+      code: "E_EGRESS_OVERFLOW",
+      remedy: `archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} files`,
+      culprit: "caller",
+      measured: entries.length,
+      ceiling: ARCHIVE_LIMITS.MAX_FILES,
+    });
+  }
+  const seen = new Set<string>();
+  const out: SourceArchiveEntry[] = [];
+  let totalBytes = 0;
+  for (const entry of entries) {
+    const path = assertArchiveEntryPath(entry, seen);
+    if (path === ".capcli-root" || path === "instance.json") continue;
+    seen.add(path);
+    totalBytes += entry.bytes.byteLength;
+    if (totalBytes > ARCHIVE_LIMITS.MAX_BYTES) {
+      throw createCapcliError({
+        code: "E_EGRESS_OVERFLOW",
+        remedy: `archive exceeds ${ARCHIVE_LIMITS.MAX_BYTES} bytes`,
+        culprit: "caller",
+        measured: totalBytes,
+        ceiling: ARCHIVE_LIMITS.MAX_BYTES,
+      });
+    }
+    out.push({ path, bytes: entry.bytes.slice() });
+  }
+  out.sort((a, b) => cmpLex(a.path, b.path));
+  return { entries: out, ...(slice !== undefined ? { slice } : {}) };
+}
+
+export function archivePathModule(path: string): string | undefined {
+  const segments = path.split("/");
+  if (!isPortableRelativePathCore(path)) failCore(DiagCode.E_CONTRACT_VIOLATION, `forbidden archive path ${path}`, "caller");
+  if (segments.some((segment) => segment.toLowerCase() === "private"))
+    failCore(DiagCode.E_CONTRACT_VIOLATION, `forbidden private archive path ${path}`, "caller");
+  if (segments[0] !== "modules") {
+    if (segments[0]?.toLowerCase() === "modules")
+      failCore(DiagCode.E_CONTRACT_VIOLATION, `malformed module archive path ${path}`, "caller");
+    return undefined;
+  }
+  const module_id = segments[1];
+  if (module_id === undefined || segments.length < 3 || !isModuleIdCore(module_id))
+    failCore(DiagCode.E_CONTRACT_VIOLATION, `malformed module archive path ${path}`, "caller");
+  return module_id;
+}
+
+export function filterArchiveEntries(entries: readonly SourceArchiveEntry[], slice?: string): readonly SourceArchiveEntry[] {
+  const folded = new Set<string>();
+  for (const entry of entries) {
+    const key = pathFoldKeyCore(entry.path);
+    if (folded.has(key)) failCore(DiagCode.E_CONTRACT_VIOLATION, `duplicate archive path ${entry.path}`, "caller");
+    folded.add(key);
+  }
+  const classified = entries.map((entry) => ({ entry, module_id: archivePathModule(entry.path) }));
+  const slice_module = slice !== undefined && slice.length > 0 && classified.some((item) => item.module_id === slice) ? slice : undefined;
+  return classified
+    .filter((item) =>
+      slice_module !== undefined
+        ? item.entry.path === "system.manifest" || (item.module_id === slice_module && isModuleSourcePath(item.entry.path))
+        : item.module_id === undefined || isModuleSourcePath(item.entry.path),
+    )
+    .map((item) => item.entry);
+}
+
+export function mapBlobRefs(value: JcsValue, resolve: (blobPath: string) => JcsValue): JcsValue {
+  if (typeof value === "string" && value.startsWith("@blob:")) return resolve(value.slice(6));
+  if (isArrayOf(value)) return value.map((item) => mapBlobRefs(item, resolve));
+  if (isJcsObject(value)) return fromEntries(objectEntries(value).map(([k, v]) => [k, mapBlobRefs(v, resolve)]));
+  return value;
+}
+
+export function assertResolvedPayload(value: JcsValue): JcsValue {
+  if (typeof value === "string" && value.startsWith("@blob:"))
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "unresolved @blob: reference in remote payload", culprit: "caller" });
+  if (isArrayOf(value)) return value.map((item) => assertResolvedPayload(item));
+  if (isJcsObject(value)) return fromEntries(objectEntries(value).map(([k, v]) => [k, assertResolvedPayload(v)]));
+  return value;
+}
+
+export interface ManifestAnchor {
+  readonly version: string;
+  readonly files: Readonly<Record<string, string>>;
+}
+
+export interface ManifestAnchorParseOptions {
+  readonly label: string;
+  readonly file_pattern?: RegExp | undefined;
+  readonly expected_version?: string | undefined;
+}
+
+const validEntryPath = (rel: string, pattern: RegExp | undefined): boolean => {
+  if (rel.length === 0 || rel.includes("..")) return false;
+  return pattern === undefined ? !rel.startsWith("/") : pattern.test(rel);
+};
+
+const parseManifestObject = (text: string, label: string): JcsObject => {
+  let parsed: ReturnType<typeof parseJcs>;
+  try {
+    parsed = parseJcs(text);
+  } catch {
+    throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${label} manifest.json is corrupt`, culprit: "engine" });
+  }
+  if (!isJcsObject(parsed))
+    throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${label} manifest must be an object`, culprit: "engine" });
+  return parsed;
+};
+
+const manifestVersionOf = (parsed: JcsObject, opts: ManifestAnchorParseOptions): string => {
+  const rawVersion = parsed["version"];
+  if ((typeof rawVersion !== "string" && typeof rawVersion !== "number") || rawVersion === null)
+    throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${opts.label} manifest missing version`, culprit: "engine" });
+  const version = String(rawVersion);
+  if (version.length === 0)
+    throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${opts.label} manifest version is empty`, culprit: "engine" });
+  if (opts.expected_version !== undefined && version !== opts.expected_version)
+    throw createCapcliError({
+      code: "E_SCHEMA_DRIFT",
+      remedy: `${opts.label} manifest version ${version} != expected ${opts.expected_version}`,
+      culprit: "engine",
+    });
+  return version;
+};
+
+const manifestFilesOf = (parsed: JcsObject, opts: ManifestAnchorParseOptions): Readonly<Record<string, string>> => {
+  const filesRaw = parsed["files"];
+  if (!isJcsObject(filesRaw))
+    throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${opts.label} manifest missing files`, culprit: "engine" });
+  const entries = objectEntries(filesRaw);
+  if (entries.length === 0)
+    throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${opts.label} manifest has no files`, culprit: "engine" });
+  const files: Record<string, string> = {};
+  for (const [name, hash] of entries) {
+    if (!validEntryPath(name, opts.file_pattern) || typeof hash !== "string" || !SHA256_HEX_RE.test(hash)) {
+      throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: `${opts.label} manifest corrupt entry ${name}`, culprit: "engine" });
+    }
+    files[name] = hash;
+  }
+  return Object.freeze(files);
+};
+
+export function parseManifestAnchorCore(text: string, opts: ManifestAnchorParseOptions): ManifestAnchor {
+  const parsed = parseManifestObject(text, opts.label);
+  return { version: manifestVersionOf(parsed, opts), files: manifestFilesOf(parsed, opts) };
+}
+
+export function assertManifestHashesCore(
+  manifest: ManifestAnchor,
+  actualHashes: Readonly<Record<string, string>>,
+  expected_version?: string,
+): void {
+  if (expected_version !== undefined && manifest.version !== expected_version)
+    throw createCapcliError({
+      code: "E_SCHEMA_DRIFT",
+      remedy: `manifest version ${manifest.version} != expected ${expected_version}`,
+      culprit: "engine",
+    });
+  const manifestNames = Object.keys(manifest.files).sort(cmpLex);
+  const actualNames = Object.keys(actualHashes).sort(cmpLex);
+  if (manifestNames.join("\n") !== actualNames.join("\n"))
+    throw createCapcliError({ code: "E_SCHEMA_DRIFT", remedy: "files differ from manifest file list", culprit: "engine" });
+  for (const name of manifestNames) {
+    if (actualHashes[name] !== manifest.files[name])
+      throw createCapcliError({
+        code: "E_SCHEMA_DRIFT",
+        remedy: `file ${name} sha256 mismatch with manifest`,
+        culprit: "engine",
+      });
+  }
 }

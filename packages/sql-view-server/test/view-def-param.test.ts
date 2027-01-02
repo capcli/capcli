@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { validateViewDefParam } from "../src/server.wire.js";
+import { resolvedViewSpecOfJcsCore } from "@capcli/protocol";
 
 const DEF = {
   id: "probe",
@@ -16,30 +16,30 @@ const DEF = {
   root_only: false,
 };
 
-describe("validateViewDefParam", () => {
+describe("resolvedViewSpecOfJcsCore", () => {
   test("accepts a closed view def and undefined", () => {
-    expect(validateViewDefParam(undefined)).toBeUndefined();
-    expect(validateViewDefParam(DEF)?.id).toBe("probe");
+    expect(resolvedViewSpecOfJcsCore(undefined)).toBeUndefined();
+    expect(resolvedViewSpecOfJcsCore(DEF)?.id).toBe("probe");
   });
 
   test("rejects unknown keys and malformed fields typed", () => {
-    expect(() => validateViewDefParam({ ...DEF, evil: true })).toThrow('unknown query.route def key "evil"');
-    expect(() => validateViewDefParam({ ...DEF, sql: "" })).toThrow();
-    expect(() => validateViewDefParam({ ...DEF, columns: [{ name: "x" }] })).toThrow();
-    expect(() => validateViewDefParam({ ...DEF, root_only: "yes" })).toThrow();
-    expect(() => validateViewDefParam({ ...DEF, keyCol: "partition_key" })).toThrow('unknown query.route def key "keyCol"');
-    expect(() => validateViewDefParam({ ...DEF, columns: [{ name: "x", type: "string", field_class: "key", evil: true }] })).toThrow(
-      'unknown query.route def columns[0] key "evil"',
+    expect(() => resolvedViewSpecOfJcsCore({ ...DEF, evil: true })).toThrow('unknown view def key "evil"');
+    expect(() => resolvedViewSpecOfJcsCore({ ...DEF, sql: "" })).toThrow();
+    expect(() => resolvedViewSpecOfJcsCore({ ...DEF, columns: [{ name: "x" }] })).toThrow();
+    expect(() => resolvedViewSpecOfJcsCore({ ...DEF, root_only: "yes" })).toThrow();
+    expect(() => resolvedViewSpecOfJcsCore({ ...DEF, keyCol: "partition_key" })).toThrow('unknown view def key "keyCol"');
+    expect(() => resolvedViewSpecOfJcsCore({ ...DEF, columns: [{ name: "x", type: "string", field_class: "key", evil: true }] })).toThrow(
+      'unknown view def column key "evil"',
     );
-    expect(() => validateViewDefParam({ ...DEF, params: [{ name: "x", type: "string", optional: true, evil: true }] })).toThrow(
-      'unknown query.route def params[0] key "evil"',
+    expect(() => resolvedViewSpecOfJcsCore({ ...DEF, params: [{ name: "x", type: "string", optional: true, evil: true }] })).toThrow(
+      'unknown view def param key "evil"',
     );
     const { volatile_cols: _volatile, ...missingVolatile } = DEF;
-    expect(() => validateViewDefParam(missingVolatile)).toThrow();
+    expect(() => resolvedViewSpecOfJcsCore(missingVolatile)).toThrow();
     const { secret_cols: _secret, ...missingSecret } = DEF;
-    expect(() => validateViewDefParam(missingSecret)).toThrow();
+    expect(() => resolvedViewSpecOfJcsCore(missingSecret)).toThrow();
     const { root_only: _root, ...missingRoot } = DEF;
-    expect(() => validateViewDefParam(missingRoot)).toThrow();
-    expect(() => validateViewDefParam("nope")).toThrow("must be an object");
+    expect(() => resolvedViewSpecOfJcsCore(missingRoot)).toThrow();
+    expect(() => resolvedViewSpecOfJcsCore("nope")).toThrow("must be an object");
   });
 });

@@ -8,13 +8,18 @@ import {
   buildTransportCommands,
   decodeTransportResult,
   encodeTransportResult,
-  renderHelpTextCore,
   specAppliesToVerb,
 } from "@capcli/protocol";
-import { parseMetaAction, parseShellInvocation, scanBinMeta } from "../src/cli-parse.core.js";
-import { serveTransportCli } from "../src/cli-serve.wire.js";
+import { HELP_ENV_LINES, renderHelpTextCore } from "../src/cli-help.core.js";
+import { parseArgv } from "../src/cli-parse.core.js";
 import type { TransportApp } from "../src/client.types.js";
-import { HELP_ENV_LINES } from "../src/control-emit.wire.js";
+import { serveTransportCli } from "../src/shell.wire.js";
+
+const runOf = (argv: readonly string[], opts?: { readonly allow_missing_required?: boolean }) => {
+  const action = parseArgv(argv, opts);
+  if (action.kind !== "run") throw new Error(`expected run, got ${action.kind}`);
+  return action.invocation;
+};
 
 const buildCliHelpText = (verb?: CapcliVerb): string => renderHelpTextCore({ verb, envLines: HELP_ENV_LINES });
 
@@ -69,7 +74,7 @@ describe("parser parity corpus", () => {
 
   test("valid argv corpus parses with verb", () => {
     for (const argv of okCases) {
-      const shell = parseShellInvocation(argv);
+      const shell = runOf(argv);
       expect(shell.verb).toBe(argv[0]);
     }
   });
@@ -107,59 +112,60 @@ describe("parser parity corpus", () => {
 
   test("invalid argv corpus rejects with typed remedy", () => {
     for (const [argv, fragment] of badCases) {
-      expect(remedy(() => parseShellInvocation(argv))).toContain(fragment);
+      expect(remedy(() => runOf(argv))).toContain(fragment);
     }
   });
 
   test("lenient parse swallows only missing-required", () => {
-    expect(parseShellInvocation(["query"], { allowMissingRequired: true }).verb).toBe("query");
-    expect(parseShellInvocation(["permit", "grant"], { allowMissingRequired: true }).verb).toBe("permit");
-    expect(remedy(() => parseShellInvocation(["status", "--bogus"], { allowMissingRequired: true }))).toContain("unknown flag");
+    expect(runOf(["query"], { allow_missing_required: true }).verb).toBe("query");
+    expect(runOf(["permit", "grant"], { allow_missing_required: true }).verb).toBe("permit");
+    expect(remedy(() => runOf(["status", "--bogus"], { allow_missing_required: true }))).toContain("unknown flag");
   });
 
   test("meta actions and bin scan agree", () => {
-    expect(parseMetaAction([])).toEqual({ kind: "help" });
-    expect(parseMetaAction(["help", "status"])).toEqual({ kind: "help", verb: "status", format: undefined });
-    expect(parseMetaAction(["--version", "--format", "json"])).toEqual({ kind: "version", format: "json" });
-    expect(parseMetaAction(["--format", "json", "status"])).toEqual({ kind: "run", argv: ["status", "--format", "json"] });
-    expect(scanBinMeta(["status", "--help"])).toEqual({ kind: "help", verb: "status", format: undefined });
-    expect(scanBinMeta(["status", "--caps"])).toEqual({ kind: "run", argv: ["status", "--caps"] });
-    expect(scanBinMeta(["--version"])).toEqual({ kind: "version", format: undefined });
+    expect(parseArgv([])).toEqual({ kind: "help" });
+    expect(parseArgv(["help", "status"])).toEqual({ kind: "help", verb: "status", format: undefined });
+    expect(parseArgv(["--version", "--format", "json"])).toEqual({ kind: "version", format: "json" });
+    expect(runOf(["--format", "json", "status"]).verb).toBe("status");
+    expect(runOf(["--format", "json", "status"]).format).toBe("json");
+    expect(parseArgv(["status", "--help"])).toEqual({ kind: "help", verb: "status", format: undefined });
+    expect(runOf(["status", "--caps"]).verb).toBe("status");
+    expect(parseArgv(["--version"])).toEqual({ kind: "version", format: undefined });
   });
 
-  test("parseShellInvocation discriminates by verb with positional wire args", () => {
-    const query = parseShellInvocation(["query", "ledger", '{"limit":1}']);
+  test("runOf discriminates by verb with positional wire args", () => {
+    const query = runOf(["query", "ledger", '{"limit":1}']);
     expect(query.verb).toBe("query");
     expect(query.positional).toEqual(["ledger", '{"limit":1}']);
-    expect(query.wireArgs["view"]).toBe("ledger");
-    const permit = parseShellInvocation(["permit", "secret", "set", "vault://x"]);
+    expect(query.wire_args["view"]).toBe("ledger");
+    const permit = runOf(["permit", "secret", "set", "vault://x"]);
     expect(permit.verb).toBe("permit");
     expect(permit.positional[0]).toBe("secret-set");
     expect(permit.positional[1]).toBe("vault://x");
-    const emit = parseShellInvocation(["emit", "--target", "cell_a.msg", '{"x":1}']);
+    const emit = runOf(["emit", "--target", "cell_a.msg", '{"x":1}']);
     expect(emit.verb).toBe("emit");
-    expect(emit.wireArgs["target"]).toBe("cell_a.msg");
+    expect(emit.wire_args["target"]).toBe("cell_a.msg");
     expect(emit.positional).toContain('{"x":1}');
-    const status = parseShellInvocation(["status", "--caps"]);
+    const status = runOf(["status", "--caps"]);
     expect(status.verb).toBe("status");
   });
 
-  test("parseShellInvocation itself validates addr grammar (no extract wrapper needed)", () => {
+  test("runOf itself validates addr grammar (no extract wrapper needed)", () => {
     for (const argv of [
       ["up", "--rpc-addr", "bogus"],
       ["up", "--webhook-addr", "bogus"],
       ["mcp", "--mcp-addr", "bogus"],
       ["up", "--rpc-addr", "https://h:1"],
     ])
-      expect(remedy(() => parseShellInvocation(argv))).toContain("invalid");
-    expect(parseShellInvocation(["up", "--rpc-addr", "127.0.0.1:8443"]).wireArgs["rpc_addr"]).toBe("http://127.0.0.1:8443");
-    expect(parseShellInvocation(["mcp", "--mcp-addr", "127.0.0.1:0"]).wireArgs["mcp_addr"]).toBe("127.0.0.1:0");
+      expect(remedy(() => runOf(argv))).toContain("invalid");
+    expect(runOf(["up", "--rpc-addr", "127.0.0.1:8443"]).wire_args["rpc_addr"]).toBe("http://127.0.0.1:8443");
+    expect(runOf(["mcp", "--mcp-addr", "127.0.0.1:0"]).wire_args["mcp_addr"]).toBe("127.0.0.1:0");
   });
 
   test("shell invocation maps positionals to wire args and headers", () => {
-    const shell = parseShellInvocation(["emit", "cell_a.msg", "{}", "--scope-key", "tenant_a", "--corr", "corr_1", "--format", "json"]);
-    expect(shell.wireArgs["target"]).toBe("cell_a.msg");
-    expect(shell.wireArgs["payload"]).toBe("{}");
+    const shell = runOf(["emit", "cell_a.msg", "{}", "--scope-key", "tenant_a", "--corr", "corr_1", "--format", "json"]);
+    expect(shell.wire_args["target"]).toBe("cell_a.msg");
+    expect(shell.wire_args["payload"]).toBe("{}");
     expect(shell.headers["x-capcli-scope"]).toBe("tenant_a");
     expect(shell.headers["x-capcli-corr"]).toBe("corr_1");
     expect(shell.format).toBe("json");
@@ -193,7 +199,7 @@ describe("transport codec via protocol", () => {
       JSON.stringify(
         encodeTransportResult({
           outcome: "ERROR",
-          exitCode: 1,
+          exit_code: 1,
           error: { code: DiagCode.E_IO_UPSTREAM, retryable: true, trace_id: "t1", message: "boom" },
           frame,
         }),
@@ -204,7 +210,7 @@ describe("transport codec via protocol", () => {
       JSON.stringify(
         encodeTransportResult({
           outcome: "ERROR",
-          exitCode: 1,
+          exit_code: 1,
           error: { code: DiagCode.E_IO_UPSTREAM, retryable: false, trace_id: "t2", message: "" },
           frame,
         }),
@@ -212,9 +218,9 @@ describe("transport codec via protocol", () => {
     );
     expect(noHint.result.error?.message).toBe("");
     expect(noHint.result.error?.code).toBe(DiagCode.E_IO_UPSTREAM);
-    const ok = decodeTransportResult(JSON.stringify(encodeTransportResult({ outcome: "OK", exitCode: 0, frame }, { "a.txt": "aGk=" })));
+    const ok = decodeTransportResult(JSON.stringify(encodeTransportResult({ outcome: "OK", exit_code: 0, frame }, { "a.txt": "aGk=" })));
     expect(ok.result.frame?.text).toBe("ok");
-    expect(ok.clientFiles).toEqual({ "a.txt": "aGk=" });
+    expect(ok.client_files).toEqual({ "a.txt": "aGk=" });
   });
 });
 
@@ -226,17 +232,17 @@ describe("serveTransportCli one-parser contract", () => {
     commands: buildTransportCommands(),
     invoke: async (input) => ({
       outcome: "OK",
-      exitCode: 0,
+      exit_code: 0,
       frame: { kind: "snapshot", token: null, text: input.command, json: "{}" },
     }),
   };
 
   test("shell invocation drives transport without a second argv parse", async () => {
-    expect(await serveTransportCli(app, parseShellInvocation(["status", "--caps=true"]), { isTty: false })).toBe(0);
-    expect(() => parseShellInvocation(["status", "--bogus"])).toThrow("unknown flag");
-    expect(() => parseShellInvocation(["bogus"])).toThrow("unknown verb");
+    expect(await serveTransportCli(app, runOf(["status", "--caps=true"]), { is_tty: false })).toBe(0);
+    expect(() => runOf(["status", "--bogus"])).toThrow("unknown flag");
+    expect(() => runOf(["bogus"])).toThrow("unknown verb");
     const result = await app.invoke({ command: "status", args: {}, sync: {}, traceId: "t" });
     expect(result.frame?.text).toBe("status");
-    expect(await serveTransportCli(app, parseShellInvocation(["status", "--caps"]), { isTty: false })).toBe(0);
+    expect(await serveTransportCli(app, runOf(["status", "--caps"]), { is_tty: false })).toBe(0);
   });
 });

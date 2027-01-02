@@ -13,9 +13,8 @@ import {
   httpRequireBearer,
 } from "@capcli/protocol";
 import { classifyBearerAuth } from "./crypto.adapter.js";
-import { startHttpServerWithDeps } from "./http-server.adapter.js";
+import { startHttpServer } from "./http-server.adapter.js";
 import { createSemaphore } from "./semaphore.wire.js";
-import { collectCappedBytes } from "./stream.adapter.js";
 import { materializeTlsOptions } from "./tls.wire.js";
 
 interface PolicyHttpServerOptions {
@@ -28,10 +27,10 @@ interface PolicyHttpServerOptions {
   readonly permitToken?: string | undefined;
   readonly requireBearer?: boolean | undefined;
   readonly allow_plaintext_non_loopback?: boolean | undefined;
-  readonly httpsMessage?: string | undefined;
-  readonly plaintextMessage?: string | undefined;
-  readonly maxBodyBytes?: number | undefined;
-  readonly maxConnections?: number | undefined;
+  readonly https_message?: string | undefined;
+  readonly plaintext_message?: string | undefined;
+  readonly max_body_bytes?: number | undefined;
+  readonly max_connections?: number | undefined;
 }
 
 interface PolicyHttpContext {
@@ -72,10 +71,10 @@ export function startPolicyHttpServer(
   assertHttpBindPolicy({
     hostname: opts.hostname,
     https: opts.https === true,
-    tlsPresent,
+    tls_present: tlsPresent,
     allow_plaintext_non_loopback: opts.allow_plaintext_non_loopback,
-    httpsMessage: opts.httpsMessage ?? DEFAULT_HTTPS_MESSAGE,
-    plaintextMessage: `${opts.plaintextMessage ?? DEFAULT_PLAINTEXT_MESSAGE} (bind ${opts.hostname})`,
+    https_message: opts.https_message ?? DEFAULT_HTTPS_MESSAGE,
+    plaintext_message: `${opts.plaintext_message ?? DEFAULT_PLAINTEXT_MESSAGE} (bind ${opts.hostname})`,
   });
   const requireBearer = opts.requireBearer ?? httpRequireBearer(opts.hostname, tlsPresent);
   if (requireBearer && (opts.permitToken === undefined || opts.permitToken.length === 0)) {
@@ -85,13 +84,12 @@ export function startPolicyHttpServer(
       culprit: "caller",
     });
   }
-  const gate = createSemaphore(opts.maxConnections ?? DEFAULT_MAX_CONNECTIONS);
-  const server = startHttpServerWithDeps(
-    collectCappedBytes,
+  const gate = createSemaphore(opts.max_connections ?? DEFAULT_MAX_CONNECTIONS);
+  const server = startHttpServer(
     {
       hostname: opts.hostname,
       port: opts.port,
-      maxBodyBytes: opts.maxBodyBytes ?? FROZEN_LIMITS.MAX_RPC_BYTES,
+      max_body_bytes: opts.max_body_bytes ?? FROZEN_LIMITS.MAX_RPC_BYTES,
       ...(tlsPresent
         ? {
             tls: materializeTlsOptions(opts.tls, {

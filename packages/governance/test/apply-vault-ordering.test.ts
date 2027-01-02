@@ -2,12 +2,21 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inImmediateTxn, initRuntimeMeta, openEngineStore, withReadonlyViewDb } from "@capcli/engine";
+import { initRuntimeMeta, openEngineStore, withReadonlyViewDb } from "@capcli/engine";
 import { parseSystemManifest } from "@capcli/protocol";
-import { generateEd25519KeyPairSync } from "@capcli/runtime";
+import { type SqliteSession, generateEd25519KeyPairSync, openSqliteDatabase } from "@capcli/runtime";
 import { applyBundleCutover, assertBundleVaultSecretsResolvable } from "../src/apply.wire.js";
 import { buildBundleMetadata, materializeStagedBundle } from "../src/bundle.wire.js";
 import { proveViewEntryCore } from "../src/sql-proof.core.js";
+
+const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+  try {
+    db.session.transaction(() => fn(db.session));
+  } finally {
+    db.close();
+  }
+};
 
 const enc = new TextEncoder();
 const VIEW_SQL =
@@ -81,11 +90,11 @@ describe("apply vault ordering", () => {
           {
             env: "dev",
             principal: "human",
-            rootId: "root",
-            proposedBy: "human",
-            stateDir,
-            bundlesDir,
-            snapshotDir: join(stateDir, "private", "snapshots"),
+            root_id: "root",
+            proposed_by: "human",
+            state_dir: stateDir,
+            bundles_dir: bundlesDir,
+            snapshot_dir: join(stateDir, "private", "snapshots"),
           },
           undefined,
           {

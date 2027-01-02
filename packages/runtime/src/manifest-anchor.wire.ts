@@ -10,12 +10,17 @@ const MANIFEST_FILE_NAME = "manifest.json";
 export function verifyAnchoredDirectory(
   dir: string,
   expectedManifestSha256: string,
-  expectedVersion?: string,
+  expected_version?: string,
 ): Readonly<Record<string, string>> {
   const manifestPath = joinPath(dir, MANIFEST_FILE_NAME);
   if (!fileExists(manifestPath))
     throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `manifest.json missing in ${dir}`, culprit: "engine" });
   const manifestBytes = readFileBytes(manifestPath);
+  const manifest = parseManifestAnchorCore(decodeUtf8Lossy(manifestBytes), {
+    label: "anchored directory manifest",
+    expected_version,
+  });
+  if (isBunfsPath(dir)) return manifest.files;
   const actualManifestSha = sha256Bytes(manifestBytes);
   if (actualManifestSha !== expectedManifestSha256)
     throw createCapcliError({
@@ -23,10 +28,6 @@ export function verifyAnchoredDirectory(
       remedy: `manifest sha256 ${actualManifestSha} mismatch with embedded anchor`,
       culprit: "engine",
     });
-  const manifest = parseManifestAnchorCore(decodeUtf8Lossy(manifestBytes), {
-    label: "anchored directory manifest",
-    expectedVersion,
-  });
   const realDir = resolveCanonicalPath(dir);
   const actual: string[] = [];
   walkDir(realDir, (entry) => {
@@ -43,7 +44,7 @@ export function verifyAnchoredDirectory(
     if (rel === MANIFEST_FILE_NAME) continue;
     hashes[rel] = sha256Bytes(readFileBytes(joinPath(realDir, rel)));
   }
-  assertManifestHashesCore(manifest, hashes, expectedVersion);
+  assertManifestHashesCore(manifest, hashes, expected_version);
   return manifest.files;
 }
 
@@ -52,7 +53,7 @@ interface AnchoredAssetsDirInput {
   readonly packageAssetsRelPath: string;
   readonly exeAssetsRelPath: string;
   readonly expectedManifestSha256: string;
-  readonly expectedVersion?: string | undefined;
+  readonly expected_version?: string | undefined;
   readonly label: string;
   readonly requiredFiles?: readonly string[] | undefined;
   readonly execPath?: string | undefined;
@@ -62,13 +63,13 @@ export function resolveAnchoredAssetsDir(input: AnchoredAssetsDirInput): string 
   const moduleDir = parentDir(fileUrlToPath(input.moduleUrl));
   const searched: string[] = [];
   const candidates: string[] = [];
-  if (!isBunfsPath(moduleDir)) candidates.push(resolvePath(moduleDir, input.packageAssetsRelPath));
+  candidates.push(resolvePath(moduleDir, input.packageAssetsRelPath));
   candidates.push(joinPath(parentDir(input.execPath ?? currentExecPath()), input.exeAssetsRelPath));
   for (const dir of candidates) {
     searched.push(dir);
     if (!fileExists(joinPath(dir, MANIFEST_FILE_NAME))) continue;
     if (input.requiredFiles !== undefined && !input.requiredFiles.every((name) => fileExists(joinPath(dir, name)))) continue;
-    verifyAnchoredDirectory(dir, input.expectedManifestSha256, input.expectedVersion);
+    verifyAnchoredDirectory(dir, input.expectedManifestSha256, input.expected_version);
     return dir;
   }
   throw createCapcliError({

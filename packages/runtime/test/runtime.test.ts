@@ -21,7 +21,7 @@ import {
   timingSafeTokenEq,
   walkDir,
   writeAtomicBytes,
-  writeConfinedClientFile,
+  writeConfinedFile,
   writeNewFile,
   zstdCompressBytes,
   zstdDecompressBytesCapped,
@@ -161,13 +161,13 @@ describe("path confinement", () => {
     expect(() => readConfinedBytes(base, linkKind === "file" ? "link.txt" : "linkdir/secret.txt", 1024)).toThrow();
   });
 
-  test("writeConfinedClientFile rejects escape; isPathInsideDir honest", () => {
+  test("writeConfinedFile rejects escape; isPathInsideDir honest", () => {
     const base = join(root, "client-ws");
     writeAtomicBytes(join(base, "seed.txt"), new TextEncoder().encode("s"), { mode: 0o644 });
-    writeConfinedClientFile("out/result.txt", new TextEncoder().encode("r"), base);
+    writeConfinedFile(base, "out/result.txt", new TextEncoder().encode("r"), { mode: 0o644, dirMode: 0o755 });
     expectMode(join(base, "out", "result.txt"), 0o644);
     expect(readFileSync(join(base, "out", "result.txt"), "utf8")).toBe("r");
-    expect(() => writeConfinedClientFile("../escape.txt", new TextEncoder().encode("x"), base)).toThrow();
+    expect(() => writeConfinedFile(base, "../escape.txt", new TextEncoder().encode("x"), { mode: 0o644, dirMode: 0o755 })).toThrow();
     expect(isPathInsideDir(join(base, "seed.txt"), base)).toBe(true);
     expect(isPathInsideDir(join(root, "outside.txt"), base)).toBe(false);
   });

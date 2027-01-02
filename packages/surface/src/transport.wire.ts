@@ -23,11 +23,10 @@ import {
 import { decodeBase64, newTraceId, writeConfinedFile } from "@capcli/runtime";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import { executeTransportCommand } from "./dispatch.wire.js";
-import { openExistingStore, openReadonlyStore } from "./store-open.wire.js";
-import type { SurfaceContext, SurfaceTextRenderer } from "./surface.types.js";
+import { openExistingStore, openReadonlyStore } from "./rpc.wire.js";
+import type { CapcliTransportDeps, SurfaceContext, SurfaceTextRenderer, TransportApp } from "./surface.types.js";
 import { openSyncCacheDb } from "./sync-cache.wire.js";
 import { buildSyncDbConfig, classifySyncError } from "./sync.core.js";
-import type { CapcliTransportDeps, TransportApp } from "./transport.types.js";
 
 export function buildTransportDeps(
   input: Pick<CapcliTransportDeps, "store" | "syncDbHandle" | "headers" | "isTty" | "mode" | "readonlyStore" | "renderText"> & {
@@ -104,9 +103,9 @@ export function receiptOutResult(picked: VerbResult, opts: SharedCommandOptions,
   return {
     ...picked,
     data: { out: opts.out },
-    entities: undefined,
+    render_entities: undefined,
     presentation: undefined,
-    syncFrame: receiptOutFrame(opts.out, picked.syncFrame?.token ?? null),
+    sync_frame: receiptOutFrame(opts.out, picked.sync_frame?.token ?? null),
   };
 }
 
@@ -119,24 +118,26 @@ function createCapcliTransportApp(deps: CapcliTransportDeps): TransportApp {
 
 function persistClientOutputs(deps: CapcliTransportDeps, picked: VerbResult, opts: CommandOptions): void {
   if (deps.mode === "remote") return;
-  if (picked.clientFiles !== undefined) {
-    for (const [relPath, b64] of objectEntries(picked.clientFiles)) {
+  if (picked.client_files !== undefined) {
+    for (const [relPath, b64] of objectEntries(picked.client_files)) {
       writeConfinedFile(deps.workspaceDir, assertSafeRelativePath(relPath), decodeBase64(b64));
     }
   }
-  const outIsClientFile = opts.out !== undefined && (picked.clientFiles?.[opts.out] !== undefined || picked.data["out"] === opts.out);
+  const outIsClientFile = opts.out !== undefined && (picked.client_files?.[opts.out] !== undefined || picked.data["out"] === opts.out);
   if (opts.out !== undefined && opts.out.length > 0 && !outIsClientFile) {
     const outJson =
-      picked.syncFrame?.json ??
-      (picked.entities !== undefined ? JSON.stringify({ ...picked.data, items: picked.entities }) : JSON.stringify(picked.data));
+      picked.sync_frame?.json ??
+      (picked.render_entities !== undefined
+        ? JSON.stringify({ ...picked.data, items: picked.render_entities })
+        : JSON.stringify(picked.data));
     writeConfinedFile(deps.workspaceDir, assertSafeRelativePath(opts.out), utf8Bytes(outJson));
   }
 }
 
 const frameObjectOf = (result: VerbResult): JcsObject => {
-  if (result.syncFrame === undefined) return {};
+  if (result.sync_frame === undefined) return {};
   try {
-    const parsed = parseJcs(result.syncFrame.json);
+    const parsed = parseJcs(result.sync_frame.json);
     return isJcsObject(parsed) ? parsed : {};
   } catch {
     return {};
@@ -148,8 +149,8 @@ export function pickSourceOf(result: VerbResult): JcsObject {
   return {
     ...result.data,
     ...frame,
-    ...(result.entities !== undefined ? { entities: result.entities, items: result.entities } : {}),
-    ...(result.syncFrame !== undefined ? { token: result.syncFrame.token, kind: result.syncFrame.kind } : {}),
+    ...(result.render_entities !== undefined ? { entities: result.render_entities, items: result.render_entities } : {}),
+    ...(result.sync_frame !== undefined ? { token: result.sync_frame.token, kind: result.sync_frame.kind } : {}),
   };
 }
 
@@ -161,8 +162,8 @@ export function withSyncCacheRebuildOutcome(deps: Pick<CapcliTransportDeps, "syn
   return {
     ...result,
     data: { ...result.data, sync_cache_rebuilt: field },
-    ...(result.syncFrame !== undefined
-      ? { syncFrame: { ...result.syncFrame, json: canonicalizeJcs({ ...frame, sync_cache_rebuilt: field }) } }
+    ...(result.sync_frame !== undefined
+      ? { sync_frame: { ...result.sync_frame, json: canonicalizeJcs({ ...frame, sync_cache_rebuilt: field }) } }
       : {}),
   };
 }
@@ -171,7 +172,7 @@ export async function invokeCapcliTransportWithFiles(
   deps: CapcliTransportDeps,
   input: TransportInvocationInput,
   remoteArchive?: SourceArchive,
-): Promise<{ readonly result: ProtocolTransportResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }> {
+): Promise<{ readonly result: ProtocolTransportResult; readonly client_files?: Readonly<Record<string, string>> | undefined }> {
   const traceId = input.traceId || newTraceId();
   const authRef: { permitId?: string | undefined } = {};
   try {
@@ -181,9 +182,10 @@ export async function invokeCapcliTransportWithFiles(
     const result = withSyncCacheRebuildOutcome(deps, cmd.result);
     const picked =
       opts.pick !== undefined
-        ? { ...result, syncFrame: undefined, presentation: undefined, data: { picked: pickJsonField(pickSourceOf(result), opts.pick) } }
+        ? { ...result, sync_frame: undefined, presentation: undefined, data: { picked: pickJsonField(pickSourceOf(result), opts.pick) } }
         : result;
-    const normalized = opts.quiet && picked.syncFrame !== undefined ? { ...picked, syncFrame: { ...picked.syncFrame, text: "" } } : picked;
+    const normalized =
+      opts.quiet && picked.sync_frame !== undefined ? { ...picked, sync_frame: { ...picked.sync_frame, text: "" } } : picked;
     const rendered = renderTransportOutput({
       picked: normalized,
       opts,
@@ -196,7 +198,7 @@ export async function invokeCapcliTransportWithFiles(
     const delivered = receiptOutResult(normalized, opts, deps.mode === "remote");
     return {
       result: buildTransportOkResult(delivered, delivered === normalized ? rendered : "", traceId),
-      clientFiles: normalized.clientFiles,
+      client_files: normalized.client_files,
     };
   } catch (error) {
     return { result: mapTransportFailure(classifySyncError(error, error instanceof Error ? error.message : String(error)), traceId) };
@@ -206,7 +208,7 @@ export async function invokeCapcliTransportWithFiles(
 type TokenCageKind = "status" | "caps" | "leaf";
 
 function hasSyncSurface(picked: VerbResult): boolean {
-  return picked.syncFrame !== undefined || picked.presentation !== undefined;
+  return picked.sync_frame !== undefined || picked.presentation !== undefined;
 }
 
 function isCapsCage(picked: VerbResult, opts: CommandOptions): boolean {
@@ -236,12 +238,12 @@ function assertRenderTokenCage(
   if (opts.quiet) return;
   if (opts.out !== undefined && opts.out.length > 0 && picked.ok) return;
   if (input.sync.format === "json") {
-    assertTokenCage("json", utf8Bytes(picked.syncFrame?.json ?? JSON.stringify(picked.data)).byteLength);
+    assertTokenCage("json", utf8Bytes(picked.sync_frame?.json ?? JSON.stringify(picked.data)).byteLength);
     return;
   }
   if (effectiveTty) return;
   const cageKind = resolveTokenCageKind(picked, opts);
-  if (cageKind !== null) assertTokenCage(cageKind, utf8Bytes(picked.syncFrame?.text ?? rendered).byteLength);
+  if (cageKind !== null) assertTokenCage(cageKind, utf8Bytes(picked.sync_frame?.text ?? rendered).byteLength);
 }
 
 function renderTransportOutput(args: {
@@ -253,8 +255,8 @@ function renderTransportOutput(args: {
   readonly renderText?: SurfaceTextRenderer | undefined;
 }): string {
   const { picked, opts, input, effectiveTty, remote, renderText } = args;
-  const rendered = opts.quiet || picked.syncFrame !== undefined ? "" : (renderText?.(picked, effectiveTty) ?? JSON.stringify(picked.data));
-  if (!remote && picked.stateModified) return rendered;
+  const rendered = opts.quiet || picked.sync_frame !== undefined ? "" : (renderText?.(picked, effectiveTty) ?? JSON.stringify(picked.data));
+  if (!remote && picked.state_modified) return rendered;
   assertRenderTokenCage(picked, opts, input, effectiveTty, rendered);
   return rendered;
 }

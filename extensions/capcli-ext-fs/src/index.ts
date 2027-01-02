@@ -1,10 +1,15 @@
-export { assertValidValue, partialSchemaNode } from "./codec.core.js";
-export { CodecError } from "./codec.core.js";
-export type { CodecErrno, CodecErrorOptions, CodecMode, CodecOptions, FsCodec, SchemaValidator } from "./codec.types.js";
+export {
+  assertValidValue,
+  partialSchemaNode,
+  type CodecInvalidOptions,
+  type CodecMode,
+  type CodecOptions,
+  type FsCodec,
+  type SchemaValidator,
+} from "./codec.core.js";
 export { jsonCodec } from "./codec-json.core.js";
 export { yamlCodec } from "./codec-yaml.core.js";
-export { jsonlCodec } from "./codec-jsonl.core.js";
-export type { JsonlCodec, JsonlCodecOptions, JsonlDiff } from "./codec-jsonl.core.js";
+export { jsonlCodec, type JsonlCodec, type JsonlCodecOptions, type JsonlDiff } from "./codec-jsonl.core.js";
 export { TOON_HEADER, toonCodec } from "./codec-toon.core.js";
 export {
   CONFORMANCE_CORPUS,
@@ -22,21 +27,34 @@ export type {
   ConformanceOptions,
   ConformanceReport,
 } from "./conformance.core.js";
-export { asTransportError } from "./transport.core.js";
-export { FsTransportError } from "./transport.core.js";
-export type { RpcInvoker, RpcVerb } from "./transport.types.js";
+export { asFsDiagError, type RpcInvoker, type RpcVerb } from "./transport.core.js";
+export { FsDiagError, type FsDiagErrorOptions } from "./errno.core.js";
 export { decodeBundleSchema, isPickFieldClass, isSnakeName, isStripFieldClass, projectDoc, projectViewRow } from "./schema.core.js";
-export { fetchBundleSchema } from "./schema-fetch.wire.js";
 export type { BundleCellSchema, BundleMessageSchema, BundleSchema, BundleViewSchema } from "@capcli/protocol";
-export { FsStateIndex } from "./index-state.wire.js";
-export type { FsStateIndexOptions, FsTimer, IndexRow, SyncResult } from "./index-state.wire.js";
-export { createRpcInvoker } from "./rpc-client.wire.js";
-export type { RpcClientConfig } from "./rpc-client.wire.js";
-export { RecordReassembler, XdrError, XdrReader, XdrWriter, encodeRecord } from "./xdr.wire.js";
-export { FsNamespace, FsNamespaceError, decodePk, encodePk, isWindowsReservedStem } from "./namespace.wire.js";
-export type { CellFormat, FsNamespaceOptions, FsNode, FsNodeStat, LastError, NodeKind } from "./namespace.wire.js";
-export { FsNfsServer } from "./nfs-server.wire.js";
-export type { NfsServerAddress, NfsServerOptions } from "./nfs-server.wire.js";
+export {
+  DEFAULT_MAX_INDEX_ROWS,
+  FsStateIndex,
+  type FsStateIndexOptions,
+  type FsTimer,
+  type IndexRow,
+  type SyncResult,
+} from "./index-state.wire.js";
+export { createRpcInvoker, fetchBundleSchema, type RpcClientConfig } from "./rpc-client.wire.js";
+export { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "./xdr.wire.js";
+export { FsNamespace } from "./namespace.wire.js";
+export {
+  decodePk,
+  encodePk,
+  isWindowsReservedStem,
+  type CellFormat,
+  type FsNamespaceOptions,
+  type FsNode,
+  type FsNodeStat,
+  type LastError,
+  type NodeKind,
+  type WriteBufferStore,
+} from "./namespace-nodes.core.js";
+export { FsNfsServer, type NfsServerAddress, type NfsServerOptions } from "./nfs-server.wire.js";
 export { validateMountConfig, resolveMapper, cellHasSecret } from "./mount-config.core.js";
 export type {
   CellMapper,
@@ -73,9 +91,6 @@ export {
   NFS3ERR_STALE,
   NFS3ERR_TOOSMALL,
 } from "./errno.core.js";
-export { DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES, FsWritePlane, FsWriteError } from "./write-plane.wire.js";
-export type { WritePlaneOptions } from "./write-plane.wire.js";
-export type { WriteBufferStore } from "./namespace.wire.js";
-export type { FsTransportErrorOptions } from "./transport.types.js";
-export { runFsCli } from "./cli.wire.js";
-export type { FsCliConfig, FsCliDeps } from "./cli.wire.js";
+export { FsWritePlane } from "./write-plane.wire.js";
+export { DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES, type WritePlaneOptions } from "./write-emit.wire.js";
+export { runFsCli, type FsCliConfig, type FsCliDeps } from "./cli.wire.js";

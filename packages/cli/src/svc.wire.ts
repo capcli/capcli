@@ -1,9 +1,10 @@
+import { renderReadonlySvcMetrics } from "@capcli/engine";
+import { type RuntimeSnapshot, loadRuntimeSnapshotFromStateDir } from "@capcli/governance";
 import { createIoVaultContext, createIsolatedWebhookHost, resolveVaultSecrets, startIoServer } from "@capcli/io-server";
 import { EXIT_CODES, type ExitCode, FROZEN_LIMITS, WEBHOOK_ALLOW_PLAINTEXT_ENV } from "@capcli/protocol";
 import { awaitShutdownStop, createIpcSocketTransport, readEnvVar, writeStderrText } from "@capcli/runtime";
 import { startSqlViewServer } from "@capcli/sql-view-server";
-import { type SurfaceContext, loadRuntimeSnapshotFromStateDir, renderReadonlySvcMetrics } from "@capcli/surface";
-import { type WireClient, createWireClient } from "@capcli/wire";
+import { type WireClient, createIpcFrameCodec, createWireClient } from "@capcli/wire";
 
 export const SVC_NAMES: readonly string[] = ["io", "view"];
 
@@ -33,13 +34,15 @@ interface SvcHandle {
 
 const loadSvc = (env: SvcEnv) => {
   const chan = createIpcSocketTransport({
+    codec: createIpcFrameCodec(),
     kernelSocketPath: env.kernelSocket,
     ...(env.chanSocket.length > 0 ? { chanSocketPath: env.chanSocket } : {}),
     dataDir: env.dataDir,
     ...(env.chanToken.length > 0 ? { token: env.chanToken } : {}),
   });
   const client: WireClient = createWireClient(chan);
-  return { runtime: loadRuntimeSnapshotFromStateDir(env.stateDir), client, chan };
+  const runtime: RuntimeSnapshot = loadRuntimeSnapshotFromStateDir(env.stateDir);
+  return { runtime, client, chan };
 };
 
 async function startIoSvc(env: SvcEnv): Promise<SvcHandle> {
@@ -96,7 +99,10 @@ async function startViewSvc(env: SvcEnv): Promise<SvcHandle> {
   return { stop: () => server.stop() };
 }
 
-export async function startSvcMain(argv: readonly string[], ctx: SurfaceContext): Promise<{ readonly stop: () => Promise<void> } | null> {
+export async function startSvcMain(
+  argv: readonly string[],
+  ctx: { readonly stateDir: string },
+): Promise<{ readonly stop: () => Promise<void> } | null> {
   const name = argv[1] ?? "";
   if (!SVC_NAMES.includes(name)) {
     writeStderrText(
@@ -109,7 +115,7 @@ export async function startSvcMain(argv: readonly string[], ctx: SurfaceContext)
   return startViewSvc(env);
 }
 
-export async function runSvcMain(argv: readonly string[], ctx: SurfaceContext): Promise<ExitCode> {
+export async function runSvcMain(argv: readonly string[], ctx: { readonly stateDir: string }): Promise<ExitCode> {
   const handle = await startSvcMain(argv, ctx);
   if (handle === null) return EXIT_CODES.ERROR;
   await awaitShutdownStop(handle);

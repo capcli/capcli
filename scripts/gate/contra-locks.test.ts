@@ -84,6 +84,12 @@ const PLANTS: readonly Plant[] = [
     hits: 0,
   },
   {
+    rel: "packages/governance/src/f2.core.ts",
+    source: 'import type { SqliteSession } from "@capcli/runtime";\nexport type S = SqliteSession;\n',
+    rule: "pure-core-no-runtime",
+    hits: 0,
+  },
+  {
     rel: "packages/governance/src/f.wire.ts",
     source: 'import { nowMs } from "@capcli/runtime";\nexport const t = nowMs;\n',
     rule: "pure-core-no-runtime",
@@ -383,7 +389,7 @@ function plantIssues(): GateIssue[] {
   const program = programFor(dir, [protocolPath, ...plantPaths]);
   const entries: SourceEntry[] = [
     {
-      rel: "packages/protocol/src/ipc.types.ts",
+      rel: "packages/protocol/src/protocol.types.ts",
       sf: program.getSourceFile(protocolPath) ?? ts.createSourceFile(protocolPath, PROTOCOL_STUB, ts.ScriptTarget.ESNext, true),
     },
   ];
@@ -453,35 +459,37 @@ describe("contra gate locks", () => {
     expect(issues.filter((issue) => issue.file === "extensions/delta/tsconfig.json").length).toBe(0);
   });
 
-  test("table-owner binding allowlists hold at their boundaries", () => {
-    const cases: readonly { rel: string; source: string; hits: number }[] = [
-      {
-        rel: "packages/engine/src/blob.wire.ts",
-        source:
-          'import { withStoreDb } from "./store-txn.wire.js";\nimport { sha256Bytes, type SqliteSession } from "@capcli/runtime";\nexport const x = [withStoreDb, sha256Bytes];\nexport type S = SqliteSession;\n',
-        hits: 0,
-      },
-      {
-        rel: "packages/engine/src/store-meta.wire.ts",
-        source:
-          'import { assertMirrorNotFenced, inBootTxn, withStoreDb } from "./store-txn.wire.js";\nexport const x = [assertMirrorNotFenced, inBootTxn, withStoreDb];\n',
-        hits: 0,
-      },
-      {
-        rel: "packages/engine/src/blob.wire.ts",
-        source: 'import { inImmediateTxn } from "./store-txn.wire.js";\nexport const x = inImmediateTxn;\n',
-        hits: 1,
-      },
-      { rel: "packages/engine/src/blob.wire.ts", source: 'import * as txn from "./store-txn.wire.js";\nexport const x = txn;\n', hits: 1 },
+  test("sql write classification holds at its boundaries", () => {
+    const cases: readonly { rel: string; source: string; rule: string; hits: number }[] = [
       {
         rel: "packages/engine/src/cell.wire.ts",
-        source: 'import { sha256Bytes } from "@capcli/runtime";\nexport const x = sha256Bytes;\n',
+        source:
+          'import { sha256Bytes, type SqliteSession } from "@capcli/runtime";\nexport const sql = "INSERT INTO cells (id) VALUES (?)";\nexport const x = sha256Bytes;\nexport type S = SqliteSession;\n',
+        rule: "table-owner-unlisted",
+        hits: 0,
+      },
+      {
+        rel: "packages/engine/src/store.wire.ts",
+        source: 'export const sql = "CREATE TABLE runtime_meta (id INTEGER)";\n',
+        rule: "table-owner-unlisted",
+        hits: 0,
+      },
+      {
+        rel: "packages/sql-view-server/src/view.wire.ts",
+        source: 'export const sql = "DELETE FROM cells";\n',
+        rule: "table-owner-unlisted",
+        hits: 0,
+      },
+      {
+        rel: "packages/engine/src/rogue.wire.ts",
+        source: 'export const sql = "INSERT INTO cells (id) VALUES (?)";\n',
+        rule: "table-owner-unlisted",
         hits: 1,
       },
-      { rel: "packages/engine/src/blob.wire.ts", source: 'import { nowMs } from "@capcli/runtime";\nexport const x = nowMs;\n', hits: 1 },
       {
-        rel: "packages/governance/src/pending-apply.wire.ts",
-        source: 'import { withStoreDb } from "./store-txn.wire.js";\nexport const x = withStoreDb;\n',
+        rel: "packages/engine/src/cell.wire.ts",
+        source: "declare function nowMs(): number;\nexport const t = nowMs();\n",
+        rule: "clock-law",
         hits: 1,
       },
     ];
@@ -495,36 +503,36 @@ describe("contra gate locks", () => {
       const sf = program.getSourceFile(path);
       const issues: GateIssue[] = [];
       if (sf !== undefined) checkLawInSourceFile(sf, entry.rel, program.getTypeChecker(), issues);
-      const hits = issues.filter((issue) => issue.rule === "table-owner-import").length;
-      expect(`${entry.rel} ${hits}`).toBe(`${entry.rel} ${entry.hits}`);
+      const hits = issues.filter((issue) => issue.rule === entry.rule).length;
+      expect(`${entry.rel} ${entry.rule} ${hits}`).toBe(`${entry.rel} ${entry.rule} ${entry.hits}`);
     }
   });
 
-  test("sealed-store WeakMap registry is the sole module-state exemption", () => {
+  test("module-scope collections fail in every wire, sealed store included", () => {
     const cases: readonly { rel: string; source: string; hits: number }[] = [
       {
-        rel: "packages/engine/src/store-txn.wire.ts",
+        rel: "packages/engine/src/store.wire.ts",
         source: "const internalsByStore = new WeakMap<object, number>();\nexport const x = internalsByStore;\n",
-        hits: 0,
-      },
-      {
-        rel: "packages/engine/src/store-txn.wire.ts",
-        source:
-          "const internalsByStore = new WeakMap<object, number>();\nconst extra = new WeakMap<object, number>();\nexport const x = [internalsByStore, extra];\n",
         hits: 1,
       },
       {
-        rel: "packages/engine/src/store-txn.wire.ts",
+        rel: "packages/engine/src/store.wire.ts",
+        source:
+          "const internalsByStore = new WeakMap<object, number>();\nconst extra = new WeakMap<object, number>();\nexport const x = [internalsByStore, extra];\n",
+        hits: 2,
+      },
+      {
+        rel: "packages/engine/src/store.wire.ts",
         source: "const internalsByStore = new Map<object, number>();\nexport const x = internalsByStore;\n",
         hits: 1,
       },
       {
-        rel: "packages/engine/src/store-txn.wire.ts",
+        rel: "packages/engine/src/store.wire.ts",
         source: "const internalsByStore = new WeakSet<object>();\nexport const x = internalsByStore;\n",
         hits: 1,
       },
       {
-        rel: "packages/engine/src/store-txn.wire.ts",
+        rel: "packages/engine/src/store.wire.ts",
         source: "let internalsByStore = new WeakMap<object, number>();\nexport const x = internalsByStore;\n",
         hits: 2,
       },
@@ -541,12 +549,7 @@ describe("contra gate locks", () => {
       const sf = program.getSourceFile(path);
       const issues: GateIssue[] = [];
       if (sf !== undefined) {
-        checkPureAndPolymorphism(
-          sf,
-          entry.rel,
-          { rootDir: dir, checker: program.getTypeChecker(), unionSwitches: new Map(), bagMutations: new Map() },
-          issues,
-        );
+        checkPureAndPolymorphism(sf, entry.rel, { rootDir: dir, checker: program.getTypeChecker() }, issues);
       }
       const hits = issues.filter((issue) => issue.rule === "pure-no-module-state").length;
       expect(`${entry.rel} ${hits}`).toBe(`${entry.rel} ${entry.hits}`);

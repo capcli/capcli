@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { normalizeArchiveEntries } from "@capcli/protocol";
-import { isRuntimeArchiveEntry, runtimeArchiveEntries } from "../src/bundle-seed.core.js";
+import { isRuntimeArchiveEntry, runtimeArchiveEntries } from "../src/bundle.core.js";
 
 const entry = (path: string, text: string) => ({ path, bytes: new TextEncoder().encode(text) });
 

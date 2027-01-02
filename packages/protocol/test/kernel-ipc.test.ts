@@ -35,8 +35,8 @@ describe("E_CURSOR_EXPIRED", () => {
     expect(diag.domain).toBe("store");
     expect(diag.retryable).toBe(false);
     const err = createCapcliError({ code: DiagCode.E_CURSOR_EXPIRED, remedy: "cursor expired; re-snapshot" });
-    expect(err.exitCode).toBe(4);
-    const mapped = mapTransportFailure({ kind: "capcli", diagnostic: err.diagnostic, exitCode: err.exitCode }, "t1");
+    expect(err.exit_code).toBe(4);
+    const mapped = mapTransportFailure({ kind: "capcli", diagnostic: err.diagnostic, exit_code: err.exit_code }, "t1");
     expect(mapped.error?.retryable).toBe(false);
     expect(mapped.outcome).toBe("CONFLICT");
   });

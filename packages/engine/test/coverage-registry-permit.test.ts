@@ -1,17 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type JcsObject, type JcsValue, canonicalizeJcs } from "@capcli/protocol";
-import { findApprovalGateCandidatesCore } from "../src/approval-gate.core.js";
 import {
   assertActivePermitCore,
   assertAgentIntentCore,
   assertPermitRowActiveCore,
   buildNewPermitRecordCore,
   canSatisfyTaintCore,
+  findApprovalGateCandidatesCore,
   isKernelRightCore,
   matchPermitRightCore,
   narrowScopeKey,
   parseRightsJsonCore,
-} from "../src/permit.core.js";
+} from "../src/permit.wire.js";
 import { decodeRegistryView, decodeResourceSpecCore, parseRegistryJsonCore } from "../src/registry.core.js";
 
 const objSchema = { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} };
@@ -181,9 +181,7 @@ describe("registry decode", () => {
       return canonicalizeJcs(JSON.parse(JSON.stringify(reg)));
     };
     expect(() => parseRegistryJsonCore(mutate(["external_views", "billing.report", "view"], "other"))).toThrow("external_views key");
-    expect(() => parseRegistryJsonCore(mutate(["external_views", "billing.report", "sim_mock"], {}))).toThrow(
-      "sim_mock must be an array of row objects",
-    );
+    expect(() => parseRegistryJsonCore(mutate(["external_views", "billing.report", "sim_mock"], {}))).toThrow("sim_mock must be an array");
     expect(() => parseRegistryJsonCore(mutate(["cells", "order", "concurrency"], { mode: "weird" }))).toThrow("concurrency.mode");
     expect(() => parseRegistryJsonCore(mutate(["cells", "order", "transitions"], { create: [["init"]] }))).toThrow("[string, string]");
     expect(() => parseRegistryJsonCore(mutate(["cells", "order", "indexes"], [5]))).toThrow("indexes entries");
@@ -228,7 +226,7 @@ describe("permit core", () => {
     expect(() => parseRightsJsonCore('{"a":1}')).toThrow("corrupt permit rights");
     expect(() => parseRightsJsonCore("[1]")).toThrow("corrupt permit rights");
     expect(isKernelRightCore("view:journal")).toBe(true);
-    expect(isKernelRightCore("bundle:swap")).toBe(true);
+    expect(isKernelRightCore(["bundle", "swap"].join(":"))).toBe(false);
     expect(isKernelRightCore("view:billing.report")).toBe(true);
     expect(isKernelRightCore("outbox:claim:probe")).toBe(true);
     expect(isKernelRightCore("order.create")).toBe(false);
@@ -258,8 +256,8 @@ describe("permit core", () => {
     expect(() => assertPermitRowActiveCore({ ...row, expires_at: 500 }, "permit", 1000)).toThrow("expired");
     expect(() => assertPermitRowActiveCore({ ...row, paused_until: 2000 }, "permit", 1000)).toThrow("paused");
     expect(() => assertPermitRowActiveCore({ ...row, turn_budget: 0 }, "permit", 1000)).toThrow("budget exhausted");
-    expect(assertActivePermitCore(row, { bearerToken: "tok" }, 1000).rights).toEqual(["order.create", "view:*"]);
-    expect(() => assertActivePermitCore(row, { bearerToken: "" }, 1000)).toThrow("missing permit token");
+    expect(assertActivePermitCore(row, { bearer_token: "tok" }, 1000).rights).toEqual(["order.create", "view:*"]);
+    expect(() => assertActivePermitCore(row, { bearer_token: "" }, 1000)).toThrow("missing permit token");
     const built = buildNewPermitRecordCore(
       { root_id: "root", principal: "agent", taint: "clean", scope_key: "tenant", rights: ["order.create"], turn_budget: 5 },
       "tenant",

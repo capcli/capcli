@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import type { CapsResult, VerbResult } from "@capcli/protocol";
 import type { CapcliVerb } from "@capcli/protocol";
-import { renderHelpTextCore } from "@capcli/protocol";
-import { parseShellInvocation } from "../src/cli-parse.core.js";
-import { HELP_ENV_LINES } from "../src/control-emit.wire.js";
+import { HELP_ENV_LINES, renderHelpTextCore } from "../src/cli-help.core.js";
+import { parseArgv } from "../src/cli-parse.core.js";
 import { formatCapsResult, formatSurfaceResult } from "../src/format.core.js";
+
+const runOf = (argv: readonly string[], opts?: { readonly allow_missing_required?: boolean }) => {
+  const action = parseArgv(argv, opts);
+  if (action.kind !== "run") throw new Error(`expected run, got ${action.kind}`);
+  return action.invocation;
+};
 
 const buildCliHelpText = (verb?: CapcliVerb): string => renderHelpTextCore({ verb, envLines: HELP_ENV_LINES });
 
@@ -37,9 +42,9 @@ describe("per-server caps format", () => {
     const result: VerbResult = {
       ok: true,
       verb: "status",
-      stateModified: false,
+      state_modified: false,
       data: {},
-      nextCommand: "capcli status",
+      next_command: "capcli status",
       presentation: { kind: "caps", value: caps },
     };
     const text = formatSurfaceResult(result, false, width);
@@ -56,8 +61,8 @@ describe("provider.view + provider repair surface", () => {
   });
 
   test("parser accepts provider.view query and provider data repair; __svc is not a verb", () => {
-    expect(JSON.stringify(parseShellInvocation(["query", "graph.impact", '{"root":"n1"}']))).toContain("graph.impact");
-    expect(JSON.stringify(parseShellInvocation(["data", "repair", "graph", "--confirm"]))).toContain("graph");
-    expect(() => parseShellInvocation(["__svc", "io"])).toThrow();
+    expect(JSON.stringify(runOf(["query", "graph.impact", '{"root":"n1"}']))).toContain("graph.impact");
+    expect(JSON.stringify(runOf(["data", "repair", "graph", "--confirm"]))).toContain("graph");
+    expect(() => runOf(["__svc", "io"])).toThrow();
   });
 });

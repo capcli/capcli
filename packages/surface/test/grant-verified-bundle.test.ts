@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openEngineStore, readRuntimeMeta } from "@capcli/engine";
-import { readLatestBundleSha } from "../src/bundle.wire.js";
+import { readLatestBundleSha } from "../src/data.wire.js";
 import { dispatchVerb } from "../src/dispatch.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
 import type { LocalSurfaceContext } from "../src/surface.types.js";
@@ -23,7 +23,7 @@ export default cell("doc").doc("Tenant document cell.").summary("Docs v1").parti
 .handlers({
   put: ({ctx,payload}) => [ctx.mutate({ id: payload.id, title: payload.title, owner: "n1" })],
 })
-.fixtures((f)=>[f.turn({ name:"put_happy", golden:true, state:null, message:"put", payload:{id:"d1",title:"t1"}, expectEffects:[{kind:"Mutate"}] })])
+.fixtures((f)=>[f.turn({ name:"put_happy", golden:true, state:null, message:"put", payload:{id:"d1",title:"t1"}, expect_effects:[{kind:"Mutate"}] })])
 .build();
 `;
 const NOTE_CELL = `
@@ -32,7 +32,7 @@ export default cell("note").doc("Tenant note cell.").summary("Notes").partitione
 .state(s.object({ id: s.string(), body: s.string() }))
 .messages({ put: { schema: s.object({ id: s.string() }), require_clean: true, transitions: [["null","open"],["open","open"]] } })
 .handlers({ put: ({ctx,payload}) => [ctx.mutate({ id: payload.id, body: "note-body" })] })
-.fixtures((f)=>[f.turn({ name:"put_happy", golden:true, state:null, message:"put", payload:{id:"n0"}, expectEffects:[{kind:"Mutate"}] })])
+.fixtures((f)=>[f.turn({ name:"put_happy", golden:true, state:null, message:"put", payload:{id:"n0"}, expect_effects:[{kind:"Mutate"}] })])
 .build();
 `;
 

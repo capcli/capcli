@@ -81,7 +81,7 @@ describe("fs-ext view:journal grantability", () => {
       expect(granted.data["rights"]).toEqual(["view:journal"]);
       const token = granted.data["token"];
       if (typeof token !== "string") throw new Error("expected granted token");
-      const auth = authenticatePermit(h.store, { bearerToken: token }, Date.now());
+      const auth = authenticatePermit(h.store, { bearer_token: token }, Date.now());
       expect(auth.scope_key).toBe("tenant_a");
       expect(auth.rights).toEqual(["view:journal"]);
       expect(matchPermitRightCore(auth.rights, "view:journal")).toBe(true);
@@ -117,7 +117,7 @@ describe("fs-ext view:journal grantability", () => {
       expect(fromSuperset.data["rights"]).toEqual(["view:journal"]);
       const token = fromSuperset.data["token"];
       if (typeof token !== "string") throw new Error("expected granted token");
-      const auth = authenticatePermit(h.store, { bearerToken: token }, Date.now());
+      const auth = authenticatePermit(h.store, { bearer_token: token }, Date.now());
       expect(auth.rights).toEqual(["view:journal"]);
       expect(matchPermitRightCore(auth.rights, "view:journal")).toBe(true);
     } finally {

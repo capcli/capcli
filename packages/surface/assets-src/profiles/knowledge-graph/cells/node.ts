@@ -12,7 +12,7 @@ export const { manifest, handle, fixtures } = cell("node")
     upsert: { schema: nodeState, require_clean: false },
   })
   .handlers({
-    upsert: ({ ctx, payload }) => (payload.id !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate(payload)]),
+    upsert: ({ ctx, payload }) => (payload.id !== ctx.partition_key ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate(payload)]),
   })
   .fixtures((f) => [
     f.turn({
@@ -21,7 +21,7 @@ export const { manifest, handle, fixtures } = cell("node")
       state: null,
       message: "upsert",
       payload: { id: "n1", title: "Root", links: ["n2"] },
-      expectEffects: [{ kind: "Mutate" }],
+      expect_effects: [{ kind: "Mutate" }],
     }),
   ])
   .build();

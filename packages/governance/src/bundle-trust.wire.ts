@@ -5,18 +5,51 @@ import {
   buildBundleManifestFromFilesCore,
   parseBundleSigFileCore,
 } from "@capcli/engine";
-import { DiagCode, type RuntimeEnv, canonicalizeJcs, createCapcliError } from "@capcli/protocol";
+import { DiagCode, type RuntimeEnv, canonicalizeJcs, createCapcliError, failCore } from "@capcli/protocol";
 import {
   assertPrivateKeyFileMode,
   deriveEd25519PublicKeySync,
+  joinPath,
   normalizeEd25519PublicKeySync,
+  readEnvVarStrict,
   readOptionalTextFile,
   sha256Bytes,
   signEd25519Sync,
   verifyEd25519Sync,
   writeStderrJsonLog,
 } from "@capcli/runtime";
-import { localBundleSigningKeyPath, readBundleTrustEnv } from "./bundle-env.wire.js";
+
+interface BundleTrustEnv {
+  readonly pinnedPublicKey: string | undefined;
+  readonly signingKeyPath: string | undefined;
+  readonly allowUnsigned: boolean;
+}
+
+export function readBundleTrustEnv(): BundleTrustEnv {
+  const pinned = readEnvVarStrict("CAPCLI_BUNDLE_PUBKEY", "set it to the pinned Ed25519 public key (base64 SPKI DER or PEM) or unset it");
+  const signingKeyPath = readEnvVarStrict(
+    "CAPCLI_BUNDLE_SIGNING_KEY",
+    "set it to the bundle signing key path or unset it to use <state>/private/keys/bundle-signing.key",
+  );
+  const allowUnsignedRaw = readEnvVarStrict(
+    "CAPCLI_ALLOW_UNSIGNED_BUNDLE",
+    "set it to 1 to accept unsigned bundles outside prod, 0 to reject them, or unset it",
+  );
+  if (allowUnsignedRaw !== undefined && allowUnsignedRaw !== "0" && allowUnsignedRaw !== "1") {
+    failCore(
+      DiagCode.E_CONTRACT_VIOLATION,
+      `CAPCLI_ALLOW_UNSIGNED_BUNDLE must be 0 or 1 (found ${JSON.stringify(allowUnsignedRaw)})`,
+      "caller",
+    );
+  }
+  return {
+    pinnedPublicKey: pinned,
+    signingKeyPath,
+    allowUnsigned: allowUnsignedRaw === "1",
+  };
+}
+
+export const localBundleSigningKeyPath = (stateDir: string): string => joinPath(stateDir, "private", "keys", "bundle-signing.key");
 
 type BundleTrustPolicy =
   | { readonly mode: "pinned"; readonly publicKey: string }
@@ -62,8 +95,7 @@ export function assertUnsignedBundleAllowed(
   context: UnsignedBundleContext,
 ): UnsignedBundlePolicy {
   const rejection = unsignedBundleRejection(runtimeEnv, allowUnsigned, context);
-  if (rejection.length > 0)
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `bundle signature: ${rejection}`, culprit: "caller" });
+  if (rejection.length > 0) failCore(DiagCode.E_CONTRACT_VIOLATION, `bundle signature: ${rejection}`, "caller");
   return { mode: "allow_unsigned", env: runtimeEnv === "sim" ? "sim" : "dev", context };
 }
 
@@ -120,20 +152,11 @@ const loadSigningKey = (policy: LocalKeyPolicy): string => {
 
 export function signBundleFiles(input: TrustBundleFilesInput, trust: BundleTrustResolution): string {
   const manifest = buildBundleManifestFromFilesCore(input, sha256Bytes);
-  if (trust.signKey === null)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: "bundle signature: no bundle signing key path configured",
-      culprit: "caller",
-    });
+  if (trust.signKey === null) failCore(DiagCode.E_CONTRACT_VIOLATION, "bundle signature: no bundle signing key path configured", "caller");
   const privateKeyPem = loadSigningKey(trust.signKey);
   const publicKey = deriveEd25519PublicKeySync(privateKeyPem).publicKeyBase64;
   if (trust.pinnedPublicKey !== undefined && normalizeEd25519PublicKeySync(trust.pinnedPublicKey) !== publicKey) {
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: "bundle signature: local signing key does not match CAPCLI_BUNDLE_PUBKEY pin",
-      culprit: "caller",
-    });
+    failCore(DiagCode.E_CONTRACT_VIOLATION, "bundle signature: local signing key does not match CAPCLI_BUNDLE_PUBKEY pin", "caller");
   }
   const sig: BundleSigFile = {
     version: 2,
@@ -151,11 +174,11 @@ const trustAnchor = (trust: BundleTrustResolution): string | null => {
   const privateKeyPem = readOptionalTextFile(anchor.keyPath);
   if (privateKeyPem === null) {
     if (anchor.custody === "explicit") {
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `bundle signature: bundle signing key not found at CAPCLI_BUNDLE_SIGNING_KEY path ${anchor.keyPath}; create it, unset CAPCLI_BUNDLE_SIGNING_KEY, or pin CAPCLI_BUNDLE_PUBKEY`,
-        culprit: "caller",
-      });
+      failCore(
+        DiagCode.E_CONTRACT_VIOLATION,
+        `bundle signature: bundle signing key not found at CAPCLI_BUNDLE_SIGNING_KEY path ${anchor.keyPath}; create it, unset CAPCLI_BUNDLE_SIGNING_KEY, or pin CAPCLI_BUNDLE_PUBKEY`,
+        "caller",
+      );
     }
     return null;
   }
@@ -168,13 +191,8 @@ export function verifyBundleFiles(
   trust: BundleTrustResolution,
 ): { readonly unsigned: boolean } {
   if (input.sigText === null) {
-    if (trust.unsigned === null)
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `bundle signature: ${trust.unsignedRejection}`,
-        culprit: "caller",
-      });
-    writeStderrJsonLog("bundle_unsigned_accepted", { bundle_sha256: input.bundleSha256 });
+    if (trust.unsigned === null) failCore(DiagCode.E_CONTRACT_VIOLATION, `bundle signature: ${trust.unsignedRejection}`, "caller");
+    writeStderrJsonLog("bundle_unsigned_accepted", { bundle_sha256: input.bundle_sha256 });
     return { unsigned: true };
   }
   const sig = parseBundleSigFileCore(input.sigText);
@@ -190,21 +208,13 @@ export function verifyBundleFiles(
     });
   }
   if (normalizeEd25519PublicKeySync(sig.public_key) !== anchor)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: "bundle signature: bundle signed by unpinned key",
-      culprit: "caller",
-    });
+    failCore(DiagCode.E_CONTRACT_VIOLATION, "bundle signature: bundle signed by unpinned key", "caller");
   if (!verifyEd25519Sync(anchor, canonicalizeJcs(sig.manifest), sig.signature))
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: "bundle signature: Ed25519 signature invalid",
-      culprit: "caller",
-    });
+    failCore(DiagCode.E_CONTRACT_VIOLATION, "bundle signature: Ed25519 signature invalid", "caller");
   if (input.expectedRegistrySha256 !== undefined && sig.manifest.registry_sha256 !== input.expectedRegistrySha256)
-    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "bundle signature: registry_sha256 mismatch", culprit: "engine" });
+    failCore(DiagCode.E_SCHEMA_DRIFT, "bundle signature: registry_sha256 mismatch", "engine");
   if (input.expectedContractsSha256 !== undefined && sig.manifest.contracts_sha256 !== input.expectedContractsSha256)
-    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "bundle signature: contracts_sha256 mismatch", culprit: "engine" });
+    failCore(DiagCode.E_SCHEMA_DRIFT, "bundle signature: contracts_sha256 mismatch", "engine");
   assertBundleManifestMatchesCore(sig.manifest, buildBundleManifestFromFilesCore(input, sha256Bytes));
   return { unsigned: false };
 }

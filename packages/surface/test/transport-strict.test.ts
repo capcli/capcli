@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { type CapcliVerb, type JcsValue, type TransportInvocationResult, isJcsObject, parseJcs } from "@capcli/protocol";
+import type { CapcliVerb, JcsValue, TransportInvocationResult } from "@capcli/protocol";
 import type { AxisFlags, TransportInvocationInput } from "@dyffr/contracts";
-import { buildPagedHelpResult, parseTransportInvocationCore } from "../src/dispatch.wire.js";
-import { createDaemonRpcLineHandler } from "../src/rpc-server.wire.js";
+import { parseTransportInvocationCore } from "../src/dispatch.wire.js";
+import { createDaemonRpcLineHandler } from "../src/rpc.wire.js";
 
 describe("strict transport arg shape", () => {
   const shape = (verb: CapcliVerb, args: Record<string, JcsValue>, sync: AxisFlags = {}, headers: Record<string, string> = {}) => {
@@ -29,25 +29,10 @@ describe("strict transport arg shape", () => {
     expect(() => shape("status", { format: "json" }, { format: "compact" })).toThrow(/conflicting format/);
   });
 
-  test("help pages by line offset and budget", () => {
-    const first = buildPagedHelpResult("query", { budget: 10 });
-    const firstJson = parseJcs(first.syncFrame?.json ?? "{}");
-    if (!isJcsObject(firstJson)) throw new Error("help json must be an object");
-    const nextOffset = firstJson["help_next_offset"];
-    const totalLines = firstJson["help_total_lines"];
-    if (typeof nextOffset !== "number" || typeof totalLines !== "number") throw new Error("help offsets must be numbers");
-    expect(first.syncFrame?.text).toContain("next page: sync.after=");
-    expect(nextOffset).toBeGreaterThan(0);
-    expect(totalLines).toBeGreaterThan(nextOffset);
-    const second = buildPagedHelpResult("query", { budget: 10, after: String(nextOffset) });
-    expect(second.syncFrame?.text).toContain(`help lines ${nextOffset}-`);
-    expect(() => buildPagedHelpResult("query", { after: "bogus" })).toThrow(/line offset/);
-  });
-
   test("rpc envelope unknown keys and loose control frames reject", async () => {
     const okResult: TransportInvocationResult = {
       outcome: "OK",
-      exitCode: 0,
+      exit_code: 0,
       frame: { kind: "snapshot", token: null, text: "ok", json: "{}" },
     };
     const handler = createDaemonRpcLineHandler(
@@ -59,7 +44,7 @@ describe("strict transport arg shape", () => {
         JSON.stringify({
           kind: "transport",
           bogus: 1,
-          input: { command: "status", args: {}, sync: {}, headers: {}, traceId: "t", authHeader: null },
+          input: { command: "status", args: {}, sync: {}, headers: {}, trace_id: "t", auth_header: null },
         }),
         null,
       ),
@@ -78,7 +63,7 @@ describe("strict transport arg shape", () => {
         JSON.stringify({
           kind: "transport",
           archive: { entries: [], sliceCell: null, bogus: 1 },
-          input: { command: "verify", args: {}, sync: {}, headers: {}, traceId: "t", authHeader: null },
+          input: { command: "verify", args: {}, sync: {}, headers: {}, trace_id: "t", auth_header: null },
         }),
         null,
       ),

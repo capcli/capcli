@@ -14,21 +14,21 @@ import {
   decodeExternalViewSpecCore,
   parseSystemManifest,
 } from "@capcli/protocol";
+import { commitStagedBundleCutover } from "../src/apply.wire.js";
 import { checkCellAstPurityCore } from "../src/ast-purity.core.js";
-import { parseTsSource } from "../src/ast-util.core.js";
-import { buildManifestSeedJsonCore, emitRegistryJsonCore, isRuntimeArchiveEntry } from "../src/bundle-seed.core.js";
-import { CELL_BOOTSTRAP } from "../src/bundler-bootstrap.core.js";
-import { parseLoadResult } from "../src/bundler.core.js";
-import { emitContractsDtsCore } from "../src/contracts-dts.core.js";
-import { commitStagedBundleCutover } from "../src/cutover.wire.js";
-import { analyzeDeltaCore } from "../src/diff-delta.core.js";
-import { validateExternalViewSpecCore } from "../src/external-view.core.js";
-import { checkExternalViewProvidersCore, checkRefReachabilityCore } from "../src/graph-refs.core.js";
-import { parseLoadedExternalViewsCore } from "../src/loaded-cells.core.js";
-import { toRegistryCell } from "../src/registry-mapper.core.js";
-import { createScenarioHarness } from "../src/scenario-run.wire.js";
+import { parseTsSource } from "../src/ast.core.js";
+import { buildManifestSeedJsonCore, emitRegistryJsonCore, isRuntimeArchiveEntry } from "../src/bundle.core.js";
+import { emitContractsDtsCore } from "../src/bundle.core.js";
+import { CELL_BOOTSTRAP } from "../src/bundler.wire.js";
+import { parseLoadResult } from "../src/bundler.wire.js";
+import { parseLoadedExternalViewsCore } from "../src/bundler.wire.js";
+import { toRegistryCell } from "../src/bundler.wire.js";
+import { analyzeDeltaCore } from "../src/diff.core.js";
+import { checkExternalViewProvidersCore, checkRefReachabilityCore } from "../src/graph.core.js";
+import { createScenarioHarness } from "../src/scenario.wire.js";
 import { proveViewEntryCore } from "../src/sql-proof.core.js";
 import { readStagedSourceTexts } from "../src/staging.wire.js";
+import { validateExternalViewSpecCore } from "../src/verify-views.wire.js";
 import type { ScenarioHarnessArtifacts } from "../src/verify.types.js";
 
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
@@ -417,8 +417,8 @@ describe("scenario sim_mock external query", () => {
   });
 });
 
-describe("bundle.swap cutover seam", () => {
-  test("forward + rollback commit inside quiesce scope; response validated; commitLocal at-most-once", async () => {
+describe("direct cutover", () => {
+  test("forward + rollback commit atomically; stale base rejected", async () => {
     const dir = mkdtempSync(join(tmpdir(), "capcli-ext-swap-"));
     const store = openEngineStore(join(dir, "capcli.db"), { kind: "bootstrap" });
     try {
@@ -432,129 +432,29 @@ describe("bundle.swap cutover seam", () => {
         vault_refs: [],
       });
       const activeSha = (): string | null => readRuntimeMeta(store).active_bundle_sha;
-      const events: string[] = [];
-      let seq = 0;
-      const bundleSwap = async (input: {
-        readonly request: { readonly bundle_sha256: string; readonly direction: "forward" | "rollback"; readonly schema_hash: string };
-        readonly commitLocal: () => Promise<void>;
-      }) => {
-        events.push(`quiesce:${input.request.direction}`);
-        const before = activeSha();
-        await input.commitLocal();
-        events.push(`committed:${before ?? "none"}->${activeSha() ?? "none"}`);
-        events.push("resume");
-        seq += 1;
-        return {
-          commit_seq: seq,
-          from_sha: before,
-          to_sha: input.request.bundle_sha256,
-          direction: input.request.direction,
-          schema_hash: input.request.schema_hash,
-        };
-      };
       const shaA = "a1".repeat(32);
       const shaB = "b2".repeat(32);
-      const fwd = await commitStagedBundleCutover({
-        store,
-        staged: stagedFor(shaA),
-        expectedBaseSha: null,
-        cellUpgrades: [],
-        signalUpgrades: [],
-        nowMs: 1_700_000_000_000,
-        bundleSwap,
-        direction: "forward",
-      });
-      expect(fwd?.to_sha).toBe(shaA);
+      const cutover = (sha: string, base: string | null, now_ms: number, direction: "forward" | "rollback" = "forward") =>
+        commitStagedBundleCutover({
+          store,
+          staged: stagedFor(sha),
+          expected_base_sha: base,
+          cell_upgrades: [],
+          signal_upgrades: [],
+          now_ms,
+          direction,
+        });
+      const fwd = await cutover(shaA, null, 1_700_000_000_000);
+      expect(fwd.to_sha).toBe(shaA);
+      expect(fwd.from_sha).toBeNull();
       expect(activeSha()).toBe(shaA);
-      await commitStagedBundleCutover({
-        store,
-        staged: stagedFor(shaB),
-        expectedBaseSha: shaA,
-        cellUpgrades: [],
-        signalUpgrades: [],
-        nowMs: 1_700_000_000_001,
-        bundleSwap,
-        direction: "forward",
-      });
-      const back = await commitStagedBundleCutover({
-        store,
-        staged: stagedFor(shaA),
-        expectedBaseSha: shaB,
-        cellUpgrades: [],
-        signalUpgrades: [],
-        nowMs: 1_700_000_000_002,
-        bundleSwap,
-        direction: "rollback",
-      });
-      expect(back?.direction).toBe("rollback");
-      expect(activeSha()).toBe(shaA);
-      expect(events).toEqual([
-        "quiesce:forward",
-        `committed:none->${shaA}`,
-        "resume",
-        "quiesce:forward",
-        `committed:${shaA}->${shaB}`,
-        "resume",
-        "quiesce:rollback",
-        `committed:${shaB}->${shaA}`,
-        "resume",
-      ]);
-      await expect(
-        commitStagedBundleCutover({
-          store,
-          staged: stagedFor(shaB),
-          expectedBaseSha: shaA,
-          cellUpgrades: [],
-          signalUpgrades: [],
-          nowMs: 1_700_000_000_003,
-          bundleSwap: async (input) => {
-            await input.commitLocal();
-            await input.commitLocal();
-            return {
-              commit_seq: 99,
-              from_sha: shaA,
-              to_sha: input.request.bundle_sha256,
-              direction: input.request.direction,
-              schema_hash: input.request.schema_hash,
-            };
-          },
-        }),
-      ).rejects.toThrow(/more than once/);
-      await expect(
-        commitStagedBundleCutover({
-          store,
-          staged: stagedFor(shaA),
-          expectedBaseSha: shaB,
-          cellUpgrades: [],
-          signalUpgrades: [],
-          nowMs: 1_700_000_000_004,
-          bundleSwap: async (input) => ({
-            commit_seq: 100,
-            from_sha: shaB,
-            to_sha: "ff".repeat(32),
-            direction: input.request.direction,
-            schema_hash: input.request.schema_hash,
-          }),
-        }),
-      ).rejects.toThrow(/does not echo/);
-      await expect(
-        commitStagedBundleCutover({
-          store,
-          staged: stagedFor(shaB),
-          expectedBaseSha: shaA,
-          cellUpgrades: [],
-          signalUpgrades: [],
-          nowMs: 1_700_000_000_005,
-          bundleSwap: async (input) => ({
-            commit_seq: 101,
-            from_sha: shaA,
-            to_sha: input.request.bundle_sha256,
-            direction: input.request.direction,
-            schema_hash: input.request.schema_hash,
-          }),
-        }),
-      ).rejects.toThrow(/without calling commitLocal/);
+      await cutover(shaB, shaA, 1_700_000_000_001);
       expect(activeSha()).toBe(shaB);
+      const back = await cutover(shaA, shaB, 1_700_000_000_002, "rollback");
+      expect(back.to_sha).toBe(shaA);
+      expect(activeSha()).toBe(shaA);
+      await expect(cutover(shaB, shaB, 1_700_000_000_003)).rejects.toThrow();
+      expect(activeSha()).toBe(shaA);
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

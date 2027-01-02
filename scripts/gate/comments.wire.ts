@@ -76,8 +76,7 @@ function checkHashComments(text: string, rel: string, issues: GateIssue[], shell
   const lines = text.split("\n");
   let heredoc = "";
   let offset = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? "";
+  for (const [i, line] of lines.entries()) {
     if (heredoc !== "") {
       if (line.trim() === heredoc) heredoc = "";
     } else if (!(i === 0 && line.startsWith("#!"))) {

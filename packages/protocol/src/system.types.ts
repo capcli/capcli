@@ -1,8 +1,79 @@
-import type { CellManifest, CellMessageManifest, ExpectedEffectSpec, ModuleFields, TransitionPair } from "./cell.types.js";
-import type { ExternalViewSpec } from "./external-view.types.js";
-import type { ResourceSpec } from "./resource.types.js";
-import type { SchemaMetaMap } from "./schema.types.js";
-import type { JcsObject, JcsValue, Taint } from "./wire.types.js";
+import type { CellFixtureTurn, CellManifest, CellMessageManifest, ModuleFields, TransitionPair } from "./engine.types.js";
+import type { JcsObject, JcsValue, SchemaMetaMap, SchemaNode } from "./wire.types.js";
+
+export type EndpointRef = `endpoint://${string}`;
+
+export type VaultRef = `vault://${string}`;
+
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export type HttpAuthType = "bearer" | "basic" | "hmac";
+
+export type IoDeliveryMode = "idempotent" | "at_most_once";
+
+export type WebhookScheme = "hmac_sha256" | "stripe_v1" | "rfc_standard" | "ed25519";
+
+export interface HttpAuthSpec {
+  readonly type: HttpAuthType;
+  readonly vault_ref: VaultRef;
+}
+
+export interface RateLimitSpec {
+  readonly calls_per_min: number;
+  readonly calls_per_month: number;
+}
+
+export interface HttpTransportSpec {
+  readonly base_url_ref: EndpointRef;
+  readonly auth: HttpAuthSpec;
+  readonly rate_limit: RateLimitSpec;
+}
+
+export interface OpenApiLockSpec {
+  readonly spec_sha256: string;
+  readonly ops: readonly string[];
+}
+
+export interface ResourceOpSpec {
+  readonly method: HttpMethod;
+  readonly path: string;
+  readonly delivery: IoDeliveryMode;
+  readonly idempotency_header?: string | undefined;
+  readonly req: SchemaNode;
+  readonly res: SchemaNode;
+  readonly sim_mock?: JcsValue | undefined;
+}
+
+export type WebhookScopeSelector =
+  | { readonly scope_key: string; readonly scope_key_from?: never | undefined }
+  | { readonly scope_key?: never | undefined; readonly scope_key_from: string };
+
+export interface WebhookSpecBase {
+  readonly signature_header: string;
+  readonly scheme: WebhookScheme;
+  readonly vault_ref: VaultRef | readonly VaultRef[];
+  readonly tolerance_seconds: number;
+  readonly target: string;
+  readonly partition_key_from?: string | undefined;
+  readonly payload_map?: Readonly<Record<string, string>> | undefined;
+}
+
+export type WebhookSpec = WebhookSpecBase & WebhookScopeSelector;
+
+export interface ResourceSpec {
+  readonly id: string;
+  readonly http: HttpTransportSpec;
+  readonly openapi_lock?: OpenApiLockSpec | undefined;
+  readonly operations: Readonly<Record<string, ResourceOpSpec>>;
+  readonly webhook?: WebhookSpec | undefined;
+  readonly vault_refs: readonly VaultRef[];
+}
+
+export interface WebhookEntry {
+  readonly resource: ResourceSpec;
+  readonly target_schema: SchemaNode;
+  readonly require_clean: boolean;
+}
 
 export type RuntimeEnv = "dev" | "sim" | "prod";
 
@@ -161,28 +232,16 @@ export interface RegistryRefEdge {
   readonly target_cell: string;
 }
 
-export interface RegistryFixtureEntry {
-  readonly name: string;
-  readonly golden: boolean;
-  readonly schema_ver?: number | undefined;
-  readonly state: JcsValue | null;
-  readonly message: string;
-  readonly payload: JcsValue;
-  readonly prefetched?: Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined;
-  readonly taint?: Taint | undefined;
-  readonly ts?: number | undefined;
-  readonly expect_effects: readonly ExpectedEffectSpec[];
-}
-
-export type RegistryCellEntry = Omit<CellManifest, "id" | "retired" | "limits"> & {
-  readonly retired?: boolean | undefined;
-  readonly turn_budget_ceiling?: number | undefined;
-  readonly meta?: SchemaMetaMap | undefined;
-  readonly refs: readonly RegistryRefEdge[];
-  readonly outbound_edges: readonly string[];
-  readonly transitions: Readonly<Record<string, readonly TransitionPair[]>>;
-  readonly fixtures: readonly RegistryFixtureEntry[];
-};
+export type RegistryCellEntry = Omit<CellManifest, "id" | "retired" | "limits"> &
+  ModuleFields & {
+    readonly retired?: boolean | undefined;
+    readonly turn_budget_ceiling?: number | undefined;
+    readonly meta?: SchemaMetaMap | undefined;
+    readonly refs: readonly RegistryRefEdge[];
+    readonly outbound_edges: readonly string[];
+    readonly transitions: Readonly<Record<string, readonly TransitionPair[]>>;
+    readonly fixtures: readonly CellFixtureTurn[];
+  };
 
 export type RegistryColumnType = "string" | "int" | "number" | "boolean" | "json";
 
@@ -205,7 +264,7 @@ export interface RegistryViewParam {
   readonly optional: boolean;
 }
 
-export interface ViewSpec extends ModuleFields {
+export interface ViewSpec {
   readonly key_col: string;
   readonly key_cell?: string | undefined;
   readonly priority_col?: string | undefined;
@@ -236,18 +295,72 @@ export interface RegistryJson {
 
 export type BundleMessageSchema = Omit<CellMessageManifest, "prefetch">;
 
-export type BundleCellSchema = Pick<
-  CellManifest,
-  "schema_ver" | "concurrency" | "state_schema" | "meta" | "retired" | "module" | "visibility"
-> & {
-  readonly field_classes: Readonly<Record<string, RegistryFieldClass>>;
-  readonly messages: Readonly<Record<string, BundleMessageSchema>>;
-};
+export type BundleCellSchema = Pick<CellManifest, "schema_ver" | "concurrency" | "state_schema" | "meta" | "retired"> &
+  ModuleFields & {
+    readonly field_classes: Readonly<Record<string, RegistryFieldClass>>;
+    readonly messages: Readonly<Record<string, BundleMessageSchema>>;
+  };
 
-export type BundleViewSchema = Pick<ViewSpec, "key_col" | "key_cell" | "optional_params" | "columns" | "module" | "visibility">;
+export type BundleViewSchema = Pick<ViewSpec, "key_col" | "key_cell" | "optional_params" | "columns"> & ModuleFields;
 
 export interface BundleSchema {
   readonly bundle_sha256: string | null;
   readonly cells: Readonly<Record<string, BundleCellSchema>>;
   readonly views: Readonly<Record<string, BundleViewSchema>>;
+}
+
+export type TaintPolicy = "aggregate" | "clean_only";
+
+export interface ExternalViewSpec {
+  readonly provider: string;
+  readonly view: string;
+  readonly doc: string;
+  readonly taint_policy: TaintPolicy;
+  readonly params: SchemaNode;
+  readonly row: SchemaNode;
+  readonly sim_mock: readonly JcsObject[];
+}
+
+export type InitProfileName = "minimal" | "knowledge-graph" | "observability";
+
+export type TemplateServerSpec = Pick<
+  ServerConfig,
+  "id" | "bin_sha256" | "read_after_write" | "max_restart_attempts" | "max_mem_mb" | "env"
+> & {
+  readonly kind: "view" | "sink";
+  readonly bin: string;
+};
+
+export interface InitTemplateManifest {
+  readonly version: 1;
+  readonly name: string;
+  readonly description: string;
+  readonly view_providers?: readonly string[] | undefined;
+  readonly files: readonly string[];
+  readonly files_sha256?: Readonly<Record<string, string>> | undefined;
+  readonly servers?: readonly TemplateServerSpec[] | undefined;
+}
+
+export interface UrlSearchParamsLike {
+  readonly size: number;
+  get(name: string): string | null;
+  getAll(name: string): string[];
+  has(name: string, value?: string): boolean;
+  toString(): string;
+}
+
+export interface UrlLike {
+  readonly href: string;
+  readonly origin: string;
+  readonly protocol: string;
+  readonly username: string;
+  readonly password: string;
+  readonly host: string;
+  readonly hostname: string;
+  readonly port: string;
+  readonly pathname: string;
+  readonly search: string;
+  readonly searchParams: UrlSearchParamsLike;
+  readonly hash: string;
+  toJSON(): string;
 }

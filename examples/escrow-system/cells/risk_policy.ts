@@ -6,8 +6,8 @@ export const { manifest, handle, fixtures } = cell("risk_policy")
   .doc("Per-scope singleton risk policy state with tombstone reset")
   .summary("Per-scope singleton risk thresholds")
   .singleton()
-  .rights([])
   .state(riskPolicySchema)
+  .rights([])
   .messages({
     configure: {
       schema: riskPolicySchema,
@@ -27,7 +27,7 @@ export const { manifest, handle, fixtures } = cell("risk_policy")
       state: null,
       message: "configure",
       payload: { high_value_cents: int(50_000), freeze_captures: true },
-      expectEffects: [{ kind: "Mutate" }],
+      expect_effects: [{ kind: "Mutate" }],
     }),
     f.turn({
       name: "singleton_reset_deletes",
@@ -35,7 +35,7 @@ export const { manifest, handle, fixtures } = cell("risk_policy")
       state: { high_value_cents: int(50_000), freeze_captures: true },
       message: "reset",
       payload: {},
-      expectEffects: [{ kind: "Mutate" }],
+      expect_effects: [{ kind: "Mutate" }],
     }),
   ])
   .build();

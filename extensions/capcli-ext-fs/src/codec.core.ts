@@ -1,27 +1,38 @@
 import { assertStrictJcs, decodeUtf8, fromEntries, utf8Bytes, validateSchemaNode } from "@capcli/protocol";
 import type { JcsValue, SchemaNode } from "@capcli/protocol";
-import type { CodecErrno, CodecErrorOptions, CodecMode, CodecOptions, FsCodec, SchemaValidator } from "./codec.types.js";
+import { DiagCode } from "@capcli/protocol";
+import { FsDiagError, NFS3ERR_INVAL, NFS3ERR_PERM } from "./errno.core.js";
 
-export class CodecError extends Error {
-  readonly code: CodecErrno;
-  readonly fieldPath: string | undefined;
-  readonly line: number | undefined;
-
-  constructor(code: CodecErrno, message: string, options: CodecErrorOptions = {}) {
-    super(message);
-    this.name = "CodecError";
-    this.code = code;
-    this.fieldPath = options.fieldPath;
-    this.line = options.line;
-  }
+export type CodecMode = "ro" | "rw";
+export interface CodecInvalidOptions {
+  readonly fieldPath?: string | undefined;
+  readonly line?: number | undefined;
 }
 
-export function invalid(message: string, options: CodecErrorOptions = {}): never {
-  throw new CodecError("EINVAL", message, options);
+export type SchemaValidator = (schema: SchemaNode, value: JcsValue) => readonly string[];
+
+export interface CodecOptions {
+  readonly validate?: SchemaValidator | undefined;
+  readonly strictCanonical?: boolean | undefined;
+}
+
+export interface FsCodec<Doc = unknown> {
+  readonly id: string;
+  readonly ext: string;
+  readonly mode: CodecMode;
+  encode(input: Doc | readonly Doc[], schema: SchemaNode): Uint8Array;
+  decode?(bytes: Uint8Array, schema: SchemaNode): Doc | readonly Doc[];
+  diffKey?(row: Doc): string;
+}
+
+export const lenientCodecOptions: CodecOptions = { validate: (): readonly string[] => [] };
+
+export function invalid(message: string, options: CodecInvalidOptions = {}): never {
+  throw new FsDiagError(DiagCode.E_CONTRACT_VIOLATION, message, { nfsStatus: NFS3ERR_INVAL, exitCode: 1, ...options });
 }
 
 export function notPermitted(message: string): never {
-  throw new CodecError("EPERM", message);
+  throw new FsDiagError(DiagCode.E_PERMISSION_DENIED, message, { nfsStatus: NFS3ERR_PERM, exitCode: 1 });
 }
 
 export function checkedDoc<Doc>(value: unknown): Doc;

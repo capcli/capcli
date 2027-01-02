@@ -4,13 +4,13 @@ import type { JcsObject, SchemaNode } from "@capcli/protocol";
 import { runFsCli } from "../src/cli.wire.js";
 import { toonCodec } from "../src/codec-toon.core.js";
 import { partialSchemaNode } from "../src/codec.core.js";
+import { FsDiagError } from "../src/errno.core.js";
 import { FsStateIndex } from "../src/index-state.wire.js";
 import { validateMountConfig } from "../src/mount-config.core.js";
 import type { MountConfig } from "../src/mount-config.core.js";
 import { FsNamespace } from "../src/namespace.wire.js";
-import { decodeBundleSchema, isSnakeName, ownValue, projectViewRow } from "../src/schema.core.js";
-import { FsTransportError } from "../src/transport.core.js";
-import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
+import { decodeBundleSchema, isSnakeName, projectViewRow } from "../src/schema.core.js";
+import type { RpcInvoker, RpcVerb } from "../src/transport.core.js";
 import { FsWritePlane } from "../src/write-plane.wire.js";
 
 const prim = (primitive: string): unknown => ({ kind: "primitive", primitive, meta: {} });
@@ -210,19 +210,19 @@ describe("bundle.schema module names and visibility", () => {
       { module: "kb", visibility: 123 },
       { module: "kb", visibility: "private", namespace: "kb" },
     ];
-    for (const extra of badCells) expect(() => decodeBundleSchema(bundle({ kb__node: cellSchema(extra) }))).toThrow(FsTransportError);
-    expect(() => decodeBundleSchema(bundle({ buyer: cellSchema({ module: "buyer", visibility: "public" }) }))).toThrow(FsTransportError);
+    for (const extra of badCells) expect(() => decodeBundleSchema(bundle({ kb__node: cellSchema(extra) }))).toThrow(FsDiagError);
+    expect(() => decodeBundleSchema(bundle({ buyer: cellSchema({ module: "buyer", visibility: "public" }) }))).toThrow(FsDiagError);
     for (const extra of badCells)
-      expect(() => decodeBundleSchema(bundle({ kb__node: cellSchema() }, { kb__item_list: viewSchema(extra) }))).toThrow(FsTransportError);
+      expect(() => decodeBundleSchema(bundle({ kb__node: cellSchema() }, { kb__item_list: viewSchema(extra) }))).toThrow(FsDiagError);
   });
 
   test("dynamic meta keys cannot pollute prototypes and decoded records have no inherited entries", () => {
     expect(() => decodeBundleSchema(bundle({ kb__node: cellSchema({ meta: named("__proto__", "x") }) }))).toThrow(/reserved/);
     expect(() => decodeBundleSchema(bundle({ kb__node: cellSchema({ meta: named("constructor", "x") }) }))).toThrow(/reserved/);
     const schema = decodeBundleSchema(moduleBundle());
-    expect(ownValue(schema.cells, "constructor")).toBeUndefined();
-    expect(ownValue(schema.cells, "toString")).toBeUndefined();
-    expect(ownValue(schema.views, "__proto__")).toBeUndefined();
+    expect(Object.hasOwn(schema.cells, "constructor")).toBe(false);
+    expect(Object.hasOwn(schema.cells, "toString")).toBe(false);
+    expect(Object.hasOwn(schema.views, "__proto__")).toBe(false);
     expect(Object.getPrototypeOf(schema.cells)).toBeNull();
     expect(Object.getPrototypeOf(schema.views)).toBeNull();
     expect(projectViewRow([{ name: "constructor", type: "string", field_class: "semantic", nullable: false }], {})).toEqual({});
@@ -285,14 +285,14 @@ class FakeInvoker implements RpcInvoker {
         wait_status: "settled",
       };
     }
-    throw new FsTransportError("E_IO_UPSTREAM", `no fake handler for ${verb}`);
+    throw new FsDiagError("E_IO_UPSTREAM", `no fake handler for ${verb}`);
   }
 }
 
 describe("namespace index-state and write-plane qualified names", () => {
   test("serves private qualified cell dir, same-stem view file, and qualified view file with zero collision", async () => {
     const invoker = new FakeInvoker();
-    const index = new FsStateIndex(invoker, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(invoker, { scope_key: "tenant_a" });
     await index.bootstrap();
     const mounts: MountConfig = { kb__node: { mode: "rw", create: "register", update: "register" } };
     const namespace = new FsNamespace(index, { mounts });
@@ -375,7 +375,7 @@ describe("dynamic key lookups", () => {
 
   test("function mapper returning a prototype-member message name is rejected as absent", async () => {
     const invoker = new FakeInvoker();
-    const index = new FsStateIndex(invoker, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(invoker, { scope_key: "tenant_a" });
     await index.bootstrap();
     const mounts: MountConfig = {
       kb__node: { mode: "rw", create: () => ["constructor", { id: "n3", title: "Third" }], update: "register" },

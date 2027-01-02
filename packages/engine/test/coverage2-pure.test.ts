@@ -8,7 +8,6 @@ import {
   isJcsObject,
 } from "@capcli/protocol";
 import type { RegistryCellEntry, RegistryJson } from "@capcli/protocol";
-import { findApprovalGateCandidatesCore } from "../src/approval-gate.core.js";
 import {
   buildFenceViewDefCore,
   computeLeaseExpiryCore,
@@ -17,10 +16,10 @@ import {
   parsePrecondition,
   resourceVaultRefsOf,
   statusOfJson,
-} from "../src/dispatch-shared.core.js";
-import { assertRuntimeEnvConfig, resolveWorkerSandboxMode } from "../src/env-policy.wire.js";
-import { resolveRegistry } from "../src/registry.core.js";
-import { synthesizePii } from "../src/schema-redact.core.js";
+} from "../src/dispatch.core.js";
+import type { CellRow } from "../src/engine.types.js";
+import { findApprovalGateCandidatesCore } from "../src/permit.wire.js";
+import { resolveRegistry, synthesizePii } from "../src/registry.core.js";
 import {
   assertBootPragmaCore,
   assertDiskMarginCore,
@@ -28,8 +27,8 @@ import {
   assertTopologySupportedCore,
   buildJournalArchiveFilenameCore,
   deriveStateDirFromDbPathCore,
-} from "../src/store-policy.core.js";
-import type { CellRow } from "../src/store.types.js";
+} from "../src/store-schema.core.js";
+import { assertRuntimeEnvConfig, resolveWorkerSandboxMode } from "../src/store.wire.js";
 
 const strSchema: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
 const objSchema = (props: readonly string[]): SchemaNode => ({

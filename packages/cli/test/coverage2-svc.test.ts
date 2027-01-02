@@ -2,10 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { renderReadonlySvcMetrics } from "@capcli/engine";
 import { decodeIpcFrame, encodeIpcFrame, isJcsObject } from "@capcli/protocol";
 import { connectSocket, serveIpcSocket } from "@capcli/runtime";
 import { type SurfaceContext, runInitVerb } from "@capcli/surface";
-import { renderReadonlySvcMetrics } from "@capcli/surface";
+import { createIpcFrameCodec } from "@capcli/wire";
 import { SVC_NAMES, readSvcEnv, runSvcMain, startSvcMain } from "../src/svc.wire.js";
 
 const roots: string[] = [];
@@ -118,16 +119,20 @@ const startSvc = async (name: string): Promise<{ chanSocket: string; chanValue: 
   setEnv("CAPCLI_CHAN_TOKEN", chanValue);
   setEnv("CAPCLI_SERVER_DATA_DIR", dataDir);
   const kernelSocket = join(ws, `${name}-kernel.sock`);
-  const kernel = await serveIpcSocket(kernelSocket, async (frame) => {
-    const decoded = decodeIpcFrame(frame);
-    const id = decoded !== null && isJcsObject(decoded.value) && typeof decoded.value["id"] === "string" ? decoded.value["id"] : "1";
-    return encodeIpcFrame({ id, ok: true, result: { registered: true, commit_seq: 0 } });
-  });
+  const kernel = await serveIpcSocket(
+    kernelSocket,
+    async (frame) => {
+      const decoded = decodeIpcFrame(frame);
+      const id = decoded !== null && isJcsObject(decoded.value) && typeof decoded.value["id"] === "string" ? decoded.value["id"] : "1";
+      return encodeIpcFrame({ id, ok: true, result: { registered: true, commit_seq: 0 } });
+    },
+    createIpcFrameCodec(),
+  );
   setEnv("CAPCLI_KERNEL_SOCKET", kernelSocket);
   setEnv("CAPCLI_STATE_DIR", ctx.stateDir);
   setEnv("CAPCLI_SERVER_ID", name);
   setEnv("CAPCLI_WEBHOOK_ADDR", "127.0.0.1:0");
-  let svc: Awaited<ReturnType<typeof startSvcMain>>;
+  let svc: { readonly stop: () => Promise<void> } | null;
   try {
     svc = await startSvcMain(["__svc", name], ctx);
   } catch (err) {
@@ -229,11 +234,15 @@ describe("svc peers serve health on their channel", () => {
     setEnv("CAPCLI_CHAN_TOKEN", "chan-view-sigterm-value");
     setEnv("CAPCLI_SERVER_DATA_DIR", dataDir);
     const kernelSocket = join(ws, "view-sigterm-kernel.sock");
-    const kernel = await serveIpcSocket(kernelSocket, async (frame) => {
-      const decoded = decodeIpcFrame(frame);
-      const id = decoded !== null && isJcsObject(decoded.value) && typeof decoded.value["id"] === "string" ? decoded.value["id"] : "1";
-      return encodeIpcFrame({ id, ok: true, result: { registered: true, commit_seq: 0 } });
-    });
+    const kernel = await serveIpcSocket(
+      kernelSocket,
+      async (frame) => {
+        const decoded = decodeIpcFrame(frame);
+        const id = decoded !== null && isJcsObject(decoded.value) && typeof decoded.value["id"] === "string" ? decoded.value["id"] : "1";
+        return encodeIpcFrame({ id, ok: true, result: { registered: true, commit_seq: 0 } });
+      },
+      createIpcFrameCodec(),
+    );
     setEnv("CAPCLI_KERNEL_SOCKET", kernelSocket);
     setEnv("CAPCLI_STATE_DIR", ctx.stateDir);
     setEnv("CAPCLI_SERVER_ID", "view");

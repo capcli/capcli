@@ -14,7 +14,7 @@ export interface RunOpts {
   readonly env?: Readonly<Record<string, string>>;
   readonly input?: string;
   readonly cwd?: string;
-  readonly stateDir?: string;
+  readonly state_dir?: string;
 }
 
 export const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -46,19 +46,19 @@ export const removeTree = async (dir: string): Promise<void> => {
 
 export interface GrantOpts {
   readonly principal: string;
-  readonly scopeKey: string;
-  readonly turnBudget?: number;
+  readonly scope_key: string;
+  readonly turn_budget?: number;
   readonly rights: string;
   readonly extra?: readonly string[];
 }
 
 export interface E2eHarness {
-  readonly scriptDir: string;
-  readonly daemonLog: string;
+  readonly script_dir: string;
+  readonly daemon_log: string;
   readonly bin: string;
   readonly work: string;
-  readonly stateDir: string;
-  readonly baseEnv: Record<string, string>;
+  readonly state_dir: string;
+  readonly base_env: Record<string, string>;
   readonly state: { permit: string };
   step(name: string): void;
   fail(message: string): never;
@@ -83,7 +83,7 @@ export interface E2eHarness {
   copyExample(dirs: readonly string[], files: readonly string[]): void;
   rootPermit(): string;
   grantArgs(opts: GrantOpts): readonly string[];
-  grant(opts: GrantOpts): { readonly permitId: string; readonly token: string };
+  grant(opts: GrantOpts): { readonly permit_id: string; readonly token: string };
 }
 
 export const createE2eHarness = (opts: {
@@ -120,7 +120,7 @@ export const createE2eHarness = (opts: {
     await new Promise<void>((resolveSleep) => setTimeout(resolveSleep, ms));
   };
   const run = (args: readonly string[], runOpts: RunOpts = {}): RunResult => {
-    const env: Record<string, string> = { ...baseEnv, CAPCLI_STATE_DIR: runOpts.stateDir ?? stateDir, ...runOpts.env };
+    const env: Record<string, string> = { ...baseEnv, CAPCLI_STATE_DIR: runOpts.state_dir ?? stateDir, ...runOpts.env };
     const effectivePermit = runOpts.permit ?? state.permit;
     if (effectivePermit !== "") env["CAPCLI_PERMIT"] = effectivePermit;
     const result = spawnSync(bin, [...args], {
@@ -288,8 +288,8 @@ export const createE2eHarness = (opts: {
     "--principal",
     grantOpts.principal,
     "--scope-key",
-    grantOpts.scopeKey,
-    ...(grantOpts.turnBudget === undefined ? [] : ["--turn-budget", String(grantOpts.turnBudget)]),
+    grantOpts.scope_key,
+    ...(grantOpts.turn_budget === undefined ? [] : ["--turn-budget", String(grantOpts.turn_budget)]),
     ...(grantOpts.extra ?? []),
     "--rights",
     grantOpts.rights,
@@ -298,19 +298,19 @@ export const createE2eHarness = (opts: {
   ];
   const grant: E2eHarness["grant"] = (grantOpts) => {
     const json = must(grantArgs(grantOpts));
-    return { permitId: jstr(json, "permit_id"), token: jstr(json, "token") };
+    return { permit_id: jstr(json, "permit_id"), token: jstr(json, "token") };
   };
   return {
-    scriptDir,
-    daemonLog: join(work, ".e2e.daemon.log"),
+    script_dir: scriptDir,
+    daemon_log: join(work, ".e2e.daemon.log"),
     copyExample,
     rootPermit,
     grantArgs,
     grant,
     bin,
     work,
-    stateDir,
-    baseEnv,
+    state_dir: stateDir,
+    base_env: baseEnv,
     state,
     step,
     fail,

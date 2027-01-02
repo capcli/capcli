@@ -1,44 +1,17 @@
-import { concatBytes, readU32BeCore, writeU32BeCore } from "./bytes.core.js";
-import {
-  type DecodeFail,
-  assertClosedKeys,
-  decodeStruct,
-  optBool,
-  optField,
-  optInt,
-  optStr,
-  reqBool,
-  reqEnum,
-  reqInt,
-  reqNonEmptyStr,
-  reqObj,
-  reqStr,
-} from "./decode.core.js";
+import { canonicalizeJcs, parseJcs } from "./codec.core.js";
+import { FROZEN_LIMITS, TAINT_VALUES, isVaultRef } from "./constants.core.js";
+import { assertClosedKeys, decodeStruct, optBool, optField, optInt, optStr, reqBool, reqEnum, reqInt } from "./decode.core.js";
+import { reqNonEmptyStr, reqObj, reqStr } from "./decode.core.js";
+import type { DecodeFail } from "./decode.core.js";
 import { DiagCode, contractFail } from "./diagnostics.core.js";
-import type { IoExecutionResult, IoOutboxQuotaRecord } from "./engine.types.js";
-import { TAINT_VALUES } from "./enums.core.js";
+import type { IoExecutionResult, IoOutboxQuotaRecord, IoReply } from "./engine.types.js";
 import { decodeRpcErrorPayload, findDiagnosticCode } from "./errors.core.js";
-import { isVaultRef } from "./ids.core.js";
-import type {
-  ChangefeedEntry,
-  ChangefeedRowEntry,
-  IpcMethod,
-  IpcOutboxLease,
-  IpcRequestFrame,
-  IpcRequestMap,
-  IpcResponseFrame,
-  IpcResponseMap,
-  OutboxCompleteRequest,
-  OutboxGeneration,
-  ServerHealth,
-} from "./ipc.types.js";
-import { canonicalizeJcs, parseJcs } from "./jcs.core.js";
-import { FROZEN_LIMITS } from "./limits.core.js";
-import { isArrayOf, isJcsObject, pickOneOf } from "./object.core.js";
-import { QUERY_RESULT_SPEC, queryRouteRequestOfParamsCore } from "./query-route.core.js";
-import type { IoReply, VaultRef } from "./resource.types.js";
-import { decodeSchemaMetaMapCore } from "./schema-decode.core.js";
-import { decodeUtf8, utf8Bytes } from "./utf8.core.js";
+import { concatBytes, decodeUtf8, isArrayOf, isJcsObject, pickOneOf, readU32BeCore, utf8Bytes, writeU32BeCore } from "./primitives.core.js";
+import type { ChangefeedEntry, ChangefeedRowEntry, IpcMethod, IpcOutboxLease, IpcRequestFrame, IpcRequestMap } from "./protocol.types.js";
+import type { IpcResponseFrame, IpcResponseMap, OutboxCompleteRequest, OutboxGeneration, ServerHealth } from "./protocol.types.js";
+import { decodeSchemaMetaMapCore } from "./schema.core.js";
+import type { VaultRef } from "./system.types.js";
+import { QUERY_RESULT_SPEC, queryRouteRequestOfParamsCore } from "./view.core.js";
 import type { DiagnosticCode, JcsObject, JcsValue } from "./wire.types.js";
 
 export const IPC_METHODS: readonly IpcMethod[] = Object.freeze([
@@ -47,7 +20,6 @@ export const IPC_METHODS: readonly IpcMethod[] = Object.freeze([
   "outbox.claim",
   "outbox.complete",
   "outbox.authorize",
-  "bundle.swap",
   "server.register",
   "query.route",
   "health",
@@ -118,9 +90,9 @@ export const quotaRecordOfLeaseCore = (lease: IpcOutboxLease): IoOutboxQuotaReco
     attempts: lease.attempts,
     leased_until: lease.leased_until,
   },
-  permitId: "",
-  minCount: 0,
-  monthCount: 0,
+  permit_id: "",
+  min_count: 0,
+  month_count: 0,
 });
 
 export const outboxCompleteRequestCore = (
@@ -153,7 +125,7 @@ const HEALTH_KEYS: readonly string[] = Object.freeze([
 
 export const decodeServerHealthCore = (raw: JcsObject): ServerHealth => {
   assertClosedKeys(raw, HEALTH_KEYS, "server health");
-  const id = optStr(raw, "id", { label: "server health id", nonEmpty: true });
+  const id = optStr(raw, "id", { label: "server health id", non_empty: true });
   const status = reqEnum(raw, "status", ["up", "down", "degraded", "rebuilding"] as const, { label: "server health status" });
   const ok = reqBool(raw, "ok", { label: "server health ok" });
   const highWater = reqInt(raw, "high_water_commit_seq", { label: "server health high_water_commit_seq", min: 0 });
@@ -228,7 +200,7 @@ const ioReplyOf = (value: JcsValue, label: string, fail: DecodeFail): IoReply =>
   if (!isJcsObject(value)) return fail(`${label} must be an object`);
   assertClosedKeys(value, ["ok", "data", "error_code", "http_status", "io_id"], label);
   const httpStatus = optInt(value, "http_status", { label: `${label} http_status`, min: 100, max: 599 });
-  const ioId = optStr(value, "io_id", { label: `${label} io_id`, nonEmpty: true });
+  const ioId = optStr(value, "io_id", { label: `${label} io_id`, non_empty: true });
   const meta = { ...optField("http_status", httpStatus), ...optField("io_id", ioId) };
   if (value["ok"] === true) {
     if (!Object.hasOwn(value, "data")) return fail(`${label} ok:true requires data`);
@@ -264,19 +236,15 @@ const JOURNAL_OUTCOME_VALUES = [
   "ambiguous",
 ] as const;
 
-const BUNDLE_DIRECTION_SCHEMA_SPEC = {
+const BUNDLE_CHANGED_SPEC = {
+  commit_seq: { kind: "int", min: 0 },
+  from_sha: { kind: "string", non_empty: true, nullable: true },
+  to_sha: { kind: "string", non_empty: true },
   direction: { kind: "enum", values: ["forward", "rollback"] },
   schema_hash: { kind: "string", non_empty: true },
 } as const;
 
-const BUNDLE_SWAP_SPEC = {
-  commit_seq: { kind: "int", min: 0 },
-  from_sha: { kind: "string", non_empty: true, nullable: true },
-  to_sha: { kind: "string", non_empty: true },
-  ...BUNDLE_DIRECTION_SCHEMA_SPEC,
-} as const;
-
-const decodeRowEntry = (entry: JcsValue, label: string, fail: DecodeFail): ChangefeedRowEntry =>
+export const decodeChangefeedRowEntry = (entry: JcsValue, label: string, fail: DecodeFail): ChangefeedRowEntry =>
   decodeStruct(
     entry,
     {
@@ -301,10 +269,10 @@ const decodeRowEntry = (entry: JcsValue, label: string, fail: DecodeFail): Chang
     { label, fail },
   );
 
-const decodeChangefeedEntry = (entry: JcsValue, label: string, fail: DecodeFail): ChangefeedEntry => {
-  if (isJcsObject(entry) && entry["kind"] === "row") return decodeRowEntry(entry, label, fail);
+export const decodeChangefeedEntry = (entry: JcsValue, label: string, fail: DecodeFail): ChangefeedEntry => {
+  if (isJcsObject(entry) && entry["kind"] === "row") return decodeChangefeedRowEntry(entry, label, fail);
   if (isJcsObject(entry) && entry["kind"] === "bundle_changed")
-    return decodeStruct(entry, { kind: { kind: "enum", values: ["bundle_changed"] }, ...BUNDLE_SWAP_SPEC }, { label, fail });
+    return decodeStruct(entry, { kind: { kind: "enum", values: ["bundle_changed"] }, ...BUNDLE_CHANGED_SPEC }, { label, fail });
   return fail(`${label} kind must be row or bundle_changed`);
 };
 
@@ -356,15 +324,6 @@ const IPC_REQUEST_DECODERS: IpcRequestDecoders = {
     ),
   "outbox.authorize": (params) =>
     decodeStruct(params, { io_id: { kind: "string", non_empty: true } }, { label: "outbox.authorize params" }),
-  "bundle.swap": (params) =>
-    decodeStruct(
-      params,
-      {
-        bundle_sha256: { kind: "string", non_empty: true },
-        ...BUNDLE_DIRECTION_SCHEMA_SPEC,
-      },
-      { label: "bundle.swap params" },
-    ),
   "server.register": (params) =>
     decodeStruct(
       params,
@@ -415,7 +374,7 @@ const IPC_RESPONSE_DECODERS: IpcResponseDecoders = {
     const spec = decodeStruct(
       raw,
       {
-        entries: { kind: "array", items: { kind: "custom", decode: decodeRowEntry } },
+        entries: { kind: "array", items: { kind: "custom", decode: decodeChangefeedRowEntry } },
         snapshot_commit_seq: { kind: "int", min: 0 },
         bundle_sha: { kind: "string", non_empty: true, nullable: true },
         has_more: { kind: "boolean", optional: true },
@@ -480,7 +439,6 @@ const IPC_RESPONSE_DECODERS: IpcResponseDecoders = {
     if (!spec.authorized && spec.error_code === undefined) return contractFail("outbox.authorize authorized:false requires error_code");
     return spec;
   },
-  "bundle.swap": (raw) => decodeStruct(raw, BUNDLE_SWAP_SPEC, { label: "bundle.swap result" }),
   "server.register": (raw) =>
     decodeStruct(
       raw,

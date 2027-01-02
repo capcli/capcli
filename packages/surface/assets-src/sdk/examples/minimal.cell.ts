@@ -29,13 +29,13 @@ export const { manifest, handle, fixtures } = cell("minimal")
   })
   .handlers({
     open: ({ payload, views, ctx }) => {
-      if (payload.id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+      if (payload.id !== ctx.partition_key) return [ctx.fail("partition_key_mismatch")];
       if (views.peers.items.length > 0) return [ctx.fail("already_open")];
       return [ctx.mutate({ id: payload.id, status: "open", note: null })];
     },
     close: ({ state, payload, ctx }) => {
       if (!state) return [ctx.fail("unknown_minimal")];
-      if (payload.id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+      if (payload.id !== ctx.partition_key) return [ctx.fail("partition_key_mismatch")];
       return [ctx.mutate({ ...state, status: "closed", note: payload.note })];
     },
   })
@@ -47,7 +47,7 @@ export const { manifest, handle, fixtures } = cell("minimal")
       message: "open",
       payload: { id: "m1" },
       prefetched: { peers: { items: [] } },
-      expectEffects: [{ kind: "Mutate" }],
+      expect_effects: [{ kind: "Mutate" }],
     }),
     f.turn({
       name: "close_minimal",
@@ -55,7 +55,7 @@ export const { manifest, handle, fixtures } = cell("minimal")
       state: { id: "m1", status: "open", note: null },
       message: "close",
       payload: { id: "m1", note: "done" },
-      expectEffects: [{ kind: "Mutate" }],
+      expect_effects: [{ kind: "Mutate" }],
     }),
   ])
   .build();

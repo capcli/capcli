@@ -17,7 +17,6 @@ import {
   rankApprovalGateMessage,
   readU32BeCore,
   readU32LeCore,
-  resolveSessionId,
   resolveStateDir,
   suggestionSuffix,
   toPrefetchedViewsMap,
@@ -139,7 +138,7 @@ describe("dot-path array steps and pickJsonField", () => {
   });
 });
 
-describe("prefetch/session/state-dir/suggest/token-cage/utf8", () => {
+describe("prefetch/state-dir/suggest/token-cage/utf8", () => {
   test("toPrefetchedViewsMap undefined and populated", () => {
     expect(toPrefetchedViewsMap(undefined, (t) => `h:${t.length}`)).toEqual({});
     const map = toPrefetchedViewsMap({ slot1: { items: [{ id: 1 }] }, slot2: { items: [] } }, (t) => `sha(${t})`, { slot2: "view_2" });
@@ -148,10 +147,6 @@ describe("prefetch/session/state-dir/suggest/token-cage/utf8", () => {
     expect(map["slot1"]?.items).toEqual([{ id: 1 }]);
     expect(map["slot1"]?.result_sha256).toStartWith("sha(");
     expect(map["slot1"]?.params).toEqual({});
-  });
-  test("resolveSessionId length ceiling", () => {
-    expect(() => resolveSessionId("a".repeat(65), {})).toThrow("session id exceeds 64 chars");
-    expect(resolveSessionId("a".repeat(64), {})).toBe("a".repeat(64));
   });
   test("resolveStateDir env override and default", () => {
     expect(resolveStateDir("/tmp/state", "/ws")).toBe("/tmp/state");
@@ -208,7 +203,7 @@ describe("wire-decode fences and preconditions", () => {
     expect(fence.window).toEqual({ after_key: "k" });
     expect(decodeViewFence({ view_id: "v1", params: {}, expected_result_sha256: sha }).window).toBeUndefined();
     expect(() => decodeViewFence({ view_id: "v1", params: {}, expected_result_sha256: "short" })).toThrow("64-char");
-    expect(decodeViewFence({ view_id: "v1", params: {}, expected_result_sha256: "short" }, "f", { requireSha64: false }).view_id).toBe(
+    expect(decodeViewFence({ view_id: "v1", params: {}, expected_result_sha256: "short" }, "f", { require_sha64: false }).view_id).toBe(
       "v1",
     );
     expect(() => decodeViewFence(7)).toThrow("must be a plain object");

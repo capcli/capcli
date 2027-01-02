@@ -106,11 +106,11 @@ describe("rpc error payload", () => {
       code: DiagCode.E_CAS_DRIFT,
       remedy: "drifted",
       culprit: "caller",
-      traceId: "t1",
-      retryAfterMs: 5,
+      trace_id: "t1",
+      retry_after_ms: 5,
       expected: "a",
       actual: "b",
-      opId: "op1",
+      op_id: "op1",
     });
     expect(toErrorPayload(err)).toEqual({
       code: "E_CAS_DRIFT",

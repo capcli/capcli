@@ -4,11 +4,10 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type JcsValue, isJcsObject, parseJcs, parseSystemManifest } from "@capcli/protocol";
-import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
+import { classifyWaitOutcomeCore } from "../src/log.wire.js";
 import { assertMirrorHeadBaseKeyCore, buildMirrorBaseKeyCore, decodeMirrorHeadExtCore, encodeMirrorHeadCore } from "../src/mirror.core.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
-import { classifyWaitOutcomeCore } from "../src/wait-outcome.core.js";
+import { parseRuntimeInstanceConfigCore } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (label: string): string => {

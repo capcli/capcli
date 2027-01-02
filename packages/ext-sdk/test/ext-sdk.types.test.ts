@@ -14,7 +14,7 @@ const viewBase = () =>
     .source({ cells: ["note"], poison: "quarantine" })
     .lifecycle({
       open: createStore,
-      onBatch: ({ handle, entries }) => {
+      on_batch: ({ handle, entries }) => {
         handle.rows.set("seen", String(entries.length));
       },
     });
@@ -44,7 +44,7 @@ const proofOnceOnly = (): void => {
   afterLimits.limits({ max_query_ms: 20 });
   const afterLifecycle = viewBase();
   // @ts-expect-error lifecycle is once-only
-  afterLifecycle.lifecycle({ open: createStore, onBatch: () => undefined });
+  afterLifecycle.lifecycle({ open: createStore, on_batch: () => undefined });
   const afterViews = viewBase().views({ search: searchView });
   // @ts-expect-error views is once-only
   afterViews.views({ search: searchView });
@@ -62,23 +62,23 @@ const proofOnceOnly = (): void => {
 const proofStrictOrder = (): void => {
   const noSource = viewExtension("order_view").doc("x").mode("state");
   // @ts-expect-error lifecycle requires source first
-  noSource.lifecycle({ open: createStore, onBatch: () => undefined });
-  const noMode = viewExtension("order_view").doc("x").source({});
-  // @ts-expect-error lifecycle requires mode first for viewExtension
-  noMode.lifecycle({ open: createStore, onBatch: () => undefined });
+  noSource.lifecycle({ open: createStore, on_batch: () => undefined });
+  const noMode = viewExtension("order_view").doc("x");
+  // @ts-expect-error source requires mode first for viewExtension
+  noMode.source({});
   const noLifecycle = viewExtension("order_view").doc("x").mode("state").source({});
   // @ts-expect-error views requires lifecycle first so THandle is known
   noLifecycle.views({ search: searchView });
   const sinkNoSource = sinkExtension("order_sink").doc("x");
   // @ts-expect-error sink lifecycle requires source first
-  sinkNoSource.lifecycle({ open: createStore, onBatch: () => undefined });
+  sinkNoSource.lifecycle({ open: createStore, on_batch: () => undefined });
   viewExtension("handle_view")
     .doc("x")
     .mode("state")
     .source({})
     .lifecycle({
       open: createStore,
-      onBatch: ({ handle }) => {
+      on_batch: ({ handle }) => {
         handle.rows.clear();
         // @ts-expect-error THandle infers strictly from lifecycle.open
         handle.missingProp.clear();
@@ -104,27 +104,27 @@ const proofCheckpointLock = (): void => {
     .mode("state")
     .source({})
     .limits({ checkpoint_every_ops: 10 })
-    // @ts-expect-error checkpointEveryOps makes onCheckpoint required
-    .lifecycle({ open: createStore, onBatch: () => undefined });
+    // @ts-expect-error checkpoint_every_ops makes on_checkpoint required
+    .lifecycle({ open: createStore, on_batch: () => undefined });
   viewExtension("checkpoint_view")
     .doc("x")
     .mode("state")
     .source({})
     .limits({ checkpoint_every_ms: 10 })
-    // @ts-expect-error checkpointEveryMs makes onCheckpoint required
-    .lifecycle({ open: createStore, onBatch: () => undefined });
+    // @ts-expect-error checkpoint_every_ms makes on_checkpoint required
+    .lifecycle({ open: createStore, on_batch: () => undefined });
   sinkExtension("checkpoint_sink")
     .doc("x")
     .source({})
     .limits({ checkpoint_every_ops: 10 })
-    // @ts-expect-error sink checkpointEveryOps makes onCheckpoint required
-    .lifecycle({ open: createStore, onBatch: () => undefined });
+    // @ts-expect-error sink checkpoint_every_ops makes on_checkpoint required
+    .lifecycle({ open: createStore, on_batch: () => undefined });
   viewExtension("checkpoint_view")
     .doc("x")
     .mode("state")
     .source({})
     .limits({ max_query_ms: 10 })
-    .lifecycle({ open: createStore, onBatch: () => undefined })
+    .lifecycle({ open: createStore, on_batch: () => undefined })
     .views({ search: searchView })
     .build();
   const afterLifecycle = viewBase();
@@ -133,18 +133,18 @@ const proofCheckpointLock = (): void => {
 };
 
 const proofPoisonLock = (): void => {
-  // @ts-expect-error poison retry requires maxRetries
+  // @ts-expect-error poison retry requires max_retries
   viewExtension("poison_view").doc("x").mode("state").source({ poison: "retry" });
-  // @ts-expect-error poison quarantine forbids maxRetries
+  // @ts-expect-error poison quarantine forbids max_retries
   viewExtension("poison_view").doc("x").mode("state").source({ poison: "quarantine", max_retries: 3 });
-  // @ts-expect-error poison halt forbids maxRetries
+  // @ts-expect-error poison halt forbids max_retries
   sinkExtension("poison_sink").doc("x").source({ poison: "halt", max_retries: 3 });
-  // @ts-expect-error maxRetries without poison retry is forbidden
+  // @ts-expect-error max_retries without poison retry is forbidden
   sinkExtension("poison_sink").doc("x").source({ max_retries: 3 });
   sinkExtension("poison_sink")
     .doc("x")
     .source({ poison: "retry", max_retries: 3 })
-    .lifecycle({ open: createStore, onBatch: () => undefined })
+    .lifecycle({ open: createStore, on_batch: () => undefined })
     .build();
 };
 
@@ -152,7 +152,7 @@ const proofSinkIsolation = (): void => {
   const sink = sinkExtension("otel").doc("x");
   // @ts-expect-error sinkExtension has no mode phase
   sink.mode("state");
-  // @ts-expect-error view source forbids startFrom; views snapshot on bootstrap
+  // @ts-expect-error view source forbids start_from; views snapshot on bootstrap
   viewExtension("otel_view").doc("x").mode("state").source({ start_from: "latest" });
   const sinkReady = sinkExtension("otel")
     .doc("x")
@@ -163,48 +163,44 @@ const proofSinkIsolation = (): void => {
   sinkExtension("otel")
     .doc("x")
     .source({})
-    // @ts-expect-error sink limits forbid maxQueryMs
+    // @ts-expect-error sink limits forbid max_query_ms
     .limits({ max_query_ms: 10 });
   sinkExtension("otel")
     .doc("x")
     .source({})
-    // @ts-expect-error sink limits forbid maxViewRows
+    // @ts-expect-error sink limits forbid max_view_rows
     .limits({ max_view_rows: 10 });
   sinkExtension("otel")
     .doc("x")
     .source({})
     .lifecycle({
       open: createStore,
-      onBatch: ({ idempotency_key }) => {
+      on_batch: ({ idempotency_key }) => {
         const key: `sink:otel:${number}-${number}` = idempotency_key;
         // @ts-expect-error sink idempotency_key is not a view key
         const wrong: `view:otel:${number}-${number}` = idempotency_key;
         void key;
         void wrong;
       },
-      // @ts-expect-error sink lifecycle forbids onRebuild
-      onRebuild: () => undefined,
+      // @ts-expect-error sink lifecycle forbids on_rebuild
+      on_rebuild: () => undefined,
     });
   sinkExtension("otel")
     .doc("x")
     .source({})
     .lifecycle({
       open: createStore,
-      onBatch: () => undefined,
-      // @ts-expect-error sink lifecycle forbids onBundleChange
-      onBundleChange: () => "noop",
+      on_batch: () => undefined,
+      // @ts-expect-error sink lifecycle forbids on_bundle_change
+      on_bundle_change: () => "noop",
     });
 };
 
 const proofViewCompleteness = (): void => {
-  const noDoc = viewExtension("complete_view")
-    .mode("state")
-    .source({})
-    .lifecycle({ open: createStore, onBatch: () => undefined })
-    .views({ search: searchView });
-  // @ts-expect-error build requires doc
-  noDoc.build();
-  const noMode = viewExtension("complete_view").doc("x").source({});
+  const noDoc = viewExtension("complete_view");
+  // @ts-expect-error mode requires doc first
+  noDoc.mode("state");
+  const noMode = viewExtension("complete_view").doc("x");
   // @ts-expect-error build requires mode and lifecycle and views
   noMode.build();
   const noSource = viewExtension("complete_view").doc("x").mode("state");
@@ -223,7 +219,7 @@ const proofViewCompleteness = (): void => {
   sinkIncomplete.build();
   viewBase()
     .views({
-      // @ts-expect-error each view requires key or cursorOf
+      // @ts-expect-error each view requires key or cursor_of
       search: {
         doc: "search",
         params: s.object({ prefix: s.string() }),
@@ -249,7 +245,7 @@ const proofViewCompleteness = (): void => {
     .views({
       search: {
         doc: "search",
-        cursorOf: (row) => row.id,
+        cursor_of: (row) => row.id,
         params: s.object({ prefix: s.string() }),
         row: s.object({ id: s.string() }),
         query: ({ params }) => ({ items: [{ id: params.prefix }] }),
@@ -275,7 +271,7 @@ const proofFromContract = (): void => {
       }),
     })
     .build();
-  // @ts-expect-error fromContract requires key or cursorOf
+  // @ts-expect-error fromContract requires key or cursor_of
   fromContract<Store>(spec, { query: () => ({ items: [] }) });
 };
 

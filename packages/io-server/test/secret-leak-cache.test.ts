@@ -3,10 +3,17 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hexOfBytesCore, utf8Bytes } from "@capcli/protocol";
-import { assertNoVaultLeak, buildSecretLeakFormsCore, findVaultLeak, redactVaultFormsCore } from "../src/secret-leak.core.js";
 import { createIoVaultContext, handleVaultMethod, vaultScanText } from "../src/server.wire.js";
-import { createVaultCacheCore } from "../src/vault-policy.core.js";
-import { leakFormsListOf, leakFormsOf, reloadVaultCache, resolveVaultSecrets, writeVaultSecret } from "../src/vault.wire.js";
+import { assertNoVaultLeak, findVaultLeak, redactVaultFormsCore } from "../src/vault.core.js";
+import { createVaultCacheCore } from "../src/vault.core.js";
+import {
+  buildSecretLeakFormsCore,
+  leakFormsListOf,
+  leakFormsOf,
+  reloadVaultCache,
+  resolveVaultSecrets,
+  writeVaultSecret,
+} from "../src/vault.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {

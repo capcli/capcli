@@ -13,16 +13,13 @@ import {
   sha256HexPure,
   utf8Bytes,
 } from "@capcli/protocol";
-import { finalizeTurnExecution } from "../src/dispatch-commit.wire.js";
-import { collectTurnSecretLeafStringsCore } from "../src/dispatch-exec.core.js";
-import { runDispatchTick } from "../src/dispatch.wire.js";
-import type { ClaimedTurnContext, EngineExecDeps } from "../src/driver.types.js";
+import type { ClaimedTurnContext, EngineExecDeps, EngineStore, SignalRow } from "../src/engine.types.js";
+import { finalizeTurnExecution, runDispatchTick } from "../src/exec.wire.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
-import { collectSecretLeafStrings, scrubSecretLeafStrings } from "../src/schema-redact.core.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { withReadonlyViewDb, withStoreDb } from "../src/store-txn.wire.js";
-import type { EngineStore, SignalRow } from "../src/store.types.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
+import { collectTurnSecretLeafStringsCore } from "../src/registry.core.js";
+import { collectSecretLeafStrings, scrubSecretLeafStrings } from "../src/registry.core.js";
+import { withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {
@@ -133,32 +130,41 @@ describe("collectSecretLeafStrings and scrubSecretLeafStrings", () => {
 });
 
 const turnCtx = (schema: SchemaNode): ClaimedTurnContext => ({
-  cell: {
-    cellType: "order",
-    cellMode: "singleton",
-    partitionKey: "_singleton",
-    taint: "clean",
-    lastTs: 0,
-    preStateJson: null,
-    preStateStatus: null,
-    allowedTransitions: [],
-  },
-  permit: { scopeKey: "tenant", rights: ["*"], revoked: false, pausedUntil: null, budget: 100, expiresAt: null },
-  root: { revoked: false, budget: 100 },
-  budget: { corrTurnCount: 0, turnBudgetCeiling: null, maxAttempts: 3, wireBytesCeiling: 65_536 },
-  fence: { spec: null, liveEpoch: 0 },
-  schemas: { state: schema, input: schema, outbound: { "order.create": schema }, ioRequest: {} },
-  routing: {
-    requiredRights: [],
-    requireClean: false,
-    signalTaint: "clean",
-    signalScopeKey: "tenant",
-    prefetchDefs: [],
-    topicSubscribers: {},
-    partitionedByCell: {},
-    cellSchemaVers: {},
-    vaultRefs: [],
-  },
+  cellType: "order",
+  cellMode: "singleton",
+  partitionKey: "_singleton",
+  cellTaint: "clean",
+  lastTs: 0,
+  preStateJson: null,
+  preStateStatus: null,
+  allowedTransitions: [],
+  permitScopeKey: "tenant",
+  permitRights: ["*"],
+  permitRevoked: false,
+  permitPausedUntil: null,
+  permitBudget: 100,
+  permitExpiresAt: null,
+  rootRevoked: false,
+  rootBudget: 100,
+  corrTurnCount: 0,
+  turnBudgetCeiling: null,
+  maxAttempts: 3,
+  wireBytesCeiling: 65_536,
+  fenceSpec: null,
+  liveEpoch: 0,
+  stateSchema: schema,
+  inputSchema: schema,
+  outboundSchemas: { "order.create": schema },
+  ioRequestSchemas: {},
+  requiredRights: [],
+  requireClean: false,
+  signalTaint: "clean",
+  signalScopeKey: "tenant",
+  prefetchDefs: [],
+  topicSubscribers: {},
+  partitionedByCell: {},
+  cellSchemaVers: {},
+  vaultRefs: [],
 });
 
 const CONFIG = JSON.stringify({

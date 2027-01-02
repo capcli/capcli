@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
-  assertBundleSha64,
   assertHttpBindPolicy,
   assertJcsObject,
   assertJsonText,
   assertManifestHashesCore,
+  assertSha256Hex,
   assertVaultRef,
   buildDivergenceConflict,
   buildTransportOkResult,
@@ -18,13 +18,10 @@ import {
   optObj,
   optStr,
   parseManifestAnchorCore,
-  readSqlString,
   reqInt,
   reqNonEmptyStr,
   reqStrArr,
   rewriteSqlParams,
-  skipCommentSql,
-  sqlParamNames,
   stripSqlLiteralsAndComments,
   unwrapOptional,
   unwrapSchemaTracked,
@@ -74,14 +71,14 @@ describe("errors projections", () => {
     expect(bare.error?.retryable).toBe(false);
     expect(bare.frame?.text).toStartWith("! err=");
   });
-  test("buildTransportOkResult failure, snapshot and syncFrame paths", () => {
+  test("buildTransportOkResult failure, snapshot and sync_frame paths", () => {
     const failure: VerbResult = {
       verb: "emit",
-      stateModified: false,
+      state_modified: false,
       data: { a: 1 },
-      nextCommand: "capcli inspect x",
+      next_command: "capcli inspect x",
       ok: false,
-      failure: { code: "E_STALE_FENCE", exitCode: 4, remedy: "stale", nextCommand: "capcli inspect x" },
+      failure: { code: "E_STALE_FENCE", exit_code: 4, remedy: "stale", next_command: "capcli inspect x" },
     };
     const failed = buildTransportOkResult(failure, "rendered", "tr1");
     expect(failed.outcome).toBe("CONFLICT");
@@ -90,13 +87,13 @@ describe("errors projections", () => {
     const failedBare = buildTransportOkResult(failure, "");
     expect(failedBare.frame?.text).toStartWith("! err=");
     expect(failedBare.error?.trace_id).toBe("");
-    const ok: VerbResult = { verb: "status", stateModified: false, data: { b: 2 }, nextCommand: "", ok: true };
+    const ok: VerbResult = { verb: "status", state_modified: false, data: { b: 2 }, next_command: "", ok: true };
     const okResult = buildTransportOkResult(ok, "hello");
     expect(okResult.outcome).toBe("OK");
     expect(okResult.frame?.text).toBe("hello");
     const framed: VerbResult = {
       ...ok,
-      syncFrame: { kind: "snapshot", token: "t", text: "framed", json: "{}" },
+      sync_frame: { kind: "snapshot", token: "t", text: "framed", json: "{}" },
     };
     expect(buildTransportOkResult(framed, "ignored").frame?.text).toBe("framed");
   });
@@ -112,7 +109,7 @@ describe("errors projections", () => {
     expect(deadResult.error_code).toBe("E_WORKER_CRASH");
     expect(deadResult.reason).toBe("boom");
     expect(deadResult.failure?.remedy).toContain("2 failed signals");
-    expect(deadResult.failure?.nextCommand).toContain("--replay-dlq sig1");
+    expect(deadResult.failure?.next_command).toContain("--replay-dlq sig1");
     const rejected: WaitOutcome = {
       status: "rejected",
       failures: [{ signal_id: "sig9", target: "cell1.msg", signal_status: "rejected", attempts: 0, error_code: "E_NOPE" }],
@@ -120,7 +117,7 @@ describe("errors projections", () => {
     const rejResult = mapWaitFailure(rejected, "sig0", "corr2");
     expect(rejResult.error_code).toBe("E_CONTRACT_VIOLATION");
     expect(rejResult.failure?.remedy).toContain("signal rejected");
-    expect(rejResult.failure?.nextCommand).toBe("capcli inspect corr2");
+    expect(rejResult.failure?.next_command).toBe("capcli inspect corr2");
     const empty: WaitOutcome = { status: "dead_lettered", failures: [] };
     const emptyResult = mapWaitFailure(empty, "sigFallback", "corr3");
     expect(emptyResult.failure?.remedy).toContain("sigFallback");
@@ -142,14 +139,14 @@ describe("http policy helpers", () => {
     expect(hostHeaderOk("example.com", "127.0.0.1", 80)).toBe(false);
   });
   test("assertHttpBindPolicy and httpRequireBearer", () => {
-    const base = { httpsMessage: "https needs tls", plaintextMessage: "plaintext non-loopback" };
-    expect(() => assertHttpBindPolicy({ ...base, hostname: "127.0.0.1", tlsPresent: false })).not.toThrow();
-    expect(() => assertHttpBindPolicy({ ...base, hostname: "example.com", tlsPresent: true })).not.toThrow();
+    const base = { https_message: "https needs tls", plaintext_message: "plaintext non-loopback" };
+    expect(() => assertHttpBindPolicy({ ...base, hostname: "127.0.0.1", tls_present: false })).not.toThrow();
+    expect(() => assertHttpBindPolicy({ ...base, hostname: "example.com", tls_present: true })).not.toThrow();
     expect(() =>
-      assertHttpBindPolicy({ ...base, hostname: "example.com", tlsPresent: false, allow_plaintext_non_loopback: true }),
+      assertHttpBindPolicy({ ...base, hostname: "example.com", tls_present: false, allow_plaintext_non_loopback: true }),
     ).not.toThrow();
-    expect(() => assertHttpBindPolicy({ ...base, hostname: "example.com", tlsPresent: false })).toThrow("plaintext non-loopback");
-    expect(() => assertHttpBindPolicy({ ...base, hostname: "127.0.0.1", https: true, tlsPresent: false })).toThrow("https needs tls");
+    expect(() => assertHttpBindPolicy({ ...base, hostname: "example.com", tls_present: false })).toThrow("plaintext non-loopback");
+    expect(() => assertHttpBindPolicy({ ...base, hostname: "127.0.0.1", https: true, tls_present: false })).toThrow("https needs tls");
     expect(httpRequireBearer("127.0.0.1", false)).toBe(false);
     expect(httpRequireBearer("127.0.0.1", true)).toBe(true);
     expect(httpRequireBearer("example.com", false)).toBe(true);
@@ -165,10 +162,10 @@ describe("http policy helpers", () => {
 });
 
 describe("ids and manifest anchor", () => {
-  test("assertBundleSha64 and assertVaultRef failures", () => {
-    expect(assertBundleSha64("a".repeat(64))).toBe("a".repeat(64));
-    expect(() => assertBundleSha64("abc")).toThrow("bundle sha256");
-    expect(() => assertBundleSha64("A".repeat(64), "engine")).toThrow("bundle sha256");
+  test("assertSha256Hex and assertVaultRef failures", () => {
+    expect(assertSha256Hex("a".repeat(64))).toBe("a".repeat(64));
+    expect(() => assertSha256Hex("abc")).toThrow("sha256");
+    expect(() => assertSha256Hex("A".repeat(64))).toThrow("sha256");
     expect(assertVaultRef("vault://secret")).toBe("vault://secret");
     expect(() => assertVaultRef("vault://")).toThrow("invalid vault_ref");
     expect(() => assertVaultRef("plain")).toThrow("invalid vault_ref");
@@ -182,7 +179,7 @@ describe("ids and manifest anchor", () => {
     expect(() => parseManifestAnchorCore(JSON.stringify({ version: null, files: { "a.txt": sha } }), { label: "pkg" })).toThrow(
       "missing version",
     );
-    expect(() => parseManifestAnchorCore(good, { label: "pkg", expectedVersion: "2" })).toThrow("!= expected 2");
+    expect(() => parseManifestAnchorCore(good, { label: "pkg", expected_version: "2" })).toThrow("!= expected 2");
     expect(() => parseManifestAnchorCore(JSON.stringify({ version: 1, files: { "a.txt": "short" } }), { label: "pkg" })).toThrow(
       "corrupt entry",
     );
@@ -275,18 +272,19 @@ describe("schema traverse and sql scan", () => {
     expect(tracked.node).toBe(inner);
     expect(tracked.wrapped).toBe(true);
   });
-  test("sql comments, unterminated literal, params", () => {
-    expect(readSqlString("'abc", 0).terminated).toBe(false);
-    expect(readSqlString("'a''b' x", 0)).toEqual({ value: "a'b", next: 6, terminated: true });
-    expect(skipCommentSql("-- hello\nselect", 0)).toBe(8);
-    expect(skipCommentSql("-- hello", 0)).toBe(8);
-    expect(skipCommentSql("/* hi */select", 0)).toBe(8);
-    expect(skipCommentSql("/* hi", 0)).toBe(5);
-    expect(skipCommentSql("select", 0)).toBeNull();
+  test("sql param rewrite skips literals and comments", () => {
     const sql = "select * from t where a = :Alpha and b = ':beta' -- :gamma\nand c = :delta /* :eps */ and d = :ALPHA";
-    expect(sqlParamNames(sql)).toEqual(["alpha", "delta"]);
-    expect(rewriteSqlParams(sql, (name) => `$${name}`)).toContain("$alpha");
-    expect(rewriteSqlParams(sql, (name) => `$${name}`)).toContain("':beta'");
+    const names: string[] = [];
+    const rewritten = rewriteSqlParams(sql, (name) => {
+      names.push(name);
+      return `$${name}`;
+    });
+    expect(names).toEqual(["alpha", "delta", "alpha"]);
+    expect(rewritten).toContain("':beta'");
+    expect(rewritten).toContain("-- :gamma");
+    expect(rewritten).not.toContain("$gamma");
+    expect(rewritten).not.toContain("$eps");
     expect(stripSqlLiteralsAndComments("select ':x' -- note\n, /* c */ 1")).not.toContain(":x");
+    expect(rewriteSqlParams("select 'a''b', :P", (name) => `$${name}`)).toBe("select 'a''b', $p");
   });
 });

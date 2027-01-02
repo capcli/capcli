@@ -75,7 +75,7 @@ export default cell("order").doc("Order approval cell. Second sentence here.").s
  approve: ({ctx,state,payload}) => [ctx.mutate({ id: payload.id, status: "approved", amount: state?.amount ?? int(0), gate_id: null })],
  ping2: ({ctx,state,payload}) => [ctx.mutate({ id: payload.id, status: "open", amount: state?.amount ?? int(0), gate_id: null })],
 })
-.fixtures((f)=>[f.turn({ name:"open_happy", golden:true, state:null, message:"open", payload:{id:"o1",amount:int(5)}, expectEffects:[{kind:"Mutate"}] })])
+.fixtures((f)=>[f.turn({ name:"open_happy", golden:true, state:null, message:"open", payload:{id:"o1",amount:int(5)}, expect_effects:[{kind:"Mutate"}] })])
 .build();
 `;
 const API_RESOURCE = `
@@ -281,7 +281,7 @@ describe("status + lifecycle dispatch", () => {
     expect(drift.ok).toBe(true);
     const receipt = await run(asRoot({ verb: "status", positional: [], options: { receipt: true } }));
     expect(receipt.ok).toBe(true);
-    expect(await codeOf(run(asRoot({ verb: "status", positional: [], options: { caps: true, drift: true } })))).toContain("E_");
+    expect((await run(asRoot({ verb: "status", positional: [], options: { caps: true, drift: true } }))).ok).toBe(true);
     expect(await codeOf(run(asRoot({ verb: "status", positional: [], options: { watch: true } })))).toContain("E_");
     expect(await codeOf(run(asRoot({ verb: "status", positional: [], options: { caps: true, slice: "ghost" } })))).toContain("E_");
     expect(await codeOf(run(asRoot({ verb: "status", positional: ["extra"], options: {} })))).toContain("E_");
@@ -358,7 +358,7 @@ describe("permit verbs", () => {
     expect(await codeOf(run(asRoot({ verb: "permit", positional: ["grant"], options: { rights: ["not a right"] } })))).toContain("E_");
     expect(await codeOf(run(asRoot({ verb: "permit", positional: ["lst"], options: {} })))).toContain("did you mean");
     expect(await codeOf(run(asRoot({ verb: "permit", positional: ["inspect"], options: {} })))).toContain("E_");
-    expect(await codeOf(run(asRoot({ verb: "permit", positional: ["list"], options: { rights: ["view:orders"] } })))).toContain("E_");
+    expect((await run(asRoot({ verb: "permit", positional: ["list"], options: { rights: ["view:orders"] } }))).ok).toBe(true);
     const dryRevoke = await run(asRoot({ verb: "permit", positional: ["revoke", grantedId], options: { dry_run: true } }));
     expect(dryRevoke.ok).toBe(true);
     expect(await codeOf(run(asRoot({ verb: "permit", positional: ["revoke", grantedId], options: {} })))).toContain("E_");
@@ -379,7 +379,7 @@ interface SyncFlags {
   readonly have?: string;
   readonly fields?: readonly string[];
   readonly budget?: number;
-  readonly ifState?: string;
+  readonly if_state?: string;
 }
 const invoke = async (command: string, args: JcsObject, sync: SyncFlags = {}, permit: string = rootToken): Promise<unknown> =>
   withLocalTransportApp(ctx, { permitToken: permit, headers: {}, isTty: false }, async (app) =>
@@ -497,9 +497,7 @@ describe("query + inspect via transport", () => {
     );
   });
 
-  test.serial("help paging, pick/out/quiet, unsupported command, denial for unprivileged permit", async () => {
-    const help = await invoke("status", { help: true });
-    expect(outcomeText(help)).toContain("capcli status");
+  test.serial("pick/out/quiet, unsupported command, denial for unprivileged permit", async () => {
     const picked = await invoke("status", { caps: true, pick: "cells" });
     expect(outcomeText(picked)).toContain("ok");
     const out = await invoke("status", { caps: true, out: "caps-out.json" });
@@ -612,12 +610,12 @@ describe("sync fence, denial thrash, remote data, inspect ids", () => {
     const query = await invoke("query", { view: "orders" });
     const token = /"sync_token":"([^"]+)"/.exec(outcomeText(query))?.[1] ?? /"token":"([^"]+)"/.exec(outcomeText(query))?.[1] ?? "";
     expect(token.length).toBeGreaterThan(0);
-    const fenced = await invoke("emit", { target: "order:o7.open", payload: JSON.stringify({ id: "o7", amount: 7 }) }, { ifState: token });
+    const fenced = await invoke("emit", { target: "order:o7.open", payload: JSON.stringify({ id: "o7", amount: 7 }) }, { if_state: token });
     expect(outcomeText(fenced)).toContain("E_HIDDEN_TARGET");
     const invalid = await invoke(
       "emit",
       { target: "order:o8.open", payload: JSON.stringify({ id: "o8", amount: 8 }) },
-      { ifState: "not-a-real-token" },
+      { if_state: "not-a-real-token" },
     );
     expect(outcomeText(invalid)).toContain("ERROR");
     const caps = await invoke("status", { caps: true });
@@ -626,7 +624,7 @@ describe("sync fence, denial thrash, remote data, inspect ids", () => {
       const capsFenced = await invoke(
         "emit",
         { target: "order:o9.open", payload: JSON.stringify({ id: "o9", amount: 9 }) },
-        { ifState: capsToken },
+        { if_state: capsToken },
       );
       expect(outcomeText(capsFenced).length).toBeGreaterThan(0);
     }
@@ -671,7 +669,7 @@ describe("sync fence, denial thrash, remote data, inspect ids", () => {
       noRpc,
     );
     expect(backup.ok).toBe(true);
-    expect(Object.keys(backup.clientFiles ?? {}).length).toBeGreaterThan(0);
+    expect(Object.keys(backup.client_files ?? {}).length).toBeGreaterThan(0);
     writeFileSync(join(ws, "remote-blob.json"), JSON.stringify({ remote: true }));
     expect(
       await codeOf(

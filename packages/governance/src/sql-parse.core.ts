@@ -1,654 +1,384 @@
-import { DiagCode, createCapcliError, fromEntries, hasOwn, isSqlIdentPart, isSqlIdentStart, readSqlString } from "@capcli/protocol";
-import type { ColType, Expr, OrderItem, ParseStep, Proj, ProvenSelect, SelectAst, TableSrc, Tok, TokKind } from "./sql-ast.types.js";
+import { DiagCode, failCore, fromEntries, hasOwn, stripSqlLiteralsAndComments } from "@capcli/protocol";
+import type { ColType, Expr, OrderItem, Proj, ProvenSelect, SelectAst, TableSrc, Tok } from "./verify.types.js";
+
+const TYPE_OF: Readonly<Record<string, ColType>> = { s: "string", i: "int", n: "number", j: "json" };
+const tableCols = (spec: string): Readonly<Record<string, ColType>> =>
+  fromEntries(spec.split(" ").map((pair) => [pair.slice(0, -2), TYPE_OF[pair.slice(-1)] ?? "json"]));
 
 export const SQL_TABLES: Readonly<Record<string, Readonly<Record<string, ColType>>>> = {
-  cells: {
-    cell_type: "string",
-    scope_key: "string",
-    partition_key: "string",
-    schema_ver: "int",
-    state_epoch: "int",
-    taint: "string",
-    json_state: "json",
-    status: "string",
-    paused_until: "int",
-    retired_at: "int",
-    deleted_at: "int",
-    last_ts: "int",
-  },
-  journal: {
-    seq: "int",
-    turn_id: "string",
-    signal_id: "string",
-    corr_id: "string",
-    target: "string",
-    cell_type: "string",
-    partition_key: "string",
-    scope_key: "string",
-    permit_id: "string",
-    audit_meta_json: "json",
-    input_json: "json",
-    pre_state_json: "json",
-    prefetched_json: "json",
-    ctx_ts: "int",
-    outcome: "string",
-    duration_ms: "int",
-    attempts: "int",
-    budget_spent: "int",
-    error_code: "string",
-    state_diff_json: "json",
-    effects_json: "json",
-    logs_json: "json",
-    ingest_ts: "int",
-  },
-  signals: {
-    id: "string",
-    target: "string",
-    target_cell: "string",
-    payload_ref: "json",
-    permit_id: "string",
-    root_id: "string",
-    scope_key: "string",
-    corr_id: "string",
-    causation_id: "string",
-    cancel_key: "string",
-    deliver_at: "int",
-    idempotency_key: "string",
-    priority: "string",
-    schema_ver: "int",
-    precondition_json: "json",
-    taint: "string",
-    attempts: "int",
-    leased_until: "int",
-    status: "string",
-    audit_meta_json: "json",
-  },
-  io_outbox: {
-    id: "string",
-    signal_id: "string",
-    resource_id: "string",
-    op: "string",
-    scope_key: "string",
-    permit_id: "string",
-    req_json: "json",
-    reply_to: "string",
-    idempotency_key: "string",
-    deliver_at: "int",
-    leased_until: "int",
-    attempts: "int",
-    http_status: "int",
-    error_code: "string",
-    status: "string",
-    created_at: "int",
-  },
-  pending_applies: {
-    id: "string",
-    root_id: "string",
-    bundle_sha256: "string",
-    base_bundle_sha: "string",
-    env: "string",
-    change_class: "string",
-    proposed_by: "string",
-    created_at: "int",
-    status: "string",
-  },
+  cells: tableCols(
+    "cell_type:s scope_key:s partition_key:s schema_ver:i state_epoch:i taint:s json_state:j status:s paused_until:i retired_at:i deleted_at:i last_ts:i",
+  ),
+  journal: tableCols(
+    "seq:i turn_id:s signal_id:s corr_id:s target:s cell_type:s partition_key:s scope_key:s permit_id:s audit_meta_json:j input_json:j pre_state_json:j prefetched_json:j ctx_ts:i outcome:s duration_ms:i attempts:i budget_spent:i error_code:s state_diff_json:j effects_json:j logs_json:j ingest_ts:i",
+  ),
+  signals: tableCols(
+    "id:s target:s target_cell:s payload_ref:j permit_id:s root_id:s scope_key:s corr_id:s causation_id:s cancel_key:s deliver_at:i idempotency_key:s priority:s schema_ver:i precondition_json:j taint:s attempts:i leased_until:i status:s audit_meta_json:j",
+  ),
+  io_outbox: tableCols(
+    "id:s signal_id:s resource_id:s op:s scope_key:s permit_id:s req_json:j reply_to:s idempotency_key:s deliver_at:i leased_until:i attempts:i http_status:i error_code:s status:s created_at:i",
+  ),
+  pending_applies: tableCols("id:s root_id:s bundle_sha256:s base_bundle_sha:s env:s change_class:s proposed_by:s created_at:i status:s"),
 };
 
-export const ALLOWED_FUNCS: Readonly<Record<string, ColType | "arg0">> = {
-  count: "int",
-  sum: "number",
-  avg: "number",
-  min: "arg0",
-  max: "arg0",
-  coalesce: "arg0",
-  lower: "string",
-  upper: "string",
-  length: "int",
-  trim: "string",
-  substr: "string",
-  group_concat: "string",
-  json_extract: "json",
-  abs: "number",
+const FUNC_SPEC: Readonly<Record<string, readonly [ColType | "arg0", number, number]>> = {
+  count: ["int", 1, 1],
+  sum: ["number", 1, 1],
+  avg: ["number", 1, 1],
+  min: ["arg0", 1, 1],
+  max: ["arg0", 1, 1],
+  coalesce: ["arg0", 2, 16],
+  lower: ["string", 1, 1],
+  upper: ["string", 1, 1],
+  length: ["int", 1, 1],
+  trim: ["string", 1, 1],
+  substr: ["string", 2, 3],
+  group_concat: ["string", 1, 2],
+  json_extract: ["json", 2, 2],
+  abs: ["number", 1, 1],
 };
-
-export const FUNC_ARITY: Readonly<Record<string, readonly [number, number]>> = {
-  count: [1, 1],
-  sum: [1, 1],
-  avg: [1, 1],
-  min: [1, 1],
-  max: [1, 1],
-  coalesce: [2, 16],
-  lower: [1, 1],
-  upper: [1, 1],
-  length: [1, 1],
-  trim: [1, 1],
-  substr: [2, 3],
-  group_concat: [1, 2],
-  json_extract: [2, 2],
-  abs: [1, 1],
-};
-
-export const IDENTITY_COLS: readonly string[] = Object.freeze([
-  "scope_key",
-  "corr_id",
-  "signal_id",
-  "permit_id",
-  "cell_type",
-  "partition_key",
-  "root_id",
-  "causation_id",
-]);
-export const VOLATILE_COLS: readonly string[] = Object.freeze([
-  "last_ts",
-  "state_epoch",
-  "deliver_at",
-  "paused_until",
-  "leased_until",
-  "retired_at",
-  "deleted_at",
-  "duration_ms",
-]);
-const CLAUSE_KWS: readonly string[] = Object.freeze([
-  "from",
-  "where",
-  "group",
-  "having",
-  "order",
-  "limit",
-  "inner",
-  "join",
-  "on",
-  "union",
-  "intersect",
-  "except",
-]);
+const ALLOWED_FUNCS: Readonly<Record<string, ColType | "arg0">> = fromEntries(
+  Object.entries(FUNC_SPEC).map(([name, spec]) => [name, spec[0]]),
+);
+const FUNC_ARITY: Readonly<Record<string, readonly [number, number]>> = fromEntries(
+  Object.entries(FUNC_SPEC).map(([name, spec]) => [name, [spec[1], spec[2]] as const]),
+);
+export const IDENTITY_COLS: readonly string[] = Object.freeze(
+  "scope_key corr_id signal_id permit_id cell_type partition_key root_id causation_id".split(" "),
+);
+export const VOLATILE_COLS: readonly string[] = Object.freeze(
+  "last_ts state_epoch deliver_at paused_until leased_until retired_at deleted_at duration_ms".split(" "),
+);
 export const ROOT_ONLY_TABLES: readonly string[] = Object.freeze(["pending_applies"]);
-export const CMP_OPS: readonly string[] = Object.freeze(["=", "!=", "<", "<=", ">", ">=", "like", "not_like"]);
-export const WHOLE_JSON_COLS: readonly string[] = Object.freeze([
-  "json_state",
-  "payload_ref",
-  "req_json",
-  "input_json",
-  "pre_state_json",
-  "audit_meta_json",
-  "precondition_json",
-]);
+const CMP_OPS: readonly string[] = Object.freeze(["=", "!=", "<", "<=", ">", ">=", "like", "not_like"]);
+export const WHOLE_JSON_COLS: readonly string[] = Object.freeze(
+  "json_state payload_ref req_json input_json pre_state_json audit_meta_json precondition_json".split(" "),
+);
+const CLAUSE_KWS: readonly string[] = Object.freeze("from where group having order limit inner join on union intersect except".split(" "));
 
-const TWO_OPS: readonly string[] = Object.freeze(["<=", ">=", "!=", "<>", "||"]);
-const ONE_OPS: readonly string[] = Object.freeze(["=", "<", ">", "+", "-", "*", "/"]);
-const PUNCTS: readonly string[] = Object.freeze(["(", ")", ",", "."]);
-const UNICODE_SPACE_RE = /[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]/;
-const FORBIDDEN_CHARS: readonly string[] = Object.freeze([";", "\0", "`", "[", '"', "?", "@", "$"]);
+const fail = (viewId: string, remedy: string): never => {
+  failCore(DiagCode.E_VERIFY_VIEW, `view ${viewId}: ${remedy}`, "cell");
+};
 
-function readStringTok(viewId: string, sql: string, start: number): { readonly tok: Tok; readonly next: number } {
-  const lit = readSqlString(sql, start);
-  if (!lit.terminated)
-    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: unterminated string literal`, culprit: "cell" });
-  return { tok: { kind: "str", raw: lit.value, norm: lit.value }, next: lit.next };
-}
-
-function readWordTok(sql: string, start: number, kind: "param" | "ident"): { readonly tok: Tok; readonly next: number } {
-  let j = kind === "param" ? start + 1 : start;
-  while (j < sql.length && isSqlIdentPart(sql[j] ?? "")) j += 1;
-  const raw = kind === "param" ? sql.slice(start + 1, j) : sql.slice(start, j);
-  return { tok: { kind, raw, norm: raw.toLowerCase() }, next: j };
-}
-
-function readNumberTok(viewId: string, sql: string, start: number): { readonly tok: Tok; readonly next: number } {
-  let j = start;
-  while (j < sql.length && /[0-9]/.test(sql[j] ?? "")) j += 1;
-  if (sql[j] === ".") {
-    j += 1;
-    while (j < sql.length && /[0-9]/.test(sql[j] ?? "")) j += 1;
-  }
-  if (isSqlIdentStart(sql[j] ?? ""))
-    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: invalid numeric literal`, culprit: "cell" });
-  const raw = sql.slice(start, j);
-  return { tok: { kind: "num", raw, norm: raw }, next: j };
-}
-
-function readSymbolTok(viewId: string, sql: string, i: number): { readonly tok: Tok; readonly next: number } | null {
-  const ch = sql[i] ?? "";
-  const two = sql.slice(i, i + 2);
-  if (two === "--" || two === "/*" || two === "*/")
-    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: SQL comments forbidden`, culprit: "cell" });
-  if (FORBIDDEN_CHARS.includes(ch))
-    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: forbidden token '${ch}'`, culprit: "cell" });
-  if (TWO_OPS.includes(two)) return { tok: { kind: "op", raw: two, norm: two }, next: i + 2 };
-  if (ONE_OPS.includes(ch)) return { tok: { kind: "op", raw: ch, norm: ch }, next: i + 1 };
-  if (PUNCTS.includes(ch)) return { tok: { kind: "punct", raw: ch, norm: ch }, next: i + 1 };
-  return null;
-}
-
-function readNextToken(viewId: string, sql: string, i: number): { readonly tok: Tok; readonly next: number } {
-  const ch = sql[i] ?? "";
-  const symbol = readSymbolTok(viewId, sql, i);
-  if (symbol !== null) return symbol;
-  if (ch === "'") return readStringTok(viewId, sql, i);
-  if (ch === ":") {
-    if (!isSqlIdentStart(sql[i + 1] ?? ""))
-      throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: invalid named parameter`, culprit: "cell" });
-    return readWordTok(sql, i, "param");
-  }
-  if (/[0-9]/.test(ch)) return readNumberTok(viewId, sql, i);
-  if (isSqlIdentStart(ch)) return readWordTok(sql, i, "ident");
-  throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: unexpected character '${ch}'`, culprit: "cell" });
-}
+const TOKEN_RE =
+  /\s+|-- @(?:cell|key|priority|optional|fence-cols) [A-Za-z0-9_,]+(?=\n|$)|'(?:[^']|'')*'|(--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|\*\/)|:([A-Za-z_][A-Za-z0-9_]*)|(\d+(?:\.\d*)?)|([A-Za-z_][A-Za-z0-9_]*)|(<=|>=|!=|<>|\|\|)|([=<>+\-*/(),.])|(.)/gsy;
 
 export function tokenizeSql(viewId: string, sql: string): readonly Tok[] {
+  if (/[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]/.test(sql)) fail(viewId, "unicode whitespace forbidden in view SQL");
+  const stripped = stripSqlLiteralsAndComments(sql).replace(/;\s*$/, "");
+  const forbidden = stripped.match(/[;`\["?@$]/);
+  if (forbidden !== null) fail(viewId, `forbidden token '${forbidden[0]}'`);
   const toks: Tok[] = [];
   let i = 0;
   while (i < sql.length) {
-    if (UNICODE_SPACE_RE.test(sql[i] ?? ""))
-      throw createCapcliError({
-        code: DiagCode.E_VERIFY_VIEW,
-        remedy: `view ${viewId}: unicode whitespace forbidden in view SQL`,
-        culprit: "cell",
-      });
-    if (/\s/.test(sql[i] ?? "")) {
-      i += 1;
-      continue;
-    }
     if (sql[i] === ";" && sql.slice(i + 1).trim().length === 0) break;
-    if (sql.startsWith("-- @", i)) {
-      const eol = sql.indexOf("\n", i);
-      const line = sql.slice(i, eol === -1 ? sql.length : eol);
-      if (!/^-- @(cell|key|priority|optional|fence-cols) [A-Za-z0-9_,]+$/.test(line))
-        throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: SQL comments forbidden`, culprit: "cell" });
-      i = eol === -1 ? sql.length : eol + 1;
-      continue;
-    }
-    const { tok, next } = readNextToken(viewId, sql, i);
-    toks.push(tok);
-    i = next;
+    TOKEN_RE.lastIndex = i;
+    const m = TOKEN_RE.exec(sql);
+    if (m === null) return fail(viewId, `unexpected character '${sql[i] ?? ""}'`);
+    const raw = m[0];
+    i = TOKEN_RE.lastIndex;
+    if (/^\s+$/.test(raw) || raw.startsWith("-- @")) continue;
+    if (raw.startsWith("'")) {
+      toks.push({ kind: "str", raw: raw.slice(1, -1).replaceAll("''", "'"), norm: raw.slice(1, -1).replaceAll("''", "'") });
+    } else if (m[1] !== undefined) fail(viewId, "SQL comments forbidden");
+    else if (m[2] !== undefined) toks.push({ kind: "param", raw: m[2], norm: m[2].toLowerCase() });
+    else if (m[3] !== undefined) {
+      if (/[A-Za-z_]/.test(sql[i] ?? "")) fail(viewId, "invalid numeric literal");
+      toks.push({ kind: "num", raw: m[3], norm: m[3] });
+    } else if (m[4] !== undefined) toks.push({ kind: "ident", raw: m[4], norm: m[4].toLowerCase() });
+    else if (m[5] !== undefined) toks.push({ kind: "op", raw: m[5], norm: m[5] });
+    else if (m[6] !== undefined) toks.push({ kind: "(),.".includes(m[6]) ? "punct" : "op", raw: m[6], norm: m[6] });
+    else if (raw === "'") fail(viewId, "unterminated string literal");
+    else if (raw === ":") fail(viewId, "invalid named parameter");
+    else fail(viewId, `forbidden token '${raw}'`);
   }
   return toks;
 }
 
-interface Cursor {
-  readonly viewId: string;
-  readonly toks: readonly Tok[];
-  readonly pos: number;
-}
-
-const at = (c: Cursor): Tok | undefined => c.toks[c.pos];
-const isKw = (c: Cursor, kw: string): boolean => at(c)?.kind === "ident" && at(c)?.norm === kw;
-const isTok = (c: Cursor, kind: TokKind, norm: string): boolean => at(c)?.kind === kind && at(c)?.norm === norm;
-const adv = (c: Cursor, n = 1): Cursor => ({ ...c, pos: c.pos + n });
-const requireTok = (c: Cursor, expected: string): Tok => {
-  const t = at(c);
-  if (t === undefined) throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: ${expected}`, culprit: "cell" });
-  return t;
-};
-
-const eat = (c: Cursor): ParseStep<Tok> => {
-  const t = requireTok(c, "unexpected end of SQL");
-  return { value: t, pos: c.pos + 1 };
-};
-const expectKw = (c: Cursor, kw: string): Cursor => {
-  if (!isKw(c, kw))
-    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: expected ${kw.toUpperCase()}`, culprit: "cell" });
-  return adv(c);
-};
-const expectPunct = (c: Cursor, p: string): Cursor => {
-  if (!isTok(c, "punct", p))
-    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: expected '${p}'`, culprit: "cell" });
-  return adv(c);
-};
-const optKw = (c: Cursor, kw: string): ParseStep<boolean> => (isKw(c, kw) ? { value: true, pos: c.pos + 1 } : { value: false, pos: c.pos });
-
-const parseCallArgs = (c: Cursor, fn: string): ParseStep<readonly Expr[]> => {
-  let cur = adv(c);
-  const args: Expr[] = [];
-  if (!isTok(cur, "punct", ")")) {
-    if (fn === "count" && isTok(cur, "op", "*")) {
-      args.push({ k: "star" });
-      cur = adv(cur);
-    } else {
-      const first = parseOr(cur);
-      args.push(first.value);
-      cur = { ...cur, pos: first.pos };
-    }
-    while (isTok(cur, "punct", ",")) {
-      const next = parseOr(adv(cur));
-      args.push(next.value);
-      cur = { ...cur, pos: next.pos };
-    }
-  }
-  return { value: args, pos: expectPunct(cur, ")").pos };
-};
-
-const CAST_TYPES: Readonly<Record<string, ColType>> = { integer: "int", int: "int", real: "number", numeric: "number", text: "string" };
-
-const parseCaseExpr = (c: Cursor): ParseStep<Expr> => {
-  let cur = c;
-  const branches: { readonly when: Expr; readonly thenExpr: Expr }[] = [];
-  while (isKw(cur, "when")) {
-    const whenStep = parseOr(adv(cur));
-    const thenStep = parseOr(expectKw({ ...cur, pos: whenStep.pos }, "then"));
-    branches.push({ when: whenStep.value, thenExpr: thenStep.value });
-    cur = { ...cur, pos: thenStep.pos };
-  }
-  if (branches.length === 0)
-    throw createCapcliError({
-      code: DiagCode.E_VERIFY_VIEW,
-      remedy: `view ${c.viewId}: CASE requires at least one WHEN branch`,
-      culprit: "cell",
-    });
-  const elseStep = isKw(cur, "else") ? parseOr(adv(cur)) : null;
-  const endCur = expectKw(elseStep !== null ? { ...cur, pos: elseStep.pos } : cur, "end");
-  return { value: { k: "case", branches, elseExpr: elseStep?.value ?? null }, pos: endCur.pos };
-};
-
-const parseCastExpr = (c: Cursor, after: Cursor): ParseStep<Expr> => {
-  const inner = parseOr(adv(after));
-  const afterAs = expectKw({ ...after, pos: inner.pos }, "as");
-  const typeTok = eat(afterAs);
-  const toType = typeTok.value.kind === "ident" ? CAST_TYPES[typeTok.value.norm] : undefined;
-  if (toType === undefined)
-    throw createCapcliError({
-      code: DiagCode.E_VERIFY_VIEW,
-      remedy: `view ${c.viewId}: forbidden CAST target ${typeTok.value.raw}`,
-      culprit: "cell",
-    });
-  return { value: { k: "cast", expr: inner.value, toType }, pos: expectPunct({ ...afterAs, pos: typeTok.pos }, ")").pos };
-};
-
-const parseCallExpr = (c: Cursor, tok: Tok, after: Cursor): ParseStep<Expr> => {
-  if (tok.norm === "cast") return parseCastExpr(c, after);
-  if (!hasOwn(ALLOWED_FUNCS, tok.norm))
-    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: forbidden function ${tok.raw}`, culprit: "cell" });
-  const args = parseCallArgs(after, tok.norm);
-  return { value: { k: "call", name: tok.norm, args: args.value }, pos: args.pos };
-};
-
-const parseIdentExpr = (c: Cursor, tok: Tok): ParseStep<Expr> => {
-  if (tok.norm === "case") return parseCaseExpr(adv(c));
-  const after = adv(c);
-  if (isTok(after, "punct", "(")) return parseCallExpr(c, tok, after);
-  if (isTok(after, "punct", ".")) {
-    const col = eat(adv(after));
-    if (col.value.kind !== "ident")
-      throw createCapcliError({
-        code: DiagCode.E_VERIFY_VIEW,
-        remedy: `view ${c.viewId}: expected column name after '.'`,
-        culprit: "cell",
-      });
-    return { value: { k: "col", tbl: tok.norm, name: col.value.norm }, pos: col.pos };
-  }
-  return { value: { k: "col", tbl: null, name: tok.norm }, pos: after.pos };
-};
-
-const literalExpr = (t: Tok): Expr | null => {
-  if (t.kind === "param") return { k: "param", name: t.norm };
-  if (t.kind === "str") return { k: "str", val: t.raw };
-  if (t.kind === "num") return { k: "num", val: Number(t.raw) };
-  if (t.kind === "ident" && t.norm === "null") return { k: "null" };
-  return null;
-};
-
-const parseParenExpr = (c: Cursor): ParseStep<Expr> => {
-  const inner = adv(c);
-  if (isKw(inner, "select"))
-    throw createCapcliError({
-      code: DiagCode.E_VERIFY_VIEW,
-      remedy: `view ${c.viewId}: scalar/expression subqueries forbidden`,
-      culprit: "cell",
-    });
-  const expr = parseOr(inner);
-  return { value: { k: "paren", expr: expr.value }, pos: expectPunct({ ...c, pos: expr.pos }, ")").pos };
-};
-
-const parsePrimary = (c: Cursor): ParseStep<Expr> => {
-  const t = requireTok(c, "expected expression");
-  if (t.kind === "punct" && t.norm === "(") return parseParenExpr(c);
-  if (t.kind === "op" && t.norm === "-") {
-    const sub = parsePrimary(adv(c));
-    return { value: { k: "neg", expr: sub.value }, pos: sub.pos };
-  }
-  const lit = literalExpr(t);
-  if (lit !== null) return { value: lit, pos: c.pos + 1 };
-  if (t.kind === "ident") return parseIdentExpr(c, t);
-  throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: unexpected token '${t.raw}'`, culprit: "cell" });
-};
-
-const parseLeftAssoc = (c: Cursor, ops: readonly string[], nextFn: (cur: Cursor) => ParseStep<Expr>): ParseStep<Expr> => {
-  let step = nextFn(c);
-  let cur: Cursor = { ...c, pos: step.pos };
-  let left = step.value;
-  for (;;) {
-    const t = at(cur);
-    if (t === undefined || !ops.includes(t.norm) || (t.kind !== "op" && t.kind !== "ident")) break;
-    step = nextFn(adv(cur));
-    left = { k: "bin", op: t.norm, left, right: step.value };
-    cur = { ...cur, pos: step.pos };
-  }
-  return { value: left, pos: cur.pos };
-};
-
-const parseMul = (c: Cursor): ParseStep<Expr> => parseLeftAssoc(c, ["*", "/"], parsePrimary);
-const parseAdd = (c: Cursor): ParseStep<Expr> => parseLeftAssoc(c, ["+", "-"], parseMul);
-const parseConcat = (c: Cursor): ParseStep<Expr> => parseLeftAssoc(c, ["||"], parseAdd);
-const CMP_TOK_OPS: readonly string[] = Object.freeze(["=", "!=", "<>", "<", "<=", ">", ">="]);
-
-const parseInItems = (c: Cursor, left: Expr, negated: boolean): ParseStep<Expr> => {
-  const cur = expectPunct(c, "(");
-  if (isKw(cur, "select"))
-    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: IN subquery forbidden`, culprit: "cell" });
-  const items = parseList(cur, parseOr);
-  return { value: { k: "in", expr: left, items: items.value, negated }, pos: expectPunct({ ...cur, pos: items.pos }, ")").pos };
-};
-
-const parseCmp = (c: Cursor): ParseStep<Expr> => {
-  const lhs = parseConcat(c);
-  let cur: Cursor = { ...c, pos: lhs.pos };
-  if (isKw(cur, "is")) {
-    const neg = optKw(adv(cur), "not");
-    return { value: { k: "is_null", expr: lhs.value, negated: neg.value }, pos: expectKw({ ...cur, pos: neg.pos }, "null").pos };
-  }
-  const neg = optKw(cur, "not");
-  cur = { ...cur, pos: neg.pos };
-  if (isKw(cur, "in")) return parseInItems(adv(cur), lhs.value, neg.value);
-  if (isKw(cur, "like")) {
-    const rhs = parseConcat(adv(cur));
-    return { value: { k: "bin", op: neg.value ? "not_like" : "like", left: lhs.value, right: rhs.value }, pos: rhs.pos };
-  }
-  if (neg.value) throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: unexpected NOT`, culprit: "cell" });
-  const opTok = at(cur);
-  if (opTok !== undefined && opTok.kind === "op" && CMP_TOK_OPS.includes(opTok.norm)) {
-    const rhs = parseConcat(adv(cur));
-    return { value: { k: "bin", op: opTok.norm === "<>" ? "!=" : opTok.norm, left: lhs.value, right: rhs.value }, pos: rhs.pos };
-  }
-  return lhs;
-};
-
-const parseNot = (c: Cursor): ParseStep<Expr> => {
-  if (!isKw(c, "not")) return parseCmp(c);
-  const inner = parseNot(adv(c));
-  return { value: { k: "not", expr: inner.value }, pos: inner.pos };
-};
-
-const parseAnd = (c: Cursor): ParseStep<Expr> => parseLeftAssoc(c, ["and"], parseNot);
-const parseOr = (c: Cursor): ParseStep<Expr> => parseLeftAssoc(c, ["or"], parseAnd);
-
-const parseAlias = (c: Cursor): ParseStep<string | null> => {
-  if (isKw(c, "as")) {
-    const id = eat(adv(c));
-    if (id.value.kind !== "ident")
-      throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: expected alias identifier`, culprit: "cell" });
-    return { value: id.value.norm, pos: id.pos };
-  }
-  const t = at(c);
-  if (t !== undefined && t.kind === "ident" && !CLAUSE_KWS.includes(t.norm)) return { value: t.norm, pos: c.pos + 1 };
-  return { value: null, pos: c.pos };
-};
-
-const parseList = <T>(c: Cursor, readOne: (cur: Cursor, idx: number) => ParseStep<T>): ParseStep<readonly T[]> => {
-  const out: T[] = [];
-  let cur = c;
-  for (;;) {
-    const item = readOne(cur, out.length);
-    out.push(item.value);
-    cur = { ...cur, pos: item.pos };
-    if (!isTok(cur, "punct", ",")) break;
-    cur = adv(cur);
-  }
-  return { value: out, pos: cur.pos };
-};
-
-const defaultAlias = (viewId: string, expr: Expr, idx: number): string => {
-  const u = expr.k === "paren" ? expr.expr : expr;
-  if (u.k === "col") return u.name;
-  throw createCapcliError({
-    code: DiagCode.E_VERIFY_VIEW,
-    remedy: `view ${viewId}: projection #${idx + 1} requires explicit AS alias`,
-    culprit: "cell",
-  });
-};
-
-const parseExprCursor = (c: Cursor): { readonly expr: ParseStep<Expr>; readonly cur: Cursor } => {
-  const expr = parseOr(c);
-  return { expr, cur: { ...c, pos: expr.pos } };
-};
-
-const parseProjection = (c: Cursor, idx: number): ParseStep<Proj> => {
-  const { expr, cur } = parseExprCursor(c);
-  if (isKw(cur, "as")) {
-    const id = eat(adv(cur));
-    if (id.value.kind !== "ident")
-      throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${c.viewId}: expected column alias`, culprit: "cell" });
-    return { value: { expr: expr.value, alias: id.value.norm }, pos: id.pos };
-  }
-  return { value: { expr: expr.value, alias: defaultAlias(c.viewId, expr.value, idx) }, pos: cur.pos };
-};
-
-const parseOrderItem = (c: Cursor): ParseStep<OrderItem> => {
-  const { expr, cur } = parseExprCursor(c);
-  if (isKw(cur, "desc")) return { value: { expr: expr.value, dir: "desc" }, pos: cur.pos + 1 };
-  const asc = optKw(cur, "asc");
-  return { value: { expr: expr.value, dir: "asc" }, pos: asc.pos };
-};
-
-const FORBIDDEN_JOINS: readonly string[] = Object.freeze(["left", "right", "full", "cross", "natural"]);
-const SET_OPS: readonly string[] = Object.freeze(["union", "intersect", "except"]);
-
 export type CteMap = Readonly<Record<string, ProvenSelect>>;
-type ProveSubquery = (pos: number, ctes: CteMap) => ParseStep<ProvenSelect>;
+type ProveSubquery = (pos: number, ctes: CteMap) => { readonly value: ProvenSelect; readonly pos: number };
 
-const parseSource = (viewId: string, c: Cursor, ctes: CteMap, proveSubquery: ProveSubquery): ParseStep<TableSrc> => {
-  if (isTok(c, "punct", "(")) {
-    const sub = proveSubquery(adv(c).pos, ctes);
-    const alias = parseAlias(expectPunct({ ...c, pos: sub.pos }, ")"));
-    return {
-      value: {
+class Parser {
+  pos: number;
+  constructor(
+    readonly viewId: string,
+    readonly toks: readonly Tok[],
+    startPos: number,
+    readonly proveSubquery: ProveSubquery,
+  ) {
+    this.pos = startPos;
+  }
+  at(): Tok | undefined {
+    return this.toks[this.pos];
+  }
+  kw(word: string): boolean {
+    const t = this.at();
+    return t?.kind === "ident" && t.norm === word;
+  }
+  tok(kind: Tok["kind"], norm: string): boolean {
+    const t = this.at();
+    return t?.kind === kind && t.norm === norm;
+  }
+  eat(): Tok {
+    const t = this.at();
+    if (t === undefined) return fail(this.viewId, "unexpected end of SQL");
+    this.pos += 1;
+    return t;
+  }
+  expectKw(word: string): void {
+    if (!this.kw(word)) fail(this.viewId, `expected ${word.toUpperCase()}`);
+    this.pos += 1;
+  }
+  expectPunct(p: string): void {
+    if (!this.tok("punct", p)) fail(this.viewId, `expected '${p}'`);
+    this.pos += 1;
+  }
+  optKw(word: string): boolean {
+    if (!this.kw(word)) return false;
+    this.pos += 1;
+    return true;
+  }
+  list<T>(readOne: (idx: number) => T): readonly T[] {
+    const out: T[] = [];
+    for (;;) {
+      out.push(readOne(out.length));
+      if (!this.tok("punct", ",")) return out;
+      this.pos += 1;
+    }
+  }
+  or(): Expr {
+    return this.leftAssoc(["or"], () => this.and());
+  }
+  and(): Expr {
+    return this.leftAssoc(["and"], () => this.not());
+  }
+  leftAssoc(ops: readonly string[], next: () => Expr): Expr {
+    let left = next();
+    for (;;) {
+      const t = this.at();
+      if (t === undefined || !ops.includes(t.norm) || (t.kind !== "op" && t.kind !== "ident")) return left;
+      this.pos += 1;
+      left = { k: "bin", op: t.norm, left, right: next() };
+    }
+  }
+  not(): Expr {
+    if (!this.optKw("not")) return this.cmp();
+    return { k: "not", expr: this.not() };
+  }
+  cmp(): Expr {
+    const lhs = this.concat();
+    if (this.optKw("is")) {
+      const negated = this.optKw("not");
+      this.expectKw("null");
+      return { k: "is_null", expr: lhs, negated };
+    }
+    const negated = this.optKw("not");
+    if (this.optKw("in")) {
+      this.expectPunct("(");
+      if (this.kw("select")) fail(this.viewId, "IN subquery forbidden");
+      const items = this.list(() => this.or());
+      this.expectPunct(")");
+      return { k: "in", expr: lhs, items, negated };
+    }
+    if (this.optKw("like")) return { k: "bin", op: negated ? "not_like" : "like", left: lhs, right: this.concat() };
+    if (negated) fail(this.viewId, "unexpected NOT");
+    const t = this.at();
+    if (t !== undefined && t.kind === "op" && ["=", "!=", "<>", "<", "<=", ">", ">="].includes(t.norm)) {
+      this.pos += 1;
+      return { k: "bin", op: t.norm === "<>" ? "!=" : t.norm, left: lhs, right: this.concat() };
+    }
+    return lhs;
+  }
+  concat(): Expr {
+    return this.leftAssoc(["||"], () => this.add());
+  }
+  add(): Expr {
+    return this.leftAssoc(["+", "-"], () => this.mul());
+  }
+  mul(): Expr {
+    return this.leftAssoc(["*", "/"], () => this.primary());
+  }
+  primary(): Expr {
+    const t = this.at();
+    if (t === undefined) return fail(this.viewId, "expected expression");
+    if (t.kind === "punct" && t.norm === "(") {
+      this.pos += 1;
+      if (this.kw("select")) fail(this.viewId, "scalar/expression subqueries forbidden");
+      const expr = this.or();
+      this.expectPunct(")");
+      return { k: "paren", expr };
+    }
+    if (t.kind === "op" && t.norm === "-") {
+      this.pos += 1;
+      return { k: "neg", expr: this.primary() };
+    }
+    this.pos += 1;
+    if (t.kind === "param") return { k: "param", name: t.norm };
+    if (t.kind === "str") return { k: "str", val: t.raw };
+    if (t.kind === "num") return { k: "num", val: Number(t.raw) };
+    if (t.kind !== "ident") return fail(this.viewId, `unexpected token '${t.raw}'`);
+    if (t.norm === "null") return { k: "null" };
+    if (t.norm === "case") return this.caseExpr();
+    if (this.tok("punct", "(")) return this.callExpr(t);
+    if (this.tok("punct", ".")) {
+      this.pos += 1;
+      const col = this.eat();
+      if (col.kind !== "ident") fail(this.viewId, "expected column name after '.'");
+      return { k: "col", tbl: t.norm, name: col.norm };
+    }
+    return { k: "col", tbl: null, name: t.norm };
+  }
+  caseExpr(): Expr {
+    const branches: { readonly when: Expr; readonly thenExpr: Expr }[] = [];
+    while (this.optKw("when")) {
+      const when = this.or();
+      this.expectKw("then");
+      branches.push({ when, thenExpr: this.or() });
+    }
+    if (branches.length === 0) fail(this.viewId, "CASE requires at least one WHEN branch");
+    const elseExpr = this.optKw("else") ? this.or() : null;
+    this.expectKw("end");
+    return { k: "case", branches, elseExpr };
+  }
+  callExpr(t: Tok): Expr {
+    this.expectPunct("(");
+    if (t.norm === "cast") {
+      const expr = this.or();
+      this.expectKw("as");
+      const typeTok = this.eat();
+      const castTypes: Readonly<Record<string, ColType>> = {
+        integer: "int",
+        int: "int",
+        real: "number",
+        numeric: "number",
+        text: "string",
+      };
+      const toType = typeTok.kind === "ident" ? castTypes[typeTok.norm] : undefined;
+      if (toType === undefined) return fail(this.viewId, `forbidden CAST target ${typeTok.raw}`);
+      this.expectPunct(")");
+      return { k: "cast", expr, toType };
+    }
+    if (!hasOwn(ALLOWED_FUNCS, t.norm)) fail(this.viewId, `forbidden function ${t.raw}`);
+    const args: Expr[] = [];
+    if (!this.tok("punct", ")")) {
+      if (t.norm === "count" && this.tok("op", "*")) {
+        args.push({ k: "star" });
+        this.pos += 1;
+      } else args.push(...this.list(() => this.or()));
+    }
+    this.expectPunct(")");
+    return { k: "call", name: t.norm, args };
+  }
+  alias(): string | null {
+    if (this.optKw("as")) {
+      const id = this.eat();
+      if (id.kind !== "ident") fail(this.viewId, "expected alias identifier");
+      return id.norm;
+    }
+    const t = this.at();
+    if (t !== undefined && t.kind === "ident" && !CLAUSE_KWS.includes(t.norm)) {
+      this.pos += 1;
+      return t.norm;
+    }
+    return null;
+  }
+  projection(idx: number): Proj {
+    const expr = this.or();
+    if (this.optKw("as")) {
+      const id = this.eat();
+      if (id.kind !== "ident") fail(this.viewId, "expected column alias");
+      return { expr, alias: id.norm };
+    }
+    const u = expr.k === "paren" ? expr.expr : expr;
+    if (u.k === "col") return { expr, alias: u.name };
+    return fail(this.viewId, `projection #${idx + 1} requires explicit AS alias`);
+  }
+  parenSubquery(ctes: CteMap): ReturnType<ProveSubquery> {
+    this.expectPunct("(");
+    const sub = this.proveSubquery(this.pos, ctes);
+    this.pos = sub.pos;
+    this.expectPunct(")");
+    return sub;
+  }
+  source(ctes: CteMap): TableSrc {
+    if (this.tok("punct", "(")) {
+      const sub = this.parenSubquery(ctes);
+      return {
         kind: "subquery",
-        alias: alias.value,
+        alias: this.alias(),
         cols: fromEntries(sub.value.cols.map((col) => [col.name, col.type])),
         sub: sub.value,
-      },
-      pos: alias.pos,
-    };
-  }
-  const tbl = eat(c);
-  if (tbl.value.kind !== "ident")
-    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: expected table name`, culprit: "cell" });
-  const cte = ctes[tbl.value.norm];
-  if (cte !== undefined) {
-    const alias = parseAlias({ ...c, pos: tbl.pos });
-    return {
-      value: {
+      };
+    }
+    const tbl = this.eat();
+    if (tbl.kind !== "ident") fail(this.viewId, "expected table name");
+    const cte = ctes[tbl.norm];
+    if (cte !== undefined)
+      return {
         kind: "cte",
-        alias: alias.value,
-        table: tbl.value.norm,
+        alias: this.alias(),
+        table: tbl.norm,
         cols: fromEntries(cte.cols.map((col) => [col.name, col.type])),
         sub: cte,
-      },
-      pos: alias.pos,
-    };
+      };
+    const cols = SQL_TABLES[tbl.norm];
+    if (cols === undefined) return fail(this.viewId, `forbidden or unknown table ${tbl.raw}`);
+    return { kind: "table", alias: this.alias(), table: tbl.norm, cols };
   }
-  const cols = SQL_TABLES[tbl.value.norm];
-  if (cols === undefined)
-    throw createCapcliError({
-      code: DiagCode.E_VERIFY_VIEW,
-      remedy: `view ${viewId}: forbidden or unknown table ${tbl.value.raw}`,
-      culprit: "cell",
-    });
-  const alias = parseAlias({ ...c, pos: tbl.pos });
-  return { value: { kind: "table", alias: alias.value, table: tbl.value.norm, cols }, pos: alias.pos };
-};
-
-const parseJoins = (
-  viewId: string,
-  first: TableSrc,
-  start: Cursor,
-  ctes: CteMap,
-  proveSubquery: ProveSubquery,
-): { readonly sources: readonly TableSrc[]; readonly onExprs: readonly Expr[]; readonly cur: Cursor } => {
-  const sources: TableSrc[] = [first];
-  const onExprs: Expr[] = [];
-  let cur = start;
-  while (isKw(cur, "inner") || isKw(cur, "join")) {
-    const nextSrc = parseSource(viewId, expectKw({ ...cur, pos: optKw(cur, "inner").pos }, "join"), ctes, proveSubquery);
-    sources.push(nextSrc.value);
-    const on = parseOr(expectKw({ ...cur, pos: nextSrc.pos }, "on"));
-    onExprs.push(on.value);
-    cur = { ...cur, pos: on.pos };
+  withCtes(initial: CteMap): { readonly ctes: CteMap; readonly ownCtes: CteMap } {
+    if (!this.optKw("with")) return { ctes: initial, ownCtes: {} };
+    let ctes = initial;
+    let ownCtes: CteMap = {};
+    for (;;) {
+      const nameTok = this.eat();
+      if (nameTok.kind !== "ident") fail(this.viewId, "expected CTE name");
+      if (Object.hasOwn(ctes, nameTok.norm)) fail(this.viewId, `duplicate CTE ${nameTok.raw}`);
+      this.expectKw("as");
+      const sub = this.parenSubquery(ctes);
+      ctes = { ...ctes, [nameTok.norm]: sub.value };
+      ownCtes = { ...ownCtes, [nameTok.norm]: sub.value };
+      if (!this.tok("punct", ",")) return { ctes, ownCtes };
+      this.pos += 1;
+    }
   }
-  if (FORBIDDEN_JOINS.some((kw) => isKw(cur, kw)))
-    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: only INNER JOIN permitted`, culprit: "cell" });
-  return { sources, onExprs, cur };
-};
-
-const EMPTY_EXPRS: readonly Expr[] = Object.freeze([]);
-const EMPTY_ORDER: readonly OrderItem[] = Object.freeze([]);
-
-const optionalStep = <T>(cur: Cursor, kw: string, read: (next: Cursor) => ParseStep<T>, empty: T): ParseStep<T> => {
-  const step = isKw(cur, kw) ? read(adv(cur)) : null;
-  return { value: step?.value ?? empty, pos: step?.pos ?? cur.pos };
-};
-
-const parseOptionalExpr = (cur: Cursor, kw: string): ParseStep<Expr | null> => optionalStep(cur, kw, parseOr, null);
-
-const parseGroupBy = (cur: Cursor): ParseStep<readonly Expr[]> =>
-  optionalStep(cur, "group", (next) => parseList(expectKw(next, "by"), parseOr), EMPTY_EXPRS);
-
-const parseOrderBy = (cur: Cursor): ParseStep<readonly OrderItem[]> =>
-  optionalStep(cur, "order", (next) => parseList(expectKw(next, "by"), parseOrderItem), EMPTY_ORDER);
-
-const parseLimit = (cur: Cursor): ParseStep<Expr | null> => optionalStep(cur, "limit", parsePrimary, null);
-
-const parseWithCtes = (
-  viewId: string,
-  toks: readonly Tok[],
-  startPos: number,
-  initialCtes: CteMap,
-  proveSubquery: ProveSubquery,
-): { readonly ctes: CteMap; readonly ownCtes: CteMap; readonly pos: number } => {
-  const cur: Cursor = { viewId, toks, pos: startPos };
-  if (!isKw(cur, "with")) return { ctes: initialCtes, ownCtes: {}, pos: cur.pos };
-  const readCtes = (
-    itemCur: Cursor,
-    ctes: CteMap,
-    ownCtes: CteMap,
-  ): { readonly ctes: CteMap; readonly ownCtes: CteMap; readonly pos: number } => {
-    const nameTok = eat(itemCur);
-    if (nameTok.value.kind !== "ident")
-      throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: expected CTE name`, culprit: "cell" });
-    if (Object.hasOwn(ctes, nameTok.value.norm))
-      throw createCapcliError({
-        code: DiagCode.E_VERIFY_VIEW,
-        remedy: `view ${viewId}: duplicate CTE ${nameTok.value.raw}`,
-        culprit: "cell",
+  select(initialCtes: CteMap): { readonly value: SelectAst; readonly ctes: CteMap; readonly ownCtes: CteMap } {
+    const { ctes, ownCtes } = this.withCtes(initialCtes);
+    this.expectKw("select");
+    const distinct = this.optKw("distinct");
+    const projs = this.list((idx) => this.projection(idx));
+    this.expectKw("from");
+    const sources: TableSrc[] = [this.source(ctes)];
+    const onExprs: Expr[] = [];
+    while (this.kw("inner") || this.kw("join")) {
+      this.optKw("inner");
+      this.expectKw("join");
+      sources.push(this.source(ctes));
+      this.expectKw("on");
+      onExprs.push(this.or());
+    }
+    if (["left", "right", "full", "cross", "natural"].some((kw) => this.kw(kw))) fail(this.viewId, "only INNER JOIN permitted");
+    const where = this.optKw("where") ? this.or() : null;
+    let groupBy: readonly Expr[] = [];
+    if (this.optKw("group")) {
+      this.expectKw("by");
+      groupBy = this.list(() => this.or());
+    }
+    const having = this.optKw("having") ? this.or() : null;
+    let orderBy: readonly OrderItem[] = [];
+    if (this.optKw("order")) {
+      this.expectKw("by");
+      orderBy = this.list(() => {
+        const expr = this.or();
+        const dir = this.optKw("desc") ? "desc" : "asc";
+        if (dir === "asc") this.optKw("asc");
+        return { expr, dir };
       });
-    const afterAs = expectPunct(expectKw({ ...itemCur, pos: nameTok.pos }, "as"), "(");
-    const sub = proveSubquery(afterAs.pos, ctes);
-    const nextCtes = { ...ctes, [nameTok.value.norm]: sub.value };
-    const nextOwn = { ...ownCtes, [nameTok.value.norm]: sub.value };
-    const after = expectPunct({ ...itemCur, pos: sub.pos }, ")");
-    return isTok(after, "punct", ",") ? readCtes(adv(after), nextCtes, nextOwn) : { ctes: nextCtes, ownCtes: nextOwn, pos: after.pos };
-  };
-  return readCtes(adv(cur), initialCtes, {});
-};
+    }
+    const limit = this.optKw("limit") ? this.primary() : null;
+    if (["union", "intersect", "except"].some((kw) => this.kw(kw))) fail(this.viewId, "set operations forbidden");
+    return { value: { distinct, projs, sources, onExprs, where, groupBy, having, orderBy, limit }, ctes, ownCtes };
+  }
+}
 
 export function parseSelectAst(
   viewId: string,
@@ -656,43 +386,10 @@ export function parseSelectAst(
   startPos: number,
   proveSubquery: ProveSubquery,
   initialCtes: CteMap = {},
-): ParseStep<SelectAst> & { readonly ctes: CteMap; readonly ownCtes: CteMap } {
-  const withClause = parseWithCtes(viewId, toks, startPos, initialCtes, proveSubquery);
-  let cur = expectKw({ viewId, toks, pos: withClause.pos }, "select");
-  const distinct = optKw(cur, "distinct");
-  const projs = parseList({ ...cur, pos: distinct.pos }, parseProjection);
-  cur = expectKw({ ...cur, pos: projs.pos }, "from");
-  const src0 = parseSource(viewId, cur, withClause.ctes, proveSubquery);
-  const joined = parseJoins(viewId, src0.value, { ...cur, pos: src0.pos }, withClause.ctes, proveSubquery);
-  cur = joined.cur;
-  const where = parseOptionalExpr(cur, "where");
-  cur = { ...cur, pos: where.pos };
-  const groupBy = parseGroupBy(cur);
-  cur = { ...cur, pos: groupBy.pos };
-  const having = parseOptionalExpr(cur, "having");
-  cur = { ...cur, pos: having.pos };
-  const orderBy = parseOrderBy(cur);
-  cur = { ...cur, pos: orderBy.pos };
-  const limit = parseLimit(cur);
-  cur = { ...cur, pos: limit.pos };
-  if (SET_OPS.some((kw) => isKw(cur, kw)))
-    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: `view ${viewId}: set operations forbidden`, culprit: "cell" });
-  return {
-    value: {
-      distinct: distinct.value,
-      projs: projs.value,
-      sources: joined.sources,
-      onExprs: joined.onExprs,
-      where: where.value,
-      groupBy: groupBy.value,
-      having: having.value,
-      orderBy: orderBy.value,
-      limit: limit.value,
-    },
-    pos: cur.pos,
-    ctes: withClause.ctes,
-    ownCtes: withClause.ownCtes,
-  };
+): { readonly value: SelectAst; readonly pos: number; readonly ctes: CteMap; readonly ownCtes: CteMap } {
+  const parser = new Parser(viewId, toks, startPos, proveSubquery);
+  const parsed = parser.select(initialCtes);
+  return { ...parsed, pos: parser.pos };
 }
 
 export const parseViewDirectivesCore = (sqlText: string): Readonly<Record<string, string>> => {
@@ -703,3 +400,109 @@ export const parseViewDirectivesCore = (sqlText: string): Readonly<Record<string
   }
   return out;
 };
+
+export interface CheckEnv {
+  readonly viewId: string;
+  readonly srcMap: ReadonlyMap<string | null, Readonly<Record<string, ColType>>>;
+  readonly allCols: Readonly<Record<string, ColType>>;
+  readonly single: boolean;
+  readonly aliases?: Readonly<Record<string, ColType>> | undefined;
+}
+
+const isNum = (t: ColType): boolean => t === "int" || t === "number";
+
+function binaryType(viewId: string, op: string, lt: ColType, rt: ColType): ColType {
+  if (["+", "-", "*", "/"].includes(op)) {
+    if (!isNum(lt) || !isNum(rt)) fail(viewId, `arithmetic operator '${op}' requires numeric operands`);
+    return "number";
+  }
+  if (op === "and" || op === "or") {
+    if (lt !== "boolean" || rt !== "boolean") fail(viewId, `logical operator '${op}' requires boolean operands`);
+    return "boolean";
+  }
+  if (CMP_OPS.includes(op)) {
+    if (lt !== "json" && rt !== "json") {
+      if (!(isNum(lt) && isNum(rt)) && lt !== rt) fail(viewId, `incompatible operand types '${lt}' ${op} '${rt}'`);
+      if ((op === "like" || op === "not_like") && (lt !== "string" || rt !== "string"))
+        fail(viewId, `LIKE requires string operands, got '${lt}' and '${rt}'`);
+    }
+    return "boolean";
+  }
+  return op === "||" ? "string" : lt;
+}
+
+function colType(expr: Extract<Expr, { readonly k: "col" }>, env: CheckEnv): ColType {
+  if (expr.tbl !== null) {
+    const cols = env.srcMap.get(expr.tbl);
+    if (cols === undefined) return fail(env.viewId, `unknown table alias ${expr.tbl}`);
+    const t = cols[expr.name];
+    if (t === undefined) return fail(env.viewId, `unknown column ${expr.tbl}.${expr.name}`);
+    return t;
+  }
+  const alias = env.aliases?.[expr.name];
+  if (alias !== undefined) return alias;
+  if (!env.single && [...env.srcMap.values()].filter((cols) => hasOwn(cols, expr.name)).length > 1)
+    fail(env.viewId, `ambiguous column ${expr.name}`);
+  const t = env.allCols[expr.name];
+  if (t === undefined) return fail(env.viewId, `unknown column ${expr.name}`);
+  return t;
+}
+
+function callType(expr: Extract<Expr, { readonly k: "call" }>, env: CheckEnv): ColType {
+  const ret = ALLOWED_FUNCS[expr.name];
+  if (ret === undefined) return fail(env.viewId, `forbidden function ${expr.name}`);
+  const arity = FUNC_ARITY[expr.name];
+  if (arity !== undefined && (expr.args.length < arity[0] || expr.args.length > arity[1]))
+    fail(env.viewId, `function ${expr.name} expects ${arity[0]}..${arity[1]} args`);
+  if (expr.name === "json_extract") {
+    const path = expr.args[1];
+    if (path === undefined || path.k !== "str" || !path.val.startsWith("$."))
+      fail(env.viewId, "json_extract path must be static '$.*' literal");
+  }
+  const argTypes = expr.args.map((arg) => checkExprType(arg, env));
+  return ret === "arg0" ? (argTypes[0] ?? "json") : ret;
+}
+
+export function checkExprType(expr: Expr, env: CheckEnv): ColType {
+  switch (expr.k) {
+    case "null":
+    case "param":
+      return "json";
+    case "star":
+      return "int";
+    case "str":
+      return "string";
+    case "num":
+      return Number.isInteger(expr.val) ? "int" : "number";
+    case "paren":
+      return checkExprType(expr.expr, env);
+    case "neg":
+      if (!isNum(checkExprType(expr.expr, env))) fail(env.viewId, "unary '-' requires a numeric operand");
+      return "number";
+    case "not":
+    case "is_null":
+      checkExprType(expr.expr, env);
+      return "boolean";
+    case "in":
+      checkExprType(expr.expr, env);
+      for (const item of expr.items) checkExprType(item, env);
+      return "boolean";
+    case "bin":
+      return binaryType(env.viewId, expr.op, checkExprType(expr.left, env), checkExprType(expr.right, env));
+    case "col":
+      return colType(expr, env);
+    case "cast":
+      checkExprType(expr.expr, env);
+      return expr.toType;
+    case "case": {
+      const types = expr.branches.map((branch) => {
+        checkExprType(branch.when, env);
+        return checkExprType(branch.thenExpr, env);
+      });
+      if (expr.elseExpr !== null) types.push(checkExprType(expr.elseExpr, env));
+      return types.includes("number") ? "number" : (types[0] ?? "json");
+    }
+    case "call":
+      return callType(expr, env);
+  }
+}

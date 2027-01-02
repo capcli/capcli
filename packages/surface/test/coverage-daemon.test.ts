@@ -13,17 +13,23 @@ import {
   startServerSupervisor,
   writeBusToken,
 } from "@capcli/engine";
+import { hydrateBundleDir, loadRuntimeSnapshot } from "@capcli/governance";
 import { type QueryRouteResult, extractErrCode } from "@capcli/protocol";
 import { createIpcSocketTransport, createSemaphore } from "@capcli/runtime";
-import { createWireClient } from "@capcli/wire";
-import { resolveRequestPermit } from "../src/auth.wire.js";
+import { createIpcFrameCodec, createWireClient } from "@capcli/wire";
 import { handleDaemonControlVerb } from "../src/daemon-control.wire.js";
-import { loadRuntimeSnapshot } from "../src/daemon-runtime.wire.js";
+import { runUpCommand } from "../src/daemon-control.wire.js";
 import { dispatchVerb } from "../src/dispatch.wire.js";
-import { engineOptionsFor } from "../src/engine-options.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
-import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "../src/permit-secret.wire.js";
-import { startRpcHttpServer } from "../src/rpc-http.wire.js";
+import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "../src/permit.wire.js";
+import { isStaleSocketCleanupAllowed, normalizeRpcSocketPath, startRpcSocketServer } from "../src/rpc-socket.wire.js";
+import {
+  engineOptionsFor,
+  listPendingAppliesForSurface,
+  readAttentionForSurface,
+  resolveRequestPermit,
+  startRpcHttpServer,
+} from "../src/rpc.wire.js";
 import {
   type RpcTransportHandler,
   createDaemonRpcLineHandler,
@@ -31,13 +37,10 @@ import {
   startDaemonRpcHttpListener,
   startDaemonRpcListener,
   trustedUidFromPeer,
-} from "../src/rpc-server.wire.js";
-import { isStaleSocketCleanupAllowed, normalizeRpcSocketPath, startRpcSocketServer } from "../src/rpc-socket.wire.js";
-import { hydrateBundleDir, listPendingAppliesForSurface, readAttentionForSurface } from "../src/store.wire.js";
+} from "../src/rpc.wire.js";
 import type { LocalSurfaceContext, SurfaceContext } from "../src/surface.types.js";
 import { assertHmacKeyPermissions, buildSyncCryptoProvider, loadOrCreateHmacKey, openSyncCacheDb } from "../src/sync-cache.wire.js";
 import { buildSyncDbConfig } from "../src/sync.core.js";
-import { runUpCommand } from "../src/up-command.wire.js";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -143,7 +146,7 @@ const rpcLine = (socketPath: string, line: string): Promise<string> =>
 const transportLine = (command: string, args: Record<string, unknown>, token: string): string =>
   JSON.stringify({
     kind: "transport",
-    input: { command, args, sync: { format: "json" }, headers: {}, traceId: "cov-daemon", authHeader: `Bearer ${token}` },
+    input: { command, args, sync: { format: "json" }, headers: {}, trace_id: "cov-daemon", auth_header: `Bearer ${token}` },
   });
 
 const ORDER_CELL = `
@@ -160,7 +163,7 @@ export default cell("order").doc("Order approval cell.").summary("Orders").parti
  approve: ({ctx,state,payload}) => [ctx.mutate({ id: payload.id, status: "approved", amount: state?.amount ?? int(0), gate_id: null })],
  ping2: ({ctx,state,payload}) => [ctx.mutate({ id: payload.id, status: "open", amount: state?.amount ?? int(0), gate_id: null })],
 })
-.fixtures((f)=>[f.turn({ name:"open_happy", golden:true, state:null, message:"open", payload:{id:"o1",amount:int(5)}, expectEffects:[{kind:"Mutate"}] })])
+.fixtures((f)=>[f.turn({ name:"open_happy", golden:true, state:null, message:"open", payload:{id:"o1",amount:int(5)}, expect_effects:[{kind:"Mutate"}] })])
 .build();
 `;
 
@@ -416,7 +419,7 @@ describe("rpc server units", () => {
 
   test("line handler transport/control/malformed + unix & http listeners", async () => {
     const onTransport: RpcTransportHandler = async (input) => ({
-      result: { outcome: "OK", exitCode: 0, frame: { kind: "snapshot", token: null, text: input.command, json: "{}" } },
+      result: { outcome: "OK", exit_code: 0, frame: { kind: "snapshot", token: null, text: input.command, json: "{}" } },
     });
     const onControl = async (verb: string) => ({ state_modified: false, data: { verb } });
     const handler = createDaemonRpcLineHandler(onTransport, onControl);
@@ -498,6 +501,7 @@ describe("server supervisor (engine) with injected vault handler", () => {
       expect(readBusToken(stateDir)).toBe(supervisor.token);
       const bus = createWireClient(
         createIpcSocketTransport({
+          codec: createIpcFrameCodec(),
           kernelSocketPath: busSocketPath(stateDir),
           dataDir: join(stateDir, "private", "servers", "surface"),
           token: supervisor.token,
@@ -514,6 +518,7 @@ describe("server supervisor (engine) with injected vault handler", () => {
       expect(await codeOf(bus.repair({ provider: "graph" }))).toContain("E_");
       const wrong = createWireClient(
         createIpcSocketTransport({
+          codec: createIpcFrameCodec(),
           kernelSocketPath: busSocketPath(stateDir),
           dataDir: join(stateDir, "private", "servers", "surface"),
           token: "wrong-token",
@@ -816,7 +821,7 @@ describe("sync cache db + hmac key", () => {
     const db = await openSyncCacheDb(config);
     try {
       expect(db.consumeRebuildOutcome()).toBeNull();
-      expect(db.hmacKey().length).toBeGreaterThan(0);
+      expect((await db.hmacKey()).length).toBeGreaterThan(0);
       expect(db.getBaseline("scope_aaa", "state_111")).toBeNull();
       expect(db.getScopeMeta("scope_aaa")).toBeNull();
       db.putState(
@@ -832,7 +837,7 @@ describe("sync cache db + hmac key", () => {
       expect(db.getBaseline("scope_aaa", "state_111")?.entities).toEqual([{ id: "o1" }]);
       expect(db.getBaseline("scope_aa", "state_11")?.cas).toBe("cas1");
       expect(db.getScopeMeta("scope_aa")?.schema_hash).toBe("hash1");
-      const crypto = buildSyncCryptoProvider(db);
+      const crypto = await buildSyncCryptoProvider(db);
       const hmacOnce = crypto.hmac("value");
       expect(hmacOnce).toMatch(/^[0-9a-f]{32,}$/);
       expect(crypto.hmac("value")).toBe(hmacOnce);
@@ -862,36 +867,42 @@ describe("sync cache db + hmac key", () => {
     refusing.close();
   });
 
-  test("hmac key create/reuse and validation failures", () => {
+  test("hmac key create/reuse and validation failures", async () => {
     const dir = tempWs();
     const keyPath = join(dir, "keys", "sync_hmac.key");
-    const key = loadOrCreateHmacKey(keyPath);
-    expect(loadOrCreateHmacKey(keyPath)).toBe(key);
+    const key = await loadOrCreateHmacKey(keyPath);
+    expect(await loadOrCreateHmacKey(keyPath)).toBe(key);
     const emptyPath = join(dir, "empty.key");
     writeFileSync(emptyPath, "", { mode: 0o600 });
-    expect(() => loadOrCreateHmacKey(emptyPath)).toThrow(/empty hmac key/);
+    await expect(loadOrCreateHmacKey(emptyPath)).rejects.toThrow(/empty hmac key/);
     const openPath = join(dir, "open.key");
     writeFileSync(openPath, "abc123", { mode: 0o644 });
     chmodSync(openPath, 0o644);
-    expect(() => loadOrCreateHmacKey(openPath)).toThrow(/permissions too open/);
-    expect(() => loadOrCreateHmacKey(dir)).toThrow(/regular file/);
+    await expect(loadOrCreateHmacKey(openPath)).rejects.toThrow(/permissions too open/);
+    await expect(loadOrCreateHmacKey(dir)).rejects.toThrow(/regular file/);
     writeBusToken(dir, "bus-token-1");
     expect(readBusToken(dir)).toBe("bus-token-1");
     expect(readBusToken(join(dir, "missing"))).toBeUndefined();
     const client = createWireClient(
-      createIpcSocketTransport({ kernelSocketPath: join(dir, "nope.sock"), dataDir: dir, token: "t", timeoutMs: 500 }),
+      createIpcSocketTransport({
+        codec: createIpcFrameCodec(),
+        kernelSocketPath: join(dir, "nope.sock"),
+        dataDir: dir,
+        token: "t",
+        timeoutMs: 500,
+      }),
     );
     expect(typeof client.health).toBe("function");
     expect(typeof client.queryRoute).toBe("function");
   });
 
-  test("win32 hmac key: operator owns NTFS ACLs, no ACL enforcement; POSIX mode still enforced", () => {
+  test("win32 hmac key: operator owns NTFS ACLs, no ACL enforcement; POSIX mode still enforced", async () => {
     const dir = tempWs();
     const keyPath = join(dir, "keys", "sync_hmac.key");
-    const key = loadOrCreateHmacKey(keyPath, "win32");
+    const key = await loadOrCreateHmacKey(keyPath, "win32");
     expect(key).toMatch(/^[0-9a-f]{64}$/);
     expect(readFileSync(keyPath, "utf8")).toBe(key);
-    expect(loadOrCreateHmacKey(keyPath, "win32")).toBe(key);
+    expect(await loadOrCreateHmacKey(keyPath, "win32")).toBe(key);
     expect(() => assertHmacKeyPermissions(keyPath, 0o666, "win32")).not.toThrow();
     expect(() => assertHmacKeyPermissions(keyPath, 0o600, "linux")).not.toThrow();
     expect(() => assertHmacKeyPermissions(keyPath, 0o644, "linux")).toThrow(/permissions too open.*chmod 600/);

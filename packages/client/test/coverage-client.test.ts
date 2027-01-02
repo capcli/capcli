@@ -9,47 +9,42 @@ import {
   buildTransportCommands,
   hasRequestedOutFileCore,
   normalizeRpcAddrCore,
-  renderHelpTextCore,
   toErrorPayload,
 } from "@capcli/protocol";
 import type { TransportInvocationInput } from "@dyffr/contracts";
-import { normalizeBindAddr } from "../src/addr.core.js";
-import { type BinSpec, runBinMain, startBin, startRemoteBin } from "../src/bin-main.wire.js";
-import { parseShellInvocation } from "../src/cli-parse.core.js";
-import { serveTransportCli } from "../src/cli-serve.wire.js";
+import { HELP_ENV_LINES, renderHelpTextCore } from "../src/cli-help.core.js";
+import { normalizeBindAddr } from "../src/cli-parse.core.js";
+import { parseArgv } from "../src/cli-parse.core.js";
 import type { TransportApp } from "../src/client.types.js";
-import { HELP_ENV_LINES, emitControlResult, emitHelp, emitVersion, handleShellFailure } from "../src/control-emit.wire.js";
 import {
   formatInspectCell,
   formatInspectCorr,
   formatInspectResource,
   formatInspectSession,
   formatInspectTurn,
-} from "../src/format-inspect.core.js";
-import { formatEntriesTree, formatTreeLines, renderEntitiesTable, truncateToWidth } from "../src/format-line.core.js";
+} from "../src/format.core.js";
+import { formatEntitiesTable, formatEntriesTree, formatTreeLines, truncateToWidth } from "../src/format.core.js";
 import { formatCapsResult, formatControlResult, formatDrift, formatDryRun, formatSurfaceResult, formatVerify } from "../src/format.core.js";
-import { type ShellMainSpec, resolveShellHeaders, runMcpWithApp, runShellMain } from "../src/main-shell.wire.js";
-import { handleMcpLine } from "../src/mcp-jsonrpc.wire.js";
-import { prepareMcpToolCall, transformMcpTools } from "../src/mcp-tools.core.js";
-import {
-  deliverBlobPutResult,
-  deliverRemoteResult,
-  isDryRunInput,
-  requestedOutFile,
-  writeRequestedOutFile,
-} from "../src/output-delivery.wire.js";
-import { resolveInlineJsonArg } from "../src/rpc-arg-resolve.wire.js";
-import { handleRemoteBlobPut, mimeFromPath } from "../src/rpc-blob.wire.js";
-import { resolveRemoteEndpoint, resolveRpcEndpoint } from "../src/rpc-endpoint.wire.js";
-import {
-  readStdinText,
-  resolveProgressFd,
-  writePrimaryFrame,
-  writeProgressHeartbeat,
-  writeStderrError,
-  writeStderrLine,
-} from "../src/stdio.wire.js";
-import { handleRemoteOkResult } from "../src/worktree-sync.wire.js";
+import { handleMcpLine } from "../src/mcp.wire.js";
+import { prepareMcpToolCall, transformMcpTools } from "../src/mcp.wire.js";
+import { deliverBlobPutResult, deliverRemoteResult, requestedOutFile, writeRequestedOutFile } from "../src/rpc-args.wire.js";
+import { resolveInlineJsonArg } from "../src/rpc-args.wire.js";
+import { handleRemoteBlobPut, mimeFromPath } from "../src/rpc-args.wire.js";
+import { readStdinText } from "../src/rpc-args.wire.js";
+import { isDryRunInput } from "../src/rpc.wire.js";
+import { resolveRemoteEndpoint, resolveRpcEndpoint } from "../src/rpc.wire.js";
+import { handleRemoteOkResult } from "../src/shell.wire.js";
+import { type BinSpec, runBinMain, startBin, startRemoteBin } from "../src/shell.wire.js";
+import { serveTransportCli } from "../src/shell.wire.js";
+import { emitControlResult, emitHelp, emitVersion, handleShellFailure } from "../src/shell.wire.js";
+import { type ShellMainSpec, resolveShellHeaders, runMcpWithApp, runShellMain } from "../src/shell.wire.js";
+import { resolveProgressFd, writePrimaryFrame, writeProgressHeartbeat, writeStderrError, writeStderrLine } from "../src/shell.wire.js";
+
+const runOf = (argv: readonly string[], opts?: { readonly allow_missing_required?: boolean }) => {
+  const action = parseArgv(argv, opts);
+  if (action.kind !== "run") throw new Error(`expected run, got ${action.kind}`);
+  return action.invocation;
+};
 
 const buildCliHelpText = (verb?: CapcliVerb): string => renderHelpTextCore({ verb, envLines: HELP_ENV_LINES });
 const buildRemoteCliHelpText = (verb?: CapcliVerb): string => renderHelpTextCore({ verb, remote: true, envLines: HELP_ENV_LINES });
@@ -101,9 +96,9 @@ const fakeApp = (invoke?: TransportApp["invoke"]): TransportApp => ({
     invoke ??
     (async (input) => ({
       outcome: "OK" as const,
-      exitCode: 0 as const,
+      exit_code: 0 as const,
       frame: { kind: "snapshot" as const, token: "tok", text: `ran ${input.command}`, json: JSON.stringify({ command: input.command }) },
-      renderEntities: [{ id: "o1", status: "open" }],
+      render_entities: [{ id: "o1", status: "open" }],
     })),
 });
 const input = (over: Partial<TransportInvocationInput> = {}): TransportInvocationInput => ({
@@ -220,7 +215,7 @@ describe("format cores", () => {
     expect(verify).toContain("compile");
     expect(
       formatControlResult(
-        { ok: true, verb: "status", stateModified: false, data: { a: 1, nested: { b: "x" } }, nextCommand: "capcli status" },
+        { ok: true, verb: "status", state_modified: false, data: { a: 1, nested: { b: "x" } }, next_command: "capcli status" },
         true,
         width,
       ),
@@ -229,7 +224,7 @@ describe("format cores", () => {
       {
         ok: true,
         verb: "status",
-        stateModified: false,
+        state_modified: false,
         data: {},
         presentation: {
           kind: "caps",
@@ -244,7 +239,7 @@ describe("format cores", () => {
             servers: [],
           },
         },
-        nextCommand: "capcli status",
+        next_command: "capcli status",
       },
       false,
       width,
@@ -350,8 +345,8 @@ describe("format cores", () => {
     expect(formatTreeLines(["a", "b"], width).join("\n")).toContain("a");
     expect(formatEntriesTree({ a: 1, b: { c: "x" }, list: [1, 2] }, true, width)).toContain("a");
     expect(formatEntriesTree({ a: 1 }, false, width)).toContain("a");
-    expect(renderEntitiesTable([])).toBe("(empty)");
-    const table = renderEntitiesTable(
+    expect(formatEntitiesTable([])).toBe("(empty)");
+    const table = formatEntitiesTable(
       [
         { id: "o1", status: "open", amount: 5 },
         { id: "o2", status: "approved", amount: 100 },
@@ -360,7 +355,7 @@ describe("format cores", () => {
       80,
     );
     expect(table).toContain("o1");
-    expect(renderEntitiesTable([{ id: "x".repeat(100) }], undefined, 20).length).toBeGreaterThan(0);
+    expect(formatEntitiesTable([{ id: "x".repeat(100) }], undefined, 20).length).toBeGreaterThan(0);
   });
 });
 
@@ -395,7 +390,7 @@ describe("mcp jsonrpc + tools", () => {
     expect(await handleMcpLine(app, undefined, JSON.stringify([1, 2]))).toContain("error");
     const failing = fakeApp(async () => ({
       outcome: "CONFLICT" as const,
-      exitCode: 4 as const,
+      exit_code: 4 as const,
       error: { code: "E_FENCE_CONFLICT", retryable: true, trace_id: "t", message: "retry" },
       frame: { kind: "snapshot" as const, token: null, text: "conflict", json: "{}" },
     }));
@@ -412,7 +407,12 @@ describe("mcp jsonrpc + tools", () => {
     expect(tools.length).toBeGreaterThan(0);
     const statusCmd = buildTransportCommands().find((c) => c.name === "status");
     if (statusCmd === undefined) throw new Error("status command missing");
-    expect(prepareMcpToolCall(statusCmd, { caps: true })).toEqual({ args: { caps: true }, sync: { format: "compact" }, format: "compact" });
+    expect(prepareMcpToolCall(statusCmd, { caps: true })).toEqual({
+      args: { caps: true },
+      sync: { format: "compact" },
+      format: "compact",
+      help: false,
+    });
     expect(() => prepareMcpToolCall(statusCmd, { bogus_arg: 1 })).toThrow();
     expect(toErrorPayload(new Error("boom"), { message: "mcp tool call failed" }).message).toBe("mcp tool call failed");
     expect(toErrorPayload("string failure", { message: "mcp tool call failed" }).message).toBe("mcp tool call failed");
@@ -430,7 +430,7 @@ describe("shell/bin/control emit", () => {
   });
 
   test("bin main version/help/run/missing dep; startBin no-ops", async () => {
-    const spec: BinSpec = { packageName: "@capcli/cli", run: async () => 7 };
+    const spec: BinSpec = { package_name: "@capcli/cli", run: async () => 7 };
     let code = -1;
     const version = await capture(async () => {
       code = await runBinMain(["--version"], spec);
@@ -494,21 +494,23 @@ describe("shell/bin/control emit", () => {
     expect(failure.stdout.length + failure.stderr.length).toBeGreaterThan(0);
     const failureText = await capture(() => handleShellFailure(null, undefined));
     expect(failureText.stdout.length + failureText.stderr.length).toBeGreaterThan(0);
-    const shell = parseShellInvocation(["status", "--caps", "--format", "json"]);
-    const result: VerbResult = { ok: true, verb: "status", stateModified: false, data: { cells: [] }, nextCommand: "capcli status" };
-    const emitted = await capture(() => emitControlResult(result, { shell, workspaceDir: dir, effectiveTty: false, suppress: false }));
+    const shell = runOf(["status", "--caps", "--format", "json"]);
+    const result: VerbResult = { ok: true, verb: "status", state_modified: false, data: { cells: [] }, next_command: "capcli status" };
+    const emitted = await capture(() =>
+      emitControlResult(result, { invocation: shell, workspace_dir: dir, effective_tty: false, suppress: false }),
+    );
     expect(emitted.stdout).toContain("cells");
-    const outShell = parseShellInvocation(["status", "--caps", "--out", "caps.json", "--format", "json"]);
-    await capture(() => emitControlResult(result, { shell: outShell, workspaceDir: dir, effectiveTty: false, suppress: false }));
+    const outShell = runOf(["status", "--caps", "--out", "caps.json", "--format", "json"]);
+    await capture(() => emitControlResult(result, { invocation: outShell, workspace_dir: dir, effective_tty: false, suppress: false }));
     expect(existsSync(join(dir, "caps.json"))).toBe(true);
-    const quietShell = parseShellInvocation(["status", "--caps", "--quiet"]);
+    const quietShell = runOf(["status", "--caps", "--quiet"]);
     const quiet = await capture(() =>
-      emitControlResult(result, { shell: quietShell, workspaceDir: dir, effectiveTty: false, suppress: false }),
+      emitControlResult(result, { invocation: quietShell, workspace_dir: dir, effective_tty: false, suppress: false }),
     );
     expect(quiet.stdout).toBe("");
-    const pickShell = parseShellInvocation(["status", "--caps", "--pick", "cells", "--format", "json"]);
+    const pickShell = runOf(["status", "--caps", "--pick", "cells", "--format", "json"]);
     const picked = await capture(() =>
-      emitControlResult(result, { shell: pickShell, workspaceDir: dir, effectiveTty: false, suppress: false }),
+      emitControlResult(result, { invocation: pickShell, workspace_dir: dir, effective_tty: false, suppress: false }),
     );
     expect(picked.stdout).toContain("picked");
   });
@@ -523,7 +525,7 @@ describe("shell/bin/control emit", () => {
     await capture(() => runShellMain(["status", "--caps"], spec));
     const banned = await capture(() => runShellMain(["status", "--nope-flag-xyz"], spec));
     expect(banned.stdout.length + banned.stderr.length).toBeGreaterThan(0);
-    const shell = parseShellInvocation(["status", "--caps", "--session", "sess1"]);
+    const shell = runOf(["status", "--caps", "--session", "sess1"]);
     const headers = resolveShellHeaders(shell, true, {});
     expect(Object.values(headers)).toContain("sess1");
     expect(Object.values(headers)).toContain("1");
@@ -532,30 +534,26 @@ describe("shell/bin/control emit", () => {
 
   test("serveTransportCli json/human/quiet/error paths", async () => {
     const app = fakeApp();
-    const json = await capture(() =>
-      serveTransportCli(app, parseShellInvocation(["status", "--caps", "--format", "json"]), { isTty: false }),
-    );
+    const json = await capture(() => serveTransportCli(app, runOf(["status", "--caps", "--format", "json"]), { is_tty: false }));
     expect(json.stdout).toContain("status");
-    const human = await capture(() =>
-      serveTransportCli(app, parseShellInvocation(["query", "orders", "--format", "human"]), { isTty: false }),
-    );
+    const human = await capture(() => serveTransportCli(app, runOf(["query", "orders", "--format", "human"]), { is_tty: false }));
     expect(human.stdout).toContain("o1");
-    const quietShell = parseShellInvocation(["status", "--caps", "--quiet"]);
+    const quietShell = runOf(["status", "--caps", "--quiet"]);
     const quiet = await capture(() =>
-      serveTransportCli(app, quietShell, { isTty: false, headers: resolveShellHeaders(quietShell, false, {}) }),
+      serveTransportCli(app, quietShell, { is_tty: false, headers: resolveShellHeaders(quietShell, false, {}) }),
     );
     expect(quiet.stdout).toBe("");
     const failing = fakeApp(async () => ({
       outcome: "ERROR" as const,
-      exitCode: 1 as const,
+      exit_code: 1 as const,
       error: { code: "E_X", retryable: false, trace_id: "t", message: "bad" },
       frame: { kind: "snapshot" as const, token: null, text: "! err=E_X", json: '{"code":"E_X"}' },
     }));
-    const errJson = await capture(() => serveTransportCli(failing, parseShellInvocation(["status", "--format", "json"]), { isTty: false }));
+    const errJson = await capture(() => serveTransportCli(failing, runOf(["status", "--format", "json"]), { is_tty: false }));
     expect(errJson.stdout).toContain("E_X");
-    const errText = await capture(() => serveTransportCli(failing, parseShellInvocation(["status"]), { isTty: false }));
+    const errText = await capture(() => serveTransportCli(failing, runOf(["status"]), { is_tty: false }));
     expect(errText.stdout + errText.stderr).toContain("E_X");
-    expect(() => parseShellInvocation(["status", "--bogus-flag-xyz"])).toThrow("unknown flag");
+    expect(() => runOf(["status", "--bogus-flag-xyz"])).toThrow("unknown flag");
   });
 });
 
@@ -581,7 +579,7 @@ describe("stdio + inline json + output delivery", () => {
     try {
       process.env["DYFFR_PROGRESS_FD"] = String(fd);
       expect(resolveProgressFd()).toBe(fd);
-      writeProgressHeartbeat({ progress: 1, message: "done" }, { progressFd: fd, traceParent: "trace-1" });
+      writeProgressHeartbeat({ progress: 1, message: "done" }, { progress_fd: fd, trace_parent: "trace-1" });
     } finally {
       Reflect.deleteProperty(process.env, "DYFFR_PROGRESS_FD");
       closeSync(fd);
@@ -599,14 +597,14 @@ describe("stdio + inline json + output delivery", () => {
   test("inline json @file params, invalid json, passthrough verbs", async () => {
     const dir = tempDir();
     writeFileSync(join(dir, "params.json"), JSON.stringify({ root: "n1" }));
-    const shell = parseShellInvocation(["query", "graph.impact", "@params.json"]);
+    const shell = runOf(["query", "graph.impact", "@params.json"]);
     const resolved = await resolveInlineJsonArg(shell, dir);
-    expect(JSON.stringify(resolved.wireArgs)).toContain("n1");
-    const bad = parseShellInvocation(["emit", "order:o1.open", "{bad"]);
+    expect(JSON.stringify(resolved.wire_args)).toContain("n1");
+    const bad = runOf(["emit", "order:o1.open", "{bad"]);
     await expect(resolveInlineJsonArg(bad, dir)).rejects.toThrow(/invalid payload JSON/);
-    const status = parseShellInvocation(["status", "--caps"]);
+    const status = runOf(["status", "--caps"]);
     expect(await resolveInlineJsonArg(status, dir)).toBe(status);
-    const plain = parseShellInvocation(["query", "orders", JSON.stringify({ limit: 1 })]);
+    const plain = runOf(["query", "orders", JSON.stringify({ limit: 1 })]);
     expect(await resolveInlineJsonArg(plain, dir)).toBe(plain);
   });
 
@@ -623,7 +621,7 @@ describe("stdio + inline json + output delivery", () => {
     expect(readFileSync(join(dir, "x.json"), "utf8")).toContain('"a"');
     const raw = JSON.stringify({
       outcome: "OK",
-      exitCode: 0,
+      exit_code: 0,
       frame: { kind: "snapshot", token: "tok", text: "rows", json: '{"rows":1}' },
     });
     let onOk = false;
@@ -636,13 +634,13 @@ describe("stdio + inline json + output delivery", () => {
     await expect(deliverRemoteResult(input(), "{bad", dir, false, async () => undefined)).rejects.toThrow(/unreadable|ambiguous/i);
     const blob = deliverBlobPutResult(
       input({ args: { out: "blob.json" } }),
-      { data: { sha256: "abc" }, stateModified: true, nextCommand: "capcli status" },
+      { data: { sha256: "abc" }, state_modified: true, next_command: "capcli status" },
       dir,
     );
     expect(blob.outcome).toBe("OK");
     expect(existsSync(join(dir, "blob.json"))).toBe(true);
     expect(
-      deliverBlobPutResult(input(), { data: { sha256: "abc" }, stateModified: false, nextCommand: "capcli status" }, dir).frame?.text,
+      deliverBlobPutResult(input(), { data: { sha256: "abc" }, state_modified: false, next_command: "capcli status" }, dir).frame?.text,
     ).toContain("abc");
   });
 
@@ -650,33 +648,33 @@ describe("stdio + inline json + output delivery", () => {
     const dir = tempDir();
     const b64 = (text: string): string => Buffer.from(text).toString("base64");
     await handleRemoteOkResult({
-      invokeControlVerb: async () => ({
+      invoke_control_verb: async () => ({
         state_modified: false,
         data: { contracts_dts: "declare const x: number;", client_files: { "SKILL.md": b64("skill"), "notes.txt": b64("notes") } },
       }),
       endpoint: "ep",
-      reqToken: "tok",
-      workspaceDir: dir,
+      permit_token: "tok",
+      workspace_dir: dir,
       input: input({ command: "verify", args: {} }),
       res: {
         outcome: "OK",
-        exitCode: 0,
+        exit_code: 0,
         frame: { kind: "snapshot", token: null, text: "ok", json: JSON.stringify({ bundle_sha256: "a".repeat(64) }) },
       },
-      clientFiles: { "extra.txt": b64("extra") },
+      client_files: { "extra.txt": b64("extra") },
     });
     expect(existsSync(join(dir, ".capcli", "worktree", "contracts.d.ts"))).toBe(true);
     expect(readFileSync(join(dir, "SKILL.md"), "utf8")).toBe("skill");
     expect(readFileSync(join(dir, "extra.txt"), "utf8")).toBe("extra");
     const dir2 = tempDir();
     await handleRemoteOkResult({
-      invokeControlVerb: async () => ({ state_modified: false, data: { contracts_dts: "", client_files: { "SKILL.md": b64("skill") } } }),
+      invoke_control_verb: async () => ({ state_modified: false, data: { contracts_dts: "", client_files: { "SKILL.md": b64("skill") } } }),
       endpoint: "ep",
-      reqToken: undefined,
-      workspaceDir: dir2,
+      permit_token: undefined,
+      workspace_dir: dir2,
       input: input({ command: "verify", args: { contracts_only: true } }),
-      res: { outcome: "OK", exitCode: 0, frame: { kind: "snapshot", token: null, text: "ok", json: "{}" } },
-      clientFiles: {},
+      res: { outcome: "OK", exit_code: 0, frame: { kind: "snapshot", token: null, text: "ok", json: "{}" } },
+      client_files: {},
     });
     expect(existsSync(join(dir2, "SKILL.md"))).toBe(false);
   });

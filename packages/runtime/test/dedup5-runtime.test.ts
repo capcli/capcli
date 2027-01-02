@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { utf8Bytes } from "@capcli/protocol";
 import {
   UnixSocketRequestError,
+  assertRuntimeEnvConfigCore,
   createAsyncLock,
   createSemaphore,
   homeDir,
@@ -16,11 +17,18 @@ import {
   openSqlitePair,
   parentDir,
   pathExists,
+  pinnedHttpRequest,
   prepareServerSpawn,
   readDirNames,
+  reqSqlBlob,
+  reqSqlNum,
+  reqSqlStr,
   tempDir,
   unixSocketRequest,
+  verifyAnchoredDirectory,
 } from "../src/index.js";
+import { bunExecutableNotFoundError, retryOnWindowsBusyCore } from "../src/process.adapter.js";
+import { sandboxUnavailableError } from "../src/sandbox.adapter.js";
 
 describe("createSemaphore/createAsyncLock", () => {
   test("fifo queue, active/waiting, idempotent release, tryAcquire null when full", async () => {
@@ -248,6 +256,116 @@ describe("sqlite ensureDbDir", () => {
       db.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("evicted protocol helpers", () => {
+  test("reqSql* accept exact types and reject corrupt columns", () => {
+    expect(reqSqlStr("x", "name")).toBe("x");
+    expect(reqSqlNum(3, "n")).toBe(3);
+    expect(reqSqlBlob(new Uint8Array([1]))).toEqual(new Uint8Array([1]));
+    expect(() => reqSqlStr(1, "name")).toThrow("corrupt sqlite text column name");
+    expect(() => reqSqlNum(Number.NaN)).toThrow("corrupt sqlite numeric column");
+    expect(() => reqSqlBlob("x", "bytes")).toThrow("corrupt sqlite blob column bytes");
+  });
+
+  test("assertRuntimeEnvConfigCore validates env values", () => {
+    assertRuntimeEnvConfigCore({});
+    assertRuntimeEnvConfigCore({ CAPCLI_ENV: "prod", CAPCLI_WORKER_SANDBOX: "required" });
+    expect(() => assertRuntimeEnvConfigCore({ CAPCLI_ENV: "staging" })).toThrow("invalid CAPCLI_ENV");
+    expect(() => assertRuntimeEnvConfigCore({ CAPCLI_WORKER_SANDBOX: "off" })).toThrow("invalid CAPCLI_WORKER_SANDBOX");
+  });
+
+  test("retryOnWindowsBusyCore retries windows busy codes only", () => {
+    let attempts = 0;
+    const sleeps: number[] = [];
+    const out = retryOnWindowsBusyCore(
+      () => {
+        attempts += 1;
+        if (attempts < 3) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        return "ok";
+      },
+      (ms) => sleeps.push(ms),
+      true,
+    );
+    expect(out).toBe("ok");
+    expect(sleeps).toEqual([25, 25]);
+    expect(() =>
+      retryOnWindowsBusyCore(
+        () => {
+          throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        },
+        () => undefined,
+        false,
+      ),
+    ).toThrow("busy");
+  });
+
+  test("bun and sandbox errors carry exact remedies", () => {
+    expect(bunExecutableNotFoundError("/x/bun").message).toContain("bun executable not found (process.execPath=/x/bun)");
+    expect(sandboxUnavailableError("no sandbox").message).toContain("no sandbox");
+  });
+});
+
+describe("manifest anchor bunfs bypass", () => {
+  test("bunfs dir skips sha rehash, disk dir verifies", () => {
+    const root = mkdtempSync(join(tmpdir(), "capcli-anchor-"));
+    try {
+      const manifest = JSON.stringify({ version: "1.0.0", files: { "a.txt": "0".repeat(64) } });
+      const bunfsDir = join(root, "$bunfs", "assets");
+      mkdirSync(bunfsDir, { recursive: true });
+      writeFileSync(join(bunfsDir, "manifest.json"), manifest);
+      writeFileSync(join(bunfsDir, "a.txt"), "tampered");
+      expect(verifyAnchoredDirectory(bunfsDir, "f".repeat(64), "1.0.0")).toEqual({ "a.txt": "0".repeat(64) });
+      const diskDir = join(root, "assets");
+      mkdirSync(diskDir, { recursive: true });
+      writeFileSync(join(diskDir, "manifest.json"), manifest);
+      writeFileSync(join(diskDir, "a.txt"), "tampered");
+      expect(() => verifyAnchoredDirectory(diskDir, "f".repeat(64), "1.0.0")).toThrow("mismatch with embedded anchor");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("pinned http redirect and signal", () => {
+  test("follow opt-in, manual default, abort signal", async () => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === "/redir") return new Response(null, { status: 302, headers: { location: "/target" } });
+        return new Response("target");
+      },
+    });
+    try {
+      const base = { headers: {}, https_only: false, maxBytes: 1024, timeoutMs: 5000 };
+      const manual = await pinnedHttpRequest(
+        { ...base, url: `http://127.0.0.1:${server.port}/redir`, method: "GET" },
+        { allow_loopback: true },
+      );
+      expect(manual.status).toBe(302);
+      const followed = await pinnedHttpRequest(
+        { ...base, url: `http://127.0.0.1:${server.port}/redir`, method: "GET", redirect: "follow" },
+        { allow_loopback: true },
+      );
+      expect(new TextDecoder().decode(followed.body)).toBe("target");
+      const controller = new AbortController();
+      controller.abort();
+      let aborted = false;
+      try {
+        await pinnedHttpRequest(
+          { ...base, url: `http://127.0.0.1:${server.port}/target`, method: "GET", signal: controller.signal },
+          { allow_loopback: true },
+        );
+      } catch (err) {
+        aborted = err instanceof Error && err.name === "AbortError";
+      }
+      expect(aborted).toBe(true);
+    } finally {
+      await server.stop(true);
     }
   });
 });

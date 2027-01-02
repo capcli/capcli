@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initRuntimeMeta, openEngineStore, withReadonlyViewDb } from "@capcli/engine";
 import { type RegistryCellEntry, type ResourceSpec, type SchemaNode, parseSystemManifest } from "@capcli/protocol";
-import { createScenarioHarness } from "../src/scenario-run.wire.js";
+import { createScenarioHarness } from "../src/scenario.wire.js";
 import type { ScenarioHarnessArtifacts } from "../src/verify.types.js";
 
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };

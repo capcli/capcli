@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { decodeIpcFrames, encodeIpcFrame } from "@capcli/protocol";
 import type { ResolvedViewSpec } from "@capcli/protocol";
 import { createIpcSocketTransport } from "@capcli/runtime";
-import type { WireClient } from "@capcli/wire";
+import { type WireClient, createIpcFrameCodec } from "@capcli/wire";
 import { openSqlViewHandle, startSqlViewServer } from "../src/server.wire.js";
 
 const roots: string[] = [];
@@ -105,7 +105,6 @@ describe("startSqlViewServer query route", () => {
       outboxClaim: unused,
       outboxComplete: unused,
       outboxAuthorize: unused,
-      bundleSwap: unused,
       serverRegister: async (req) => {
         registered.push(req);
         return { registered: true, commit_seq: 7 };
@@ -184,7 +183,13 @@ describe("startSqlViewServer chan socket", () => {
     const server = await startSqlViewServer({
       dbPath,
       defs: () => ({ orders: ordersView }),
-      chan: createIpcSocketTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir, token: "chan-token-2" }),
+      chan: createIpcSocketTransport({
+        codec: createIpcFrameCodec(),
+        kernelSocketPath: chanPath,
+        chanSocketPath: chanPath,
+        dataDir: dir,
+        token: "chan-token-2",
+      }),
     });
     const rpc = (frame: Uint8Array): Promise<unknown> =>
       new Promise((resolvePromise, rejectPromise) => {
@@ -290,7 +295,6 @@ describe("sql-view-server read txn lifecycle", () => {
       outboxClaim: unused,
       outboxComplete: unused,
       outboxAuthorize: unused,
-      bundleSwap: unused,
       serverRegister: async () => {
         throw new Error("kernel refused registration");
       },
@@ -313,13 +317,18 @@ describe("sql-view-server read txn lifecycle", () => {
         dbPath,
         defs: () => ({ orders: ordersView }),
         client: failingClient,
-        chan: createIpcSocketTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir }),
+        chan: createIpcSocketTransport({
+          codec: createIpcFrameCodec(),
+          kernelSocketPath: chanPath,
+          chanSocketPath: chanPath,
+          dataDir: dir,
+        }),
       }),
     ).rejects.toThrow("kernel refused registration");
     const server = await startSqlViewServer({
       dbPath,
       defs: () => ({ orders: ordersView }),
-      chan: createIpcSocketTransport({ kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir }),
+      chan: createIpcSocketTransport({ codec: createIpcFrameCodec(), kernelSocketPath: chanPath, chanSocketPath: chanPath, dataDir: dir }),
     });
     try {
       const health = await server.handleMethod("health", {});

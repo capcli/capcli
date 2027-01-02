@@ -1,6 +1,9 @@
 import { fstatSync, readFileSync, writeSync } from "node:fs";
 import { DiagCode, assertByteCapCore, concatBytes, createCapcliError, createUtf8StreamDecoder } from "@capcli/protocol";
-import type { CappedByteReader } from "./runtime.types.js";
+interface CappedByteReader {
+  readonly read: () => Promise<{ readonly done: boolean; readonly value?: Uint8Array | undefined }>;
+  readonly cancel: () => Promise<unknown>;
+}
 
 export async function collectCappedBytes(
   reader: CappedByteReader,
@@ -79,4 +82,28 @@ export async function* readStdinLines(): AsyncGenerator<string> {
   }
   const tail = buf.trim();
   if (tail.length > 0) yield tail;
+}
+
+export function stringWidth(text: string): number {
+  return Bun.stringWidth(text);
+}
+
+export function stdinIsTty(): boolean {
+  return process.stdin.isTTY === true;
+}
+
+export function stdoutIsTty(): boolean {
+  return process.stdout.isTTY === true;
+}
+
+export function stderrIsTty(): boolean {
+  return process.stderr.isTTY === true;
+}
+
+export function writeStdoutText(text: string): void {
+  process.stdout.write(text);
+}
+
+export function writeStderrText(text: string): void {
+  process.stderr.write(text);
 }

@@ -15,15 +15,16 @@ import {
   upcastFixtureInput,
   waitCorrSettled,
 } from "@capcli/engine";
+import { hydrateBundleDir } from "@capcli/governance";
 import {
   type AdmissionEmitResult,
   type AuthenticatedPermit,
   CapcliDomainError,
+  type CellFixtureTurn,
   DiagCode,
   type EmitCommandOptions,
   type JcsValue,
   type RegistryCellEntry,
-  type RegistryFixtureEntry,
   type RegistryJson,
   type RuntimeEnv,
   type SchemaNode,
@@ -34,7 +35,6 @@ import {
   type WaitStatus,
   assertResolvedPayload,
   canonicalizeJcs,
-  createCapcliError,
   fromEntries,
   isJcsObject,
   mapWaitFailure,
@@ -46,20 +46,17 @@ import {
   toPrefetchedViewsMap,
 } from "@capcli/protocol";
 import { newTraceId, nowMs, resolveClientPayloadInput, sha256Hex } from "@capcli/runtime";
-import { uploadWorkspaceBlob } from "./archive.wire.js";
-import { resolveRequestPermit } from "./auth.wire.js";
-import { engineOptionsFor } from "./engine-options.wire.js";
+import { uploadWorkspaceBlob } from "./data.wire.js";
 import { projectDryRunMatch } from "./inspect.core.js";
-import { toJcsObjectCore } from "./jcs-payload.core.js";
-import { hydrateBundleDir } from "./store.wire.js";
-import { assertExternalCellCallableCore, assertExternalResourceCallableCore } from "./surface-policy.core.js";
+import { assertExternalCellCallableCore, assertExternalResourceCallableCore, fail, toJcsObjectCore, verbOk } from "./policy.core.js";
+import { engineOptionsFor, resolveRequestPermit } from "./rpc.wire.js";
 import type { SurfaceContext } from "./surface.types.js";
 
 interface ResolvedFixtureTarget {
   readonly effectiveTarget: string;
   readonly cellId: string;
   readonly cellEntry: RegistryCellEntry;
-  readonly fixture: RegistryFixtureEntry;
+  readonly fixture: CellFixtureTurn;
 }
 
 export function resolveFixtureTarget(registry: RegistryJson, rawTarget: string, fixtureName: string): ResolvedFixtureTarget {
@@ -68,34 +65,29 @@ export function resolveFixtureTarget(registry: RegistryJson, rawTarget: string, 
   let explicitKey: string | undefined;
   try {
     const parsed = parseSignalTarget(rawTarget);
-    if (parsed.kind !== "cell")
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid fixture target ${rawTarget}` });
-    cellId = parsed.cellId;
-    msgHint = parsed.msgName;
-    explicitKey = parsed.partitionKey;
+    if (parsed.kind !== "cell") fail(DiagCode.E_CONTRACT_VIOLATION, `invalid fixture target ${rawTarget}`);
+    cellId = parsed.cell_id;
+    msgHint = parsed.msg_name;
+    explicitKey = parsed.partition_key;
   } catch (err) {
     if (!(err instanceof CapcliDomainError)) throw err;
     const ref = parseCellRef(rawTarget);
-    cellId = ref.cellId;
+    cellId = ref.cell_id;
     msgHint = "";
-    explicitKey = ref.partitionKey;
+    explicitKey = ref.partition_key;
   }
   const cellEntry = registry.cells[cellId];
-  if (cellEntry === undefined) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `unknown cell ${cellId}` });
+  if (cellEntry === undefined) fail(DiagCode.E_NEEDS_INPUT, `unknown cell ${cellId}`);
   const fixture = cellEntry.fixtures.find((f) => f.name === fixtureName);
-  if (fixture === undefined)
-    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `unknown fixture ${fixtureName} on ${cellId}` });
+  if (fixture === undefined) fail(DiagCode.E_NEEDS_INPUT, `unknown fixture ${fixtureName} on ${cellId}`);
   if (msgHint.length > 0 && msgHint !== fixture.message) {
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `target message ${msgHint} mismatches fixture ${fixture.message}`,
-    });
+    fail(DiagCode.E_CONTRACT_VIOLATION, `target message ${msgHint} mismatches fixture ${fixture.message}`);
   }
-  const partitionKey = resolveCellPartitionKey(cellEntry.concurrency, isJcsObject(fixture.payload) ? fixture.payload : {}, explicitKey);
+  const partition_key = resolveCellPartitionKey(cellEntry.concurrency, isJcsObject(fixture.payload) ? fixture.payload : {}, explicitKey);
   const effectiveTarget =
-    partitionKey === "_stateless" || partitionKey === "_singleton"
+    partition_key === "_stateless" || partition_key === "_singleton"
       ? `${cellId}.${fixture.message}`
-      : `${cellId}:${partitionKey}.${fixture.message}`;
+      : `${cellId}:${partition_key}.${fixture.message}`;
   return { effectiveTarget, cellId, cellEntry, fixture };
 }
 
@@ -110,14 +102,15 @@ export function fixtureViewIds(fixResolved: ResolvedFixtureTarget): Readonly<Rec
 function resolveInputValue(rawInput: string, ctx: SurfaceContext, scopeKey: string, store: EngineStore, upload: boolean): JcsValue {
   if (ctx.mode === "remote") {
     if (rawInput.startsWith("@"))
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: "remote emit cannot reference server @file payloads",
-        culprit: "caller",
-      });
+      fail(DiagCode.E_CONTRACT_VIOLATION, "remote emit cannot reference server @file payloads", { culprit: "caller" });
     return assertResolvedPayload(parseJcs(rawInput));
   }
-  return resolveClientPayloadInput(rawInput, ctx.workspaceDir, upload ? (bytes) => uploadWorkspaceBlob(store, scopeKey, bytes) : undefined);
+  return resolveClientPayloadInput(
+    rawInput,
+    ctx.workspaceDir,
+    upload ? (bytes) => uploadWorkspaceBlob(store, scopeKey, bytes) : undefined,
+    { excludePrefixes: [".capcli"] },
+  );
 }
 
 function ensureActiveBundleDir(store: EngineStore, stateDir: string, bundleSha: string): string {
@@ -172,14 +165,12 @@ async function runDryRunEmit(emit: EmitContext): Promise<VerbResult> {
     engineOptionsFor(store, ctx.stateDir, ctx.supervisor),
   );
   const outcome = fixResolved !== null ? projectDryRunMatch(fixResolved.fixture, sim) : sim;
-  return {
-    ok: true,
-    verb: "emit",
-    stateModified: false,
-    data: toJcsObjectCore(outcome),
-    presentation: { kind: "dry_run", value: outcome },
-    nextCommand: `capcli emit ${effectiveTarget}${opts.fixture !== undefined ? ` --fixture ${opts.fixture}` : ""}`,
-  };
+  return verbOk(
+    "emit",
+    toJcsObjectCore(outcome),
+    `capcli emit ${effectiveTarget}${opts.fixture !== undefined ? ` --fixture ${opts.fixture}` : ""}`,
+    { presentation: { kind: "dry_run", value: outcome } },
+  );
 }
 
 interface AdmitOptions {
@@ -268,9 +259,9 @@ const rowTargetsInput = (row: JournalRow, target: string): boolean => {
     return (
       input.kind === "cell" &&
       journal.kind === "cell" &&
-      input.cellId === journal.cellId &&
-      input.msgName === journal.msgName &&
-      (input.partitionKey === undefined || input.partitionKey === row.partition_key)
+      input.cell_id === journal.cell_id &&
+      input.msg_name === journal.msg_name &&
+      (input.partition_key === undefined || input.partition_key === row.partition_key)
     );
   } catch {
     return false;
@@ -305,7 +296,7 @@ async function admitAndMaybeWait(
   input: AdmitSignalInput,
 ): Promise<AdmitSignalResult> {
   if (opts.wait && ctx.endpoint === undefined) {
-    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: input.offlineMsg, culprit: "caller", nextCommand: "capcli up" });
+    fail(DiagCode.E_NEEDS_INPUT, input.offlineMsg, { culprit: "caller", next_command: "capcli up" });
   }
   const emitted = await admitSignal(
     store,
@@ -353,19 +344,19 @@ export async function runAdmitVerb(
   presentation: {
     readonly verb: "emit" | "permit";
     readonly extra: { readonly state_modified?: boolean | undefined; readonly gate_id?: string | undefined };
-    readonly nextCommand: string;
+    readonly next_command: string;
     readonly includeStateModified?: boolean | undefined;
   },
 ): Promise<VerbResult> {
   const res = await admitAndMaybeWait(store, ctx, opts, input);
   const base = {
     verb: presentation.verb,
-    stateModified: res.state_modified,
+    state_modified: res.state_modified,
     data: projectAdmitData(res, {
       ...presentation.extra,
       ...(presentation.includeStateModified === true ? { state_modified: res.state_modified } : {}),
     }),
-    nextCommand: res.failure?.nextCommand ?? presentation.nextCommand,
+    next_command: res.failure?.next_command ?? presentation.next_command,
   };
   return res.failure !== undefined ? { ...base, ok: false, failure: res.failure } : { ...base, ok: true };
 }
@@ -378,19 +369,16 @@ function resolveEmitTarget(
 ): { readonly schema: SchemaNode; readonly requireClean: boolean } {
   const parsed = parseSignalTarget(target);
   if (parsed.kind === "topic") {
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `topic targets are internal fan-out; emit a cell message instead: ${target}`,
-    });
+    fail(DiagCode.E_CONTRACT_VIOLATION, `topic targets are internal fan-out; emit a cell message instead: ${target}`);
   }
   if (parsed.kind === "io") {
-    if (env === "prod" && !confirm) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "prod io probe requires --confirm" });
-    const opSpec = registry?.resources[parsed.resourceId]?.operations[parsed.op];
-    if (opSpec === undefined) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown io probe target ${target}` });
+    if (env === "prod" && !confirm) fail(DiagCode.E_NEEDS_INPUT, "prod io probe requires --confirm");
+    const opSpec = registry?.resources[parsed.resource_id]?.operations[parsed.op];
+    if (opSpec === undefined) fail(DiagCode.E_CONTRACT_VIOLATION, `unknown io probe target ${target}`);
     return { schema: opSpec.req, requireClean: true };
   }
-  const msgSpec = parsed.kind === "cell" ? registry?.cells[parsed.cellId]?.messages[parsed.msgName] : undefined;
-  if (msgSpec === undefined) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown emit target ${target}` });
+  const msgSpec = parsed.kind === "cell" ? registry?.cells[parsed.cell_id]?.messages[parsed.msg_name] : undefined;
+  if (msgSpec === undefined) fail(DiagCode.E_CONTRACT_VIOLATION, `unknown emit target ${target}`);
   return { schema: msgSpec.schema, requireClean: msgSpec.require_clean };
 }
 
@@ -438,7 +426,7 @@ async function runLiveEmit(emit: LiveEmitContext): Promise<VerbResult> {
       offlineMsg: "daemon offline; start capcli up before emit --wait",
       timeoutMs: registry.limits.timeout_ms,
     },
-    { verb: "emit", extra: {}, nextCommand: "capcli status --caps", includeStateModified: true },
+    { verb: "emit", extra: {}, next_command: "capcli status --caps", includeStateModified: true },
   );
 }
 
@@ -454,17 +442,13 @@ function resolveEmitRequest(input: {
   const { store, ctx, registry, target, rawPayload, scopeKey, opts } = input;
   const rawTarget = target.length > 0 ? target : (opts.target ?? "");
   if (opts.fixture !== undefined && rawPayload.length > 0)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: "cannot supply both explicit payload and --fixture; payload comes from the fixture",
+    fail(DiagCode.E_CONTRACT_VIOLATION, "cannot supply both explicit payload and --fixture; payload comes from the fixture", {
       culprit: "caller",
     });
   if (rawTarget.length === 0)
-    throw createCapcliError({
-      code: DiagCode.E_NEEDS_INPUT,
-      remedy: "missing <target>; usage: capcli emit <target> [payload-json]",
+    fail(DiagCode.E_NEEDS_INPUT, "missing <target>; usage: capcli emit <target> [payload-json]", {
       culprit: "caller",
-      nextCommand: "capcli emit <target> [payload-json]",
+      next_command: "capcli emit <target> [payload-json]",
     });
   const fixResolved = opts.fixture !== undefined ? resolveFixtureTarget(registry, rawTarget, opts.fixture) : null;
   const effectiveTarget = fixResolved !== null ? fixResolved.effectiveTarget : rawTarget;
@@ -476,12 +460,7 @@ function resolveEmitRequest(input: {
 }
 
 const requireActiveBundle = <T>(value: T | null): T => {
-  if (value === null)
-    throw createCapcliError({
-      code: DiagCode.E_NEEDS_INPUT,
-      remedy: "no active bundle for emit; run capcli verify && capcli apply",
-      culprit: "caller",
-    });
+  if (value === null) fail(DiagCode.E_NEEDS_INPUT, "no active bundle for emit; run capcli verify && capcli apply", { culprit: "caller" });
   return value;
 };
 
@@ -500,8 +479,8 @@ export async function runEmitVerb(
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scope_key);
   const { fixResolved, effectiveTarget, payload } = resolveEmitRequest({ store, ctx, registry, target, rawPayload, scopeKey, opts });
   const parsedTarget = parseSignalTarget(effectiveTarget);
-  if (parsedTarget.kind === "cell") assertExternalCellCallableCore(registry, parsedTarget.cellId);
-  if (parsedTarget.kind === "io") assertExternalResourceCallableCore(registry, parsedTarget.resourceId);
+  if (parsedTarget.kind === "cell") assertExternalCellCallableCore(registry, parsedTarget.cell_id);
+  if (parsedTarget.kind === "io") assertExternalResourceCallableCore(registry, parsedTarget.resource_id);
   const emit: EmitContext = {
     store,
     ctx,
@@ -518,17 +497,12 @@ export async function runEmitVerb(
 }
 
 export async function runReplayDlq(store: EngineStore, auth: AuthenticatedPermit, opts: EmitCommandOptions): Promise<VerbResult> {
-  if (auth.principal !== "human") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "replay-dlq requires human principal" });
-  if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "replay-dlq requires root scope" });
-  if (opts.dry_run !== true && opts.confirm !== true)
-    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "replay-dlq requires --dry-run or --confirm" });
+  if (auth.principal !== "human") fail(DiagCode.E_SCOPE_DENIED, "replay-dlq requires human principal");
+  if (auth.scope_key !== "*") fail(DiagCode.E_SCOPE_DENIED, "replay-dlq requires root scope");
+  if (opts.dry_run !== true && opts.confirm !== true) fail(DiagCode.E_NEEDS_INPUT, "replay-dlq requires --dry-run or --confirm");
   const signalOrTarget = (opts.replay_dlq ?? "").length > 0 ? (opts.replay_dlq ?? "") : (opts.target ?? "");
   const replayed = replayDlqSignal(store, signalOrTarget, Boolean(opts.dry_run), nowMs());
-  return {
-    ok: true,
-    verb: "emit",
-    stateModified: replayed.state_modified,
-    data: { signal_id: replayed.signal_id, corr_id: replayed.corr_id },
-    nextCommand: "capcli status",
-  };
+  return verbOk("emit", { signal_id: replayed.signal_id, corr_id: replayed.corr_id }, "capcli status", {
+    state_modified: replayed.state_modified,
+  });
 }

@@ -2,14 +2,22 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type EngineStore, type ServerSupervisor, bumpMutationSeq, inImmediateTxn, openEngineStore } from "@capcli/engine";
+import { type EngineStore, type ServerSupervisor, openEngineStore } from "@capcli/engine";
 import { type JcsObject, type QueryRouteResult, utf8Bytes } from "@capcli/protocol";
-import { zstdCompressBytes } from "@capcli/runtime";
+import { type SqliteSession, openSqliteDatabase, zstdCompressBytes } from "@capcli/runtime";
 import { handleDaemonControlVerb } from "../src/daemon-control.wire.js";
 import { dispatchVerb } from "../src/dispatch.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
-
 import type { LocalSurfaceContext, SurfaceContext } from "../src/surface.types.js";
+
+const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+  try {
+    db.session.transaction(() => fn(db.session));
+  } finally {
+    db.close();
+  }
+};
 
 const roots: string[] = [];
 const savedEnv = new Map<string, string | undefined>();
@@ -114,7 +122,7 @@ export default cell("doc").doc("Tenant document cell.").summary("Docs v1").parti
   put: ({ctx,payload}) => [ctx.mutate({ id: payload.id, title: payload.title, secret_token: payload.secret_token, owner: "n1", profile: { bio: "", stamp: int(0), deep: { flag: true } }, tags: [] })],
   remove: ({ctx}) => [ctx.delete()],
 })
-.fixtures((f)=>[f.turn({ name:"put_happy", golden:true, state:null, message:"put", payload:{id:"fixture-marker-xyz",title:"fixture-title-xyz",secret_token:"fixture-secret-xyz"}, expectEffects:[{kind:"Mutate"}] })])
+.fixtures((f)=>[f.turn({ name:"put_happy", golden:true, state:null, message:"put", payload:{id:"fixture-marker-xyz",title:"fixture-title-xyz",secret_token:"fixture-secret-xyz"}, expect_effects:[{kind:"Mutate"}] })])
 .build();
 `;
 const NOTE_CELL = `
@@ -123,7 +131,7 @@ export default cell("note").doc("Tenant note cell.").summary("Notes").partitione
 .state(s.object({ id: s.string(), body: s.string() }))
 .messages({ put: { schema: s.object({ id: s.string() }), require_clean: true, transitions: [["null","open"],["open","open"]] } })
 .handlers({ put: ({ctx,payload}) => [ctx.mutate({ id: payload.id, body: "note-body" })] })
-.fixtures((f)=>[f.turn({ name:"put_happy", golden:true, state:null, message:"put", payload:{id:"n0"}, expectEffects:[{kind:"Mutate"}] })])
+.fixtures((f)=>[f.turn({ name:"put_happy", golden:true, state:null, message:"put", payload:{id:"n0"}, expect_effects:[{kind:"Mutate"}] })])
 .build();
 `;
 const API_RESOURCE = `
@@ -268,7 +276,8 @@ const seedRows = (target: EngineStore): void => {
     let n = 0;
     for (const row of rows) {
       n += 1;
-      const seq = bumpMutationSeq(db, "state");
+      db.run("UPDATE runtime_meta SET write_seq = write_seq + 1, commit_seq = commit_seq + 1 WHERE id = 1");
+      const seq = db.get<{ commit_seq: number }>("SELECT commit_seq FROM runtime_meta WHERE id = 1")?.commit_seq ?? 0;
       db.run(
         "INSERT INTO journal (turn_id, signal_id, corr_id, target, cell_type, partition_key, scope_key, permit_id, audit_meta_json, input_json, pre_state_json, prefetched_json, ctx_ts, outcome, duration_ms, attempts, budget_spent, error_code, state_diff_json, effects_json, logs_json, ingest_ts, commit_seq, state_epoch, schema_ver, taint, deleted_at, post_state_zst) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, '{}', NULL, NULL, ?, 'committed', 1, 1, 1, NULL, NULL, '[]', '[]', ?, ?, ?, 1, ?, ?, ?)",
         [

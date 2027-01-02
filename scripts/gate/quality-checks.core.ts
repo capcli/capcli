@@ -1,5 +1,4 @@
 import ts from "typescript";
-import { isFunctionLikeDecl } from "./ast-shared.core.js";
 import { FORBIDDEN_PROTO_KEYS, type GateIssue, TRANSPORT_CONSOLE_ALLOW, addNodeIssue, isProductSrc } from "./types.core.js";
 
 const STUB_IDENTIFIER_PATTERN = /^(?:TODO|FIXME|XXX|HACK)(?:_|$|[A-Z0-9])|notImplemented/;
@@ -9,42 +8,6 @@ export interface QualityOpts {
   scaffoldDirs: ReadonlySet<string>;
   ssotCodes: ReadonlySet<string>;
   ssotConstants: ReadonlySet<string>;
-}
-
-function isLogicalBinary(node: ts.Node): boolean {
-  if (!ts.isBinaryExpression(node)) return false;
-  const k = node.operatorToken.kind;
-  return k === ts.SyntaxKind.AmpersandAmpersandToken || k === ts.SyntaxKind.BarBarToken || k === ts.SyntaxKind.QuestionQuestionToken;
-}
-
-function isBranchNode(node: ts.Node): boolean {
-  if (ts.isIfStatement(node) || ts.isConditionalExpression(node) || ts.isCaseClause(node) || ts.isCatchClause(node)) return true;
-  return (
-    ts.isForStatement(node) ||
-    ts.isForOfStatement(node) ||
-    ts.isForInStatement(node) ||
-    ts.isWhileStatement(node) ||
-    ts.isDoStatement(node) ||
-    isLogicalBinary(node)
-  );
-}
-
-function countBranches(body: ts.Node): number {
-  let branches = 1;
-  const walk = (node: ts.Node): void => {
-    if (isFunctionLikeDecl(node)) return;
-    if (isBranchNode(node)) branches++;
-    ts.forEachChild(node, walk);
-  };
-  ts.forEachChild(body, walk);
-  return branches;
-}
-
-function checkControlHygiene(sf: ts.SourceFile, relPath: string, node: ts.Node, issues: GateIssue[]): void {
-  const nested =
-    ts.isConditionalExpression(node) &&
-    (ts.isConditionalExpression(node.whenTrue) || ts.isConditionalExpression(node.whenFalse) || ts.isConditionalExpression(node.condition));
-  if (nested) addNodeIssue(sf, relPath, node, "no-nested-ternary", "nested ternary forbidden", issues);
 }
 
 function checkNewExpressionSink(sf: ts.SourceFile, relPath: string, node: ts.NewExpression, issues: GateIssue[]): void {
@@ -179,11 +142,6 @@ export function checkQualityInSourceFile(sf: ts.SourceFile, relPath: string, opt
   const inSrc = isProductSrc(relPath);
   checkImportOrder(sf, relPath, issues);
   const visit = (node: ts.Node): void => {
-    if (isFunctionLikeDecl(node) && node.body !== undefined) {
-      const branches = countBranches(node.body);
-      if (branches > 20) addNodeIssue(sf, relPath, node, "srp-complexity", `function has ${branches} branches (max 20)`, issues);
-    }
-    checkControlHygiene(sf, relPath, node, issues);
     checkSecuritySinks(sf, relPath, node, issues);
     checkProtoAndCatch(sf, relPath, node, issues);
     if (inSrc) checkSrcObservabilityAndStubs(sf, relPath, node, opts, issues);

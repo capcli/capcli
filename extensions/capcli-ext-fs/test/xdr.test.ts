@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { RecordReassembler, XdrError, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.wire.js";
+import { FsDiagError } from "../src/errno.core.js";
+import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.wire.js";
 
 const hex = (bytes: Uint8Array): string => [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 
@@ -42,14 +43,14 @@ describe("xdr writer reader", () => {
   });
 
   test("truncation and overflow reject typed", () => {
-    expect(() => new XdrReader(new Uint8Array([0, 0, 1])).uint32()).toThrow(XdrError);
-    expect(() => new XdrReader(new XdrWriter().uint32(100).build()).opaqueVariable()).toThrow(XdrError);
-    expect(() => new XdrReader(new XdrWriter().uint32(2).build()).bool()).toThrow(XdrError);
-    expect(() => new XdrWriter().uint32(-1)).toThrow(XdrError);
-    expect(() => new XdrWriter().uint64(-1n)).toThrow(XdrError);
+    expect(() => new XdrReader(new Uint8Array([0, 0, 1])).uint32()).toThrow(FsDiagError);
+    expect(() => new XdrReader(new XdrWriter().uint32(100).build()).opaqueVariable()).toThrow(FsDiagError);
+    expect(() => new XdrReader(new XdrWriter().uint32(2).build()).bool()).toThrow(FsDiagError);
+    expect(() => new XdrWriter().uint32(-1)).toThrow(FsDiagError);
+    expect(() => new XdrWriter().uint64(-1n)).toThrow(FsDiagError);
     const reader = new XdrReader(new XdrWriter().uint32(1).uint32(2).build());
     reader.uint32();
-    expect(() => reader.expectEnd()).toThrow(XdrError);
+    expect(() => reader.expectEnd()).toThrow(FsDiagError);
   });
 
   test("record marking fragments reassemble across chunk boundaries", () => {
@@ -67,6 +68,6 @@ describe("xdr writer reader", () => {
 
   test("record size cap rejects typed", () => {
     const reassembler = new RecordReassembler(4);
-    expect(() => reassembler.push(encodeRecord(new Uint8Array(10)))).toThrow(XdrError);
+    expect(() => reassembler.push(encodeRecord(new Uint8Array(10)))).toThrow(FsDiagError);
   });
 });

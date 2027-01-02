@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
-import { assertRedirectAllowedCore } from "../src/http-egress.core.js";
-import { fetchWithHardenedRedirects } from "../src/http-egress.wire.js";
+import { assertRedirectAllowedCore } from "../src/io.core.js";
+import { fetchWithHardenedRedirects } from "../src/io.wire.js";
 
 const servers: ReturnType<typeof Bun.serve>[] = [];
 

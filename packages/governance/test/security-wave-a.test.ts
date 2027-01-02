@@ -11,7 +11,7 @@ import { assertPermitRowActiveCore } from "@capcli/engine";
 import { readWebhookPermit, revokePermitRow } from "@capcli/engine";
 import { grantPermit } from "@capcli/engine";
 import { openEngineStore } from "@capcli/engine";
-import { inImmediateTxn, inspectPermitRow, withReadonlyViewDb } from "@capcli/engine";
+import { inspectPermitRow, withReadonlyViewDb } from "@capcli/engine";
 import { initRuntimeMeta } from "@capcli/engine";
 import { markIoOutboxResult } from "@capcli/engine";
 import { runIoOutboxTick } from "@capcli/io-server";
@@ -31,7 +31,16 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 import { DEFAULT_SYSTEM_LIMITS } from "@capcli/protocol";
-import { sha256Hex } from "@capcli/runtime";
+import { type SqliteSession, openSqliteDatabase, sha256Hex } from "@capcli/runtime";
+
+const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+  try {
+    db.session.transaction(() => fn(db.session));
+  } finally {
+    db.close();
+  }
+};
 
 const roots: string[] = [];
 const servers: ReturnType<typeof Bun.serve>[] = [];
@@ -157,7 +166,7 @@ describe("vault leak scan on cell admission", () => {
           thrown = err instanceof CapcliDomainError ? err : null;
         }
         expect(thrown?.diagnostic.code ?? "NO_ERROR").toBe("E_SECRET_LEAK");
-        expect(thrown?.exitCode ?? 0).toBe(5);
+        expect(thrown?.exit_code ?? 0).toBe(5);
         expect(inspectPermitRow(store, permitId)?.revoked_at).not.toBeNull();
       }
       const permitId = grant(store);

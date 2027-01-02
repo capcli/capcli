@@ -1,8 +1,8 @@
 import {
   assertClosedKeys,
   classifySchemaField,
-  decodeModuleFieldsCore,
   decodeSchemaNodeCore,
+  hasOwn,
   isArrayOf,
   isJcsObject,
   isModuleIdCore,
@@ -39,9 +39,6 @@ import type {
 } from "@capcli/protocol";
 import { prefixedDecodeOpts } from "./transport.core.js";
 
-const stampFieldsOf = (fields: ModuleFields): ModuleFields =>
-  fields.module !== undefined && fields.visibility !== undefined ? { module: fields.module, visibility: fields.visibility } : {};
-
 const FIELD_CLASSES: readonly RegistryFieldClass[] = ["key", "identity", "semantic", "volatile", "secret", "noise"];
 const COLUMN_TYPES: readonly RegistryColumnType[] = ["string", "int", "number", "boolean", "json"];
 const PICK_FIELD_CLASSES: readonly RegistryFieldClass[] = ["key", "identity", "semantic"];
@@ -56,12 +53,22 @@ export const isStripFieldClass = (fieldClass: RegistryFieldClass | undefined): b
 const opts = prefixedDecodeOpts("bundle.schema decode failed");
 const fail = (message: string): never => opts("$").fail(message);
 
+const moduleFieldsOf = (record: JcsObject, entityName: string, path: string): ModuleFields => {
+  const hasModule = record["module"] !== undefined;
+  const hasVisibility = record["visibility"] !== undefined;
+  if (!hasModule && !hasVisibility) return {};
+  if (hasModule !== hasVisibility) return fail(`${path} module and visibility stamps must be supplied together`);
+  const module = reqNonEmptyStr(record, "module", opts(`${path}.module`));
+  const visibility = reqEnum(record, "visibility", ["public", "private"], opts(`${path}.visibility`));
+  if (!isSnakeName(module) || module.includes("__")) return fail(`${path}.module ${JSON.stringify(module)} must be a snake_case module id`);
+  if (!entityName.startsWith(`${module}__`))
+    return fail(`${path} module stamp ${JSON.stringify(module)} does not prefix entity name ${JSON.stringify(entityName)}`);
+  return { module, visibility };
+};
+
 const FORBIDDEN_META_NAMES: readonly string[] = Object.freeze(["__proto__", "constructor", "prototype", "con", "prn", "aux", "nul"]);
 
 export const isSnakeName = (name: string): boolean => isModuleIdCore(name) || isModuleIdQualifiedCore(name);
-
-export const ownValue = <Value>(record: Readonly<Record<string, Value>> | undefined, key: string): Value | undefined =>
-  record !== undefined && Object.hasOwn(record, key) ? record[key] : undefined;
 
 const reqSnakeName = (name: string, path: string): string =>
   isSnakeName(name) ? name : fail(`${path} name ${JSON.stringify(name)} must be snake_case and not a reserved name`);
@@ -155,7 +162,7 @@ const cellSchema = (value: unknown, path: string, cellType: string): BundleCellS
     path,
     { fail },
   );
-  const moduleFields = decodeModuleFieldsCore(record, cellType, path, fail);
+  const moduleFields = moduleFieldsOf(record, cellType, path);
   const messagesRecord = reqObj(record, "messages", opts(`${path}.messages`));
   const messages = nullRecord<BundleMessageSchema>();
   for (const [key, item] of Object.entries(messagesRecord)) {
@@ -170,7 +177,7 @@ const cellSchema = (value: unknown, path: string, cellType: string): BundleCellS
     retired: reqBool(record, "retired", opts(`${path}.retired`)),
     field_classes: fieldClasses(record, `${path}.field_classes`),
     messages,
-    ...stampFieldsOf(moduleFields),
+    ...moduleFields,
   };
 };
 
@@ -190,7 +197,7 @@ const viewColumn = (value: JcsObject, path: string): RegistryViewColumn => {
 const viewSchema = (value: unknown, path: string, viewId: string): BundleViewSchema => {
   const record = reqObjValue(value, path, { fail });
   assertClosedKeys(record, ["key_col", "key_cell", "optional_params", "columns", "module", "visibility"], path, { fail });
-  const moduleFields = decodeModuleFieldsCore(record, viewId, path, fail);
+  const moduleFields = moduleFieldsOf(record, viewId, path);
   const keyCell = record["key_cell"];
   const optionalParams = reqStrArr(record, "optional_params", opts(`${path}.optional_params`));
   const seenParams = new Set<string>();
@@ -215,7 +222,7 @@ const viewSchema = (value: unknown, path: string, viewId: string): BundleViewSch
       : {}),
     optional_params: optionalParams,
     columns,
-    ...stampFieldsOf(moduleFields),
+    ...moduleFields,
   };
 };
 
@@ -298,7 +305,7 @@ export function projectViewRow(columns: readonly RegistryViewColumn[], row: JcsO
   const out = nullRecord<JcsValue>();
   for (const column of columns) {
     if (!isPickFieldClass(column.field_class)) continue;
-    const value = ownValue(row, column.name);
+    const value = hasOwn(row, column.name) ? row[column.name] : undefined;
     if (value !== undefined) out[column.name] = value;
   }
   return out;

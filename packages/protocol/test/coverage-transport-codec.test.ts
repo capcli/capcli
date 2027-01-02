@@ -18,19 +18,19 @@ describe("buildWireEnvelopeCore and receiptOutFrame", () => {
     const env = buildWireEnvelopeCore(
       "transport",
       { id: "req1" },
-      { command: "query", args: { view: "v1" }, headers: { "x-a": "1" }, sync: { budget: 10 }, traceId: "tr1", authHeader: "Bearer tok" },
+      { command: "query", args: { view: "v1" }, headers: { "x-a": "1" }, sync: { budget: 10 }, trace_id: "tr1", auth_header: "Bearer tok" },
     );
     expect(env["kind"]).toBe("transport");
     expect(env["id"]).toBe("req1");
     const input = asJcsObject(env["input"]);
     expect(input["command"]).toBe("query");
-    expect(input["authHeader"]).toBe("Bearer tok");
+    expect(input["auth_header"]).toBe("Bearer tok");
     const noAuth = buildWireEnvelopeCore(
       "control",
       {},
-      { command: "ping", args: {}, headers: {}, sync: {}, traceId: "t", authHeader: null },
+      { command: "ping", args: {}, headers: {}, sync: {}, trace_id: "t", auth_header: null },
     );
-    expect(asJcsObject(noAuth["input"])["authHeader"]).toBeNull();
+    expect(asJcsObject(noAuth["input"])["auth_header"]).toBeNull();
   });
   test("receipt frame token variants", () => {
     expect(receiptOutFrame("/tmp/out.json", null).json).toBe('{"out":"/tmp/out.json"}');
@@ -42,18 +42,18 @@ describe("buildWireEnvelopeCore and receiptOutFrame", () => {
 });
 
 describe("decodeResultFrameCore corrupt variants", () => {
-  const opts = { allowedKeys: ["outcome", "exitCode", "error", "frame"], label: "result", outcomeExitCodes: { OK: 0, ERROR: 1 } };
+  const opts = { allowed_keys: ["outcome", "exit_code", "error", "frame"], label: "result", outcome_exit_codes: { OK: 0, ERROR: 1 } };
   test("closed keys, unknown outcome, frame shape", () => {
-    expect(decodeResultFrameCore(enc({ outcome: "OK", exitCode: 0, frame }), opts)["outcome"]).toBe("OK");
-    expect(() => decodeResultFrameCore(enc({ outcome: "OK", exitCode: 0, bogus: 1 }), opts)).toThrow("invalid RPC transport envelope");
-    expect(() => decodeResultFrameCore(enc({ outcome: "WAT", exitCode: 0 }), opts)).toThrow("missing or unknown outcome");
-    expect(() => decodeResultFrameCore(enc({ outcome: "OK", exitCode: "0" }), opts)).toThrow("missing or unknown outcome");
-    expect(() => decodeResultFrameCore(enc({ exitCode: 0 }), opts)).toThrow("missing or unknown outcome");
-    expect(() => decodeResultFrameCore(enc({ outcome: "OK", exitCode: 0, frame: "nope" }), opts)).toThrow("frame is not an object");
-    expect(() => decodeResultFrameCore(enc({ outcome: "OK", exitCode: 0, frame: { json: 5 } }), opts)).toThrow(
+    expect(decodeResultFrameCore(enc({ outcome: "OK", exit_code: 0, frame }), opts)["outcome"]).toBe("OK");
+    expect(() => decodeResultFrameCore(enc({ outcome: "OK", exit_code: 0, bogus: 1 }), opts)).toThrow("invalid RPC transport envelope");
+    expect(() => decodeResultFrameCore(enc({ outcome: "WAT", exit_code: 0 }), opts)).toThrow("missing or unknown outcome");
+    expect(() => decodeResultFrameCore(enc({ outcome: "OK", exit_code: "0" }), opts)).toThrow("missing or unknown outcome");
+    expect(() => decodeResultFrameCore(enc({ exit_code: 0 }), opts)).toThrow("missing or unknown outcome");
+    expect(() => decodeResultFrameCore(enc({ outcome: "OK", exit_code: 0, frame: "nope" }), opts)).toThrow("frame is not an object");
+    expect(() => decodeResultFrameCore(enc({ outcome: "OK", exit_code: 0, frame: { json: 5 } }), opts)).toThrow(
       "frame.json is not a string",
     );
-    expect(() => decodeResultFrameCore(enc({ outcome: "OK", exitCode: 0, frame: { json: "{bad" } }), opts)).toThrow(
+    expect(() => decodeResultFrameCore(enc({ outcome: "OK", exit_code: 0, frame: { json: "{bad" } }), opts)).toThrow(
       "frame.json is not valid JSON",
     );
   });
@@ -61,33 +61,33 @@ describe("decodeResultFrameCore corrupt variants", () => {
 
 describe("decodeTransportResult outcomes and corruption", () => {
   test("every outcome/exit pairing", () => {
-    expect(decodeTransportResult(enc({ outcome: "OK", exitCode: 0, frame })).result.outcome).toBe("OK");
-    expect(decodeTransportResult(enc({ outcome: "ERROR", exitCode: 1, error: err })).result.exitCode).toBe(1);
-    expect(decodeTransportResult(enc({ outcome: "ERROR", exitCode: 5, error: err })).result.exitCode).toBe(5);
-    expect(decodeTransportResult(enc({ outcome: "CONFLICT", exitCode: 4, error: err })).result.outcome).toBe("CONFLICT");
-    expect(decodeTransportResult(enc({ outcome: "GATE_TIMEOUT", exitCode: 5, error: err })).result.outcome).toBe("GATE_TIMEOUT");
-    expect(decodeTransportResult(enc({ outcome: "AMBIGUOUS_COMMIT", exitCode: 6, error: err })).result.outcome).toBe("AMBIGUOUS_COMMIT");
+    expect(decodeTransportResult(enc({ outcome: "OK", exit_code: 0, frame })).result.outcome).toBe("OK");
+    expect(decodeTransportResult(enc({ outcome: "ERROR", exit_code: 1, error: err })).result.exit_code).toBe(1);
+    expect(decodeTransportResult(enc({ outcome: "ERROR", exit_code: 5, error: err })).result.exit_code).toBe(5);
+    expect(decodeTransportResult(enc({ outcome: "CONFLICT", exit_code: 4, error: err })).result.outcome).toBe("CONFLICT");
+    expect(decodeTransportResult(enc({ outcome: "GATE_TIMEOUT", exit_code: 5, error: err })).result.outcome).toBe("GATE_TIMEOUT");
+    expect(decodeTransportResult(enc({ outcome: "AMBIGUOUS_COMMIT", exit_code: 6, error: err })).result.outcome).toBe("AMBIGUOUS_COMMIT");
   });
   test("inconsistent outcome/exit and corrupt error/frame", () => {
-    expect(() => decodeTransportResult(enc({ outcome: "OK", exitCode: 1, frame }))).toThrow("inconsistent");
-    expect(() => decodeTransportResult(enc({ outcome: "CONFLICT", exitCode: 1, error: err }))).toThrow("inconsistent");
-    expect(() => decodeTransportResult(enc({ outcome: "ERROR", exitCode: 99, error: err }))).toThrow();
-    expect(() => decodeTransportResult(enc({ outcome: "ERROR", exitCode: 1, error: { ...err, bogus: 1 } }))).toThrow(
+    expect(() => decodeTransportResult(enc({ outcome: "OK", exit_code: 1, frame }))).toThrow("inconsistent");
+    expect(() => decodeTransportResult(enc({ outcome: "CONFLICT", exit_code: 1, error: err }))).toThrow("inconsistent");
+    expect(() => decodeTransportResult(enc({ outcome: "ERROR", exit_code: 99, error: err }))).toThrow();
+    expect(() => decodeTransportResult(enc({ outcome: "ERROR", exit_code: 1, error: { ...err, bogus: 1 } }))).toThrow(
       "invalid RPC transport response",
     );
-    expect(() => decodeTransportResult(enc({ outcome: "ERROR", exitCode: 1, error: { ...err, retry_after_ms: -1 } }))).toThrow(
+    expect(() => decodeTransportResult(enc({ outcome: "ERROR", exit_code: 1, error: { ...err, retry_after_ms: -1 } }))).toThrow(
       "invalid RPC transport response",
     );
-    expect(() => decodeTransportResult(enc({ outcome: "OK", exitCode: 0, frame: { ...frame, bogus: 1 } }))).toThrow(
+    expect(() => decodeTransportResult(enc({ outcome: "OK", exit_code: 0, frame: { ...frame, bogus: 1 } }))).toThrow(
       "invalid RPC transport response",
     );
     expect(() =>
-      decodeTransportResult(enc({ outcome: "OK", exitCode: 0, frame: { kind: "bogus", token: null, text: "x", json: "{}" } })),
+      decodeTransportResult(enc({ outcome: "OK", exit_code: 0, frame: { kind: "bogus", token: null, text: "x", json: "{}" } })),
     ).toThrow("corrupt RPC transport frame");
-    expect(() => decodeTransportResult(enc({ outcome: "OK", exitCode: 0, frame: { kind: "snapshot", text: "x", json: "{}" } }))).toThrow(
+    expect(() => decodeTransportResult(enc({ outcome: "OK", exit_code: 0, frame: { kind: "snapshot", text: "x", json: "{}" } }))).toThrow(
       "corrupt RPC transport frame",
     );
-    expect(() => decodeTransportResult(enc({ outcome: "OK", exitCode: 0, bogus: 1, frame }))).toThrow("invalid RPC transport response");
+    expect(() => decodeTransportResult(enc({ outcome: "OK", exit_code: 0, bogus: 1, frame }))).toThrow("invalid RPC transport response");
   });
 });
 
@@ -119,13 +119,13 @@ describe("bindBearerToFrame", () => {
     const noInput = bindBearerToFrame(enc({ kind: "transport" }), "tok1", eq);
     expect(JSON.parse(noInput ?? "{}")["kind"]).toBe("transport");
     const bound = bindBearerToFrame(enc({ kind: "transport", input: { command: "query", args: {} } }), "tok1", eq);
-    expect(JSON.parse(bound ?? "{}")["input"]["authHeader"]).toBe("Bearer tok1");
-    const kept = bindBearerToFrame(enc({ kind: "transport", input: { authHeader: "Bearer tok1", args: { permit: "tok1" } } }), "tok1", eq);
-    expect(JSON.parse(kept ?? "{}")["input"]["authHeader"]).toBe("Bearer tok1");
-    expect(bindBearerToFrame(enc({ kind: "transport", input: { authHeader: "Bearer other" } }), "tok1", eq)).toBeNull();
+    expect(JSON.parse(bound ?? "{}")["input"]["auth_header"]).toBe("Bearer tok1");
+    const kept = bindBearerToFrame(enc({ kind: "transport", input: { auth_header: "Bearer tok1", args: { permit: "tok1" } } }), "tok1", eq);
+    expect(JSON.parse(kept ?? "{}")["input"]["auth_header"]).toBe("Bearer tok1");
+    expect(bindBearerToFrame(enc({ kind: "transport", input: { auth_header: "Bearer other" } }), "tok1", eq)).toBeNull();
     expect(bindBearerToFrame(enc({ kind: "transport", input: { args: { permit: "other" } } }), "tok1", eq)).toBeNull();
     expect(bindBearerToFrame(enc({ kind: "transport", input: { args: { permit: "Bearer " } } }), "tok1", eq)).toBeNull();
-    const rawKept = bindBearerToFrame(enc({ kind: "transport", input: { authHeader: "tok1" } }), "tok1", eq);
-    expect(JSON.parse(rawKept ?? "{}")["input"]["authHeader"]).toBe("tok1");
+    const rawKept = bindBearerToFrame(enc({ kind: "transport", input: { auth_header: "tok1" } }), "tok1", eq);
+    expect(JSON.parse(rawKept ?? "{}")["input"]["auth_header"]).toBe("tok1");
   });
 });

@@ -3,10 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runUpCommand } from "../src/daemon-control.wire.js";
 import { dispatchVerb } from "../src/dispatch.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
 import type { LocalSurfaceContext, SurfaceContext } from "../src/surface.types.js";
-import { runUpCommand } from "../src/up-command.wire.js";
 
 const roots: string[] = [];
 const tempWs = (): string => {
@@ -77,7 +77,7 @@ export default cell("doc").doc("Partitioned document cell.").summary("Docs").par
  put: ({ctx,payload}) => [ctx.mutate({ id: payload.id, body: payload.body })],
  remove: ({ctx}) => [ctx.delete()],
 })
-.fixtures((f)=>[f.turn({ name:"put_happy", golden:true, state:null, message:"put", payload:{id:"d1",body:"one"}, expectEffects:[{kind:"Mutate"}] })])
+.fixtures((f)=>[f.turn({ name:"put_happy", golden:true, state:null, message:"put", payload:{id:"d1",body:"one"}, expect_effects:[{kind:"Mutate"}] })])
 .build();
 `;
 
@@ -103,8 +103,8 @@ const emitWait = async (args: Record<string, unknown>): Promise<EmitOutcome> => 
         args: { wait: true, ...args },
         sync: { format: "json" },
         headers: {},
-        traceId: "fs-ext-emit",
-        authHeader: `Bearer ${rootToken}`,
+        trace_id: "fs-ext-emit",
+        auth_header: `Bearer ${rootToken}`,
       },
     }),
   );

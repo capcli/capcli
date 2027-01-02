@@ -4,11 +4,11 @@ import type { WireTransport } from "@capcli/protocol";
 import {
   WireRpcError,
   countQuarantineEntries,
+  createIpcServerRouter,
   createWireClient,
   createWireServer,
   encodeCursor,
   encodeQuarantineEntry,
-  handleWireFrame,
   parseCursor,
   parseQuarantine,
 } from "../src/index.js";
@@ -128,24 +128,23 @@ describe("wire client", () => {
 
 describe("wire server", () => {
   test("health/repair/query dispatch, token check, error frames", async () => {
-    const handler = async (req: { method: string }) => {
-      if (req.method === "health")
-        return {
-          status: "degraded",
-          ok: true,
-          high_water_commit_seq: 9,
-          lag_commit_seq: 0,
-          quarantined_count: 1,
-          degraded: true,
-          rebuilding: false,
-        };
-      if (req.method === "repair") return { rebuilt: true, high_water_commit_seq: 9, quarantined_count: 1 };
-      return {
+    const handlers = {
+      health: async () => ({
+        status: "degraded" as const,
+        ok: true,
+        high_water_commit_seq: 9,
+        lag_commit_seq: 0,
+        quarantined_count: 1,
+        degraded: true as const,
+        rebuilding: false as const,
+      }),
+      repair: async () => ({ rebuilt: true, high_water_commit_seq: 9, quarantined_count: 1 }),
+      "query.route": async () => ({
         items: [{ id: "n2", depth: 1, title: "Downstream" }],
         pagination: { has_more: false, next_cursor: null },
         read_epoch: 9,
-        taint: "untrusted",
-      };
+        taint: "untrusted" as const,
+      }),
     };
     const queryFrame = encodeIpcFrame({
       id: "q1",
@@ -153,16 +152,18 @@ describe("wire server", () => {
       token: "tok",
       params: { provider: "graph", view: "impact", scope_key: "*", params: { root: "n1" }, min_commit_seq: 9 },
     });
-    const ok = decodeIpcFrame(await handleWireFrame(queryFrame, handler, { token: "tok" }));
+    const ok = decodeIpcFrame(await createIpcServerRouter(handlers, { token: "tok" }).handleFrame(queryFrame));
     expect(ok?.value).toMatchObject({ id: "q1", ok: true });
-    const denied = decodeIpcFrame(await handleWireFrame(queryFrame, handler, { token: "wrong" }));
+    const denied = decodeIpcFrame(await createIpcServerRouter(handlers, { token: "wrong" }).handleFrame(queryFrame));
     expect(denied?.value).toMatchObject({ id: "q1", ok: false, error: { code: "E_PERMISSION_DENIED" } });
-    const health = decodeIpcFrame(await handleWireFrame(encodeIpcFrame({ id: "h1", method: "health", params: {} }), handler));
+    const router = createIpcServerRouter(handlers);
+    const health = decodeIpcFrame(await router.handleFrame(encodeIpcFrame({ id: "h1", method: "health", params: {} })));
     expect(health?.value).toMatchObject({ ok: true, result: { ok: true, high_water_commit_seq: 9 } });
     const unsupported = decodeIpcFrame(
-      await handleWireFrame(encodeIpcFrame({ id: "x1", method: "log.tail", params: { after_seq: 0, limit: 1, mode: "state" } }), handler),
+      await router.handleFrame(encodeIpcFrame({ id: "x1", method: "log.tail", params: { after_seq: 0, limit: 1, mode: "state" } })),
     );
     expect(unsupported?.value).toMatchObject({ ok: false, error: { code: "E_CONTRACT_VIOLATION" } });
+    expect(router.methods).toEqual(["query.route", "health", "repair"]);
   });
 
   test("createWireServer delegates to transport.serve", async () => {
@@ -177,15 +178,17 @@ describe("wire server", () => {
           return { stop: async () => undefined };
         },
       },
-      async () => ({
-        status: "up",
-        ok: true,
-        high_water_commit_seq: 0,
-        lag_commit_seq: 0,
-        quarantined_count: 0,
-        degraded: false,
-        rebuilding: false,
-      }),
+      {
+        health: async () => ({
+          status: "up" as const,
+          ok: true as const,
+          high_water_commit_seq: 0,
+          lag_commit_seq: 0,
+          quarantined_count: 0,
+          degraded: false as const,
+          rebuilding: false as const,
+        }),
+      },
     );
     expect(typeof served).toBe("function");
     const res = served === undefined ? undefined : decodeIpcFrame(await served(encodeIpcFrame({ id: "h", method: "health", params: {} })));
@@ -201,7 +204,6 @@ describe("wire client method surface", () => {
       "outbox.claim": { leases: [] },
       "outbox.complete": { settled: true },
       "outbox.authorize": { authorized: true },
-      "bundle.swap": { commit_seq: 1, from_sha: null, to_sha: "a".repeat(64), direction: "forward", schema_hash: "b".repeat(64) },
       "query.route": { items: [], pagination: { has_more: false, next_cursor: null }, read_epoch: 1, taint: "clean" },
       health: {
         status: "up",
@@ -221,7 +223,6 @@ describe("wire client method surface", () => {
     await client.outboxClaim({ resource_ids: ["stripe"], limit: 1 });
     await client.outboxComplete({ io_id: "io1", attempts: 1, leased_until: 5000, status: "done", http_status: 200 });
     await client.outboxAuthorize({ io_id: "io1" });
-    await client.bundleSwap({ bundle_sha256: "a".repeat(64), direction: "forward", schema_hash: "b".repeat(64) });
     await client.queryRoute({ provider: "graph", view: "impact", scope_key: "*", params: { root: "n1" }, min_commit_seq: 3 });
     await client.health();
     await client.health({ server_id: "graph" });
@@ -234,7 +235,6 @@ describe("wire client method surface", () => {
       "outbox.claim",
       "outbox.complete",
       "outbox.authorize",
-      "bundle.swap",
       "query.route",
       "health",
       "health",
@@ -246,27 +246,31 @@ describe("wire client method surface", () => {
   });
 
   test("repair dispatch and handler error codes survive framing", async () => {
+    const router = createIpcServerRouter({
+      repair: async (req) => ({ rebuilt: req.drop_poison === true, high_water_commit_seq: 1, quarantined_count: 0 }),
+      health: async () => {
+        throw new WireRpcError({ code: "E_IO_UPSTREAM", message: "down", retryable: true });
+      },
+      "query.route": async () => ({
+        items: [],
+        pagination: { has_more: false, next_cursor: null },
+        read_epoch: 1,
+        taint: "clean" as const,
+      }),
+    });
     const repair = decodeIpcFrame(
-      await handleWireFrame(
-        encodeIpcFrame({ id: "r", method: "repair", params: { provider: "graph", drop_poison: true } }),
-        async (req) => ({ rebuilt: req.method === "repair", high_water_commit_seq: 1, quarantined_count: 0 }),
-      ),
+      await router.handleFrame(encodeIpcFrame({ id: "r", method: "repair", params: { provider: "graph", drop_poison: true } })),
     );
     expect(repair?.value).toMatchObject({ ok: true, result: { rebuilt: true } });
-    const boom = decodeIpcFrame(
-      await handleWireFrame(encodeIpcFrame({ id: "h", method: "health", params: {} }), async () => {
-        throw new WireRpcError({ code: "E_IO_UPSTREAM", message: "down", retryable: true });
-      }),
-    );
+    const boom = decodeIpcFrame(await router.handleFrame(encodeIpcFrame({ id: "h", method: "health", params: {} })));
     expect(boom?.value).toMatchObject({ ok: false, error: { code: "E_IO_UPSTREAM", retryable: true } });
     const badTaint = decodeIpcFrame(
-      await handleWireFrame(
+      await router.handleFrame(
         encodeIpcFrame({
           id: "q",
           method: "query.route",
           params: { provider: "graph", view: "impact", scope_key: "*", params: {}, max_taint: "bogus" },
         }),
-        async () => ({}),
       ),
     );
     expect(badTaint?.value).toMatchObject({ ok: false, error: { code: "E_CONTRACT_VIOLATION" } });

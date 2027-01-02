@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { DiagCode } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/runtime";
-import { planTurnFaultCore } from "../src/dispatch-commit.core.js";
-import { buildClaimedTurnContextCore } from "../src/dispatch-exec.core.js";
-import { assertPreTurnPermitCore } from "../src/dispatch-exec.core.js";
+import { planTurnFaultCore } from "../src/dispatch.core.js";
+import type { SignalRow } from "../src/engine.types.js";
+import { assertPreTurnPermitCore, buildClaimedTurnContextCore } from "../src/exec.core.js";
 import { decodeRegistryView } from "../src/registry.core.js";
-import type { SignalRow } from "../src/store.types.js";
 
 const signalRow = (overrides: Partial<SignalRow>): SignalRow => ({
   id: "sig_1",
@@ -42,8 +41,12 @@ describe("budget continuation law", () => {
     );
     return {
       ...base,
-      permit: { ...base.permit, revoked: false, scopeKey: "tenant_acme", budget: permitBudget, expiresAt: permitExpiresAt },
-      root: { revoked: false, budget: rootBudget },
+      permitRevoked: false,
+      permitScopeKey: "tenant_acme",
+      permitBudget,
+      permitExpiresAt,
+      rootRevoked: false,
+      rootBudget,
     };
   };
 

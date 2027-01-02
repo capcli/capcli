@@ -41,7 +41,7 @@ const statusesOf = (data: string): readonly number[] => [...data.matchAll(/HTTP\
 const startEcho = (hostname: string) => {
   const seen: SeenRequest[] = [];
   const server = startPolicyHttpServer(
-    { hostname, port: 0, maxBodyBytes: 1024 },
+    { hostname, port: 0, max_body_bytes: 1024 },
     async (ctx) => {
       const body = new TextDecoder().decode(ctx.req.body);
       seen.push({ method: ctx.req.method, path: ctx.req.path, target: ctx.req.target, body });

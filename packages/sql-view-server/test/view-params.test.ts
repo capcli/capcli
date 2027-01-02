@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bindViewScopeParamsCore, buildViewPaginationCore, convertViewRowTypesCore } from "../src/view.core.js";
+import { bindViewScopeParamsCore, buildViewPaginationCore, convertViewRowTypesCore, positionalizeViewSqlCore } from "../src/view.wire.js";
 
 const declared = [{ name: "account_id", type: "string" as const, optional: true }];
 
@@ -69,5 +69,25 @@ describe("view pagination cursor", () => {
       has_more: false,
       next_cursor: null,
     });
+  });
+});
+
+describe("scope_key isolation and positional binds", () => {
+  test("caller scope_key param is unconditionally overwritten", () => {
+    expect(bindViewScopeParamsCore({ scope_key: "other", account_id: "acct_1" }, "tenant", [], declared, "risk")).toEqual({
+      scope_key: "tenant",
+      account_id: "acct_1",
+    });
+  });
+
+  test("limit binds limit + 1, params lowercased, literals and comments untouched", () => {
+    const positional = positionalizeViewSqlCore(
+      "SELECT ':scope_key' AS lit, id FROM cells WHERE scope_key = :SCOPE_KEY AND id > :cursor -- :limit\nLIMIT :limit",
+      { scope_key: "tenant" },
+      10,
+      "ord_1",
+    );
+    expect(positional.sql).toBe("SELECT ':scope_key' AS lit, id FROM cells WHERE scope_key = ? AND id > ? -- :limit\nLIMIT ?");
+    expect(positional.binds).toEqual(["tenant", "ord_1", 11]);
   });
 });

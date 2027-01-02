@@ -1,16 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { utf8Bytes } from "@capcli/protocol";
@@ -20,7 +9,7 @@ import {
   assertSqliteFileShape,
   assertSqliteQuickCheck,
   classifyBearerAuth,
-  collectWorktreeArchive,
+  collectArchiveEntries,
   cpTree,
   currentCwd,
   currentPid,
@@ -43,6 +32,8 @@ import {
   normalizeEd25519PublicKeySync,
   openSqliteDatabase,
   prepareWorkerSpawn,
+  readBlobSource,
+  readConfinedBlobBytes,
   readConfinedBytes,
   readEnvMap,
   readEnvVarStrict,
@@ -54,23 +45,19 @@ import {
   readPayloadText,
   readPragma,
   readTextFile,
-  readWorkspaceBlobSource,
-  readWorktreeBlobBytes,
   registerShutdownHook,
-  relativizeWorkspacePath,
+  relativizePath,
+  resolveAncestorDir,
   resolveCanonicalPath,
   resolveClientPayloadInput,
-  resolveWorkspaceDir,
   signEd25519Sync,
   stderrIsTty,
   stdinIsTty,
   stdoutIsTty,
   stringWidth,
   verifyEd25519Sync,
-  withSqliteRebuildLock,
   wrapFsErr,
   writeBinaryFile,
-  writeConfinedClientFile,
   writeConfinedFile,
   writeFdText,
   writeStderrJsonLog,
@@ -131,23 +118,23 @@ describe("terminal/env/path/stream/compress", () => {
     writeFileSync(join(dir, "inside.txt"), "x");
     expect(isPathInsideDir(join(dir, "inside.txt"), dir)).toBe(true);
     expect(isPathInsideDir(dir, dir)).toBe(false);
-    expect(relativizeWorkspacePath(dir, join(dir, "inside.txt"), { realpathBase: true })).toBe("inside.txt");
+    expect(relativizePath(dir, join(dir, "inside.txt"), { realpathBase: true })).toBe("inside.txt");
     const outsideAbs = join(makeDir(), "passwd");
-    expect(relativizeWorkspacePath(join(dir, "missing"), outsideAbs, { realpathBase: true })).toBe(outsideAbs);
-    expect(relativizeWorkspacePath(dir, outsideAbs, { realpathBase: true })).toBe(outsideAbs);
+    expect(relativizePath(join(dir, "missing"), outsideAbs, { realpathBase: true })).toBe(outsideAbs);
+    expect(relativizePath(dir, outsideAbs, { realpathBase: true })).toBe(outsideAbs);
     const linkDir = join(makeDir(), "ws-link");
     symlinkSync(dir, linkDir, "junction");
-    expect(relativizeWorkspacePath(linkDir, join(linkDir, "inside.txt"), { realpathBase: true })).toBe("inside.txt");
-    expect(relativizeWorkspacePath(linkDir, join(dir, "inside.txt"), { realpathBase: true })).toBe("inside.txt");
-    expect(relativizeWorkspacePath(dir, join(linkDir, "inside.txt"), { realpathBase: true })).toBe("inside.txt");
-    expect(relativizeWorkspacePath(linkDir, join(linkDir, "new-output.txt"), { realpathBase: true })).toBe("new-output.txt");
-    expect(relativizeWorkspacePath(dir, "relative.txt")).toBe("relative.txt");
+    expect(relativizePath(linkDir, join(linkDir, "inside.txt"), { realpathBase: true })).toBe("inside.txt");
+    expect(relativizePath(linkDir, join(dir, "inside.txt"), { realpathBase: true })).toBe("inside.txt");
+    expect(relativizePath(dir, join(linkDir, "inside.txt"), { realpathBase: true })).toBe("inside.txt");
+    expect(relativizePath(linkDir, join(linkDir, "new-output.txt"), { realpathBase: true })).toBe("new-output.txt");
+    expect(relativizePath(dir, "relative.txt")).toBe("relative.txt");
     const ws = makeDir();
     mkdirSync(join(ws, "sub", "deep"), { recursive: true });
     writeFileSync(join(ws, ".capcli-root"), "{}");
-    expect(resolveWorkspaceDir(join(ws, "sub", "deep"))).toBe(ws);
+    expect(resolveAncestorDir(join(ws, "sub", "deep"), ".capcli-root")).toBe(ws);
     const bare = makeDir();
-    expect(resolveWorkspaceDir(bare)).toBe(bare);
+    expect(resolveAncestorDir(bare, ".capcli-root")).toBe(bare);
   });
   test("fd helpers", () => {
     const dir = makeDir();
@@ -188,7 +175,7 @@ describe("archive and blob source", () => {
   };
   test("collect/encode/decode archive round trip and corruption", () => {
     const dir = seedWorktree();
-    const archive = collectWorktreeArchive(dir);
+    const archive = { entries: collectArchiveEntries(dir) };
     expect(archive.entries.map((e) => e.path)).toContain("registry.json");
     const encoded = encodeTransportArchive(archive);
     const decoded = decodeTransportArchive(encoded);
@@ -218,21 +205,21 @@ describe("archive and blob source", () => {
     const dir = seedWorktree();
     expect(readPayloadText("payload.json", dir)).toContain("@blob:");
     expect(() => readPayloadText("missing.json", dir)).toThrow();
-    expect(new TextDecoder().decode(readWorktreeBlobBytes("img.bin", dir))).toBe("PNGDATA");
-    expect(() => readWorktreeBlobBytes(".capcli/secret.txt", dir)).toThrow("under .capcli");
-    expect(() => readWorktreeBlobBytes("../outside.txt", dir)).toThrow();
+    expect(new TextDecoder().decode(readConfinedBlobBytes("img.bin", dir))).toBe("PNGDATA");
+    expect(() => readConfinedBlobBytes(".capcli/secret.txt", dir, { excludePrefixes: [".capcli"] })).toThrow("under .capcli");
+    expect(() => readConfinedBlobBytes("../outside.txt", dir)).toThrow();
     const outside = makeDir();
     writeFileSync(join(outside, "evil.txt"), "evil");
     linkFile(join(outside, "evil.txt"), join(dir, "link.txt"));
-    expect(() => readWorktreeBlobBytes("link.txt", dir)).toThrow();
-    expect(new TextDecoder().decode(readWorkspaceBlobSource(dir, join(dir, "img.bin")))).toBe("PNGDATA");
+    expect(() => readConfinedBlobBytes("link.txt", dir)).toThrow();
+    expect(new TextDecoder().decode(readBlobSource(dir, join(dir, "img.bin")))).toBe("PNGDATA");
     const blobLink = join(makeDir(), "blob-ws-link");
     symlinkSync(dir, blobLink, "junction");
-    expect(new TextDecoder().decode(readWorkspaceBlobSource(blobLink, join(blobLink, "img.bin")))).toBe("PNGDATA");
-    expect(new TextDecoder().decode(readWorkspaceBlobSource(blobLink, join(dir, "img.bin")))).toBe("PNGDATA");
-    expect(new TextDecoder().decode(readWorkspaceBlobSource(dir, "img.bin"))).toBe("PNGDATA");
-    expect(() => readWorkspaceBlobSource(dir, join(makeDir(), "passwd"))).toThrow("inside the workspace");
-    expect(() => readWorkspaceBlobSource(dir, "../outside.txt")).toThrow("inside the workspace");
+    expect(new TextDecoder().decode(readBlobSource(blobLink, join(blobLink, "img.bin")))).toBe("PNGDATA");
+    expect(new TextDecoder().decode(readBlobSource(blobLink, join(dir, "img.bin")))).toBe("PNGDATA");
+    expect(new TextDecoder().decode(readBlobSource(dir, "img.bin"))).toBe("PNGDATA");
+    expect(() => readBlobSource(dir, join(makeDir(), "passwd"))).toThrow("inside the workspace");
+    expect(() => readBlobSource(dir, "../outside.txt")).toThrow("inside the workspace");
   });
 });
 
@@ -291,10 +278,12 @@ describe("fs adapter errors and helpers", () => {
     expect(readFileSync(join(dir, "nested", "out.txt"), "utf8")).toBe("confined");
     symlinkSync(outside, join(dir, "linkdir"), "junction");
     expect(() => writeConfinedFile(dir, "linkdir/evil.txt", utf8Bytes("x"))).toThrow();
-    writeConfinedClientFile("client-out.txt", utf8Bytes("client"), dir);
+    writeConfinedFile(dir, "client-out.txt", utf8Bytes("client"), { mode: 0o644, dirMode: 0o755 });
     expect(readFileSync(join(dir, "client-out.txt"), "utf8")).toBe("client");
-    expect(() => writeConfinedClientFile("../escape.txt", utf8Bytes("x"), dir)).toThrow();
-    expect(() => writeConfinedClientFile("linkdir/evil.txt", utf8Bytes("x"), dir)).toThrow("escapes workspace via symlink");
+    expect(() => writeConfinedFile(dir, "../escape.txt", utf8Bytes("x"), { mode: 0o644, dirMode: 0o755 })).toThrow();
+    expect(() => writeConfinedFile(dir, "linkdir/evil.txt", utf8Bytes("x"), { mode: 0o644, dirMode: 0o755 })).toThrow(
+      "escapes confinement via symlink",
+    );
   });
   test("private key mode guard", () => {
     const dir = makeDir();
@@ -394,13 +383,6 @@ describe("sqlite adapter", () => {
     } finally {
       db.close();
     }
-    expect(await withSqliteRebuildLock(dbPath, () => 42)).toBe(42);
-    expect(existsSync(`${dbPath}.rebuild.lock`)).toBe(true);
-    const lockPath = `${dbPath}.rebuild.lock`;
-    writeFileSync(lockPath, "");
-    const old = new Date(Date.now() - 10 * 60_000);
-    utimesSync(lockPath, old, old);
-    expect(await withSqliteRebuildLock(dbPath, async () => "reclaimed")).toBe("reclaimed");
   });
 });
 

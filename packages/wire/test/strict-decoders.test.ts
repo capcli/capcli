@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { CapcliDomainError, DiagCode, type JcsValue, decodeIpcFrame, decodeIpcRequestFrame, encodeIpcFrame } from "@capcli/protocol";
 import type { WireTransport } from "@capcli/protocol";
-import { createWireClient, handleWireFrame } from "../src/index.js";
+import { createIpcServerRouter, createWireClient } from "../src/index.js";
 
 const transportOf = (result: JcsValue): WireTransport => ({
   request: async (frame) => {
@@ -26,7 +26,6 @@ describe("wire client strict closed decoders", () => {
     await expect(client.outboxClaim({ resource_ids: ["r"], limit: 1 })).rejects.toThrow();
     await expect(client.outboxComplete({ io_id: "io1", attempts: 1, leased_until: 5000, status: "done" })).rejects.toThrow();
     await expect(client.outboxAuthorize({ io_id: "io1" })).rejects.toThrow();
-    await expect(client.bundleSwap({ bundle_sha256: "a".repeat(64), direction: "forward", schema_hash: "b".repeat(64) })).rejects.toThrow();
     await expect(client.serverRegister({ id: "graph", kind: "view" })).rejects.toThrow();
     await expect(client.queryRoute({ provider: "p", view: "v", scope_key: "s", params: {} })).rejects.toThrow();
     await expect(client.health()).rejects.toThrow();
@@ -86,11 +85,12 @@ describe("wire client strict closed decoders", () => {
 
   test("frame handler does not leak raw error text or codes", async () => {
     const frame = encodeIpcFrame({ id: "h1", method: "health", params: {} });
-    const out = decodeIpcFrame(
-      await handleWireFrame(frame, async () => {
+    const router = createIpcServerRouter({
+      health: async () => {
         throw new Error("secret path /private/keys/root.key exploded");
-      }),
-    );
+      },
+    });
+    const out = decodeIpcFrame(await router.handleFrame(frame));
     const text = JSON.stringify(out?.value);
     expect(text).not.toContain("root.key");
     expect(text).toContain("ipc handler failed");

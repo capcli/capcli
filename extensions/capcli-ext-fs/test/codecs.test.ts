@@ -5,7 +5,9 @@ import {
   CONFORMANCE_JSON_HUMAN_EDITS,
   CONFORMANCE_JSON_MALFORMED,
   CONFORMANCE_SCHEMA,
-  CodecError,
+  FsDiagError,
+  NFS3ERR_INVAL,
+  NFS3ERR_PERM,
   assertConformance,
   deepEqualStrict,
   jsonCodec,
@@ -39,19 +41,17 @@ interface Row {
   readonly note?: string | null;
 }
 
-const assertCodecError = (fn: () => unknown, code: "EINVAL" | "EPERM"): CodecError => {
+const assertCodecReject = (fn: () => unknown, nfsStatus: number): FsDiagError => {
   try {
     fn();
   } catch (error) {
-    if (error instanceof CodecError) {
-      expect(error).toBeInstanceOf(CodecError);
-      expect(error.code).toBe(code);
+    if (error instanceof FsDiagError) {
+      expect(error.nfsStatus).toBe(nfsStatus);
       return error;
     }
-    expect(error).toBeInstanceOf(CodecError);
-    throw new CodecError(code, `expected CodecError ${code}`);
+    throw new FsDiagError("E_CONTRACT_VIOLATION", `expected FsDiagError nfs status ${nfsStatus}, got ${String(error)}`);
   }
-  throw new CodecError(code, `expected CodecError ${code}`);
+  throw new FsDiagError("E_CONTRACT_VIOLATION", `expected FsDiagError nfs status ${nfsStatus}`);
 };
 
 describe("conformance harness", () => {
@@ -102,23 +102,23 @@ describe("json codec", () => {
   });
 
   test("decode rejects duplicate keys, non-finite, malformed, and schema-invalid input", () => {
-    assertCodecError(() => codec.decode?.(enc.encode('{"pk":"a","pk":"b"}'), rowSchema), "EINVAL");
-    assertCodecError(() => codec.decode?.(enc.encode('{"pk":"a","note":"x","note":null}'), rowSchema), "EINVAL");
-    assertCodecError(() => codec.decode?.(enc.encode('{"pk":"a","count":1e999}'), rowSchema), "EINVAL");
-    assertCodecError(() => codec.decode?.(enc.encode('{"pk":"a","count":-0}'), rowSchema), "EINVAL");
-    assertCodecError(() => codec.decode?.(enc.encode("{"), rowSchema), "EINVAL");
-    const schemaError = assertCodecError(() => codec.decode?.(enc.encode('{"count":2}'), rowSchema), "EINVAL");
+    assertCodecReject(() => codec.decode?.(enc.encode('{"pk":"a","pk":"b"}'), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => codec.decode?.(enc.encode('{"pk":"a","note":"x","note":null}'), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => codec.decode?.(enc.encode('{"pk":"a","count":1e999}'), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => codec.decode?.(enc.encode('{"pk":"a","count":-0}'), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => codec.decode?.(enc.encode("{"), rowSchema), NFS3ERR_INVAL);
+    const schemaError = assertCodecReject(() => codec.decode?.(enc.encode('{"count":2}'), rowSchema), NFS3ERR_INVAL);
     expect(schemaError.fieldPath).toBe("$.pk");
-    assertCodecError(() => codec.decode?.(enc.encode('{"pk":"a","extra":1}'), rowSchema), "EINVAL");
+    assertCodecReject(() => codec.decode?.(enc.encode('{"pk":"a","extra":1}'), rowSchema), NFS3ERR_INVAL);
   });
 
   test("strictCanonical is explicit opt-in only", () => {
     const strict = jsonCodec<Row>({ strictCanonical: true });
     expect(strict.decode?.(enc.encode('{"pk":"a"}'), rowSchema)).toEqual({ pk: "a" });
     expect(strict.decode?.(enc.encode('{"pk":"a"}\n'), rowSchema)).toEqual({ pk: "a" });
-    assertCodecError(() => strict.decode?.(enc.encode('{ "pk": "a" }'), rowSchema), "EINVAL");
-    assertCodecError(() => strict.decode?.(enc.encode('{\n  "pk": "a"\n}\n'), rowSchema), "EINVAL");
-    assertCodecError(() => strict.decode?.(enc.encode('{"pk":"a"}\n\n'), rowSchema), "EINVAL");
+    assertCodecReject(() => strict.decode?.(enc.encode('{ "pk": "a" }'), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => strict.decode?.(enc.encode('{\n  "pk": "a"\n}\n'), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => strict.decode?.(enc.encode('{"pk":"a"}\n\n'), rowSchema), NFS3ERR_INVAL);
   });
 });
 
@@ -154,20 +154,20 @@ describe("yaml codec", () => {
   });
 
   test("decode rejects anchors, aliases, tags, merge keys, duplicate keys, multi-document", () => {
-    assertCodecError(() => codec.decode?.(enc.encode("pk: &x a\nlabel: b\n"), rowSchema), "EINVAL");
-    assertCodecError(() => codec.decode?.(enc.encode("pk: a\nlabel: *x\n"), rowSchema), "EINVAL");
-    assertCodecError(() => codec.decode?.(enc.encode("pk: !!str a\n"), rowSchema), "EINVAL");
-    assertCodecError(() => codec.decode?.(enc.encode("pk: !custom a\n"), rowSchema), "EINVAL");
-    assertCodecError(() => codec.decode?.(enc.encode("pk: a\n<<: {label: b}\n"), rowSchema), "EINVAL");
-    assertCodecError(() => codec.decode?.(enc.encode("pk: a\npk: b\n"), rowSchema), "EINVAL");
-    assertCodecError(() => codec.decode?.(enc.encode("---\npk: a\n---\npk: b\n"), rowSchema), "EINVAL");
+    assertCodecReject(() => codec.decode?.(enc.encode("pk: &x a\nlabel: b\n"), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => codec.decode?.(enc.encode("pk: a\nlabel: *x\n"), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => codec.decode?.(enc.encode("pk: !!str a\n"), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => codec.decode?.(enc.encode("pk: !custom a\n"), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => codec.decode?.(enc.encode("pk: a\n<<: {label: b}\n"), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => codec.decode?.(enc.encode("pk: a\npk: b\n"), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => codec.decode?.(enc.encode("---\npk: a\n---\npk: b\n"), rowSchema), NFS3ERR_INVAL);
   });
 
   test("decode rejects schema-invalid and non-finite values", () => {
-    assertCodecError(() => codec.decode?.(enc.encode("count: 2\n"), rowSchema), "EINVAL");
-    assertCodecError(() => codec.decode?.(enc.encode("pk: a\ncount: .inf\n"), rowSchema), "EINVAL");
-    assertCodecError(() => codec.decode?.(enc.encode("pk: a\nunknown: 1\n"), rowSchema), "EINVAL");
-    assertCodecError(() => codec.decode?.(enc.encode("pk: true\n"), rowSchema), "EINVAL");
+    assertCodecReject(() => codec.decode?.(enc.encode("count: 2\n"), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => codec.decode?.(enc.encode("pk: a\ncount: .inf\n"), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => codec.decode?.(enc.encode("pk: a\nunknown: 1\n"), rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => codec.decode?.(enc.encode("pk: true\n"), rowSchema), NFS3ERR_INVAL);
   });
 });
 
@@ -177,8 +177,8 @@ describe("jsonl codec", () => {
     expect(codec.mode).toBe("ro");
     const encoded = codec.encode([{ pk: "a" }, { pk: "b", count: 1 }], rowSchema);
     expect(dec.decode(encoded)).toBe('{"pk":"a"}\n{"count":1,"pk":"b"}\n');
-    assertCodecError(() => codec.decode(encoded, rowSchema), "EPERM");
-    assertCodecError(() => codec.diff([], []), "EPERM");
+    assertCodecReject(() => codec.decode(encoded, rowSchema), NFS3ERR_PERM);
+    assertCodecReject(() => codec.diff([], []), NFS3ERR_PERM);
   });
 
   test("with diffKey it round-trips rows and rejects malformed lines with line numbers", () => {
@@ -190,20 +190,20 @@ describe("jsonl codec", () => {
     ];
     expect(codec.decode(codec.encode(rows, rowSchema), rowSchema)).toEqual(rows);
     expect(codec.decode(enc.encode(""), rowSchema)).toEqual([]);
-    const malformed = assertCodecError(() => codec.decode(enc.encode('{"pk":"a"}\n{bad}\n'), rowSchema), "EINVAL");
+    const malformed = assertCodecReject(() => codec.decode(enc.encode('{"pk":"a"}\n{bad}\n'), rowSchema), NFS3ERR_INVAL);
     expect(malformed.line).toBe(2);
-    const emptyLine = assertCodecError(() => codec.decode(enc.encode('{"pk":"a"}\n\n{"pk":"b"}\n'), rowSchema), "EINVAL");
+    const emptyLine = assertCodecReject(() => codec.decode(enc.encode('{"pk":"a"}\n\n{"pk":"b"}\n'), rowSchema), NFS3ERR_INVAL);
     expect(emptyLine.line).toBe(2);
     expect(codec.decode(enc.encode('{ "count" : 2 , "pk" : "a" }\n{"pk": "b"}\n'), rowSchema)).toEqual([
       { pk: "a", count: 2 },
       { pk: "b" },
     ]);
-    const dupKey = assertCodecError(() => codec.decode(enc.encode('{"pk":"a","pk":"b"}\n'), rowSchema), "EINVAL");
+    const dupKey = assertCodecReject(() => codec.decode(enc.encode('{"pk":"a","pk":"b"}\n'), rowSchema), NFS3ERR_INVAL);
     expect(dupKey.line).toBe(1);
     const strict = jsonlCodec<Row>({ diffKey: (row) => row.pk, strictCanonical: true });
     expect(strict.decode(enc.encode('{"pk":"a"}\n'), rowSchema)).toEqual([{ pk: "a" }]);
     expect(strict.decode(enc.encode('{"pk":"a"}\r\n{"pk":"b"}\r\n'), rowSchema)).toEqual([{ pk: "a" }, { pk: "b" }]);
-    const spaced = assertCodecError(() => strict.decode(enc.encode('{"pk": "a"}\n'), rowSchema), "EINVAL");
+    const spaced = assertCodecReject(() => strict.decode(enc.encode('{"pk": "a"}\n'), rowSchema), NFS3ERR_INVAL);
     expect(spaced.line).toBe(1);
   });
 
@@ -217,7 +217,7 @@ describe("jsonl codec", () => {
     expect(codec.diff(prev, [...prev].reverse())).toEqual({ created: [], updated: [], deleted: [] });
     const next: Row[] = [{ pk: "b", count: 2 }, { pk: "a", count: 9 }, { pk: "d" }];
     expect(codec.diff(prev, next)).toEqual({ created: [{ pk: "d" }], updated: [{ pk: "a", count: 9 }], deleted: ["c"] });
-    assertCodecError(() => codec.diff(prev, [{ pk: "a" }, { pk: "a" }]), "EINVAL");
+    assertCodecReject(() => codec.diff(prev, [{ pk: "a" }, { pk: "a" }]), NFS3ERR_INVAL);
   });
 });
 
@@ -238,11 +238,11 @@ describe("toon codec", () => {
   test("single document encodes as one row and decode rejects EPERM", () => {
     expect(dec.decode(codec.encode({ pk: "only", count: 1 }, rowSchema))).toBe("#!toon/1\npk,label,count,note\nonly,\\A,1,\\A\n");
     expect(codec.mode).toBe("ro");
-    assertCodecError(() => codec.decode?.(enc.encode("anything"), rowSchema), "EPERM");
+    assertCodecReject(() => codec.decode?.(enc.encode("anything"), rowSchema), NFS3ERR_PERM);
   });
 
   test("encode rejects schema-invalid rows and non-object schemas", () => {
-    assertCodecError(() => toonCodec<Partial<Row>>().encode([{ count: 1 }], rowSchema), "EINVAL");
-    assertCodecError(() => codec.encode({ pk: "a" }, { kind: "primitive", primitive: "string", meta }), "EINVAL");
+    assertCodecReject(() => toonCodec<Partial<Row>>().encode([{ count: 1 }], rowSchema), NFS3ERR_INVAL);
+    assertCodecReject(() => codec.encode({ pk: "a" }, { kind: "primitive", primitive: "string", meta }), NFS3ERR_INVAL);
   });
 });

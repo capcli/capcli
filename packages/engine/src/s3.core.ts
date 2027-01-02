@@ -3,15 +3,38 @@ import {
   type HashFn,
   assertSafeEgressUrl,
   cmpLex,
-  createCapcliError,
+  failCore,
+  floorDivCore,
   objectEntries,
   parseUrl,
   utf8Bytes,
 } from "@capcli/protocol";
-import type { S3Credentials } from "./driver.types.js";
+import type { S3Credentials } from "./engine.types.js";
 
 export interface S3SigningCreds extends S3Credentials {
-  readonly amzDate: string;
+  readonly amz_date: string;
+}
+
+const pad2 = (value: number): string => String(value).padStart(2, "0");
+
+export function formatAmzDateCore(nowMs: number): string {
+  const totalSeconds = floorDivCore(nowMs, 1_000);
+  const days = floorDivCore(totalSeconds, 86_400);
+  const secsOfDay = totalSeconds - days * 86_400;
+  const z = days + 719_468;
+  const era = floorDivCore(z, 146_097);
+  const doe = z - era * 146_097;
+  const yoe = floorDivCore(doe - floorDivCore(doe, 1_460) + floorDivCore(doe, 36_524) - floorDivCore(doe, 146_096), 365);
+  const y = yoe + era * 400;
+  const doy = doe - (365 * yoe + floorDivCore(yoe, 4) - floorDivCore(yoe, 100));
+  const mp = floorDivCore(5 * doy + 2, 153);
+  const day = doy - floorDivCore(153 * mp + 2, 5) + 1;
+  const month = mp + (mp < 10 ? 3 : -9);
+  const year = month <= 2 ? y + 1 : y;
+  const hour = floorDivCore(secsOfDay, 3_600);
+  const minute = floorDivCore(secsOfDay - hour * 3_600, 60);
+  const second = secsOfDay - hour * 3_600 - minute * 60;
+  return `${String(year).padStart(4, "0")}${pad2(month)}${pad2(day)}T${pad2(hour)}${pad2(minute)}${pad2(second)}Z`;
 }
 
 export const S3_TIMEOUT_MS = 15_000;
@@ -30,12 +53,7 @@ function decodeXmlTextCore(raw: string): string {
     if (amp === -1) return out + rest;
     out += rest.slice(0, amp);
     const semi = rest.indexOf(";", amp);
-    if (semi === -1)
-      throw createCapcliError({
-        code: DiagCode.E_MIRROR_IO,
-        remedy: "s3 LIST XML contains unterminated entity reference",
-        culprit: "engine",
-      });
+    if (semi === -1) failCore(DiagCode.E_MIRROR_IO, "s3 LIST XML contains unterminated entity reference", "engine");
     const body = rest.slice(amp + 1, semi);
     const named = XML_ENTITIES[body];
     if (named !== undefined) {
@@ -50,15 +68,10 @@ function decodeXmlTextCore(raw: string): string {
           codePoint === 0xd ||
           (codePoint >= 0xe000 && codePoint <= 0xfffd) ||
           (codePoint >= 0x10000 && codePoint <= 0x10ffff));
-      if (!valid)
-        throw createCapcliError({
-          code: DiagCode.E_MIRROR_IO,
-          remedy: `s3 LIST XML contains invalid numeric entity &${body};`,
-          culprit: "engine",
-        });
+      if (!valid) failCore(DiagCode.E_MIRROR_IO, `s3 LIST XML contains invalid numeric entity &${body};`, "engine");
       out += String.fromCodePoint(codePoint);
     } else {
-      throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: `s3 LIST XML contains unknown entity &${body};`, culprit: "engine" });
+      failCore(DiagCode.E_MIRROR_IO, `s3 LIST XML contains unknown entity &${body};`, "engine");
     }
     rest = rest.slice(semi + 1);
   }
@@ -90,8 +103,7 @@ function extractXmlElementsCore(xml: string, name: S3ListXmlElement): readonly s
   const patterns = XML_ELEMENT_PATTERNS[name];
   const opens = [...xml.matchAll(patterns.open)].length;
   const values = [...xml.matchAll(patterns.pair)].map((m) => decodeXmlTextCore(m[2] ?? ""));
-  if (opens !== values.length)
-    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: `s3 LIST XML contains malformed <${name}> element`, culprit: "engine" });
+  if (opens !== values.length) failCore(DiagCode.E_MIRROR_IO, `s3 LIST XML contains malformed <${name}> element`, "engine");
   return values;
 }
 
@@ -113,8 +125,8 @@ export function signS3RequestCore(input: {
   for (const [k, v] of objectEntries(headers)) lowered[k.toLowerCase()] = v.trim();
   lowered["host"] = u.host;
   lowered["x-amz-content-sha256"] = payloadHash;
-  lowered["x-amz-date"] = creds.amzDate;
-  if (creds.sessionToken !== undefined && creds.sessionToken.length > 0) lowered["x-amz-security-token"] = creds.sessionToken;
+  lowered["x-amz-date"] = creds.amz_date;
+  if (creds.session_token !== undefined && creds.session_token.length > 0) lowered["x-amz-security-token"] = creds.session_token;
   const keys = Object.keys(lowered).sort(cmpLex);
   const canonicalHeaders = keys.map((k) => `${k}:${(lowered[k] ?? "").replace(/\s+/g, " ")}\n`).join("");
   const signedHeaders = keys.join(";");
@@ -144,21 +156,21 @@ export function signS3RequestCore(input: {
     signedHeaders,
     payloadHash,
   ].join("\n");
-  const dateStamp = creds.amzDate.slice(0, 8);
+  const dateStamp = creds.amz_date.slice(0, 8);
   const scope = `${dateStamp}/${creds.region}/s3/aws4_request`;
-  const stringToSign = ["AWS4-HMAC-SHA256", creds.amzDate, scope, crypto.sha256Hex(canonicalRequest)].join("\n");
-  let kSigning: Uint8Array = utf8Bytes(`AWS4${creds.secretAccessKey}`);
+  const stringToSign = ["AWS4-HMAC-SHA256", creds.amz_date, scope, crypto.sha256Hex(canonicalRequest)].join("\n");
+  let kSigning: Uint8Array = utf8Bytes(`AWS4${creds.secret_access_key}`);
   for (const part of [dateStamp, creds.region, "s3", "aws4_request"]) kSigning = crypto.hmacSha256Bytes(kSigning, part);
   const signature = [...crypto.hmacSha256Bytes(kSigning, stringToSign)].map((b) => b.toString(16).padStart(2, "0")).join("");
   return {
     ...lowered,
-    authorization: `AWS4-HMAC-SHA256 Credential=${creds.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+    authorization: `AWS4-HMAC-SHA256 Credential=${creds.access_key_id}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
   };
 }
 
 function assertValidS3BucketKeyCore(bucket: string, key: string): void {
   if (bucket.length === 0 || /[\s\\]/.test(bucket) || bucket.includes("..") || /[\0\r\n]/.test(key)) {
-    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "invalid s3 bucket or key", culprit: "caller" });
+    failCore(DiagCode.E_IO_SSRF, "invalid s3 bucket or key", "caller");
   }
 }
 
@@ -188,12 +200,9 @@ export function resolveS3UrlCore(
 }
 
 export function assertS3StatusOkCore(status: number, op: string): void {
-  if (status >= 300 && status < 400)
-    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `s3 ${op} redirect refused (HTTP ${status})`, culprit: "caller" });
-  if (status === 412)
-    throw createCapcliError({ code: DiagCode.E_MIRROR_FENCED, remedy: `s3 ${op} precondition failed (412)`, culprit: "engine" });
-  if (status < 200 || status >= 300)
-    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: `s3 ${op} HTTP ${status}`, culprit: "engine" });
+  if (status >= 300 && status < 400) failCore(DiagCode.E_IO_SSRF, `s3 ${op} redirect refused (HTTP ${status})`, "caller");
+  if (status === 412) failCore(DiagCode.E_MIRROR_FENCED, `s3 ${op} precondition failed (412)`, "engine");
+  if (status < 200 || status >= 300) failCore(DiagCode.E_MIRROR_IO, `s3 ${op} HTTP ${status}`, "engine");
 }
 
 interface S3ListPageXml {
@@ -203,38 +212,19 @@ interface S3ListPageXml {
 
 export function parseS3ListXmlCore(xml: string): S3ListPageXml {
   if (/<!DOCTYPE/i.test(xml) || /<!ENTITY/i.test(xml))
-    throw createCapcliError({
-      code: DiagCode.E_MIRROR_IO,
-      remedy: "s3 LIST XML contains DOCTYPE or ENTITY declaration",
-      culprit: "engine",
-    });
-  if (xml.includes("<![CDATA["))
-    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "s3 LIST XML contains CDATA section", culprit: "engine" });
-  if (/<(?:[A-Za-z_][\w.-]*:)?Error(?:\s[^>]*)?>/.test(xml))
-    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "s3 LIST XML contains Error element", culprit: "engine" });
+    failCore(DiagCode.E_MIRROR_IO, "s3 LIST XML contains DOCTYPE or ENTITY declaration", "engine");
+  if (xml.includes("<![CDATA[")) failCore(DiagCode.E_MIRROR_IO, "s3 LIST XML contains CDATA section", "engine");
+  if (/<(?:[A-Za-z_][\w.-]*:)?Error(?:\s[^>]*)?>/.test(xml)) failCore(DiagCode.E_MIRROR_IO, "s3 LIST XML contains Error element", "engine");
   const keys = extractXmlElementsCore(xml, "Key");
   const truncatedValues = extractXmlElementsCore(xml, "IsTruncated").map((v) => v.trim());
   for (const value of truncatedValues)
     if (value !== "true" && value !== "false")
-      throw createCapcliError({
-        code: DiagCode.E_MIRROR_IO,
-        remedy: `s3 LIST XML IsTruncated is not a boolean: ${value}`,
-        culprit: "engine",
-      });
+      failCore(DiagCode.E_MIRROR_IO, `s3 LIST XML IsTruncated is not a boolean: ${value}`, "engine");
   const truncated = truncatedValues.includes("true");
   const tokens = extractXmlElementsCore(xml, "NextContinuationToken");
-  if (tokens.length > 1)
-    throw createCapcliError({
-      code: DiagCode.E_MIRROR_IO,
-      remedy: "s3 LIST XML contains multiple NextContinuationToken elements",
-      culprit: "engine",
-    });
+  if (tokens.length > 1) failCore(DiagCode.E_MIRROR_IO, "s3 LIST XML contains multiple NextContinuationToken elements", "engine");
   const token = tokens[0];
   if (truncated && (token === undefined || token.length === 0))
-    throw createCapcliError({
-      code: DiagCode.E_MIRROR_IO,
-      remedy: "s3 LIST XML IsTruncated=true without NextContinuationToken",
-      culprit: "engine",
-    });
+    failCore(DiagCode.E_MIRROR_IO, "s3 LIST XML IsTruncated=true without NextContinuationToken", "engine");
   return { keys, continuationToken: truncated && token !== undefined ? token : null };
 }

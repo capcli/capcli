@@ -3,10 +3,14 @@ import {
   type SourceArchive,
   assertEntityId,
   assertSafeRelativePath,
-  createCapcliError,
+  cmpLex,
+  concatBytes,
   decodeUtf8Lossy,
+  failCore,
   normPosix,
+  optField,
   parseSystemManifest,
+  utf8Bytes,
 } from "@capcli/protocol";
 import {
   copyFile,
@@ -24,21 +28,20 @@ import {
   removeTree,
   resolveEntryPath,
   resolvePkgRoot,
+  sha256Bytes,
   tempDir,
+  walkArchiveEntries,
   walkDir,
-  walkWorktreeEntries,
   writeAtomicBytes,
 } from "@capcli/runtime";
+import { countCodeLoc, externalViewSourceId, isExternalViewSourcePath, parseCellPath } from "./bundle.core.js";
 import {
-  type ModuleDigestEntry,
   type ModuleIndexCore,
   assertNoDiagsCore,
   buildModuleIndexCore,
   checkEntityPrefixCore,
   classifyModulePathCore,
-  computeModuleDigestCore,
 } from "./modules.core.js";
-import { countCodeLoc, externalViewSourceId, isExternalViewSourcePath, parseCellPath } from "./staging.core.js";
 import type { StagedCellSupportSource, StagedExtractedView, StagedSourceRecord, StagedSourceTexts } from "./verify.types.js";
 
 const stagePrefix = (): string => joinPath(tempDir(), "capcli-verify-");
@@ -75,11 +78,7 @@ export function stageSourceArchive(archive: SourceArchive, repoPackagesDir: stri
     const scoped = joinPath(repoPackagesDir, pkg);
     const srcRoot = pathExists(joinPath(scoped, "package.json")) ? scoped : resolveInstalledPkgRoot(`@capcli/${pkg}`);
     if (srcRoot === null || !pathExists(joinPath(srcRoot, "package.json")))
-      throw createCapcliError({
-        code: DiagCode.E_IO_UPSTREAM,
-        remedy: `cannot resolve installed @capcli/${pkg} for staging`,
-        culprit: "engine",
-      });
+      failCore(DiagCode.E_IO_UPSTREAM, `cannot resolve installed @capcli/${pkg} for staging`, "engine");
     copyPackageParts(srcRoot, joinPath(nmDir, pkg));
   }
   stageTypescript(dir);
@@ -90,7 +89,7 @@ const stageTypescript = (stagingDir: string): void => {
   const exeRoot = joinPath(parentDir(currentExecPath()), "assets", "packages", "typescript");
   const srcRoot = resolveInstalledPkgRoot("typescript") ?? (pathExists(joinPath(exeRoot, "package.json")) ? exeRoot : null);
   if (srcRoot === null || !pathExists(joinPath(srcRoot, "package.json")) || !pathExists(joinPath(srcRoot, "lib", "typescript.js")))
-    throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: "cannot resolve installed typescript for staging", culprit: "engine" });
+    failCore(DiagCode.E_IO_UPSTREAM, "cannot resolve installed typescript for staging", "engine");
   const destRoot = joinPath(stagingDir, "node_modules", "typescript");
   ensureDir(joinPath(destRoot, "lib"));
   copyFile(joinPath(srcRoot, "package.json"), joinPath(destRoot, "package.json"));
@@ -99,17 +98,13 @@ const stageTypescript = (stagingDir: string): void => {
 
 export function cleanupStagingDir(stagingDir: string): void {
   if (!stagingDir.startsWith(stagePrefix()))
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `refusing cleanup outside staging root: ${stagingDir}`,
-      culprit: "engine",
-    });
+    failCore(DiagCode.E_CONTRACT_VIOLATION, `refusing cleanup outside staging root: ${stagingDir}`, "engine");
   removeTree(stagingDir);
 }
 
 export const readDirectoryTsFiles = (dirPath: string): Readonly<Record<string, string>> => {
   const out: Record<string, string> = {};
-  for (const entry of walkWorktreeEntries(dirPath)) {
+  for (const entry of walkArchiveEntries(dirPath)) {
     if (!entry.path.endsWith(".ts")) continue;
     out[entry.path] = decodeUtf8Lossy(entry.bytes);
   }
@@ -136,7 +131,7 @@ interface StageAcc {
 const stagedSource = (acc: StageAcc, rel: string, text: string, owner: string | undefined): StagedSourceRecord => ({
   file_path: joinPath(acc.stagingDir, rel),
   source_text: text,
-  ...(owner !== undefined ? { module_id: owner } : {}),
+  ...optField("module_id", owner),
 });
 
 const collectsOwner = (acc: StageAcc, owner: string | undefined): boolean =>
@@ -156,8 +151,7 @@ const recordSource = (
 ): void => {
   assertPrefix(acc, kindLabel, id, owner);
   if (!collectsOwner(acc, owner)) return;
-  if (Object.hasOwn(target, id))
-    throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `duplicate entrypoint for ${kindLabel} ${id}`, culprit: "cell" });
+  if (Object.hasOwn(target, id)) failCore(DiagCode.E_VERIFY_COMPILE, `duplicate entrypoint for ${kindLabel} ${id}`, "cell");
   target[id] = stagedSource(acc, rel, text, owner);
 };
 
@@ -181,8 +175,7 @@ const applyCellSource = (acc: StageAcc, rel: string, inner: string, text: string
     acc.cellSupportSources.push({ cell_id: cellId, ...stagedSource(acc, rel, text, owner) });
     return;
   }
-  if (Object.hasOwn(acc.cellSources, cellId))
-    throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `duplicate entrypoint for cell ${cellId}`, culprit: "cell" });
+  if (Object.hasOwn(acc.cellSources, cellId)) failCore(DiagCode.E_VERIFY_COMPILE, `duplicate entrypoint for cell ${cellId}`, "cell");
   acc.cellSources[cellId] = stagedSource(acc, rel, text, owner);
 };
 
@@ -190,9 +183,8 @@ const applyViewSource = (acc: StageAcc, inner: string, text: string, owner: stri
   const id = assertEntityId(inner.slice(6, -4), "view id");
   assertPrefix(acc, "view", id, owner);
   if (!collectsOwner(acc, owner)) return;
-  if (acc.views.some((view) => view.id === id))
-    throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `duplicate entrypoint for view ${id}`, culprit: "cell" });
-  acc.views.push({ id, sql: text, ...(owner !== undefined ? { module_id: owner } : {}) });
+  if (acc.views.some((view) => view.id === id)) failCore(DiagCode.E_VERIFY_COMPILE, `duplicate entrypoint for view ${id}`, "cell");
+  acc.views.push({ id, sql: text, ...optField("module_id", owner) });
 };
 
 const applyScenarioSource = (acc: StageAcc, rel: string, inner: string, text: string, owner: string | undefined): void => {
@@ -225,11 +217,9 @@ const applySource = (acc: StageAcc, rel: string, inner: string, text: string, ow
 const assertNoModuleSymlinks = (stagingDir: string): void => {
   const modulesDir = joinPath(stagingDir, "modules");
   if (!pathExists(modulesDir)) return;
-  if (lstat(modulesDir).isSymbolicLink)
-    throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: "symlink forbidden: modules", culprit: "cell" });
+  if (lstat(modulesDir).isSymbolicLink) failCore(DiagCode.E_VERIFY_COMPILE, "symlink forbidden: modules", "cell");
   walkDir(modulesDir, (entry) => {
-    if (entry.kind === "symlink")
-      throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `symlink forbidden: modules/${entry.relPath}`, culprit: "cell" });
+    if (entry.kind === "symlink") failCore(DiagCode.E_VERIFY_COMPILE, `symlink forbidden: modules/${entry.relPath}`, "cell");
     return undefined;
   });
 };
@@ -249,37 +239,27 @@ const validateModuleStructure = (
     const head = segments[0] ?? "";
     if (head.toLowerCase() !== "modules") {
       if (ROOT_SOURCE_HEADS.includes(head) && segments.some((segment) => segment.toLowerCase() === "private"))
-        throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `private path forbidden: ${entry.path}`, culprit: "cell" });
+        failCore(DiagCode.E_VERIFY_COMPILE, `private path forbidden: ${entry.path}`, "cell");
       continue;
     }
-    if (head !== "modules")
-      throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `malformed module path ${entry.path}`, culprit: "cell" });
+    if (head !== "modules") failCore(DiagCode.E_VERIFY_COMPILE, `malformed module path ${entry.path}`, "cell");
     const classified = classifyModulePathCore(entry.path);
     if (classified === null)
-      throw createCapcliError({
-        code: DiagCode.E_VERIFY_COMPILE,
-        remedy: `malformed module path ${entry.path}; expected modules/<id>/<source-dir>/<file>`,
-        culprit: "cell",
-      });
+      failCore(DiagCode.E_VERIFY_COMPILE, `malformed module path ${entry.path}; expected modules/<id>/<source-dir>/<file>`, "cell");
     const moduleId = classified.module_id;
     if (!index.by_id.has(moduleId))
-      throw createCapcliError({
-        code: DiagCode.E_VERIFY_COMPILE,
-        remedy: `module ${moduleId} at ${entry.path} is not declared in system.manifest modules[]`,
-        culprit: "cell",
-      });
+      failCore(DiagCode.E_VERIFY_COMPILE, `module ${moduleId} at ${entry.path} is not declared in system.manifest modules[]`, "cell");
     const innerSegments = classified.inner_path.split("/");
-    if (innerSegments.includes("modules"))
-      throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `nested module path forbidden: ${entry.path}`, culprit: "cell" });
+    if (innerSegments.includes("modules")) failCore(DiagCode.E_VERIFY_COMPILE, `nested module path forbidden: ${entry.path}`, "cell");
     if (innerSegments.some((segment) => segment.toLowerCase() === "private"))
-      throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `private path forbidden: ${entry.path}`, culprit: "cell" });
+      failCore(DiagCode.E_VERIFY_COMPILE, `private path forbidden: ${entry.path}`, "cell");
     if (classified.excluded) continue;
     if (!classified.source)
-      throw createCapcliError({
-        code: DiagCode.E_VERIFY_COMPILE,
-        remedy: `unexpected module file ${entry.path}; module sources live under cells/, views/, resources/, contracts/views/, lib/, scenarios/`,
-        culprit: "cell",
-      });
+      failCore(
+        DiagCode.E_VERIFY_COMPILE,
+        `unexpected module file ${entry.path}; module sources live under cells/, views/, resources/, contracts/views/, lib/, scenarios/`,
+        "cell",
+      );
     const list = digestEntries.get(moduleId) ?? [];
     list.push({ rel_path: classified.inner_path, bytes: entry.bytes });
     digestEntries.set(moduleId, list);
@@ -288,19 +268,19 @@ const validateModuleStructure = (
     const present = digestEntries.get(moduleEntry.id) ?? [];
     if (present.length === 0) {
       if (sliceModule !== undefined && moduleEntry.id !== sliceModule) continue;
-      throw createCapcliError({
-        code: DiagCode.E_VERIFY_COMPILE,
-        remedy: `module ${moduleEntry.id} declared in system.manifest has no sources at modules/${moduleEntry.id}/`,
-        culprit: "cell",
-      });
+      failCore(
+        DiagCode.E_VERIFY_COMPILE,
+        `module ${moduleEntry.id} declared in system.manifest has no sources at modules/${moduleEntry.id}/`,
+        "cell",
+      );
     }
     const digest = computeModuleDigestCore(present);
     if (digest !== moduleEntry.sha256)
-      throw createCapcliError({
-        code: DiagCode.E_VERIFY_COMPILE,
-        remedy: `module ${moduleEntry.id} sha256 mismatch: system.manifest declares ${moduleEntry.sha256}, staged sources digest to ${digest}`,
-        culprit: "cell",
-      });
+      failCore(
+        DiagCode.E_VERIFY_COMPILE,
+        `module ${moduleEntry.id} sha256 mismatch: system.manifest declares ${moduleEntry.sha256}, staged sources digest to ${digest}`,
+        "cell",
+      );
   }
 };
 
@@ -313,7 +293,7 @@ export function readStagedSourceTexts(
   const systemManifest = parseSystemManifest(manifestRaw);
   const index = buildModuleIndexCore(systemManifest.modules);
   const sliceModule = slice !== undefined && index.by_id.has(slice) ? slice : undefined;
-  const entries = walkWorktreeEntries(stagingDir);
+  const entries = walkArchiveEntries(stagingDir);
   validateModuleStructure(stagingDir, index, sliceModule, entries);
   const acc: StageAcc = {
     stagingDir,
@@ -364,7 +344,7 @@ export function collectTypecheckSupportFiles(stagingDir: string, sources: Staged
     if (sub === "src" && pkg === "sdk") needsSdkAmbient = true;
     const dir = joinPath(pkgDir, pkg, sub);
     if (!pathExists(dir)) continue;
-    for (const entry of walkWorktreeEntries(dir)) {
+    for (const entry of walkArchiveEntries(dir)) {
       if (entry.path.endsWith(".ts")) extra[`node_modules/@capcli/${pkg}/${sub}/${entry.path}`] = decodeUtf8Lossy(entry.bytes);
     }
   }
@@ -374,4 +354,30 @@ export function collectTypecheckSupportFiles(stagingDir: string, sources: Staged
   }
   for (const sup of sources.cellSupportSources) extra[normPosix(sup.file_path.slice(stagingDir.length + 1))] = sup.source_text;
   return extra;
+}
+
+export interface ModuleDigestEntry {
+  readonly rel_path: string;
+  readonly bytes: Uint8Array;
+}
+
+const normalizeLfBytes = (bytes: Uint8Array): Uint8Array => {
+  const out: number[] = [];
+  for (let i = 0; i < bytes.length; i += 1) {
+    const byte = bytes[i] ?? 0;
+    if (byte === 0x0d) {
+      out.push(0x0a);
+      if (bytes[i + 1] === 0x0a) i += 1;
+    } else out.push(byte);
+  }
+  return Uint8Array.from(out);
+};
+
+export function computeModuleDigestCore(entries: readonly ModuleDigestEntry[]): string {
+  const sorted = [...entries].sort((a, b) => cmpLex(a.rel_path, b.rel_path));
+  const chunks = sorted.flatMap((entry) => {
+    const body = normalizeLfBytes(entry.bytes);
+    return [utf8Bytes(`${entry.rel_path}\n${body.byteLength}\n`), body, utf8Bytes("\n")];
+  });
+  return sha256Bytes(concatBytes(chunks));
 }

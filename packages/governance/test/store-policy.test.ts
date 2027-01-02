@@ -8,7 +8,7 @@ import { buildClaimedTurnContextCore } from "@capcli/engine";
 import { resolveWorkerSandboxMode } from "@capcli/engine";
 import { readInstanceConfig, syncInstanceConfigFromFile } from "@capcli/engine";
 import { openEngineStore } from "@capcli/engine";
-import { beginInFlightTurn, endInFlightTurn, inImmediateTxn } from "@capcli/engine";
+import { beginInFlightTurn, endInFlightTurn } from "@capcli/engine";
 import type { EngineStore, SignalRow } from "@capcli/engine";
 import { initRuntimeMeta } from "@capcli/engine";
 import { waitCorrSettled, waitForInFlightTurnsDrained } from "@capcli/engine";
@@ -23,8 +23,17 @@ import {
   deriveIoIdempotencyKey,
   deriveTurnUuid,
 } from "@capcli/protocol";
-import { hmacSha256Hex, sha256Hex } from "@capcli/runtime";
-import { verifySystemArchive } from "../src/verify-run.wire.js";
+import { type SqliteSession, hmacSha256Hex, openSqliteDatabase, sha256Hex } from "@capcli/runtime";
+import { verifySystemArchive } from "../src/verify.wire.js";
+
+const inImmediateTxn = (store: { readonly dbPath: string }, fn: (db: SqliteSession) => void): void => {
+  const db = openSqliteDatabase(store.dbPath, { pragmas: { busyTimeoutMs: 500 } });
+  try {
+    db.session.transaction(() => fn(db.session));
+  } finally {
+    db.close();
+  }
+};
 
 const roots: string[] = [];
 const isWin32 = process.platform === "win32";
@@ -188,7 +197,6 @@ describe("openEngineStore policy enforcement", () => {
     check.close();
     const reopened = openEngineStore(dbPath, { kind: "existing" });
     expect(readInstanceConfig(reopened).max_workers).toBe(7);
-    expect(reopened.caches.readConfig()?.max_workers).toBe(7);
     reopened.close();
   });
 

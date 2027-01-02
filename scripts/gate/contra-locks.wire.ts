@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { type SourceEntry, foldStringExpr, moduleSpecifierOf, signatureParamsOf } from "./ast-shared.core.js";
-import { type GateIssue, addNodeIssue, isTestPath } from "./types.core.js";
+import { type GateIssue, type GateLockCtx, addNodeIssue, isTestPath } from "./types.core.js";
 
 const STORE_LEAK_NAMES: ReadonlySet<string> = new Set([
   "withEngineDb",
@@ -42,11 +42,7 @@ const IPC_DISPATCH_DIRS: readonly string[] = [
   "packages/sql-view-server/src/",
 ];
 
-interface LockCtx {
-  readonly sf: ts.SourceFile;
-  readonly rel: string;
-  readonly checker: ts.TypeChecker;
-  readonly issues: GateIssue[];
+interface LockCtx extends GateLockCtx {
   readonly ipcMethods: ReadonlySet<string>;
   readonly inEngine: boolean;
   readonly isGateLaw: boolean;
@@ -68,7 +64,29 @@ function resolveRelativeSpecifier(rel: string, specifier: string): string | null
   return parts.join("/");
 }
 
+function isTypeOnlyModuleNode(node: ts.Node): boolean {
+  if (ts.isImportDeclaration(node)) {
+    const clause = node.importClause;
+    if (clause === undefined) return false;
+    if (clause.isTypeOnly) return true;
+    const bindings = clause.namedBindings;
+    return (
+      bindings !== undefined &&
+      ts.isNamedImports(bindings) &&
+      bindings.elements.length > 0 &&
+      bindings.elements.every((el) => el.isTypeOnly)
+    );
+  }
+  if (ts.isExportDeclaration(node)) {
+    if (node.isTypeOnly) return true;
+    const clause = node.exportClause;
+    return clause !== undefined && ts.isNamedExports(clause) && clause.elements.length > 0 && clause.elements.every((el) => el.isTypeOnly);
+  }
+  return false;
+}
+
 function checkPureCoreRuntime(ctx: LockCtx, node: ts.Node, specifier: string): void {
+  if (isTypeOnlyModuleNode(node)) return;
   const match = /^(?:packages|extensions)\/([^/]+)\/src\/[^/]+\.core\.ts$/.exec(ctx.rel);
   if (match === null || match[1] === "runtime") return;
   const resolved = resolveRelativeSpecifier(ctx.rel, specifier);
@@ -95,7 +113,7 @@ function checkDeepEngineImport(ctx: LockCtx, node: ts.Node, specifier: string): 
     ctx.rel,
     node,
     "no-raw-sqlite-store-leak",
-    `deep engine import '${specifier}' forbidden outside packages/engine; use the sealed @capcli/engine surface (withReadonlyViewDb/withTableOwnerDb)`,
+    `deep engine import '${specifier}' forbidden outside packages/engine; use the sealed @capcli/engine surface (withReadonlyViewDb)`,
     ctx.issues,
   );
 }
@@ -209,7 +227,7 @@ function checkStoreMemberAccess(ctx: LockCtx, node: ts.Node): void {
     ctx.rel,
     node,
     "no-raw-sqlite-store-leak",
-    `'store.${member.name}' forbidden outside packages/engine; use withReadonlyViewDb/withTableOwnerDb`,
+    `'store.${member.name}' forbidden outside packages/engine; use withReadonlyViewDb`,
     ctx.issues,
   );
 }
@@ -397,7 +415,7 @@ export function checkContraLocks(entries: readonly SourceEntry[], checker: ts.Ty
   const ipcMethods = collectIpcMethods(entries, checker);
   if (ipcMethods.size === 0) {
     issues.push({
-      file: "packages/protocol/src/ipc.types.ts",
+      file: "packages/protocol/src/protocol.types.ts",
       line: 1,
       col: 1,
       rule: "no-untyped-ipc-dispatch",

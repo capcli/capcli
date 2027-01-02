@@ -1,77 +1,32 @@
-import { canonicalizeJcs, cmpLex, decodeUtf8, fromEntries, hmacSha256HexPure, utf8Bytes } from "@capcli/protocol";
-import type { JcsObject, SchemaNode } from "@capcli/protocol";
+import { canonicalizeJcs, cmpLex, concatBytes, decodeUtf8, hasOwn, hexOfBytesCore, utf8Bytes } from "@capcli/protocol";
+import type { JcsObject } from "@capcli/protocol";
 import type { BundleCellSchema, BundleSchema, BundleViewSchema } from "@capcli/protocol";
-import { nowMs, randomBytes } from "@capcli/runtime";
+import { decodeHex, hmacSha256Hex, nowMs, randomBytes } from "@capcli/runtime";
 import { jsonCodec } from "./codec-json.core.js";
 import { jsonlCodec } from "./codec-jsonl.core.js";
 import { toonCodec } from "./codec-toon.core.js";
 import { yamlCodec } from "./codec-yaml.core.js";
-import { NFS3ERR_IO, NFS3ERR_ISDIR, NFS3ERR_NOENT, NFS3ERR_NOTDIR, NFS3ERR_STALE } from "./errno.core.js";
+import { lenientCodecOptions } from "./codec.core.js";
+import { NFS3ERR_IO, NFS3ERR_ISDIR, NFS3ERR_NOENT, NFS3ERR_NOTDIR, NFS3ERR_STALE, fsStatusError } from "./errno.core.js";
 import type { FsStateIndex, IndexRow } from "./index-state.wire.js";
 import { isRwMount, validateMountConfig } from "./mount-config.core.js";
 import type { MountConfig } from "./mount-config.core.js";
-import { ownValue } from "./schema.core.js";
-import { asTransportError } from "./transport.core.js";
-
-export class FsNamespaceError extends Error {
-  readonly nfsStatus: number;
-
-  constructor(nfsStatus: number, message: string) {
-    super(message);
-    this.name = "FsNamespaceError";
-    this.nfsStatus = nfsStatus;
-  }
-}
-
-export interface LastError {
-  readonly seq: number;
-  readonly code: string;
-  readonly exit_code: number;
-  readonly path: string;
-  readonly remedy: string;
-  readonly next_command: string;
-}
-
-export type CellFormat = "json" | "yaml";
-
-export interface FsNamespaceOptions {
-  readonly cellFormats?: Readonly<Record<string, CellFormat>> | undefined;
-  readonly startTimeMs?: number | undefined;
-  readonly mounts?: MountConfig | undefined;
-  readonly handleSecret?: string | undefined;
-}
-
-export interface WriteBufferStore {
-  bufferBytes(path: string): Uint8Array | undefined;
-  bufferNames(cellType: string): readonly string[];
-  onBaseline(node: FsNode): void;
-}
-
-export type NodeKind = "root" | "cell_dir" | "row_file" | "buffer_file" | "all_jsonl" | "all_toon" | "view_file" | "last_error";
-
-export interface FsNode {
-  readonly path: string;
-  readonly name: string;
-  readonly kind: NodeKind;
-  readonly isDir: boolean;
-  readonly cellType: string | undefined;
-  readonly partitionKey: string | undefined;
-  readonly viewId: string | undefined;
-  readonly format: CellFormat | undefined;
-}
-
-export interface FsNodeStat {
-  readonly node: FsNode;
-  readonly size: number;
-  readonly mode: number;
-  readonly nlink: number;
-  readonly fileid: bigint;
-  readonly fsid: bigint;
-  readonly mtimeSec: number;
-  readonly mtimeNsec: number;
-  readonly change: bigint;
-  readonly handle: Uint8Array;
-}
+import {
+  cellFileNode,
+  cellSchemaNode,
+  decodePk,
+  encodePk,
+  evictOldest,
+  fnv1a64,
+  lastErrorNode,
+  nodeField,
+  requireField,
+  sortedNodes,
+  viewFileNode,
+  viewSchemaNode,
+} from "./namespace-nodes.core.js";
+import type { CellFormat, FsNamespaceOptions, FsNode, FsNodeStat, LastError, WriteBufferStore } from "./namespace-nodes.core.js";
+import { asFsDiagError } from "./transport.core.js";
 
 const FSID = 0x63617066n;
 const HANDLE_MAGIC = utf8Bytes("CFS2");
@@ -82,150 +37,10 @@ const MAX_VIEW_CACHE_ENTRIES = 128;
 const MAX_HASH_HANDLES = 4096;
 const MAX_HANDLE = 64;
 
-const sortedNodes = (entries: FsNode[]): readonly FsNode[] => entries.sort((a, b) => cmpLex(a.name, b.name));
-
-const requireField = <T>(value: T | undefined, message: string): T => {
-  if (value === undefined) throw new FsNamespaceError(NFS3ERR_STALE, message);
-  return value;
-};
-const nodeField = (value: string | undefined, field: string, path: string): string =>
-  requireField(value, `stale node ${path}: missing ${field}`);
-
-const lastErrorNode = (): FsNode => ({
-  path: "/.last_error",
-  name: ".last_error",
-  kind: "last_error",
-  isDir: false,
-  cellType: undefined,
-  partitionKey: undefined,
-  viewId: undefined,
-  format: undefined,
-});
-
-const viewFileNode = (path: string, name: string, viewId: string): FsNode => ({
-  path,
-  name,
-  kind: "view_file",
-  isDir: false,
-  cellType: undefined,
-  partitionKey: undefined,
-  viewId,
-  format: undefined,
-});
-
-const cellFileNode = (path: string, name: string, kind: "buffer_file" | "all_jsonl" | "all_toon", cellType: string): FsNode => ({
-  path,
-  name,
-  kind,
-  isDir: false,
-  cellType,
-  partitionKey: undefined,
-  viewId: undefined,
-  format: undefined,
-});
-
-const fnv1a64 = (text: string): bigint => {
-  let hash = 0xcbf29ce484222325n;
-  for (const byte of utf8Bytes(text)) {
-    hash ^= BigInt(byte);
-    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
-  }
-  return hash === 0n ? 1n : hash;
-};
-
-const concat = (parts: readonly Uint8Array[]): Uint8Array => {
-  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
-  return out;
-};
-
-const WINDOWS_RESERVED_STEMS: readonly string[] = Object.freeze([
-  "CON",
-  "PRN",
-  "AUX",
-  "NUL",
-  "CLOCK$",
-  ...Array.from({ length: 9 }, (_unused, index) => `COM${index + 1}`),
-  ...Array.from({ length: 9 }, (_unused, index) => `LPT${index + 1}`),
-]);
-
-export const isWindowsReservedStem = (stem: string): boolean => WINDOWS_RESERVED_STEMS.includes(stem.toUpperCase());
-
-export const encodePk = (pk: string): string => {
-  const escapeFirst = isWindowsReservedStem(pk);
-  let out = "";
-  let first = true;
-  for (const byte of utf8Bytes(pk)) {
-    const char = String.fromCharCode(byte);
-    const plain = /[a-z0-9_-]/.test(char) && !(first && escapeFirst);
-    out += plain ? char : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
-    first = false;
-  }
-  return out;
-};
-
-export const decodePk = (encoded: string): string | null => {
-  const bytes: number[] = [];
-  for (let index = 0; index < encoded.length; index += 1) {
-    const char = encoded.charAt(index);
-    if (char === "%") {
-      const hex = encoded.slice(index + 1, index + 3);
-      if (!/^[0-9A-Fa-f]{2}$/.test(hex)) return null;
-      bytes.push(Number.parseInt(hex, 16));
-      index += 2;
-    } else {
-      bytes.push(char.charCodeAt(0));
-    }
-  }
-  try {
-    return decodeUtf8(new Uint8Array(bytes));
-  } catch {
-    return null;
-  }
-};
-
-const lenient = { validate: (): readonly string[] => [] };
-const json = jsonCodec(lenient);
-const yaml = yamlCodec(lenient);
-const jsonl = jsonlCodec(lenient);
-const toon = toonCodec(lenient);
-
-const objectSchema = (properties: Readonly<Record<string, SchemaNode>>): SchemaNode => ({
-  kind: "object",
-  properties,
-  required: [],
-  additional_properties: false,
-  meta: {},
-});
-
-const primitiveSchema = (primitive: "string" | "int" | "number" | "boolean"): SchemaNode => ({ kind: "primitive", primitive, meta: {} });
-
-function cellSchemaNode(cell: BundleCellSchema, rows: readonly IndexRow[]): SchemaNode {
-  if (cell.state_schema !== null && cell.state_schema.kind === "object") return cell.state_schema;
-  const keys = new Set<string>();
-  for (const row of rows) {
-    if (typeof row.doc === "object" && row.doc !== null && !Array.isArray(row.doc)) for (const key of Object.keys(row.doc)) keys.add(key);
-  }
-  return objectSchema(fromEntries([...keys].sort().map((key): readonly [string, SchemaNode] => [key, { kind: "opaque", meta: {} }])));
-}
-
-function viewSchemaNode(view: BundleViewSchema): SchemaNode {
-  const visible = view.columns.filter(
-    (column) => column.field_class !== "secret" && column.field_class !== "noise" && column.field_class !== "volatile",
-  );
-  return objectSchema(
-    fromEntries(
-      visible.map((column): readonly [string, SchemaNode] => [
-        column.name,
-        column.type === "json" ? { kind: "opaque", meta: {} } : primitiveSchema(column.type),
-      ]),
-    ),
-  );
-}
+const json = jsonCodec(lenientCodecOptions);
+const yaml = yamlCodec(lenientCodecOptions);
+const jsonl = jsonlCodec(lenientCodecOptions);
+const toon = toonCodec(lenientCodecOptions);
 
 interface CachedContent {
   readonly change: bigint;
@@ -235,7 +50,7 @@ interface CachedContent {
 
 interface CachedViewContent extends CachedContent {
   readonly bundleSha: string | null;
-  readonly cursor: number;
+  readonly stamp: number;
 }
 
 export class FsNamespace {
@@ -259,8 +74,8 @@ export class FsNamespace {
     this.mounts = options.mounts ?? {};
     validateMountConfig(this.mounts, index.schema);
     if (options.handleSecret !== undefined && options.handleSecret.length < 32)
-      throw new FsNamespaceError(NFS3ERR_IO, "handleSecret must be at least 32 characters");
-    this.handleSecret = options.handleSecret ?? [...randomBytes(32)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+      throw fsStatusError(NFS3ERR_IO, "handleSecret must be at least 32 characters");
+    this.handleSecret = options.handleSecret ?? hexOfBytesCore(randomBytes(32));
     this.startSec = Math.floor((options.startTimeMs ?? nowMs()) / 1000);
   }
 
@@ -289,12 +104,14 @@ export class FsNamespace {
   }
 
   formatFor(cellType: string): CellFormat {
-    const mountFormat = ownValue(this.mounts, cellType)?.format;
+    const mountFormat = hasOwn(this.mounts, cellType) ? this.mounts[cellType]?.format : undefined;
     if (mountFormat !== undefined) return mountFormat;
-    const override = ownValue(this.cellFormats, cellType);
+    const override = hasOwn(this.cellFormats, cellType) ? this.cellFormats[cellType] : undefined;
     if (override !== undefined) return override;
-    const meta = ownValue(this.index.schema?.cells, cellType)?.meta;
-    const hint = ownValue(meta, "fs.format") ?? ownValue(meta, "fs");
+    const cells = this.index.schema?.cells;
+    const meta = cells !== undefined && hasOwn(cells, cellType) ? cells[cellType]?.meta : undefined;
+    const hint =
+      meta === undefined ? undefined : hasOwn(meta, "fs.format") ? meta["fs.format"] : hasOwn(meta, "fs") ? meta["fs"] : undefined;
     return hint === "yaml" ? "yaml" : "json";
   }
 
@@ -305,15 +122,11 @@ export class FsNamespace {
   }
 
   private handleMac(body: Uint8Array): Uint8Array {
-    const hexBody = [...body].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-    const macHex = hmacSha256HexPure(this.handleSecret, hexBody).slice(0, HANDLE_MAC_BYTES * 2);
-    const out = new Uint8Array(HANDLE_MAC_BYTES);
-    for (let index = 0; index < HANDLE_MAC_BYTES; index += 1) out[index] = Number.parseInt(macHex.slice(index * 2, index * 2 + 2), 16);
-    return out;
+    return decodeHex(hmacSha256Hex(this.handleSecret, hexOfBytesCore(body)).slice(0, HANDLE_MAC_BYTES * 2));
   }
 
   private signedHandle(body: Uint8Array): Uint8Array {
-    return concat([body, this.handleMac(body)]);
+    return concatBytes([body, this.handleMac(body)]);
   }
 
   handleForPath(path: string): Uint8Array {
@@ -321,18 +134,13 @@ export class FsNamespace {
       this.hashHandles.clear();
       this.hashHandleGeneration = this.index.generation;
     }
-    const body = concat([HANDLE_MAGIC, this.generationBytes(), utf8Bytes(path)]);
+    const body = concatBytes([HANDLE_MAGIC, this.generationBytes(), utf8Bytes(path)]);
     const handle = this.signedHandle(body);
     if (handle.length <= MAX_HANDLE) return handle;
-    const digestHex = hmacSha256HexPure(this.handleSecret, `path:${path}`).slice(0, 32);
-    if (!this.hashHandles.has(digestHex) && this.hashHandles.size >= MAX_HASH_HANDLES) {
-      const oldest = this.hashHandles.keys().next().value;
-      if (oldest !== undefined) this.hashHandles.delete(oldest);
-    }
+    const digestHex = hmacSha256Hex(this.handleSecret, `path:${path}`).slice(0, 32);
+    evictOldest(this.hashHandles, digestHex, MAX_HASH_HANDLES);
     this.hashHandles.set(digestHex, path);
-    const digest = new Uint8Array(16);
-    for (let index = 0; index < 16; index += 1) digest[index] = Number.parseInt(digestHex.slice(index * 2, index * 2 + 2), 16);
-    return this.signedHandle(concat([HANDLE_HASH_MAGIC, this.generationBytes(), digest]));
+    return this.signedHandle(concatBytes([HANDLE_HASH_MAGIC, this.generationBytes(), decodeHex(digestHex)]));
   }
 
   private handleMagicOf(body: Uint8Array): { readonly isHash: boolean; readonly magicLength: number } | null {
@@ -351,7 +159,7 @@ export class FsNamespace {
 
   private hashHandlePath(payload: Uint8Array): string | null {
     if (payload.length !== 16) return null;
-    const digestHex = [...payload].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    const digestHex = hexOfBytesCore(payload);
     const path = this.hashHandles.get(digestHex);
     if (path === undefined || this.hashHandleGeneration !== this.index.generation) return null;
     return path;
@@ -359,7 +167,7 @@ export class FsNamespace {
 
   pathForHandle(handle: Uint8Array): string {
     const stale = (): never => {
-      throw new FsNamespaceError(NFS3ERR_STALE, "stale or tampered file handle");
+      throw fsStatusError(NFS3ERR_STALE, "stale or tampered file handle");
     };
     if (handle.length < HANDLE_MAGIC.length + 4 + HANDLE_MAC_BYTES + 1 || handle.length > MAX_HANDLE) return stale();
     const body = handle.slice(0, handle.length - HANDLE_MAC_BYTES);
@@ -436,16 +244,16 @@ export class FsNamespace {
 
   private resolveRootEntry(path: string, name: string | undefined, schema: BundleSchema): FsNode | null {
     if (name === undefined) return null;
-    if (ownValue(schema.cells, name) !== undefined) return this.cellNode(name);
+    if (hasOwn(schema.cells, name)) return this.cellNode(name);
     if (!name.endsWith(".toon")) return null;
     const viewId = name.slice(0, -".toon".length);
-    if (ownValue(schema.views, viewId) === undefined) return null;
+    if (!hasOwn(schema.views, viewId)) return null;
     return viewFileNode(path, name, viewId);
   }
 
   private resolveCellEntry(path: string, cellType: string | undefined, name: string | undefined, schema: BundleSchema): FsNode | null {
     if (cellType === undefined || name === undefined) return null;
-    if (ownValue(schema.cells, cellType) === undefined) return null;
+    if (!hasOwn(schema.cells, cellType)) return null;
     if (name === "_all.jsonl") return cellFileNode(path, name, "all_jsonl", cellType);
     if (name === "_all.toon") return cellFileNode(path, name, "all_toon", cellType);
     if (this.writeStore?.bufferBytes(path) !== undefined) return cellFileNode(path, name, "buffer_file", cellType);
@@ -467,12 +275,12 @@ export class FsNamespace {
   resolveHandle(handle: Uint8Array): FsNode {
     const path = this.pathForHandle(handle);
     const node = this.resolvePath(path);
-    if (node === null) throw new FsNamespaceError(NFS3ERR_STALE, `stale file handle for ${path}`);
+    if (node === null) throw fsStatusError(NFS3ERR_STALE, `stale file handle for ${path}`);
     return node;
   }
 
   lookup(dir: FsNode, name: string): FsNode {
-    if (!dir.isDir) throw new FsNamespaceError(NFS3ERR_NOTDIR, `${dir.path} is not a directory`);
+    if (!dir.isDir) throw fsStatusError(NFS3ERR_NOTDIR, `${dir.path} is not a directory`);
     if (name === ".") return dir;
     if (name === "..") {
       if (dir.kind === "root") return dir;
@@ -480,12 +288,12 @@ export class FsNamespace {
     }
     const path = dir.path === "/" ? `/${name}` : `${dir.path}/${name}`;
     const node = this.resolvePath(path);
-    if (node === null) throw new FsNamespaceError(NFS3ERR_NOENT, `no such entry: ${path}`);
+    if (node === null) throw fsStatusError(NFS3ERR_NOENT, `no such entry: ${path}`);
     return node;
   }
 
   list(dir: FsNode): readonly FsNode[] {
-    if (!dir.isDir) throw new FsNamespaceError(NFS3ERR_NOTDIR, `${dir.path} is not a directory`);
+    if (!dir.isDir) throw fsStatusError(NFS3ERR_NOTDIR, `${dir.path} is not a directory`);
     if (dir.kind === "root") return this.listRoot();
     if (dir.kind === "cell_dir" && dir.cellType !== undefined) return this.listCellDir(dir, dir.cellType);
     return [];
@@ -582,11 +390,13 @@ export class FsNamespace {
   }
 
   private cellSchemaFor(cellType: string): BundleCellSchema {
-    return requireField(ownValue(this.index.schema?.cells, cellType), `stale cell ${cellType}`);
+    const cells = this.index.schema?.cells;
+    return requireField(cells !== undefined && hasOwn(cells, cellType) ? cells[cellType] : undefined, `stale cell ${cellType}`);
   }
 
   private viewSchemaFor(viewId: string): BundleViewSchema {
-    return requireField(ownValue(this.index.schema?.views, viewId), `stale view ${viewId}`);
+    const views = this.index.schema?.views;
+    return requireField(views !== undefined && hasOwn(views, viewId) ? views[viewId] : undefined, `stale view ${viewId}`);
   }
 
   private encodeRow(cellType: string, row: IndexRow): Uint8Array {
@@ -607,14 +417,12 @@ export class FsNamespace {
   }
 
   async readContent(node: FsNode): Promise<Uint8Array> {
-    const buffered = this.writeStore?.bufferBytes(node.path);
-    const bytes = await this.contentBytes(node);
-    if (node.kind === "row_file" && buffered === undefined) this.writeStore?.onBaseline(node);
-    return bytes;
+    if (node.kind === "row_file" || node.kind === "buffer_file") this.writeStore?.onBaseline(node);
+    return this.contentBytes(node);
   }
 
   private async contentBytes(node: FsNode): Promise<Uint8Array> {
-    if (node.isDir) throw new FsNamespaceError(NFS3ERR_ISDIR, `${node.path} is a directory`);
+    if (node.isDir) throw fsStatusError(NFS3ERR_ISDIR, `${node.path} is a directory`);
     if (node.kind === "buffer_file") return this.writeStore?.bufferBytes(node.path) ?? new Uint8Array(0);
     const buffered = this.writeStore?.bufferBytes(node.path);
     if (buffered !== undefined) return buffered;
@@ -627,7 +435,7 @@ export class FsNamespace {
     try {
       return await this.index.queryView(viewId);
     } catch (error) {
-      const transport = asTransportError(error);
+      const transport = asFsDiagError(error);
       this.setLastError({
         code: transport.code,
         exit_code: 5,
@@ -635,7 +443,7 @@ export class FsNamespace {
         remedy: transport.remedy ?? transport.message,
         next_command: `capcli query ${viewId}`,
       });
-      throw new FsNamespaceError(NFS3ERR_IO, `view query failed for ${viewId}: ${transport.message}`);
+      throw fsStatusError(NFS3ERR_IO, `view query failed for ${viewId}: ${transport.message}`);
     }
   }
 
@@ -645,24 +453,21 @@ export class FsNamespace {
     if (
       cached !== undefined &&
       cached.bundleSha === this.index.bundleSha256 &&
-      cached.cursor === this.index.cursor &&
+      cached.stamp === this.index.viewStamp(viewId) &&
       cached.generation === this.index.generation
     )
       return cached.bytes;
-    const cursorAtQuery = this.index.cursor;
+    const stampAtQuery = this.index.viewStamp(viewId);
     const generationAtQuery = this.index.generation;
     const rows = await this.queryViewRows(node, viewId);
     const bytes = toon.encode(rows, viewSchemaNode(this.viewSchemaFor(viewId)));
-    if (!this.viewCache.has(viewId) && this.viewCache.size >= MAX_VIEW_CACHE_ENTRIES) {
-      const oldest = this.viewCache.keys().next().value;
-      if (oldest !== undefined) this.viewCache.delete(oldest);
-    }
+    evictOldest(this.viewCache, viewId, MAX_VIEW_CACHE_ENTRIES);
     this.viewCache.set(viewId, {
       change: this.changeFor(node),
       generation: generationAtQuery,
       bytes,
       bundleSha: this.index.bundleSha256,
-      cursor: cursorAtQuery,
+      stamp: stampAtQuery,
     });
     return bytes;
   }
@@ -671,12 +476,12 @@ export class FsNamespace {
     if (node.kind === "row_file") {
       const cellType = nodeField(node.cellType, "cellType", node.path);
       const row = this.rowForNode(node);
-      if (row === undefined || row.doc === null) throw new FsNamespaceError(NFS3ERR_STALE, `stale row file ${node.path}`);
+      if (row === undefined || row.doc === null) throw fsStatusError(NFS3ERR_STALE, `stale row file ${node.path}`);
       return this.encodeRow(cellType, row);
     }
     if (node.kind === "all_jsonl" || node.kind === "all_toon")
       return this.encodeAll(nodeField(node.cellType, "cellType", node.path), node.kind);
-    throw new FsNamespaceError(NFS3ERR_STALE, `stale node ${node.path}`);
+    throw fsStatusError(NFS3ERR_STALE, `stale node ${node.path}`);
   }
 
   private readCachedContent(node: FsNode): Uint8Array {
@@ -684,10 +489,7 @@ export class FsNamespace {
     const cached = this.contentCache.get(node.path);
     if (cached !== undefined && cached.change === change && cached.generation === this.index.generation) return cached.bytes;
     const bytes = this.encodeNodeContent(node);
-    if (!this.contentCache.has(node.path) && this.contentCache.size >= MAX_CONTENT_CACHE_ENTRIES) {
-      const oldest = this.contentCache.keys().next().value;
-      if (oldest !== undefined) this.contentCache.delete(oldest);
-    }
+    evictOldest(this.contentCache, node.path, MAX_CONTENT_CACHE_ENTRIES);
     this.contentCache.set(node.path, { change, generation: this.index.generation, bytes });
     return bytes;
   }
@@ -723,7 +525,7 @@ export class FsNamespace {
   private cachedViewSize(node: FsNode): number {
     if (node.viewId === undefined) return 0;
     const cached = this.viewCache.get(node.viewId);
-    if (cached === undefined || cached.cursor !== this.index.cursor || cached.generation !== this.index.generation) return 0;
+    if (cached === undefined || cached.stamp !== this.index.viewStamp(node.viewId) || cached.generation !== this.index.generation) return 0;
     return cached.bytes.length;
   }
 

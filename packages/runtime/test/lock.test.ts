@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
-import { withSqliteRebuildLock } from "../src/compose.wire.js";
 import { type PosixLockLib, type WindowsLockLib, acquireExclusiveFileLock, assertLockFfiAbiSupported } from "../src/lock.adapter.js";
 
 const IS_WIN32 = process.platform === "win32";
@@ -197,28 +196,12 @@ describe("real posix lock", () => {
   });
 });
 
-describe("ffi abi guard and async rebuild lock", () => {
+describe("ffi abi guard", () => {
   test("unsupported pointer-width ABI fails typed before any lock attempt", () => {
     const lockPath = join(root, "abi", "capcli.lock");
     expect(thrownCode(() => assertLockFfiAbiSupported("ia32", lockPath))).toBe(DiagCode.E_SANDBOX_UNAVAILABLE);
     expect(thrownCode(() => acquireExclusiveFileLock(lockPath, { platform: "win32", arch: "ia32" }))).toBe(DiagCode.E_SANDBOX_UNAVAILABLE);
     assertLockFfiAbiSupported("x64", lockPath);
     assertLockFfiAbiSupported("arm64", lockPath);
-  });
-
-  test("withSqliteRebuildLock waits asynchronously without blocking the event loop", async () => {
-    if (IS_WIN32) return;
-    const dbPath = join(root, "rebuild", "cache.db");
-    const held = acquireExclusiveFileLock(`${dbPath}.rebuild.lock`);
-    let timerFired = false;
-    const timer = setTimeout(() => {
-      timerFired = true;
-    }, 30);
-    const pending = withSqliteRebuildLock(dbPath, async () => "rebuilt");
-    await new Promise((resolveWait) => setTimeout(resolveWait, 120));
-    expect(timerFired).toBe(true);
-    held.release();
-    expect(await pending).toBe("rebuilt");
-    clearTimeout(timer);
   });
 });

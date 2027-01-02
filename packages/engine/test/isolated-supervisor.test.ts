@@ -2,12 +2,11 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createKernelBus } from "../src/bus-router.wire.js";
 import type { EmbeddedServerHandler, KernelBusHandler } from "../src/bus.core.js";
-import { envForServerKind, spawnPolicyForServerKind } from "../src/server-launch.core.js";
-import { startServerSupervisor } from "../src/server-launch.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
+import { envForServerKind, spawnPolicyForServerKind } from "../src/bus.core.js";
+import { createKernelBus } from "../src/bus.wire.js";
+import { startServerSupervisor } from "../src/bus.wire.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 
 const roots: string[] = [];
 afterAll(() => {

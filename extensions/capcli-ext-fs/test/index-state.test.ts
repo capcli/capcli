@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { isPlainRecord } from "@capcli/protocol";
 import type { BundleCellSchema, JcsObject, SchemaNode } from "@capcli/protocol";
+import { FsDiagError } from "../src/errno.core.js";
 import { FsStateIndex } from "../src/index-state.wire.js";
 import { createRpcInvoker } from "../src/rpc-client.wire.js";
 import { decodeBundleSchema, projectDoc } from "../src/schema.core.js";
-import { FsTransportError } from "../src/transport.core.js";
-import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
+import type { RpcInvoker, RpcVerb } from "../src/transport.core.js";
 
 type Handler = (payload: JcsObject) => unknown;
 
@@ -29,7 +29,7 @@ class FakeInvoker implements RpcInvoker {
     this.calls.push({ verb, payload });
     const queue = this.handlers.get(verb);
     const handler = queue !== undefined && queue.length > 1 ? queue.shift() : queue?.[0];
-    if (handler === undefined) throw new FsTransportError("E_IO_UPSTREAM", `no fake handler for ${verb}`);
+    if (handler === undefined) throw new FsDiagError("E_IO_UPSTREAM", `no fake handler for ${verb}`);
     return handler(payload);
   }
 
@@ -289,7 +289,7 @@ describe("bundle.schema decode and projection", () => {
   });
 
   test("rejects malformed payloads with typed errors", () => {
-    expect(() => decodeBundleSchema({ bundle_sha256: null, cells: {}, views: {}, resources: {} })).toThrow(FsTransportError);
+    expect(() => decodeBundleSchema({ bundle_sha256: null, cells: {}, views: {}, resources: {} })).toThrow(FsDiagError);
     expect(() => decodeBundleSchema({ bundle_sha256: null, cells: { x: { schema_ver: 1 } }, views: {} })).toThrow(/decode failed/);
     const bad = bundleSchema();
     const cells = isPlainRecord(bad) ? bad["cells"] : undefined;
@@ -312,12 +312,12 @@ describe("state index bootstrap and tail", () => {
       .on("log.snapshot", (payload) =>
         payload["after_key"] === undefined
           ? snapshotPage([row({ partition_key: "acct_1", commit_seq: 8 })], 10, true, "cursor-2")
-          : snapshotPage([row({ partition_key: "acct_2", commit_seq: 9 })], 12),
+          : snapshotPage([row({ partition_key: "acct_2", commit_seq: 9 })], 10),
       )
       .on("log.tail", () =>
         tailBatch([row({ partition_key: "acct_2", state_epoch: 2, commit_seq: 11, post_state: { id: "acct_2", name: "Grace" } })], 11),
       );
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     const result = await index.bootstrap();
     expect(result.cursor).toBe(11);
     expect(fake.callsFor("log.snapshot")).toEqual([
@@ -340,7 +340,7 @@ describe("state index bootstrap and tail", () => {
         14,
       ),
     );
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "New" });
     expect(index.expectedEpochFor("buyer", "acct_1")).toBe(2);
@@ -351,7 +351,7 @@ describe("state index bootstrap and tail", () => {
     const fake = baseFake().replace("log.tail", () =>
       tailBatch([row({ state_epoch: 2, commit_seq: 11, post_state: { id: "acct_1", name: "Updated" } })], 11),
     );
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Updated" });
     expect(index.expectedEpochFor("buyer", "acct_1")).toBe(2);
@@ -361,7 +361,7 @@ describe("state index bootstrap and tail", () => {
     const fake = baseFake().replace("log.tail", () =>
       tailBatch([row({ state_epoch: 2, commit_seq: 12, deleted_at: 5000, post_state: null })], 12),
     );
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     const tombstone = index.get("buyer", "acct_1");
     expect(tombstone?.doc).toBeNull();
@@ -384,7 +384,7 @@ describe("state index bootstrap and tail", () => {
       )
       .on("log.tail", () => tailBatch([row({ state_epoch: 3, commit_seq: 13, deleted_at: 5000, post_state: null })], 13))
       .on("log.tail", () => tailBatch([row({ state_epoch: 4, commit_seq: 14, post_state: { id: "acct_1", name: "Reborn" } })], 14));
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     expect(index.expectedEpochFor("buyer", "acct_2")).toBe(1);
     expect(index.expectedEpochFor("buyer", "acct_1")).toBe(2);
@@ -401,7 +401,7 @@ describe("state index bootstrap and tail", () => {
     const fake = baseFake()
       .replace("log.tail", () => tailBatch([row({ state_epoch: 2, commit_seq: 11, deleted_at: null, post_state: null })], 11))
       .on("log.tail", () => tailBatch([row({ state_epoch: 3, commit_seq: 12, post_state: { id: "acct_1", name: "Back" } })], 12));
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     const orphan = index.get("buyer", "acct_1");
     expect(orphan?.doc).toBeNull();
@@ -423,7 +423,7 @@ describe("state index bootstrap and tail", () => {
         snapshotPage([row(), row({ partition_key: "orphan_1", state_epoch: 4, post_state: null, deleted_at: null })], 10),
       )
       .on("log.tail", () => tailBatch([], 10));
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     expect(index.get("buyer", "orphan_1")?.orphan).toBe(true);
     expect(index.get("buyer", "orphan_1")?.deletedAt).toBeNull();
@@ -438,7 +438,7 @@ describe("state index bootstrap and tail", () => {
         snapshotPage([row(), row({ cell_type: "ghost", partition_key: "g1", post_state: null, deleted_at: null })], 10),
       )
       .on("log.tail", () => tailBatch([], 10));
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     expect(index.get("ghost", "g1")).toBeUndefined();
     expect(index.expectedEpochFor("ghost", "g1")).toBe(0);
@@ -450,7 +450,7 @@ describe("state index bootstrap and tail", () => {
       .replace("log.tail", () => tailBatch([row({ state_epoch: 2, commit_seq: 11, taint: "untrusted", post_state: null })], 11))
       .on("log.tail", () => tailBatch([row({ state_epoch: 2, commit_seq: 12, post_state: { id: "acct_1", name: "StaleClean" } })], 12))
       .on("log.tail", () => tailBatch([row({ state_epoch: 3, commit_seq: 13, post_state: { id: "acct_1", name: "Back" } })], 13));
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     expect(index.get("buyer", "acct_1")?.doc).toBeNull();
     expect(index.get("buyer", "acct_1")?.evicted).toBe(true);
@@ -466,16 +466,16 @@ describe("state index bootstrap and tail", () => {
     const fake = new FakeInvoker()
       .on("bundle.schema", () => bundleSchema())
       .on("log.snapshot", () => {
-        throw new FsTransportError("E_PERMISSION_DENIED", "log.snapshot requires the view:journal right");
+        throw new FsDiagError("E_PERMISSION_DENIED", "log.snapshot requires the view:journal right");
       });
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await expect(index.bootstrap()).rejects.toMatchObject({ code: "E_PERMISSION_DENIED" });
     expect(fake.callsFor("log.snapshot")).toHaveLength(1);
 
     const fake2 = baseFake().replace("log.tail", () => {
-      throw new FsTransportError("E_SCOPE_DENIED", "scope denied");
+      throw new FsDiagError("E_SCOPE_DENIED", "scope denied");
     });
-    const index2 = new FsStateIndex(fake2, { scopeKey: "tenant_a" });
+    const index2 = new FsStateIndex(fake2, { scope_key: "tenant_a" });
     await expect(index2.bootstrap()).rejects.toMatchObject({ code: "E_SCOPE_DENIED" });
     expect(fake2.callsFor("log.tail")).toHaveLength(1);
   });
@@ -521,7 +521,7 @@ describe("rebuild and views", () => {
             )
           : tailBatch([], 20);
       });
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     expect(index.generation).toBe(1);
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Old" });
@@ -547,7 +547,7 @@ describe("rebuild and views", () => {
       .on("bundle.schema", () => bundleSchema())
       .on("log.snapshot", () => {
         snapshotCalls += 1;
-        if (snapshotCalls > 1) throw new FsTransportError("E_IO_UPSTREAM", "snapshot down");
+        if (snapshotCalls > 1) throw new FsDiagError("E_IO_UPSTREAM", "snapshot down");
         return snapshotPage([row()], 10);
       })
       .on("log.tail", () => {
@@ -569,7 +569,7 @@ describe("rebuild and views", () => {
             )
           : tailBatch([], 10);
       });
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     expect(index.generation).toBe(1);
     armed = true;
@@ -612,9 +612,9 @@ describe("rebuild and views", () => {
             ],
             15,
           );
-        throw new FsTransportError("E_IO_UPSTREAM", "fresh tail down");
+        throw new FsDiagError("E_IO_UPSTREAM", "fresh tail down");
       });
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     await expect(index.syncOnce()).rejects.toMatchObject({ code: "E_IO_UPSTREAM" });
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Old" });
@@ -662,7 +662,7 @@ describe("rebuild and views", () => {
         }
         return tailBatch([], 20);
       });
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     const first = index.syncOnce();
     const second = index.syncOnce();
@@ -693,10 +693,10 @@ describe("rebuild and views", () => {
       })
       .on("log.tail", () => {
         tailCalls += 1;
-        if (tailCalls === 2) throw new FsTransportError("E_CURSOR_EXPIRED", "cursor expired");
+        if (tailCalls === 2) throw new FsDiagError("E_CURSOR_EXPIRED", "cursor expired");
         return tailBatch([], tailCalls === 1 ? 10 : 20);
       });
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     const result = await index.syncOnce();
     expect(result.rebuilt).toBe(true);
@@ -737,7 +737,7 @@ describe("rebuild and views", () => {
         queryCalls += 1;
         return [{ id: "acct_1", name: "Ada", secret_key: "shh", noise_ts: 7, extra: "drop" }];
       });
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     const first = await index.queryView("buyer_queue", { min_rank: 1 });
     expect(first).toEqual([{ id: "acct_1", name: "Ada" }]);
@@ -768,7 +768,7 @@ describe("rebuild and views", () => {
         queryCalls += 1;
         return [{ id: "acct_1", name: queryCalls === 1 ? "Ada" : "Grace", secret_key: "shh" }];
       });
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     expect(await index.queryView("buyer_queue")).toEqual([{ id: "acct_1", name: "Ada" }]);
     expect(await index.queryView("buyer_queue")).toEqual([{ id: "acct_1", name: "Ada" }]);
@@ -777,6 +777,32 @@ describe("rebuild and views", () => {
     const synced = await index.syncOnce();
     expect(synced.applied).toBe(1);
     expect(index.bundleSha256).toBe("a".repeat(64));
+    expect(await index.queryView("buyer_queue")).toEqual([{ id: "acct_1", name: "Grace" }]);
+    expect(queryCalls).toBe(2);
+  });
+
+  test("view cache survives unrelated cell writes, invalidates on key_cell writes", async () => {
+    let queryCalls = 0;
+    let tailStep = 0;
+    const fake = baseFake()
+      .replace("log.tail", () => {
+        tailStep += 1;
+        if (tailStep === 1) return tailBatch([], 10);
+        if (tailStep === 2) return tailBatch([row({ cell_type: "other", partition_key: "x_1", commit_seq: 11 })], 11);
+        return tailBatch([row({ state_epoch: 2, commit_seq: 12, post_state: { id: "acct_1", name: "Grace" } })], 12);
+      })
+      .on("query", () => {
+        queryCalls += 1;
+        return [{ id: "acct_1", name: queryCalls === 1 ? "Ada" : "Grace" }];
+      });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
+    await index.bootstrap();
+    expect(await index.queryView("buyer_queue")).toEqual([{ id: "acct_1", name: "Ada" }]);
+    await index.syncOnce();
+    expect(index.cursor).toBe(11);
+    expect(await index.queryView("buyer_queue")).toEqual([{ id: "acct_1", name: "Ada" }]);
+    expect(queryCalls).toBe(1);
+    await index.syncOnce();
     expect(await index.queryView("buyer_queue")).toEqual([{ id: "acct_1", name: "Grace" }]);
     expect(queryCalls).toBe(2);
   });
@@ -794,7 +820,7 @@ describe("rebuild and views", () => {
         cleared = true;
       },
     };
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a", timer, pollIntervalMs: 250 });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a", timer, pollIntervalMs: 250 });
     await index.bootstrap();
     const tailBefore = fake.callsFor("log.tail").length;
     index.start();
@@ -823,7 +849,7 @@ describe("scope, race, and pagination guards", () => {
       .on("log.tail", () =>
         tailBatch([row({ scope_key: "tenant_b", state_epoch: 10, commit_seq: 11, post_state: { id: "acct_1", name: "Theirs2" } })], 11),
       );
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Mine" });
     expect(index.expectedEpochFor("buyer", "acct_1")).toBe(1);
@@ -849,7 +875,7 @@ describe("scope, race, and pagination guards", () => {
         );
       })
       .on("log.tail", () => tailBatch([], 10));
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
     expect(index.bundleSha256).toBe("b".repeat(64));
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Settled" });
@@ -857,18 +883,53 @@ describe("scope, race, and pagination guards", () => {
   });
 
   test("repeated snapshot cursor fails instead of looping", async () => {
+    let calls = 0;
     const fake = new FakeInvoker()
       .on("bundle.schema", () => bundleSchema())
-      .on("log.snapshot", () => snapshotPage([row()], 10, true, "same-cursor"))
+      .on("log.snapshot", () => {
+        calls += 1;
+        return snapshotPage([row({ partition_key: `acct_${calls}` })], 10, true, "same-cursor");
+      })
       .on("log.tail", () => tailBatch([], 10));
-    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
-    await expect(index.bootstrap()).rejects.toThrow(/no progress/);
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
+    await expect(index.bootstrap()).rejects.toThrow(/progressing next_cursor/);
+    expect(calls).toBe(6);
   });
 
-  test("scopeKey is required and pollIntervalMs zero rejects", () => {
+  test("later snapshot page seq drift and duplicate entries expire the cursor", async () => {
+    const drift = new FakeInvoker()
+      .on("bundle.schema", () => bundleSchema())
+      .on("log.snapshot", (payload) =>
+        payload["after_key"] === undefined
+          ? snapshotPage([row({ partition_key: "acct_1" })], 10, true, "cursor-2")
+          : snapshotPage([row({ partition_key: "acct_2" })], 12),
+      )
+      .on("log.tail", () => tailBatch([], 10));
+    await expect(new FsStateIndex(drift, { scope_key: "tenant_a" }).bootstrap()).rejects.toMatchObject({ code: "E_CURSOR_EXPIRED" });
+    const duplicate = new FakeInvoker()
+      .on("bundle.schema", () => bundleSchema())
+      .on("log.snapshot", (payload) =>
+        payload["after_key"] === undefined ? snapshotPage([row()], 10, true, "cursor-2") : snapshotPage([row()], 10),
+      )
+      .on("log.tail", () => tailBatch([], 10));
+    await expect(new FsStateIndex(duplicate, { scope_key: "tenant_a" }).bootstrap()).rejects.toMatchObject({ code: "E_CURSOR_EXPIRED" });
+  });
+
+  test("row ceiling bounds the index and fails closed", async () => {
+    const fake = new FakeInvoker()
+      .on("bundle.schema", () => bundleSchema())
+      .on("log.snapshot", () => snapshotPage([row({ partition_key: "acct_1" }), row({ partition_key: "acct_2" })], 10))
+      .on("log.tail", () => tailBatch([], 10));
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a", maxRows: 1 });
+    await expect(index.bootstrap()).rejects.toMatchObject({ code: "E_CURSOR_EXPIRED" });
+    expect(index.rowCount).toBe(0);
+    expect(() => new FsStateIndex(fake, { scope_key: "tenant_a", maxRows: 0 })).toThrow(/maxRows/);
+  });
+
+  test("scope_key is required and pollIntervalMs zero rejects", () => {
     const fake = baseFake();
-    expect(() => new FsStateIndex(fake, { scopeKey: "" })).toThrow(/scopeKey is required/);
-    expect(() => new FsStateIndex(fake, { scopeKey: "tenant_a", pollIntervalMs: 0 })).toThrow(/pollIntervalMs/);
+    expect(() => new FsStateIndex(fake, { scope_key: "" })).toThrow(/scope_key is required/);
+    expect(() => new FsStateIndex(fake, { scope_key: "tenant_a", pollIntervalMs: 0 })).toThrow(/pollIntervalMs/);
   });
 
   test("schema names reject proto, reserved, and duplicate columns", () => {

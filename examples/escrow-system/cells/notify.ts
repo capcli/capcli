@@ -32,7 +32,7 @@ export const { manifest, handle, fixtures } = cell("notify")
       state: null,
       message: "topic.escrow_event",
       payload: { account_id: "acct_1", kind: "steward_approval_needed", gate_id: "g_1" },
-      expectEffects: [{ kind: "Io" }],
+      expect_effects: [{ kind: "Io" }],
     }),
   ])
   .build();

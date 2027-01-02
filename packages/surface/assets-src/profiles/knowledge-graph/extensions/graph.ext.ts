@@ -35,7 +35,7 @@ export default viewExtension("graph")
   })
   .lifecycle({
     open: createGraphStore,
-    onBatch: ({ handle, entries }) => {
+    on_batch: ({ handle, entries }) => {
       for (const entry of entries) {
         if (entry.kind !== "row") continue;
         if (entry.deleted_at !== null || entry.post_state === null) {
@@ -53,11 +53,11 @@ export default viewExtension("graph")
         }
       }
     },
-    onRebuild: ({ handle }) => {
+    on_rebuild: ({ handle }) => {
       handle.nodes.clear();
     },
-    onBundleChange: ({ change }) => (change.direction === "rollback" ? "rebuild" : "noop"),
-    onCheckpoint: () => {},
+    on_bundle_change: ({ change }) => (change.direction === "rollback" ? "rebuild" : "noop"),
+    on_checkpoint: () => {},
     shutdown: ({ handle }) => {
       handle.nodes.clear();
     },

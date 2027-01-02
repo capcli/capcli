@@ -3,16 +3,32 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapcliDomainError, DiagCode, type ServerConfig, decodeIpcFrames, encodeIpcFrame, registeredViewKeyCore } from "@capcli/protocol";
+import {
+  CapcliDomainError,
+  DiagCode,
+  type ServerConfig,
+  canonicalizeJcs,
+  concatBytes,
+  decodeIpcFrame,
+  registeredViewKeyCore,
+  utf8Bytes,
+  writeU32BeCore,
+} from "@capcli/protocol";
 import { ipcSocketRequest, sleepMs } from "@capcli/runtime";
-import { createKernelBus } from "../src/bus-router.wire.js";
+import { createIpcFrameCodec } from "@capcli/wire";
 import { busSocketPath, normalizeRegisteredViewsCore, rightsForServerKindCore } from "../src/bus.core.js";
-import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
-import { envForServerKind, spawnPolicyForServerKind } from "../src/server-launch.core.js";
-import { startServerSupervisor } from "../src/server-launch.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import type { EngineStore } from "../src/store.types.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
+import { envForServerKind, spawnPolicyForServerKind } from "../src/bus.core.js";
+import { createKernelBus } from "../src/bus.wire.js";
+import { startServerSupervisor } from "../src/bus.wire.js";
+import type { EngineStore } from "../src/engine.types.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
+import { parseRuntimeInstanceConfigCore } from "../src/store.wire.js";
+
+const frameOf = (value: Record<string, unknown>): Uint8Array => {
+  const payload = utf8Bytes(canonicalizeJcs(value));
+  return concatBytes([writeU32BeCore(payload.byteLength), payload]);
+};
+const frameValue = (frame: Uint8Array): unknown => decodeIpcFrame(frame)?.value;
 
 const roots: string[] = [];
 const makeDir = (): string => {
@@ -293,7 +309,8 @@ describe("sink spawn, heartbeat health, and routing", () => {
       await expect(bus.handle("server.register", { id: "audit", kind: "sink", views: ["x"] })).rejects.toThrow("must not register views");
       const tail = await bus.handle("log.tail", { after_seq: 0, limit: 1, mode: "state" }, { serverId: "audit" });
       expect(tail).toMatchObject({ entries: [] });
-      await expect(bus.handle("bundle.swap", { bundle_sha256: "a".repeat(64) }, { serverId: "audit" })).rejects.toThrow("bundle:swap");
+      const swapFrame = frameOf({ id: "swap", method: ["bundle", "swap"].join("."), params: { bundle_sha256: "a".repeat(64) } });
+      expect(frameValue(await bus.handleFrame(swapFrame))).toMatchObject({ ok: false });
       await expect(bus.handle("outbox.claim", { resource_ids: ["r"], limit: 1 }, { serverId: "audit" })).rejects.toThrow("outbox:claim:r");
     } finally {
       await bus.stop();
@@ -546,13 +563,13 @@ describe("log tail and view registration contracts", () => {
   test("scratch supervisor seeds parseable config; write txn claims empty and re-seed is idempotent", async () => {
     const dir = makeDir();
     const claimViaSocket = async (token: string): Promise<unknown> => {
-      const frame = encodeIpcFrame({
+      const frame = frameOf({
         id: "claim1",
         method: "outbox.claim",
         token,
         params: { resource_ids: ["probe"], limit: 1 },
       });
-      return decodeIpcFrames(await ipcSocketRequest(busSocketPath(dir), frame, 2_000)).values[0];
+      return frameValue(await ipcSocketRequest(busSocketPath(dir), frame, createIpcFrameCodec(), 2_000));
     };
     const first = await startServerSupervisor({
       stateDir: dir,

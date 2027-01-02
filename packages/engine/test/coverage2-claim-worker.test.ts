@@ -12,19 +12,21 @@ import {
   canonicalizeJcs,
 } from "@capcli/protocol";
 import type { RegistryJson } from "@capcli/protocol";
+import { claimDispatchBatch } from "../src/admit.wire.js";
+import type { EngineExecDeps, SqlViewQueryFn, SqlViewQueryInput } from "../src/engine.types.js";
+import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
+import { grantPermit } from "../src/permit.wire.js";
+import { withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
 import {
-  claimDispatchBatch,
+  cellWorkerPath,
   executeTurnPrefetches,
   redactPrefetchedViews,
   resolveFenceViewSha,
   resolveViewDefFromBundle,
-} from "../src/dispatch-claim.wire.js";
-import type { EngineExecDeps, SqlViewQueryFn, SqlViewQueryInput } from "../src/driver.types.js";
-import { grantPermit } from "../src/permit.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
-import { withReadonlyViewDb, withStoreDb } from "../src/store-txn.wire.js";
-import { initRuntimeMeta } from "../src/store.wire.js";
-import { cellWorkerPath, runColdCellWorker, spawnPreparedWorker, upcastFixtureInput } from "../src/worker.wire.js";
+  runColdCellWorker,
+  spawnPreparedWorker,
+  upcastFixtureInput,
+} from "../src/worker.wire.js";
 
 const makeDir = (): string => mkdtempSync(join(tmpdir(), "capcli-cov2cw-"));
 const cleanup = (dir: string): void => {

@@ -14,30 +14,29 @@ import type {
   ViewSpec,
 } from "@capcli/protocol";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, utf8Bytes } from "@capcli/protocol";
-import { enforceLibCeilingsCore, enforceModuleLibCeilingsCore } from "../src/ast-metrics.core.js";
 import { checkCellAstPurityCore } from "../src/ast-purity.core.js";
-import { parseTsSource } from "../src/ast-util.core.js";
-import { buildManifestSeedJsonCore, emitRegistryJsonCore, isRuntimeArchiveEntry } from "../src/bundle-seed.core.js";
-import { reproveBundleViewsCore } from "../src/bundle-views-reprove.core.js";
-import { emitContractsDtsCore } from "../src/contracts-dts.core.js";
+import { enforceLibCeilingsCore, enforceModuleLibCeilingsCore } from "../src/ast.core.js";
+import { parseTsSource } from "../src/ast.core.js";
+import { buildManifestSeedJsonCore, emitRegistryJsonCore, isRuntimeArchiveEntry } from "../src/bundle.core.js";
+import { assertBundleViewsCanonicalCore } from "../src/bundle.core.js";
+import { emitContractsDtsCore } from "../src/bundle.core.js";
 import { buildSemanticRiskCardCore, classifyBundleDiffCore } from "../src/diff.core.js";
+import { checkSafeRetireCore } from "../src/graph.core.js";
 import {
   buildModuleIndexCore,
   checkEntityPrefixCore,
   checkModuleExportsResolveCore,
   checkModuleScopeCore,
-  checkSelfDeclaredStampCore,
   classifyModulePathCore,
-  computeModuleDigestCore,
   deriveStampCore,
   isPrivateModuleEntityCore,
   moduleOwnerOfPathCore,
+  stampOfCore,
   visibilityOfCore,
 } from "../src/modules.core.js";
-import { checkSafeRetireCore } from "../src/safe-retire.core.js";
 import { proveViewEntryWithRefsCore } from "../src/sql-proof.core.js";
-import { readStagedSourceTexts } from "../src/staging.wire.js";
-import { verifySystemArchive } from "../src/verify-run.wire.js";
+import { computeModuleDigestCore, readStagedSourceTexts } from "../src/staging.wire.js";
+import { verifySystemArchive } from "../src/verify.wire.js";
 
 const KB: ModuleManifestEntry = {
   id: "kb",
@@ -164,12 +163,9 @@ describe("module path and visibility derivation", () => {
     expect(checkEntityPrefixCore(INDEX, "cell", "wf__job", "kb")[0]?.code).toBe(DiagCode.E_VERIFY_COMPILE);
     expect(checkEntityPrefixCore(INDEX, "cell", "kb__node", undefined)[0]?.code).toBe(DiagCode.E_VERIFY_SCOPE);
     expect(checkEntityPrefixCore(INDEX, "cell", "zz__thing", undefined)).toEqual([]);
-    expect(
-      checkSelfDeclaredStampCore("cell kb__secret", { module: "kb", visibility: "public" }, { module: "kb", visibility: "private" })[0]
-        ?.code,
-    ).toBe(DiagCode.E_VERIFY_COMPILE);
-    expect(checkSelfDeclaredStampCore("cell app", { module: "kb", visibility: "public" }, undefined).length).toBe(1);
-    expect(checkSelfDeclaredStampCore("cell kb__node", {}, { module: "kb", visibility: "public" })).toEqual([]);
+    expect(stampOfCore(INDEX, "cells", "kb__secret")).toEqual({ module: "kb", visibility: "private" });
+    expect(stampOfCore(INDEX, "cells", "app")).toBeUndefined();
+    expect(stampOfCore(INDEX, "cells", "kb__node")).toEqual({ module: "kb", visibility: "public" });
     expect(
       checkModuleExportsResolveCore(
         INDEX,
@@ -217,7 +213,7 @@ describe("registry module scope proof", () => {
           prefetch: { secret: { view_id: "kb__secrets" } },
         }),
       },
-      views: { kb__secrets: viewEntry({ module: "kb", visibility: "private", key_cell: "kb__secret" }) },
+      views: { kb__secrets: viewEntry({ key_cell: "kb__secret" }) },
       resources: {
         kb__vault: resourceEntry("kb__vault", {
           webhook: {
@@ -312,7 +308,7 @@ describe("module AST proof adversarial", () => {
     const sources = [
       "export const h = ({ ctx, payload }) => [ctx.send(payload.target, {})];\n",
       "export const h = ({ ctx, payload }) => [ctx.send(`kb__${payload.name}.go`, {})];\n",
-      "export const h = ({ ctx, payload }) => [ctx.awaitSend('kb__' + payload.name + '.go', {}, { replyTo: 'kb__node.done' })];\n",
+      "export const h = ({ ctx, payload }) => [ctx.awaitSend('kb__' + payload.name + '.go', {}, { reply_to: 'kb__node.done' })];\n",
       "export const h = ({ ctx: c, payload }) => [c.send(payload.target, {})];\n",
       "export const h = ({ ctx, payload }) => { const c = ctx; return [c.send(payload.target, {})]; };\n",
       "export const h = ({ ctx, payload }) => { const { send } = ctx; return [send(payload.target, {})]; };\n",
@@ -321,8 +317,8 @@ describe("module AST proof adversarial", () => {
       "export const h = ({ ctx, payload }) => [ctx[`send`](payload.target, {})];\n",
       "export const h = (arg) => [arg.ctx.send(arg.payload.target, {})];\n",
       "export const h = ({ ctx, payload }) => [ctx.io(payload.resource, 'echo', {}, 'kb__node.done')];\n",
-      "export const h = ({ ctx, payload }) => [ctx.awaitIo('kb__api', payload.op, {}, { replyTo: 'kb__node.done' })];\n",
-      "export const h = ({ ctx, payload }) => [ctx.send('kb__node.go', {}, { replyTo: payload.reply })];\n",
+      "export const h = ({ ctx, payload }) => [ctx.awaitIo('kb__api', payload.op, {}, { reply_to: 'kb__node.done' })];\n",
+      "export const h = ({ ctx, payload }) => [ctx.send('kb__node.go', {}, { reply_to: payload.reply })];\n",
     ];
     for (const source of sources) {
       expect(codes("modules/kb/cells/kb__node.ts", source, "kb")).toContain(DiagCode.E_VERIFY_AST);
@@ -405,14 +401,10 @@ describe("two-tier contracts", () => {
     cells: {
       app: cellEntry({ messages: { go: { schema: OBJ, require_clean: true } } }),
       kb__node: cellEntry({
-        module: "kb",
-        visibility: "public",
         messages: { create: { schema: OBJ, require_clean: true } },
         subscribes: { "topic.kb__events": { schema: OBJ, require_clean: false } },
       }),
       kb__secret: cellEntry({
-        module: "kb",
-        visibility: "private",
         messages: { record: { schema: OBJ, require_clean: true } },
       }),
       wf__hidden: cellEntry({
@@ -423,17 +415,15 @@ describe("two-tier contracts", () => {
       }),
     },
     views: {
-      kb__nodes: viewEntry({ module: "kb", visibility: "public" }),
-      kb__secrets: viewEntry({ module: "kb", visibility: "private" }),
-      wf__jobs: viewEntry({ module: "wf", visibility: "private" }),
+      kb__nodes: viewEntry({}),
+      kb__secrets: viewEntry({}),
+      wf__jobs: viewEntry({}),
     },
     resources: { kb__api: resourceEntry("kb__api"), kb__vault: resourceEntry("kb__vault"), api: resourceEntry("api") },
     external_views: {
       "kb__graph.impact": {
         provider: "kb__graph",
         view: "impact",
-        module: "kb",
-        visibility: "public",
         doc: "impact",
         taint_policy: "aggregate",
         params: OBJ,
@@ -443,8 +433,6 @@ describe("two-tier contracts", () => {
       "kb__graph.internal": {
         provider: "kb__graph",
         view: "internal",
-        module: "kb",
-        visibility: "private",
         doc: "internal",
         taint_policy: "aggregate",
         params: OBJ,
@@ -643,7 +631,7 @@ describe("sql view cell_type refs", () => {
     };
     let caught: CapcliDomainError | undefined;
     try {
-      reproveBundleViewsCore(bundle);
+      assertBundleViewsCanonicalCore(bundle);
     } catch (err) {
       if (err instanceof CapcliDomainError) caught = err;
     }
@@ -891,7 +879,7 @@ describe("module verify integration", () => {
     max_workers: 2,
   });
   const cellSource = (id: string, extra = ""): string =>
-    `import { cell, s } from "@capcli/sdk";\n${extra}export default cell("${id}").doc("${id} cell").partitioned("id").state(s.object({ id: s.string(), status: s.enum(["open"]) })).messages({ create: { schema: s.object({ id: s.string() }), require_clean: true, transitions: [["null", "open"], ["open", "open"]] } }).handlers({ create: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })] }).fixtures((f) => [f.turn({ name: "create", golden: true, state: null, message: "create", payload: { id: "x1" }, expectEffects: [{ kind: "Mutate" }] })]).build();\n`;
+    `import { cell, s } from "@capcli/sdk";\n${extra}export default cell("${id}").doc("${id} cell").partitioned("id").state(s.object({ id: s.string(), status: s.enum(["open"]) })).messages({ create: { schema: s.object({ id: s.string() }), require_clean: true, transitions: [["null", "open"], ["open", "open"]] } }).handlers({ create: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })] }).fixtures((f) => [f.turn({ name: "create", golden: true, state: null, message: "create", payload: { id: "x1" }, expect_effects: [{ kind: "Mutate" }] })]).build();\n`;
   const viewSql = (cellType: string): string =>
     `SELECT partition_key, scope_key, status FROM cells WHERE cell_type = '${cellType}' AND deleted_at IS NULL AND (:scope_key = '*' OR scope_key = :scope_key) AND (:cursor IS NULL OR partition_key > :cursor) ORDER BY partition_key ASC LIMIT :limit\n`;
   const resourceSource = (id: string, webhook = ""): string =>
@@ -905,9 +893,9 @@ describe("module verify integration", () => {
       'import { scenario } from "@capcli/sdk";\nexport default scenario("app_basic").scope("tenant_a").run(async (t) => { await t.emit("kb__node.create", { id: "n1" }); await t.drain(); });\n',
     "modules/kb/lib/helper.core.ts": 'export const kbNote = "kb";\n',
     "modules/kb/cells/kb__node.ts":
-      'import { cell, s } from "@capcli/sdk";\nimport { kbNote } from "../lib/helper.core.js";\nexport default cell("kb__node").doc("kb node").partitioned("id").state(s.object({ id: s.string(), status: s.enum(["open"]), note: s.string() })).rights(["emit:kb__secret.record"]).messages({ create: { schema: s.object({ id: s.string() }), require_clean: true, transitions: [["null", "open"], ["open", "open"]] } }).handlers({ create: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open", note: kbNote }), ctx.send("kb__secret.record", { id: payload.id })] }).fixtures((f) => [f.turn({ name: "create", golden: true, state: null, message: "create", payload: { id: "n1" }, expectEffects: [{ kind: "Mutate" }, { kind: "Send" }] })]).build();\n',
+      'import { cell, s } from "@capcli/sdk";\nimport { kbNote } from "../lib/helper.core.js";\nexport default cell("kb__node").doc("kb node").partitioned("id").state(s.object({ id: s.string(), status: s.enum(["open"]), note: s.string() })).rights(["emit:kb__secret.record"]).messages({ create: { schema: s.object({ id: s.string() }), require_clean: true, transitions: [["null", "open"], ["open", "open"]] } }).handlers({ create: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open", note: kbNote }), ctx.send("kb__secret.record", { id: payload.id })] }).fixtures((f) => [f.turn({ name: "create", golden: true, state: null, message: "create", payload: { id: "n1" }, expect_effects: [{ kind: "Mutate" }, { kind: "Send" }] })]).build();\n',
     "modules/kb/cells/kb__secret.ts":
-      'import { cell, s } from "@capcli/sdk";\nexport default cell("kb__secret").doc("kb secret").partitioned("id").state(s.object({ id: s.string(), status: s.enum(["open"]) })).messages({ record: { schema: s.object({ id: s.string() }), require_clean: true, transitions: [["null", "open"], ["open", "open"]] } }).subscribes({ "topic.kb__events": { schema: s.object({ id: s.string() }), require_clean: false, transitions: [["null", "open"], ["open", "open"]], handle: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })] } }).handlers({ record: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })] }).fixtures((f) => [f.turn({ name: "record", golden: true, state: null, message: "record", payload: { id: "s1" }, expectEffects: [{ kind: "Mutate" }] })]).build();\n',
+      'import { cell, s } from "@capcli/sdk";\nexport default cell("kb__secret").doc("kb secret").partitioned("id").state(s.object({ id: s.string(), status: s.enum(["open"]) })).messages({ record: { schema: s.object({ id: s.string() }), require_clean: true, transitions: [["null", "open"], ["open", "open"]] } }).subscribes({ "topic.kb__events": { schema: s.object({ id: s.string() }), require_clean: false, transitions: [["null", "open"], ["open", "open"]], handle: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })] } }).handlers({ record: ({ ctx, payload }) => [ctx.mutate({ id: payload.id, status: "open" })] }).fixtures((f) => [f.turn({ name: "record", golden: true, state: null, message: "record", payload: { id: "s1" }, expect_effects: [{ kind: "Mutate" }] })]).build();\n',
     "modules/kb/views/kb__nodes.sql": viewSql("kb__node"),
     "modules/kb/views/kb__secrets.sql": viewSql("kb__secret"),
     "modules/kb/resources/kb__api.ts": resourceSource("kb__api"),
@@ -993,10 +981,10 @@ describe("module verify integration", () => {
       expect(report.registry.cells["kb__secret"]?.visibility).toBe("private");
       expect(report.registry.cells["wf__hidden"]?.visibility).toBe("private");
       expect(report.registry.cells["app"]?.module).toBeUndefined();
-      expect(report.registry.views["kb__nodes"]?.visibility).toBe("public");
-      expect(report.registry.views["kb__secrets"]?.visibility).toBe("private");
-      expect(report.registry.external_views?.["kb__graph.impact"]?.visibility).toBe("public");
-      expect(report.registry.external_views?.["kb__graph.internal"]?.visibility).toBe("private");
+      expect(report.registry.modules?.find((m) => m.id === "kb")?.exports.views).toContain("kb__nodes");
+      expect(report.registry.modules?.find((m) => m.id === "kb")?.exports.views).not.toContain("kb__secrets");
+      expect(report.registry.modules?.find((m) => m.id === "kb")?.exports.external_views).toContain("kb__graph.impact");
+      expect(report.registry.modules?.find((m) => m.id === "kb")?.exports.external_views).not.toContain("kb__graph.internal");
       expect(report.contracts_dts).toContain('"kb__node.create"');
       expect(report.contracts_dts).not.toContain("kb__secret");
       expect(report.contracts_dts).not.toContain("kb__secrets");
@@ -1052,7 +1040,7 @@ describe("module verify integration", () => {
       const report = await verifySystemArchive(store, archiveOf({ ...workspaceFiles(), ...files }), {
         fast: true,
         slice: "kb",
-        worktreeDir,
+        worktree_dir: worktreeDir,
       });
       expect(report.ok).toBe(true);
       const contracts = await Bun.file(join(worktreeDir, "contracts.d.ts")).text();

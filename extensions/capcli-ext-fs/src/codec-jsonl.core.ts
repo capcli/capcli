@@ -1,7 +1,7 @@
 import { canonicalizeJcs, isArrayOf, parseJcs, utf8Bytes } from "@capcli/protocol";
 import type { SchemaNode } from "@capcli/protocol";
 import { assertValidValue, checkedDoc, decodeUtf8OrInvalid, invalid, notPermitted } from "./codec.core.js";
-import type { CodecOptions, FsCodec } from "./codec.types.js";
+import type { CodecOptions, FsCodec } from "./codec.core.js";
 import { deepEqualStrict } from "./conformance.core.js";
 
 export interface JsonlDiff<Doc> {

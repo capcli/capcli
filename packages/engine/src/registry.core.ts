@@ -1,69 +1,76 @@
 import {
   CELL_HANDLERS_SPEC,
   CELL_IDENTITY_SPEC,
+  type CellFixtureTurn,
   DELIVERY_MODES,
   DiagCode,
+  type Effect,
   type ExternalViewSpec,
   HTTP_METHODS,
+  type HmacFn,
   type JcsValue,
-  MODULE_FIELD_SPEC,
+  type ModuleFields,
   type ModuleManifestEntry,
   RESOURCE_AUTH_SPEC,
   type RegistryCellEntry,
-  type RegistryFixtureEntry,
   type RegistryJson,
   type RegistryViewParam,
   type ResourceOpSpec,
   type ResourceSpec,
   SYSTEM_MANIFEST_VERSION,
+  type SchemaNode,
+  type SecretLeakConfidence,
   VIEW_DEF_SPEC_BASE,
   type VaultRef,
   type ViewSpec,
   WEBHOOK_SCHEMES,
   type WebhookSpec,
-  assertBundleSha64,
+  assertSha256Hex,
   canonicalizeJcs,
-  createCapcliError,
   decodeCellFixtureCore,
   decodeCellSchemaCore,
   decodeExternalViewSpecCore,
   decodeFail,
   decodeIndexesCore,
-  decodeModuleFieldsOfCore,
   decodePrefetchCore,
   decodeSchemaMetaMapCore,
   decodeStruct,
   decodeTransitionsCore,
+  failCore,
   fromEntries,
   isArrayOf,
   isEndpointRef,
   isJcsObject,
+  isModuleIdQualifiedCore,
   isVaultRef,
+  mapValueWithSchemaCore,
   objectEntries,
+  objectFields,
+  objectValues,
   optField,
   optionalRecordSpecCore,
   parseJcs,
+  parseSignalTarget,
   parseSystemManifest,
   parseSystemModulesCore,
   registeredViewKeyCore,
-  sha256HexPure,
+  unwrapSchemaMeta,
   validateResourceSpec,
 } from "@capcli/protocol";
-import type { EngineStore } from "./store.types.js";
+import type { ClaimedTurnContext } from "./engine.types.js";
 
 const toVaultRef = (raw: string, label: string): VaultRef => {
-  if (!isVaultRef(raw)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${label} must be vault:// ref` });
+  if (!isVaultRef(raw)) failCore(DiagCode.E_CONTRACT_VIOLATION, `${label} must be vault:// ref`, "caller");
   return raw;
 };
 
 export function parseRegistryJsonCore(rawJson: string): RegistryJson {
   const parsed = parseJcs(rawJson);
-  if (!isJcsObject(parsed))
-    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "registry_json must be object", culprit: "engine" });
+  if (!isJcsObject(parsed)) failCore(DiagCode.E_SCHEMA_DRIFT, "registry_json must be object", "engine");
   const top = decodeStruct(
     parsed,
     {
-      bundle_sha256: { kind: "custom", decode: (value) => assertBundleSha64(typeof value === "string" ? value : "", "engine") },
+      bundle_sha256: { kind: "custom", decode: (value) => assertSha256Hex(typeof value === "string" ? value : "", "engine") },
       limits: { kind: "object" },
       blobs: { kind: "object" },
       cells: { kind: "object" },
@@ -81,7 +88,7 @@ export function parseRegistryJsonCore(rawJson: string): RegistryJson {
     top.external_views === undefined
       ? undefined
       : fromEntries(objectEntries(top.external_views).map(([id, spec]) => [id, decodeRegistryExternalView(id, spec)]));
-  assertRegistryModuleStampsCore(top.modules, cells, views, externalViews ?? {});
+  assertCellModuleStampsCore(top.modules, cells);
   return {
     bundle_sha256: top.bundle_sha256,
     limits: sys.limits,
@@ -94,73 +101,57 @@ export function parseRegistryJsonCore(rawJson: string): RegistryJson {
   };
 }
 
-type RegistryStampKind = "cells" | "views" | "external_views";
-
-const assertRegistryModuleStampsCore = (
+const assertCellModuleStampsCore = (
   modules: readonly ModuleManifestEntry[] | undefined,
   cells: Readonly<Record<string, RegistryCellEntry>>,
-  views: Readonly<Record<string, ViewSpec>>,
-  externalViews: Readonly<Record<string, ExternalViewSpec>>,
 ): void => {
   if (modules === undefined) return;
   const byId = new Map(modules.map((entry) => [entry.id, entry]));
-  const check = (
-    kind: RegistryStampKind,
-    entries: Readonly<Record<string, { readonly module?: string | undefined; readonly visibility?: string | undefined }>>,
-  ): void => {
-    for (const [id, entry] of objectEntries(entries)) {
-      if (entry.module === undefined) continue;
-      const declared = byId.get(entry.module);
-      if (declared === undefined)
-        throw createCapcliError({
-          code: DiagCode.E_CONTRACT_VIOLATION,
-          remedy: `registry ${kind} ${id} stamps module ${entry.module} absent from registry modules`,
-          culprit: "engine",
-        });
-      if ((entry.visibility === "public") !== declared.exports[kind].includes(id))
-        throw createCapcliError({
-          code: DiagCode.E_CONTRACT_VIOLATION,
-          remedy: `registry ${kind} ${id} visibility ${entry.visibility ?? "none"} contradicts registry modules.${entry.module}.exports.${kind}`,
-          culprit: "engine",
-        });
-    }
-  };
-  check("cells", cells);
-  check("views", views);
-  check("external_views", externalViews);
+  for (const [id, entry] of objectEntries(cells)) {
+    if (entry.module === undefined) continue;
+    const declared = byId.get(entry.module);
+    if (declared === undefined)
+      failCore(DiagCode.E_CONTRACT_VIOLATION, `registry cells ${id} stamps module ${entry.module} absent from registry modules`, "engine");
+    if ((entry.visibility === "public") !== declared.exports.cells.includes(id))
+      failCore(
+        DiagCode.E_CONTRACT_VIOLATION,
+        `registry cells ${id} visibility ${entry.visibility ?? "none"} contradicts registry modules.${entry.module}.exports.cells`,
+        "engine",
+      );
+  }
 };
 
+export type ModuleEntityKind = "cells" | "views" | "external_views" | "resources";
+
+export function moduleFieldsOfCore(registry: RegistryJson | null, kind: ModuleEntityKind, entityKey: string): ModuleFields {
+  const modules = registry?.modules;
+  if (registry === null || modules === undefined || modules.length === 0) {
+    if (kind === "cells") {
+      const cell = registry?.cells[entityKey];
+      if (cell?.module !== undefined) return { module: cell.module, visibility: cell.visibility };
+    }
+    return {};
+  }
+  const head = kind === "external_views" ? (entityKey.split(".")[0] ?? entityKey) : entityKey;
+  const sep = head.indexOf("__");
+  if (sep <= 0) return {};
+  const owner = head.slice(0, sep);
+  const declared = modules.find((entry) => entry.id === owner);
+  if (declared === undefined) return {};
+  return { module: owner, visibility: declared.exports[kind].includes(entityKey) ? "public" : "private" };
+}
+
 const decodeRegistryExternalView = (id: string, raw: JcsValue): ExternalViewSpec => {
-  if (!isJcsObject(raw))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `external_views.${id} must be object`, culprit: "engine" });
+  if (!isJcsObject(raw)) failCore(DiagCode.E_CONTRACT_VIOLATION, `external_views.${id} must be object`, "engine");
   const spec = decodeExternalViewSpecCore(raw, decodeFail(DiagCode.E_CONTRACT_VIOLATION, "engine"));
   if (id !== registeredViewKeyCore(spec.provider, spec.view))
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `external_views key ${id} != ${registeredViewKeyCore(spec.provider, spec.view)}`,
-      culprit: "engine",
-    });
+    failCore(DiagCode.E_CONTRACT_VIOLATION, `external_views key ${id} != ${registeredViewKeyCore(spec.provider, spec.view)}`, "engine");
   return spec;
 };
 
-const decodeFixture = (raw: JcsValue): RegistryFixtureEntry => {
-  if (!isJcsObject(raw))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "fixture must be object", culprit: "engine" });
-  const keyRenames: Readonly<Record<string, string>> = { schema_ver: "schemaVer", expect_effects: "expectEffects" };
-  const renamed = fromEntries(objectEntries(raw).map(([key, value]) => [keyRenames[key] ?? key, value]));
-  const fixture = decodeCellFixtureCore(renamed);
-  return {
-    name: fixture.name,
-    golden: fixture.golden,
-    state: fixture.state,
-    payload: fixture.payload,
-    message: fixture.message,
-    ...(fixture.schemaVer !== undefined ? { schema_ver: fixture.schemaVer } : {}),
-    ...(fixture.prefetched !== undefined ? { prefetched: fixture.prefetched } : {}),
-    ...(fixture.taint !== undefined ? { taint: fixture.taint } : {}),
-    ...(fixture.ts !== undefined ? { ts: fixture.ts } : {}),
-    expect_effects: fixture.expectEffects,
-  };
+const decodeFixture = (raw: JcsValue): CellFixtureTurn => {
+  if (!isJcsObject(raw)) failCore(DiagCode.E_CONTRACT_VIOLATION, "fixture must be object", "engine");
+  return decodeCellFixtureCore(raw);
 };
 
 const decodeRegistryCell = (cellId: string, raw: JcsValue): RegistryCellEntry => {
@@ -168,7 +159,8 @@ const decodeRegistryCell = (cellId: string, raw: JcsValue): RegistryCellEntry =>
     raw,
     {
       doc: { kind: "string", optional: true },
-      ...MODULE_FIELD_SPEC,
+      module: { kind: "string", optional: true },
+      visibility: { kind: "enum", values: ["public", "private"] as const, optional: true },
       ...CELL_IDENTITY_SPEC,
       retired: { kind: "boolean", optional: true },
       turn_budget_ceiling: { kind: "int", min: 1, optional: true },
@@ -197,9 +189,13 @@ const decodeRegistryCell = (cellId: string, raw: JcsValue): RegistryCellEntry =>
     },
     { label: `cell ${cellId}` },
   );
-  const moduleFields = decodeModuleFieldsOfCore(obj, cellId, `cell ${cellId}`);
+  if ((obj.module === undefined) !== (obj.visibility === undefined))
+    failCore(DiagCode.E_CONTRACT_VIOLATION, `cell ${cellId} module and visibility stamps must appear together`, "engine");
+  if (obj.module !== undefined && !isModuleIdQualifiedCore(cellId, obj.module))
+    failCore(DiagCode.E_CONTRACT_VIOLATION, `cell ${cellId} is not qualified by stamped module ${obj.module}`, "engine");
   return {
-    ...moduleFields,
+    ...optField("module", obj.module),
+    ...optField("visibility", obj.visibility),
     doc: obj.doc ?? "",
     schema_ver: obj.schema_ver,
     concurrency: obj.concurrency,
@@ -225,7 +221,6 @@ export const decodeRegistryView = (raw: JcsValue, viewId: string): ViewSpec => {
   const obj = decodeStruct(
     raw,
     {
-      ...MODULE_FIELD_SPEC,
       key_col: { kind: "string" },
       key_cell: { kind: "string", optional: true },
       priority_col: { kind: "string", optional: true },
@@ -237,10 +232,8 @@ export const decodeRegistryView = (raw: JcsValue, viewId: string): ViewSpec => {
     },
     { label: `view ${viewId}` },
   );
-  const moduleFields = decodeModuleFieldsOfCore(obj, viewId, `view ${viewId}`);
   const params: readonly RegistryViewParam[] | undefined = obj.params;
   return {
-    ...moduleFields,
     key_col: obj.key_col,
     ...optField("key_cell", obj.key_cell),
     ...optField("priority_col", obj.priority_col),
@@ -257,7 +250,7 @@ export const decodeRegistryView = (raw: JcsValue, viewId: string): ViewSpec => {
 const decodeWebhookVaultRef = (raw: JcsValue): VaultRef | readonly VaultRef[] => {
   if (typeof raw === "string") return toVaultRef(raw, "vault_ref");
   if (isArrayOf(raw) && raw.every((v): v is string => typeof v === "string")) return raw.map((v) => toVaultRef(v, "vault_ref"));
-  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "webhook.vault_ref must be vault:// string or string[]" });
+  failCore(DiagCode.E_CONTRACT_VIOLATION, "webhook.vault_ref must be vault:// string or string[]", "caller");
 };
 
 const decodeWebhook = (raw: JcsValue): WebhookSpec => {
@@ -273,15 +266,14 @@ const decodeWebhook = (raw: JcsValue): WebhookSpec => {
       scope_key_from: { kind: "string", optional: true },
       partition_key_from: { kind: "string", optional: true },
       payload_map: optionalRecordSpecCore((k, v) => {
-        if (typeof v !== "string")
-          throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `payload_map.${k} must be string` });
+        if (typeof v !== "string") failCore(DiagCode.E_CONTRACT_VIOLATION, `payload_map.${k} must be string`, "caller");
         return v;
       }),
     },
     { label: "webhook" },
   );
   if ((obj.scope_key === undefined) === (obj.scope_key_from === undefined))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "webhook requires exactly one of scope_key | scope_key_from" });
+    failCore(DiagCode.E_CONTRACT_VIOLATION, "webhook requires exactly one of scope_key | scope_key_from", "caller");
   const base = {
     signature_header: obj.signature_header,
     scheme: obj.scheme,
@@ -306,7 +298,7 @@ const decodeRegistryResource = (raw: JcsValue): ResourceSpec => {
             kind: "custom",
             decode: (value) => {
               if (typeof value !== "string" || !isEndpointRef(value))
-                throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "base_url_ref must be endpoint:// ref" });
+                failCore(DiagCode.E_CONTRACT_VIOLATION, "base_url_ref must be endpoint:// ref", "caller");
               return value;
             },
           },
@@ -381,8 +373,7 @@ const decodeRegistryResource = (raw: JcsValue): ResourceSpec => {
 };
 
 export function decodeResourceSpecCore(raw: unknown): ResourceSpec {
-  if (!isJcsObject(raw))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "resource spec must be object", culprit: "cell" });
+  if (!isJcsObject(raw)) failCore(DiagCode.E_CONTRACT_VIOLATION, "resource spec must be object", "cell");
   const spec = decodeRegistryResource(raw);
   validateResourceSpec(spec);
   return spec;
@@ -391,17 +382,109 @@ export function decodeResourceSpecCore(raw: unknown): ResourceSpec {
 export const resolveRegistry = (registry: RegistryJson | null, rawJson: string | null): RegistryJson | null =>
   registry ?? (rawJson !== null ? parseRegistryJsonCore(rawJson) : null);
 
-export function cachedRegistry(store: EngineStore, registryJson: string | null, expectedBundleSha?: string | null): RegistryJson | null {
-  if (registryJson === null) return null;
-  const cacheKey = sha256HexPure(registryJson);
-  const hit = store.caches.registry.get(cacheKey);
-  const parsed = hit ?? parseRegistryJsonCore(registryJson);
-  if (expectedBundleSha !== undefined && expectedBundleSha !== null && parsed.bundle_sha256 !== expectedBundleSha)
-    throw createCapcliError({
-      code: DiagCode.E_SCHEMA_DRIFT,
-      remedy: `registry bundle sha mismatch: registry declares ${parsed.bundle_sha256}, active bundle is ${expectedBundleSha}`,
-      culprit: "engine",
-    });
-  if (hit === undefined) store.caches.cacheRegistry(cacheKey, parsed);
-  return parsed;
+export function secretLeakConfidenceOfReasonCore(reason: string): SecretLeakConfidence | null {
+  if (reason.includes("confidence=high")) return "high";
+  if (reason.includes("confidence=low")) return "low";
+  return null;
+}
+
+export function redactSecrets(value: JcsValue, schema: SchemaNode): JcsValue {
+  return mapValueWithSchemaCore(value, schema, (_value, node) => (unwrapSchemaMeta(node).meta.secret === true ? "[REDACTED]" : undefined));
+}
+
+const collectStringLeaves = (value: JcsValue): readonly string[] => {
+  if (typeof value === "string") return value.length > 0 ? [value] : [];
+  if (isArrayOf(value)) return value.flatMap(collectStringLeaves);
+  if (isJcsObject(value)) return objectValues(value).flatMap(collectStringLeaves);
+  return [];
+};
+
+const secretLeavesOf = (value: JcsValue, schema: SchemaNode | null): readonly string[] => {
+  if (schema === null || value === null) return [];
+  const unwrapped = unwrapSchemaMeta(schema);
+  if (unwrapped.meta.secret === true) return collectStringLeaves(value);
+  const node = unwrapped.node;
+  if (node.kind === "array" && isArrayOf(value)) return value.flatMap((item) => secretLeavesOf(item, node.items));
+  if (node.kind === "object" && isJcsObject(value)) {
+    const fields = objectFields(schema);
+    return objectEntries(value).flatMap(([key, entry]) => secretLeavesOf(entry, Object.hasOwn(fields, key) ? (fields[key] ?? null) : null));
+  }
+  return [];
+};
+
+export function collectSecretLeafStrings(value: JcsValue, schema: SchemaNode | null): readonly string[] {
+  return schema === null ? [] : [...new Set(secretLeavesOf(value, schema))];
+}
+
+const MIN_SUBSTRING_SECRET_LEN = 4;
+
+export function scrubSecretLeafStrings(text: string, secretLeaves: readonly string[]): string {
+  let out = text;
+  const ordered = [...new Set(secretLeaves)].filter((leaf) => leaf.length > 0).sort((a, b) => b.length - a.length);
+  for (const leaf of ordered) {
+    if (leaf.length >= MIN_SUBSTRING_SECRET_LEN) out = out.replaceAll(leaf, "[REDACTED]");
+    else if (out === leaf) out = "[REDACTED]";
+  }
+  return out;
+}
+
+const synthPiiScalar = (value: JcsValue, hashHex: string): JcsValue => {
+  if (typeof value === "string") return `pii_${hashHex.slice(0, 12)}`;
+  if (typeof value === "number") return Number.parseInt(hashHex.slice(0, 8), 16) % 1_000_000;
+  if (typeof value === "boolean") return (Number.parseInt(hashHex.slice(0, 2), 16) & 1) === 1;
+  return value;
+};
+
+export const synthesizePii = (value: JcsValue, schema: SchemaNode, seed: string, hmac: HmacFn): JcsValue =>
+  mapValueWithSchemaCore(value, schema, (nodeValue, node, _unwrapped, path) =>
+    unwrapSchemaMeta(node).meta.pii === true ? synthPiiScalar(nodeValue, hmac(seed, `${path}\0${canonicalizeJcs(nodeValue)}`)) : undefined,
+  );
+
+interface EffectSecretTarget {
+  readonly value: JcsValue;
+  readonly schema: SchemaNode | null | undefined;
+  readonly rebuild: (value: JcsValue) => Effect;
+}
+
+const effectSecretTarget = (e: Effect, ctx: ClaimedTurnContext): EffectSecretTarget | null => {
+  if (e.kind === "Mutate" && e.mode === "set")
+    return { value: e.next_state, schema: ctx.stateSchema, rebuild: (next_state) => ({ kind: "Mutate", mode: "set", next_state }) };
+  if (e.kind === "Send") {
+    const p = parseSignalTarget(e.target);
+    const schema = ctx.outboundSchemas[e.target] ?? (p.kind === "cell" ? ctx.outboundSchemas[`${p.cell_id}.${p.msg_name}`] : undefined);
+    return { value: e.payload, schema, rebuild: (payload) => ({ ...e, payload }) };
+  }
+  if (e.kind === "Io")
+    return { value: e.request, schema: ctx.ioRequestSchemas[`${e.resource_id}.${e.op}`], rebuild: (request) => ({ ...e, request }) };
+  return null;
+};
+
+const redactEffect = (e: Effect, ctx: ClaimedTurnContext): Effect => {
+  const target = effectSecretTarget(e, ctx);
+  if (target === null || target.schema === null || target.schema === undefined) return e;
+  return target.rebuild(redactSecrets(target.value, target.schema));
+};
+
+export function redactTurnEffectsCore(effects: readonly Effect[], ctx: ClaimedTurnContext): readonly Effect[] {
+  return effects.map((e) => redactEffect(e, ctx));
+}
+
+const effectSecretLeaves = (e: Effect, ctx: ClaimedTurnContext): readonly string[] => {
+  const target = effectSecretTarget(e, ctx);
+  return target === null ? [] : collectSecretLeafStrings(target.value, target.schema ?? null);
+};
+
+export function collectTurnSecretLeafStringsCore(
+  ctx: ClaimedTurnContext,
+  payload: JcsValue,
+  preState: JcsValue | null,
+  effects: readonly Effect[],
+): readonly string[] {
+  return [
+    ...new Set([
+      ...collectSecretLeafStrings(payload, ctx.inputSchema),
+      ...(preState !== null ? collectSecretLeafStrings(preState, ctx.stateSchema) : []),
+      ...effects.flatMap((e) => effectSecretLeaves(e, ctx)),
+    ]),
+  ];
 }
