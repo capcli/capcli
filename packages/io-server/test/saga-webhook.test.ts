@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { createConnection } from "node:net";
-import { sha256Hex } from "@capcli/runtime";
 import { resolveIoTargetUrlCore } from "../src/io.core.js";
-import { buildWebhookSignaturePayloadCore, deriveWebhookDedupKeyCore, isWebhookJsonContentTypeCore } from "../src/webhook.wire.js";
+import { buildWebhookSignaturePayload, deriveWebhookDedupKey, isWebhookJsonContentType } from "../src/webhook.wire.js";
 import { assertWebhookSignature, startWebhookHttpServer } from "../src/webhook.wire.js";
 
 describe("webhook ingress law", () => {
@@ -17,7 +16,7 @@ describe("webhook ingress law", () => {
     const nowMs = 1_700_000_300_000;
     for (const offset of [-300, 300]) {
       const headers = stripeHeaders(1_700_000_300 + offset, body, "whsec_x");
-      const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
+      const signed = buildWebhookSignaturePayload("stripe_v1", headers, body);
       await expect(
         assertWebhookSignature({
           scheme: "stripe_v1",
@@ -31,7 +30,7 @@ describe("webhook ingress law", () => {
     }
     for (const offset of [-301, 301]) {
       const headers = stripeHeaders(1_700_000_300 + offset, body, "whsec_x");
-      const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
+      const signed = buildWebhookSignaturePayload("stripe_v1", headers, body);
       await expect(
         assertWebhookSignature({
           scheme: "stripe_v1",
@@ -52,7 +51,7 @@ describe("webhook ingress law", () => {
       for (const delayMs of [0, 100, 500, 999]) {
         for (const offset of [-298, 299]) {
           const headers = stripeHeaders(Math.floor(clientMs / 1_000) + offset, body, "whsec_x");
-          const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
+          const signed = buildWebhookSignaturePayload("stripe_v1", headers, body);
           await expect(
             assertWebhookSignature({
               scheme: "stripe_v1",
@@ -66,7 +65,7 @@ describe("webhook ingress law", () => {
         }
         for (const offset of [-301, 302]) {
           const headers = stripeHeaders(Math.floor(clientMs / 1_000) + offset, body, "whsec_x");
-          const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
+          const signed = buildWebhookSignaturePayload("stripe_v1", headers, body);
           await expect(
             assertWebhookSignature({
               scheme: "stripe_v1",
@@ -84,27 +83,27 @@ describe("webhook ingress law", () => {
 
   test("dedup key is stable per event id and per signed delivery", () => {
     const body = '{"id":"evt_42","data":{}}';
-    const first = deriveWebhookDedupKeyCore("stripe", {}, body, sha256Hex);
-    const retry = deriveWebhookDedupKeyCore("stripe", {}, body, sha256Hex);
+    const first = deriveWebhookDedupKey("stripe", {}, body);
+    const retry = deriveWebhookDedupKey("stripe", {}, body);
     expect(first).toBe("wh:stripe:evt:evt_42");
     expect(retry).toBe(first);
-    const noEvent = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', sha256Hex);
-    const noEventRetry = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', sha256Hex);
-    const noEventLater = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', sha256Hex);
+    const noEvent = deriveWebhookDedupKey("stripe", {}, '{"data":{}}');
+    const noEventRetry = deriveWebhookDedupKey("stripe", {}, '{"data":{}}');
+    const noEventLater = deriveWebhookDedupKey("stripe", {}, '{"data":{}}');
     expect(noEventRetry).toBe(noEvent);
     expect(noEventLater).toBe(noEvent);
-    const differentBody = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{"x":1}}', sha256Hex);
+    const differentBody = deriveWebhookDedupKey("stripe", {}, '{"data":{"x":1}}');
     expect(differentBody).not.toBe(noEvent);
-    expect(deriveWebhookDedupKeyCore("stripe", { "webhook-id": "msg_1" }, body, sha256Hex, "stripe_v1")).toBe(first);
-    expect(deriveWebhookDedupKeyCore("stripe", { "webhook-id": "msg_2" }, body, sha256Hex, "stripe_v1")).toBe(first);
+    expect(deriveWebhookDedupKey("stripe", { "webhook-id": "msg_1" }, body, "stripe_v1")).toBe(first);
+    expect(deriveWebhookDedupKey("stripe", { "webhook-id": "msg_2" }, body, "stripe_v1")).toBe(first);
   });
 
   test("content type must be JSON", () => {
-    expect(isWebhookJsonContentTypeCore({ "content-type": "application/json" })).toBe(true);
-    expect(isWebhookJsonContentTypeCore({ "content-type": "application/json; charset=utf-8" })).toBe(true);
-    expect(isWebhookJsonContentTypeCore({ "content-type": "application/vnd.api+json" })).toBe(true);
-    expect(isWebhookJsonContentTypeCore({ "content-type": "text/plain" })).toBe(false);
-    expect(isWebhookJsonContentTypeCore({})).toBe(false);
+    expect(isWebhookJsonContentType({ "content-type": "application/json" })).toBe(true);
+    expect(isWebhookJsonContentType({ "content-type": "application/json; charset=utf-8" })).toBe(true);
+    expect(isWebhookJsonContentType({ "content-type": "application/vnd.api+json" })).toBe(true);
+    expect(isWebhookJsonContentType({ "content-type": "text/plain" })).toBe(false);
+    expect(isWebhookJsonContentType({})).toBe(false);
   });
 });
 

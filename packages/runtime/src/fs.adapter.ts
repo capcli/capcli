@@ -26,22 +26,22 @@ import {
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   DiagCode,
   type DiagnosticCode,
   assertByteCapCore,
   assertSafeRelativePath,
+  confinedTarget,
   createCapcliError,
   decodeUtf8,
   enoentOrUndefinedCore,
   extractErrCode,
   ignoreEnoentCore,
   isEnoent,
-  relativePathEscapes,
   utf8Bytes,
 } from "@capcli/protocol";
-import { retryOnWindowsBusyCore, sleepSyncCore } from "./process.adapter.js";
+import { retryOnWindowsBusy, sleepSync } from "./process.adapter.js";
 
 const IS_WIN32 = process.platform === "win32";
 
@@ -57,15 +57,13 @@ interface ConfinedTarget {
 
 const confinedError = (remedy: string): Error => createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy, culprit: "caller" });
 
-function confinedTarget(rootDir: string, rawRelPath: string): ConfinedTarget {
+function resolveConfinedTarget(rootDir: string, rawRelPath: string): ConfinedTarget {
   const clean = assertSafeRelativePath(rawRelPath);
   if (IS_WIN32 && clean.split("/").some((seg) => seg.includes(":") || seg.endsWith(".") || WINDOWS_RESERVED_RE.test(seg)))
     throw confinedError(`unsafe relative path ${JSON.stringify(rawRelPath)}`);
   const resolvedRoot = resolve(rootDir);
   const root = enoentOrUndefinedCore(() => realpathSync(resolvedRoot)) ?? resolvedRoot;
-  const target = join(root, ...clean.split("/"));
-  if (relativePathEscapes(relative(root, target), false)) throw confinedError(`path escapes confinement ${rawRelPath}`);
-  return { root, target, clean };
+  return { root, target: confinedTarget(root, clean), clean };
 }
 
 function assertConfinedComponents(confined: ConfinedTarget, rawRelPath: string, finalSymlinkRemedy: string): void {
@@ -73,13 +71,8 @@ function assertConfinedComponents(confined: ConfinedTarget, rawRelPath: string, 
   let probe = confined.root;
   for (let idx = 0; idx < segments.length; idx += 1) {
     probe = join(probe, segments[idx] ?? "");
-    let st: Stats;
-    try {
-      st = lstatSync(probe);
-    } catch (err) {
-      if (extractErrCode(err instanceof Error ? err : null) === "ENOENT") return;
-      throw err;
-    }
+    const st = enoentOrUndefinedCore(() => lstatSync(probe));
+    if (st === undefined) return;
     if (st.isSymbolicLink())
       throw confinedError(idx === segments.length - 1 ? finalSymlinkRemedy : `path escapes confinement via symlink: ${rawRelPath}`);
     if (idx < segments.length - 1 && !st.isDirectory()) throw confinedError(`path escapes confinement via non-directory: ${rawRelPath}`);
@@ -212,7 +205,7 @@ export function removeTree(path: string): void {
 }
 
 export function renameWithRetry(fromPath: string, toPath: string): void {
-  retryOnWindowsBusyCore(() => renameSync(fromPath, toPath), sleepSyncCore, IS_WIN32);
+  retryOnWindowsBusy(() => renameSync(fromPath, toPath), sleepSync, IS_WIN32);
 }
 
 export function chmodPath(path: string, mode: number): void {
@@ -301,24 +294,14 @@ function readFdBytes(fd: number, size: number): Uint8Array {
   return read === size ? buf : buf.subarray(0, read);
 }
 
-function readRegularFileBytes(filePath: string, displayPath: string, noFollow: boolean, maxBytes: number): Uint8Array {
-  assertByteCapCore(maxBytes, "file read");
-  if (noFollow && lstatSync(filePath).isSymbolicLink())
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink forbidden: ${displayPath}`, culprit: "caller" });
-  const flags = constants.O_RDONLY | constants.O_NONBLOCK | (noFollow ? O_NOFOLLOW : 0);
-  const fd = openSync(filePath, flags);
+function readValidatedFdBytes(fd: number, maxBytes: number, overCapRemedy: string, validate: (st: Stats) => void): Uint8Array {
   try {
     const st = fstatSync(fd);
-    if (!st.isFile())
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `not a regular file: ${displayPath}; pass a regular file path (directory, FIFO, device, and socket sources are rejected)`,
-        culprit: "caller",
-      });
+    validate(st);
     if (st.size > maxBytes)
       throw createCapcliError({
         code: DiagCode.E_EGRESS_OVERFLOW,
-        remedy: `file ${displayPath} exceeds ${maxBytes} bytes`,
+        remedy: overCapRemedy,
         culprit: "engine",
         measured: st.size,
         ceiling: maxBytes,
@@ -329,8 +312,24 @@ function readRegularFileBytes(filePath: string, displayPath: string, noFollow: b
   }
 }
 
+function readRegularFileBytes(filePath: string, displayPath: string, noFollow: boolean, maxBytes: number): Uint8Array {
+  assertByteCapCore(maxBytes, "file read");
+  if (noFollow && lstatSync(filePath).isSymbolicLink())
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink forbidden: ${displayPath}`, culprit: "caller" });
+  const flags = constants.O_RDONLY | constants.O_NONBLOCK | (noFollow ? O_NOFOLLOW : 0);
+  const fd = openSync(filePath, flags);
+  return readValidatedFdBytes(fd, maxBytes, `file ${displayPath} exceeds ${maxBytes} bytes`, (st) => {
+    if (!st.isFile())
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `not a regular file: ${displayPath}; pass a regular file path (directory, FIFO, device, and socket sources are rejected)`,
+        culprit: "caller",
+      });
+  });
+}
+
 export function readConfinedBytes(rootDir: string, rawRelPath: string, maxBytes: number): Uint8Array {
-  const confined = confinedTarget(rootDir, rawRelPath);
+  const confined = resolveConfinedTarget(rootDir, rawRelPath);
   assertConfinedComponents(confined, rawRelPath, `symlink forbidden: ${rawRelPath}`);
   return readRegularFileBytes(confined.target, rawRelPath, true, maxBytes);
 }
@@ -511,12 +510,32 @@ interface ConfinedWriteOptions {
 }
 
 export function writeConfinedFile(rootDir: string, rawRelPath: string, bytes: Uint8Array, opts?: ConfinedWriteOptions): void {
-  const confined = confinedTarget(rootDir, rawRelPath);
+  const confined = resolveConfinedTarget(rootDir, rawRelPath);
   const finalRemedy = `symlink forbidden: ${rawRelPath}`;
   assertConfinedComponents(confined, rawRelPath, finalRemedy);
   ensureDir(dirname(confined.target), { mode: opts?.dirMode ?? 0o700 });
   assertConfinedComponents(confined, rawRelPath, finalRemedy);
   writeAtomicBytes(confined.target, bytes, { mode: opts?.mode ?? 0o600, dirMode: opts?.dirMode ?? 0o700 });
+}
+
+const privateKeyOwnershipError = (keyPath: string, label: string): Error =>
+  createCapcliError({
+    code: DiagCode.E_PERMISSION_DENIED,
+    remedy: `${label} must be a regular file owned by the current user: ${keyPath}`,
+    culprit: "caller",
+  });
+
+function assertPrivateKeyStat(st: Stats, keyPath: string, label: string): void {
+  const uid = typeof process.getuid === "function" ? process.getuid() : st.uid;
+  const mode = st.mode & 0o777;
+  if (!st.isFile() || st.isSymbolicLink() || (!IS_WIN32 && st.uid !== uid)) throw privateKeyOwnershipError(keyPath, label);
+  if (!IS_WIN32 && (mode & 0o077) !== 0) {
+    throw createCapcliError({
+      code: DiagCode.E_PERMISSION_DENIED,
+      remedy: `${label} ${keyPath} must be mode 0600 or stricter (found 0${mode.toString(8)}); run: chmod 600 ${keyPath}`,
+      culprit: "caller",
+    });
+  }
 }
 
 export function assertPrivateKeyFileMode(keyPath: string, label: string): void {
@@ -526,22 +545,23 @@ export function assertPrivateKeyFileMode(keyPath: string, label: string): void {
   } catch {
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${label} not found: ${keyPath}`, culprit: "caller" });
   }
-  const uid = typeof process.getuid === "function" ? process.getuid() : st.uid;
-  const mode = st.mode & 0o777;
-  if (!st.isFile() || st.isSymbolicLink() || (!IS_WIN32 && st.uid !== uid)) {
-    throw createCapcliError({
-      code: DiagCode.E_PERMISSION_DENIED,
-      remedy: `${label} must be a regular file owned by the current user: ${keyPath}`,
-      culprit: "caller",
-    });
+  assertPrivateKeyStat(st, keyPath, label);
+}
+
+export function readPrivateKeyFile(keyPath: string, label: string, opts?: { readonly maxBytes?: number | undefined }): Uint8Array {
+  const maxBytes = opts?.maxBytes ?? DEFAULT_READ_MAX_BYTES;
+  assertByteCapCore(maxBytes, "private key read");
+  let fd: number;
+  try {
+    fd = openSync(keyPath, O_NOFOLLOW_RDONLY);
+  } catch (err) {
+    if (isEnoent(err instanceof Error ? err : null))
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${label} not found: ${keyPath}`, culprit: "caller" });
+    throw privateKeyOwnershipError(keyPath, label);
   }
-  if (!IS_WIN32 && (mode & 0o077) !== 0) {
-    throw createCapcliError({
-      code: DiagCode.E_PERMISSION_DENIED,
-      remedy: `${label} ${keyPath} must be mode 0600 or stricter (found 0${mode.toString(8)}); run: chmod 600 ${keyPath}`,
-      culprit: "caller",
-    });
-  }
+  return readValidatedFdBytes(fd, maxBytes, `${label} ${keyPath} exceeds ${maxBytes} bytes`, (st) =>
+    assertPrivateKeyStat(st, keyPath, label),
+  );
 }
 
 export function writePrivateKeyFileAtomic(keyPath: string, pem: string): void {

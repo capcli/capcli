@@ -1,4 +1,3 @@
-import { invokeRpcControlVerb, invokeRpcSocket } from "@capcli/client";
 import {
   DiagCode,
   buildWireEnvelopeCore,
@@ -9,11 +8,13 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 import type { BundleSchema, JcsObject } from "@capcli/protocol";
-import { newTraceId, readEnvMap } from "@capcli/runtime";
-import { FsDiagError } from "./errno.core.js";
-import { decodeBundleSchema } from "./schema.core.js";
+import { invokeRpcControl, invokeRpcLine, newTraceId, readEnvMap } from "@capcli/runtime";
+import { FsDiagError, fsDiagCodeOf } from "./errno.core.js";
+import { decodeBundleSchemaFs } from "./schema.core.js";
 import { asFsDiagError, failDiag } from "./transport.core.js";
 import type { RpcInvoker, RpcVerb } from "./transport.core.js";
+
+const upstream = (message: string): FsDiagError => new FsDiagError(DiagCode.E_IO_UPSTREAM, message);
 
 export interface RpcClientConfig {
   readonly endpoint: string;
@@ -48,7 +49,7 @@ async function transportCall(
       },
     ),
   );
-  const raw = await invokeRpcSocket(endpoint, line);
+  const raw = await invokeRpcLine(endpoint, line, { auth_token: token });
   const record = parseJcs(raw);
   if (!isJcsObject(record)) throw new FsDiagError(DiagCode.E_IO_UPSTREAM, `${command} response is not a JSON object`);
   const frame = isJcsObject(record["frame"]) ? record["frame"] : undefined;
@@ -56,7 +57,9 @@ async function transportCall(
   if (record["outcome"] !== "OK") {
     const error = decodeRpcErrorPayload(record["error"]);
     const message = error.message.length > 0 ? error.message : `${command} failed`;
-    throw new FsDiagError(error.code, message, {
+    const code = fsDiagCodeOf(error.code);
+    if (code === undefined) throw upstream(`${command} error code ${error.code} is not a diagnostic code: ${message}`);
+    throw new FsDiagError(code, message, {
       remedy: message,
       exit_code: typeof record["exit_code"] === "number" ? record["exit_code"] : undefined,
       expected: error.expected,
@@ -129,8 +132,7 @@ export function createRpcInvoker(config: RpcClientConfig): RpcInvoker {
       try {
         if (verb === "emit") return await invokeEmit(config.endpoint, token, payload);
         if (verb === "query") return await invokeQuery(config.endpoint, token, payload);
-        const result = await invokeRpcControlVerb(config.endpoint, verb, payload, token);
-        return result.data;
+        return (await invokeRpcControl(config.endpoint, verb, payload, { permit_token: token, auth_token: token })).data;
       } catch (error) {
         throw asFsDiagError(error);
       }
@@ -152,5 +154,5 @@ export async function fetchBundleSchema(
   } catch (error) {
     throw asFsDiagError(error);
   }
-  return decodeBundleSchema(raw);
+  return decodeBundleSchemaFs(raw);
 }

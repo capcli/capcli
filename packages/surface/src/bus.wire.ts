@@ -93,9 +93,9 @@ export function resolveScopedPermit(
   store: EngineStore,
   ctx: SurfaceContext,
   opts: SharedCommandOptions,
-): { readonly auth: AuthenticatedPermit; readonly scopeKey: string } {
+): { readonly auth: AuthenticatedPermit; readonly scope_key: string } {
   const auth = resolveRequestPermit(store, ctx, opts);
-  return { auth, scopeKey: narrowScopeKey(auth.scope_key, opts.scope_key) };
+  return { auth, scope_key: narrowScopeKey(auth.scope_key, opts.scope_key) };
 }
 
 export function authorizePermitInspect(store: EngineStore, auth: AuthenticatedPermit, permitId: string): PermitSummary {

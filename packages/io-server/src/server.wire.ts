@@ -3,17 +3,14 @@ import type { JcsObject, ResourceSpec, RuntimeEnv, SimMode, SystemLimits, VaultB
 import type { VaultMethod, VaultRef, VaultScanResponse, WebhookEntry, WebhookServerHandle } from "@capcli/protocol";
 import { type WireServerHandle, type WireTransport, ioUpstreamRetryableError, outboxCompleteRequestCore } from "@capcli/protocol";
 import { quotaRecordOfLeaseCore } from "@capcli/protocol";
-import { nowMs, sha256Hex, sleepMs, writeStderrJsonLog } from "@capcli/runtime";
+import { nowMs, sleepMs, writeStderrJsonLog } from "@capcli/runtime";
 import { type IpcHandlerTable, type WireClient, createIpcServerRouter } from "@capcli/wire";
 import type { IoHost, VaultCache, WebhookHost } from "./driver.types.js";
 import { runIoOutboxTick } from "./io.wire.js";
 import { createVaultCacheCore, findVaultLeak, redactVaultFormsCore } from "./vault.core.js";
 import { assertVaultBackendReady, reloadVaultCache, resolveAllVaultLeakForms, resolveVaultSecrets } from "./vault.wire.js";
 import { writeVaultSecret } from "./vault.wire.js";
-import { type StartWebhookServerOptions, deriveWebhookDedupKeyCore, startWebhookServer } from "./webhook.wire.js";
-
-export const deriveWebhookDedupKey = (resourceId: string, rawBody: string): string =>
-  deriveWebhookDedupKeyCore(resourceId, {}, rawBody, sha256Hex);
+import { type StartWebhookServerOptions, startWebhookServer } from "./webhook.wire.js";
 
 type IoVaultContext = {
   readonly state_dir: string;
@@ -136,7 +133,8 @@ const buildIoHost = (options: StartIoServerOptions, vault: IoVaultContext): IoHo
     ...(options.host?.revokePermit !== undefined ? { revokePermit: options.host.revokePermit } : {}),
     ...(options.host?.flushAtMostOnce !== undefined ? { flushAtMostOnce: options.host.flushAtMostOnce } : {}),
     vaultSecrets:
-      options.host?.vaultSecrets ?? ((refs) => resolveVaultSecrets(refs, vault.state_dir, { backend: vault.backend() }, vault.cache)),
+      options.host?.vaultSecrets ??
+      ((refs) => resolveVaultSecrets(refs, vault.state_dir, { backend: vault.backend() }, vault.cache).values),
     leakFormsCache: options.host?.leakFormsCache ?? vault.cache.leakForms,
     limits: options.host?.limits ?? options.limitsOf ?? (() => DEFAULT_SYSTEM_LIMITS),
     env: options.host?.env ?? options.envOf ?? (() => "sim"),

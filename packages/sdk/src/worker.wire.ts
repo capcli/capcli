@@ -20,22 +20,22 @@ export const resource: (id: string) => never = unavailableInWorker("resource");
 export const scenario: (id: string) => never = unavailableInWorker("scenario");
 export const externalView: (provider: string, view: string) => never = unavailableInWorker("externalView");
 
-export function runSerializedTurn(cellModule: BuiltCellModule, mode: WorkerMode, rawInput: string): string {
+export function runSerializedTurn(cell_module: BuiltCellModule, mode: WorkerMode, rawInput: string): string {
   const parsed = parseJcsTrusted(rawInput);
-  return canonicalizeJcs(mode === "upcast" ? executeWorkerUpcastCore(cellModule, parsed) : executeWorkerTurnCore(cellModule, parsed));
+  return canonicalizeJcs(mode === "upcast" ? executeWorkerUpcastCore(cell_module, parsed) : executeWorkerTurnCore(cell_module, parsed));
 }
 
 export async function runWorkerProcess(
-  cellModule: BuiltCellModule,
+  cell_module: BuiltCellModule,
   mode: WorkerMode,
   rawStdin: string,
   io: Pick<WorkerIo, "write_line">,
 ): Promise<number> {
-  await io.write_line(runSerializedTurn(cellModule, mode, rawStdin));
+  await io.write_line(runSerializedTurn(cell_module, mode, rawStdin));
   return 0;
 }
 
-export async function runWorkerEntrypoint(cellModule: BuiltCellModule, io: WorkerIo): Promise<number> {
+export async function runWorkerEntrypoint(cell_module: BuiltCellModule, io: WorkerIo): Promise<number> {
   const rawStdin = await io.read_stdin();
-  return runWorkerProcess(cellModule, io.read_mode(), rawStdin, io);
+  return runWorkerProcess(cell_module, io.read_mode(), rawStdin, io);
 }

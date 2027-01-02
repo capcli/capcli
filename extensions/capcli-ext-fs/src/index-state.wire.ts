@@ -9,11 +9,11 @@ import {
   isJcsObject,
 } from "@capcli/protocol";
 import type { BundleCellSchema, BundleSchema, ChangefeedEntry, ChangefeedRowEntry, JcsObject, JcsValue, Taint } from "@capcli/protocol";
-import { everyMs } from "@capcli/runtime";
-import type { TimerHandle } from "@capcli/runtime";
-import { collectSnapshotPages } from "@capcli/wire";
+import { sleepMs } from "@capcli/runtime";
+import { createChangefeedPoller, createSerialQueue } from "@capcli/wire";
+import type { ChangefeedPoller, SerialQueue } from "@capcli/wire";
 import { FsDiagError } from "./errno.core.js";
-import { decodeBundleSchema, projectDoc, projectViewRow } from "./schema.core.js";
+import { decodeBundleSchemaFs, projectDoc, projectViewRow } from "./schema.core.js";
 import { asFsDiagError, cursorExpiredDiag, failDiag, reqIntRange } from "./transport.core.js";
 import type { RpcInvoker } from "./transport.core.js";
 
@@ -30,18 +30,13 @@ export interface IndexRow {
   readonly orphan: boolean;
 }
 
-export interface FsTimer {
-  setInterval(callback: () => void, ms: number): unknown;
-  clearInterval(handle: unknown): void;
-}
-
 export interface FsStateIndexOptions {
   readonly scope_key: string;
   readonly page_limit?: number | undefined;
   readonly tail_limit?: number | undefined;
   readonly poll_interval_ms?: number | undefined;
   readonly max_rows?: number | undefined;
-  readonly timer?: FsTimer | undefined;
+  readonly sleep?: ((ms: number) => Promise<void>) | undefined;
 }
 
 export interface SyncResult {
@@ -55,12 +50,6 @@ interface ViewCacheEntry {
   readonly bundle_sha256: string | null;
   readonly stamp: number;
   readonly rows: readonly JcsObject[];
-}
-
-interface SyncOutcome {
-  readonly applied: number;
-  readonly needs_rebuild: boolean;
-  readonly state: IndexState;
 }
 
 const MAX_REBUILD_ATTEMPTS = 3;
@@ -143,16 +132,6 @@ function decideRow(schema: BundleSchema, existing: IndexRow | undefined, entry: 
   };
 }
 
-const isTimerHandle = (value: unknown): value is TimerHandle =>
-  typeof value === "object" && value !== null && "cancel" in value && typeof value.cancel === "function";
-
-const defaultTimer: FsTimer = {
-  setInterval: (callback, ms) => everyMs(ms, callback),
-  clearInterval: (handle) => {
-    if (isTimerHandle(handle)) handle.cancel();
-  },
-};
-
 export class FsStateIndex {
   private readonly invoker: RpcInvoker;
   private readonly scope_key: string;
@@ -160,12 +139,16 @@ export class FsStateIndex {
   private readonly tail_limit: number;
   private readonly poll_interval_ms: number;
   private readonly max_rows: number;
-  private readonly timer: FsTimer;
+  private readonly poller: ChangefeedPoller;
+  private readonly enqueue: SerialQueue = createSerialQueue();
   private state: IndexState | null = null;
+  private pending: IndexState | null = null;
+  private pending_is_snapshot = false;
+  private hold_commit = false;
+  private min_snapshot_seq = 0;
+  private applied_in_sync = 0;
+  private pending_schema: BundleSchema | null = null;
   private generationValue = 1;
-  private pollHandle: unknown;
-  private syncing = false;
-  private inFlightSync: { readonly flight: Promise<SyncResult> } | null = null;
   private lastErrorValue: FsDiagError | null = null;
 
   constructor(invoker: RpcInvoker, options: FsStateIndexOptions) {
@@ -177,7 +160,77 @@ export class FsStateIndex {
     this.tail_limit = reqLimit(options.tail_limit ?? 200, "tail_limit");
     this.poll_interval_ms = reqIntRange(options.poll_interval_ms ?? 1000, "poll_interval_ms", 10, 86400000);
     this.max_rows = reqIntRange(options.max_rows ?? DEFAULT_MAX_INDEX_ROWS, "max_rows", 1, 1000000);
-    this.timer = options.timer ?? defaultTimer;
+    this.poller = createChangefeedPoller({
+      fetch_snapshot: async (req) => {
+        if (req.after_key === undefined) this.pending_schema = decodeBundleSchemaFs(await this.invoke("bundle.schema", {}));
+        const raw = await this.invoke(
+          "log.snapshot",
+          this.logPayload({ limit: req.limit ?? this.page_limit, ...(req.after_key !== undefined ? { after_key: req.after_key } : {}) }),
+        );
+        if (!isJcsObject(raw)) return failDiag("log.snapshot response must be an object");
+        try {
+          return decodeIpcResponse("log.snapshot", raw);
+        } catch (error) {
+          throw asFsDiagError(error);
+        }
+      },
+      fetch_tail: async (req) =>
+        decodeTailBatch(await this.invoke("log.tail", this.logPayload({ limit: req.limit, after_seq: req.after_seq }))),
+      request: { mode: "state", max_taint: "clean", scope_keys: [this.scope_key] },
+      snapshot_request: { mode: "state", max_taint: "clean", scope_keys: [this.scope_key] },
+      snapshot_options: { page_limit: this.page_limit, max_pages: MAX_SNAPSHOT_PAGES, max_entries: this.max_rows },
+      tail_limit: this.tail_limit,
+      poll_ms: this.poll_interval_ms,
+      sleep: options.sleep ?? sleepMs,
+      handlers: {
+        on_snapshot: async (entries, ctx) => {
+          if (ctx.to_seq < this.min_snapshot_seq)
+            throw new FsDiagError(
+              DiagCode.E_CURSOR_EXPIRED,
+              `log.snapshot snapshot_commit_seq ${ctx.to_seq} is below bundle_changed commit_seq ${this.min_snapshot_seq}; re-bootstrap`,
+            );
+          const schema = this.pending_schema ?? decodeBundleSchemaFs(await this.invoke("bundle.schema", {}));
+          this.pending_schema = null;
+          if (ctx.bundle_sha !== schema.bundle_sha256)
+            throw new FsDiagError(
+              DiagCode.E_CURSOR_EXPIRED,
+              `log.snapshot bundle_sha ${ctx.bundle_sha ?? "null"} does not match bundle.schema bundle_sha256 ${schema.bundle_sha256 ?? "null"}; re-bootstrap`,
+            );
+          const rows = new Map<string, IndexRow>();
+          const cell_cursor = new Map<string, number>();
+          for (const entry of entries) this.applyEntry(schema, rows, cell_cursor, entry);
+          this.pending = { schema, rows, cell_cursor, cursor: ctx.to_seq, view_cache: new Map() };
+          this.pending_is_snapshot = true;
+          this.min_snapshot_seq = 0;
+          return true;
+        },
+        on_entries: (entries) => {
+          const base = this.pending ?? this.state;
+          if (base === null) return failDiag("state index is not bootstrapped");
+          const rows = new Map(base.rows);
+          const cell_cursor = new Map(base.cell_cursor);
+          let applied = 0;
+          for (const entry of entries) {
+            if (entry.kind !== "row") continue;
+            if (this.applyEntry(base.schema, rows, cell_cursor, entry)) applied += 1;
+          }
+          this.applied_in_sync += applied;
+          this.pending = { ...base, rows: applied > 0 ? rows : base.rows, cell_cursor: applied > 0 ? cell_cursor : base.cell_cursor };
+          return true;
+        },
+        on_bundle_changed: (entry) => {
+          this.min_snapshot_seq = entry.commit_seq;
+          return "rebuild";
+        },
+        on_cursor_expired: () => "rebuild",
+        on_cursor: (cursor) => {
+          if (!this.hold_commit) this.commitPending(cursor.after_seq);
+        },
+        on_error: (error) => {
+          this.lastErrorValue = asFsDiagError(error);
+        },
+      },
+    });
   }
 
   get last_error(): FsDiagError | null {
@@ -249,84 +302,45 @@ export class FsStateIndex {
     return true;
   }
 
-  private async buildState(): Promise<IndexState> {
-    const schema = decodeBundleSchema(await this.invoke("bundle.schema", {}));
-    const rows = new Map<string, IndexRow>();
-    const cell_cursor = new Map<string, number>();
-    const snapshot = await collectSnapshotPages(
-      async (req) => {
-        const raw = await this.invoke(
-          "log.snapshot",
-          this.logPayload({ limit: req.limit ?? this.page_limit, ...(req.after_key !== undefined ? { after_key: req.after_key } : {}) }),
-        );
-        if (!isJcsObject(raw)) return failDiag("log.snapshot response must be an object");
-        try {
-          return decodeIpcResponse("log.snapshot", raw);
-        } catch (error) {
-          throw asFsDiagError(error);
-        }
-      },
-      { mode: "state", max_taint: "clean", scope_keys: [this.scope_key] },
-      {
-        page_limit: this.page_limit,
-        max_pages: MAX_SNAPSHOT_PAGES,
-        max_entries: this.max_rows,
-        expected_bundle_sha: schema.bundle_sha256,
-        on_page: (page) => {
-          for (const entry of page.entries) this.applyEntry(schema, rows, cell_cursor, entry);
-        },
-      },
-    );
-    return { schema, rows, cell_cursor, cursor: snapshot.snapshot_commit_seq, view_cache: new Map() };
-  }
-
-  private swapState(fresh: IndexState): void {
-    if (this.state !== null) this.generationValue += 1;
-    this.state = fresh;
-  }
-
-  private async syncState(state: IndexState): Promise<SyncOutcome> {
-    let batch: TailBatch;
-    try {
-      batch = decodeTailBatch(await this.invoke("log.tail", this.logPayload({ limit: this.tail_limit, after_seq: state.cursor })));
-    } catch (error) {
-      cursorExpiredDiag(error);
-      return { applied: 0, needs_rebuild: true, state };
+  private commitPending(cursor: number): void {
+    if (this.pending !== null) {
+      if (this.state !== null && this.pending_is_snapshot) this.generationValue += 1;
+      this.state = { ...this.pending, cursor };
+      this.pending = null;
+      this.pending_is_snapshot = false;
+      return;
     }
-    if (batch.high_water_commit_seq < state.cursor)
-      failDiag(`state index log.tail high_water_commit_seq ${batch.high_water_commit_seq} regressed below cursor ${state.cursor}`);
-    if (batch.entries.some((entry) => entry.kind === "bundle_changed")) return { applied: 0, needs_rebuild: true, state };
-    const rows = new Map(state.rows);
-    const cell_cursor = new Map(state.cell_cursor);
-    let applied = 0;
-    for (const entry of batch.entries) {
-      if (entry.kind !== "row") continue;
-      if (this.applyEntry(state.schema, rows, cell_cursor, entry)) applied += 1;
-    }
-    const cursor = Math.max(state.cursor, batch.high_water_commit_seq);
-    if (applied === 0 && cursor === state.cursor) return { applied, needs_rebuild: false, state };
-    return {
-      applied,
-      needs_rebuild: false,
-      state: { ...state, rows: applied > 0 ? rows : state.rows, cell_cursor: applied > 0 ? cell_cursor : state.cell_cursor, cursor },
-    };
+    if (this.state !== null && this.state.cursor !== cursor) this.state = { ...this.state, cursor };
   }
 
-  private async rebuild(): Promise<SyncResult> {
+  private async discardPendingAndReset(): Promise<void> {
+    this.pending = null;
+    this.pending_is_snapshot = false;
+    this.pending_schema = null;
+    this.min_snapshot_seq = 0;
+    await this.poller.reset({
+      after_seq: this.state?.cursor ?? 0,
+      bundle_sha: this.state?.schema.bundle_sha256 ?? null,
+    });
+  }
+
+  private async bootstrapInner(): Promise<SyncResult> {
     for (let attempt = 0; attempt < MAX_REBUILD_ATTEMPTS; attempt += 1) {
-      let fresh: IndexState;
       try {
-        fresh = await this.buildState();
+        this.hold_commit = true;
+        await this.poller.bootstrap();
+        this.hold_commit = false;
+        this.applied_in_sync = 0;
+        await this.poller.poll_once();
+        this.commitPending(this.poller.cursor().after_seq);
+        this.lastErrorValue = null;
+        return { applied: this.applied_in_sync, rebuilt: true, cursor: this.cursor, generation: this.generationValue };
       } catch (error) {
+        this.hold_commit = false;
         const diag = cursorExpiredDiag(error);
-        if (attempt + 1 < MAX_REBUILD_ATTEMPTS) continue;
-        throw diag;
+        await this.discardPendingAndReset();
+        if (attempt + 1 >= MAX_REBUILD_ATTEMPTS) throw diag;
       }
-      const outcome = await this.syncState(fresh);
-      if (outcome.needs_rebuild) continue;
-      this.swapState(outcome.state);
-      this.lastErrorValue = null;
-      return { applied: outcome.applied, rebuilt: true, cursor: outcome.state.cursor, generation: this.generationValue };
     }
     throw new FsDiagError(
       DiagCode.E_CURSOR_EXPIRED,
@@ -335,54 +349,32 @@ export class FsStateIndex {
   }
 
   async bootstrap(): Promise<SyncResult> {
-    return this.rebuild();
+    return this.enqueue(() => this.bootstrapInner());
   }
 
   async syncOnce(): Promise<SyncResult> {
-    while (this.inFlightSync !== null) {
+    return this.enqueue(async () => {
+      if (this.state === null) return this.bootstrapInner();
+      this.applied_in_sync = 0;
+      let rebuilt: boolean;
       try {
-        await this.inFlightSync.flight;
-      } catch {
-        break;
+        rebuilt = (await this.poller.poll_once()).rebuilt;
+      } catch (error) {
+        await this.discardPendingAndReset();
+        throw asFsDiagError(error);
       }
-    }
-    const tracked = {
-      flight: this.syncOnceFlight().finally(() => {
-        if (this.inFlightSync === tracked) this.inFlightSync = null;
-      }),
-    };
-    this.inFlightSync = tracked;
-    return tracked.flight;
-  }
-
-  private async syncOnceFlight(): Promise<SyncResult> {
-    if (this.state === null) return this.bootstrap();
-    const outcome = await this.syncState(this.state);
-    if (outcome.needs_rebuild) return this.rebuild();
-    this.state = outcome.state;
-    this.lastErrorValue = null;
-    return { applied: outcome.applied, rebuilt: false, cursor: outcome.state.cursor, generation: this.generationValue };
+      this.commitPending(this.poller.cursor().after_seq);
+      this.lastErrorValue = null;
+      return { applied: this.applied_in_sync, rebuilt, cursor: this.cursor, generation: this.generationValue };
+    });
   }
 
   start(): void {
-    if (this.pollHandle !== undefined) return;
-    this.pollHandle = this.timer.setInterval(() => {
-      if (this.syncing) return;
-      this.syncing = true;
-      void this.syncOnce()
-        .catch((error: unknown) => {
-          this.lastErrorValue = asFsDiagError(error);
-        })
-        .finally(() => {
-          this.syncing = false;
-        });
-    }, this.poll_interval_ms);
+    this.poller.start();
   }
 
   stop(): void {
-    if (this.pollHandle === undefined) return;
-    this.timer.clearInterval(this.pollHandle);
-    this.pollHandle = undefined;
+    void this.poller.stop();
   }
 
   get(cell_type: string, partition_key: string): IndexRow | undefined {

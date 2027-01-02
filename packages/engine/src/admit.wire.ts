@@ -5,9 +5,11 @@ import {
   DiagCode,
   FROZEN_LIMITS,
   type RuntimeEnv,
+  SecretLeakError,
   canonicalizeJcs,
   deriveTurnUuid,
   failCore,
+  leakConfidenceOfErrorCore,
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
@@ -21,20 +23,13 @@ import {
 } from "./admit.core.js";
 import { attachSignalBlobRefsInTxn } from "./blob.wire.js";
 import { readLiveEpochInTxn } from "./cell.wire.js";
-import type {
-  AdmissionRows,
-  AdmittedSignalInput,
-  DedupSignalInput,
-  EngineExecDeps,
-  EngineStore,
-  JournalInsert,
-  PermitSqlRow,
-} from "./engine.types.js";
+import type { AdmissionRows, AdmittedSignalInput, DedupSignalInput, EngineExecDeps, EngineStore } from "./engine.types.js";
 import { insertJournalInTxn } from "./journal.wire.js";
 import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
 import { revokePermitAndCancelQueuedInTxn } from "./permit.wire.js";
-import { redactSecrets, secretLeakConfidenceOfReasonCore } from "./registry.core.js";
+import { redactSecrets } from "./registry.core.js";
 import { findDedupSignalInTxn, insertSignalInTxn } from "./signal-queue.wire.js";
+import type { JournalInsert, PermitSqlRow } from "./store-rows.types.js";
 import { assertDiskMarginCore, decodePermitRow } from "./store-schema.core.js";
 import {
   activeRegistryJson,
@@ -55,13 +50,13 @@ interface AdmitInTxnInput {
   readonly rawPayloadJson: string;
   readonly cell_type: string;
   readonly partition_key: string;
-  readonly preVaultSet: ReadonlySet<string>;
+  readonly pre_vault_set: ReadonlySet<string>;
   readonly now: number;
   readonly caller_module?: string | undefined;
 }
 
 function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
-  const { store, db, env, input, rawPayloadJson, cell_type, partition_key, preVaultSet, now } = admit;
+  const { store, db, env, input, rawPayloadJson, cell_type, partition_key, pre_vault_set, now } = admit;
   const rawAdm = readAdmissionRowsInTxn({
     db,
     cell: cell_type,
@@ -70,9 +65,9 @@ function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
     permit: input.permit_id,
     corr_id: input.corr_id,
   });
-  const reg = cachedRegistry(store, rawAdm.registryJson);
+  const reg = cachedRegistry(store, rawAdm.registry_json);
   const adm = buildAdmissionContextCore(env, input.target, input.payload, reg, rawAdm, admit.caller_module);
-  validateAdmissionChecks({ input, adm, reg, preVaultSet });
+  validateAdmissionChecks({ input, adm, reg, pre_vault_set });
   const idempotency_key = input.dedup_key ?? deriveTurnUuid(input.permit_id, input.signal_id, 0, hmacSha256Hex);
   const dup = resolveDedupSignalInTxn(db, {
     scope_key: input.scope_key,
@@ -133,7 +128,7 @@ function planAdmission(
       rawPayloadJson: audit_payload_json,
       cell_type,
       partition_key,
-      preVaultSet: new Set(preVaultRefs),
+      pre_vault_set: new Set(preVaultRefs),
       now,
       caller_module,
     }),
@@ -178,29 +173,24 @@ const deniedError = (
     now_ms: now,
     hmac: hmacSha256Hex,
   });
-  const revokePermitId =
-    err.diagnostic.code === DiagCode.E_SECRET_LEAK && secretLeakConfidenceOfReasonCore(err.diagnostic.remedy) === "high"
-      ? input.permit_id
-      : null;
-  insertDeniedJournal(store, denied, revokePermitId, now);
-  return new CapcliDomainError(
-    err.name,
-    err.exit_code,
-    { ...err.diagnostic, next_command: err.diagnostic.next_command ?? `inspect ${denied.turn_id}` },
-    err.message,
-  );
+  const revoke_permit_id = leakConfidenceOfErrorCore(err) === "high" ? input.permit_id : null;
+  insertDeniedJournal(store, denied, revoke_permit_id, now);
+  const next_command = err.diagnostic.next_command ?? `inspect ${denied.turn_id}`;
+  if (err instanceof SecretLeakError)
+    return new SecretLeakError(err.leak_confidence, err.leak_kind, err.diagnostic.culprit, err.diagnostic.remedy, next_command);
+  return new CapcliDomainError(err.name, err.exit_code, { ...err.diagnostic, next_command }, err.message);
 };
 
-const throwDeniedOrRethrow = (
+type DenialOutcome = { readonly kind: "denied"; readonly error: CapcliDomainError } | { readonly kind: "fault"; readonly error: unknown };
+
+const denialOutcomeOf = (
   store: EngineStore,
   input: AdmissionEmitInput,
   now: number,
   err: unknown,
   fields: Pick<DeniedJournalInput, "target" | "scope_key" | "corr_id" | "signal_id" | "input_json" | "audit_meta_json">,
-): never => {
-  if (err instanceof CapcliDomainError) throw deniedError(store, input, now, err, fields);
-  throw err;
-};
+): DenialOutcome =>
+  err instanceof CapcliDomainError ? { kind: "denied", error: deniedError(store, input, now, err, fields) } : { kind: "fault", error: err };
 
 export async function admitSignal(
   store: EngineStore,
@@ -214,13 +204,13 @@ export async function admitSignal(
     try {
       return planAdmission(store, input, rawPayloadJson, now, deps, caller_module);
     } catch (err) {
-      return throwDeniedOrRethrow(
+      throw denialOutcomeOf(
         store,
         input,
         now,
         err,
         denialFields(input, (text) => text),
-      );
+      ).error;
     }
   }
   const lease = await assertMirrorFreshForWrite(store, deps.mirror ?? undefined, now);
@@ -249,12 +239,15 @@ export async function admitSignal(
         redact(raw.input_json),
         raw.audit_meta_json !== null ? redact(raw.audit_meta_json) : Promise.resolve(null),
       ]);
+      let outcome: DenialOutcome;
       try {
-        throwDeniedOrRethrow(store, input, now, err, { target, scope_key, corr_id, signal_id, input_json, audit_meta_json });
-      } catch (denied) {
+        outcome = denialOutcomeOf(store, input, now, err, { target, scope_key, corr_id, signal_id, input_json, audit_meta_json });
+      } catch (journalErr) {
         await shipMirrorForWrite(store, deps.mirror ?? undefined, now, lease);
-        throw denied;
+        throw journalErr;
       }
+      await shipMirrorForWrite(store, deps.mirror ?? undefined, now, lease);
+      throw outcome.error;
     }
     throw err;
   }
@@ -313,10 +306,10 @@ function insertAdmittedSignalInTxn(store: EngineStore, db: SqliteSession, input:
   return { signal_id: input.signal_id, corr_id: input.corr_id, state_modified: true, deduplicated: false };
 }
 
-export function insertDeniedJournal(store: EngineStore, row: JournalInsert, revokePermitId: string | null, nowMs: number): void {
+export function insertDeniedJournal(store: EngineStore, row: JournalInsert, revoke_permit_id: string | null, nowMs: number): void {
   inMetaBumpedTxn(store, (db) => {
     insertJournalInTxn(db, row);
-    revokePermitAndCancelQueuedInTxn(db, revokePermitId, nowMs);
+    revokePermitAndCancelQueuedInTxn(db, revoke_permit_id, nowMs);
   });
 }
 
@@ -332,10 +325,10 @@ function readAdmissionRowsInTxn(input: {
   const pRow = db.get<PermitSqlRow>("SELECT * FROM permits WHERE id = ? LIMIT 1", [permit]);
   return {
     permit: pRow === null ? null : decodePermitRow(pRow),
-    liveEpoch: readLiveEpochInTxn(db, cell, scope, pk),
-    corrTurnCount: corr_id !== undefined ? countRows(db, "SELECT COUNT(*) AS cnt FROM journal WHERE corr_id = ?", [corr_id]) : 0,
-    queueFull: countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status IN ('queued','leased')") >= 10_000,
-    registryJson: activeRegistryJson(db),
+    live_epoch: readLiveEpochInTxn(db, cell, scope, pk),
+    corr_turn_count: corr_id !== undefined ? countRows(db, "SELECT COUNT(*) AS cnt FROM journal WHERE corr_id = ?", [corr_id]) : 0,
+    queue_full: countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status IN ('queued','leased')") >= 10_000,
+    registry_json: activeRegistryJson(db),
   };
 }
 

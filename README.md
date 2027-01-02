@@ -15,7 +15,7 @@ Eleven workspace packages, all `1.0.0`, `publishConfig.access: public`, `reposit
 | `@capcli/engine` | Bun `>=1.4.4` | `capcli-k` kernel: `capcli.db` (schema v3), dispatcher, permits, log.snapshot/tail, IPC bus, single server supervisor, `WalMirror` |
 | `@capcli/io-server` | Bun `>=1.4.4` | Sole `vault.key` owner, HTTP/SSRF egress, webhooks, `/metrics`, outbox claim/complete |
 | `@capcli/sql-view-server` | Bun `>=1.4.4` | Read-only SQLite SQL view pool, sole `Cell.prefetch[]` backend |
-| `@capcli/governance` | Bun `>=1.4.4` | Governance embedded in the daemon (no gov-server peer): `verify` stages, SQL proof, bundle signing, `apply` matrix, `pending_applies`, `bundle.swap` |
+| `@capcli/governance` | Bun `>=1.4.4` | Governance lazy-loaded in the daemon on bundle/init verbs, daemon boot governance-free (no gov-server peer): `verify` stages, SQL proof, bundle signing, `apply` matrix, `pending_applies`, `bundle.swap` |
 | `@capcli/surface` | Bun `>=1.4.4` | Daemon surface: daemon boot, RPC server, `TransportApp`, default views, `@dyffr` sync cache, `SKILL.md` |
 | `@capcli/client` | Bun `>=1.4.4` | Remote client shell: transport CLI, MCP, RPC client, formatters |
 | `@capcli/cli` | Bun `>=1.4.4` | Multi-call `capcli` (`__svc io|view|surface`) + `capcli-remote` bins |
@@ -38,7 +38,7 @@ Surface materializes `protocol`/`sdk` sources (plus `sdk/GUIDE.md` and `sdk/exam
 
 ## Binaries
 
-- `capcli` (multi-call): local lifecycle (`init`, `up`, `down`) plus every remote verb; hidden `__svc io|view` server entrypoints plus the typed-error `__svc surface` stub (`capcli up` is the surface; not in public help). Governance runs embedded in the daemon; there is no gov-server peer process.
+- `capcli` (multi-call): local lifecycle (`init`, `up`, `down`) plus every remote verb; hidden `__svc io|view` server entrypoints plus the typed-error `__svc surface` stub (`capcli up` is the surface; not in public help). Governance lazy-loads in the daemon on bundle/init verbs and daemon boot is governance-free; there is no gov-server peer process.
 
 ## Isolation profile
 

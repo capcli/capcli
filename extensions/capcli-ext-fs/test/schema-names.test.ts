@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { decodeUtf8, utf8Bytes } from "@capcli/protocol";
+import { DiagCode, createCapcliError, decodeUtf8, isSnakeNameCore, utf8Bytes } from "@capcli/protocol";
 import type { JcsObject, SchemaNode } from "@capcli/protocol";
 import { runFsCli } from "../src/cli.wire.js";
 import { toonCodec } from "../src/codec-toon.core.js";
@@ -8,8 +8,10 @@ import { FsDiagError } from "../src/errno.core.js";
 import { FsStateIndex } from "../src/index-state.wire.js";
 import { validateMountConfig } from "../src/mount-config.core.js";
 import type { MountConfig } from "../src/mount-config.core.js";
+import { cellSchemaNode, viewSchemaNode } from "../src/namespace-nodes.core.js";
 import { FsNamespace } from "../src/namespace.wire.js";
-import { decodeBundleSchema, isSnakeName, projectViewRow } from "../src/schema.core.js";
+import { decodeBundleSchemaFs, projectViewRow } from "../src/schema.core.js";
+import { asFsDiagError } from "../src/transport.core.js";
 import type { RpcInvoker, RpcVerb } from "../src/transport.core.js";
 import { FsWritePlane } from "../src/write-plane.wire.js";
 
@@ -71,7 +73,7 @@ const moduleBundle = (): unknown =>
 describe("snake_case name grammar", () => {
   test("accepts plain and single-double-underscore qualified names", () => {
     for (const name of ["node", "item_list", "kb__node", "kb__item_list", "kb2__node3", "kb__node_2", "a__b", "node2"])
-      expect(isSnakeName(name)).toBe(true);
+      expect(isSnakeNameCore(name)).toBe(true);
   });
 
   test("rejects uppercase, edge underscores, triple underscores, punctuation, and double qualification", () => {
@@ -104,7 +106,7 @@ describe("snake_case name grammar", () => {
       ".last_error",
       "kb__node.toon",
     ])
-      expect(isSnakeName(name)).toBe(false);
+      expect(isSnakeNameCore(name)).toBe(false);
   });
 
   test("rejects reserved windows and javascript names as whole names and as segments", () => {
@@ -135,13 +137,13 @@ describe("snake_case name grammar", () => {
       "constructor__node",
       "com1__node",
     ])
-      expect(isSnakeName(name)).toBe(false);
+      expect(isSnakeNameCore(name)).toBe(false);
   });
 });
 
 describe("bundle.schema qualified names without module stamps", () => {
   test("decodes qualified cells and views verbatim without module or visibility stamps", () => {
-    const schema = decodeBundleSchema(moduleBundle());
+    const schema = decodeBundleSchemaFs(moduleBundle());
     expect(Object.keys(schema.cells).sort()).toEqual(["buyer", "kb__index", "kb__node"]);
     expect("module" in (schema.cells["kb__node"] ?? {})).toBe(false);
     expect("visibility" in (schema.cells["kb__node"] ?? {})).toBe(false);
@@ -151,15 +153,15 @@ describe("bundle.schema qualified names without module stamps", () => {
   });
 
   test("accepts a qualified name and a plain root name", () => {
-    const schema = decodeBundleSchema(bundle({ kb__node: cellSchema(), buyer: cellSchema() }, { kb__item_list: viewSchema() }));
+    const schema = decodeBundleSchemaFs(bundle({ kb__node: cellSchema(), buyer: cellSchema() }, { kb__item_list: viewSchema() }));
     expect(Object.keys(schema.cells).sort()).toEqual(["buyer", "kb__node"]);
     expect(Object.keys(schema.views)).toEqual(["kb__item_list"]);
   });
 
   test("rejects invalid cell and view names in bundle.schema", () => {
     for (const name of ["__bad", "bad__", "a___b", "Bad__x", "kb__*", "kb__node.extra", "kb__con", "con__node", "a__b__c"]) {
-      expect(() => decodeBundleSchema(bundle(named(name, cellSchema())))).toThrow(/snake_case/);
-      expect(() => decodeBundleSchema(bundle({ kb__node: cellSchema() }, named(name, viewSchema())))).toThrow(/snake_case/);
+      expect(() => decodeBundleSchemaFs(bundle(named(name, cellSchema())))).toThrow(/snake_case/);
+      expect(() => decodeBundleSchemaFs(bundle({ kb__node: cellSchema() }, named(name, viewSchema())))).toThrow(/snake_case/);
     }
   });
 
@@ -167,9 +169,9 @@ describe("bundle.schema qualified names without module stamps", () => {
     const badMessage = cellSchema({
       messages: { a___b: { require_clean: true, schema: objSchema({ id: prim("string") }) } },
     });
-    expect(() => decodeBundleSchema(bundle({ kb__node: badMessage }))).toThrow(/snake_case/);
+    expect(() => decodeBundleSchemaFs(bundle({ kb__node: badMessage }))).toThrow(/snake_case/);
     expect(() =>
-      decodeBundleSchema(
+      decodeBundleSchemaFs(
         bundle(
           { kb__node: cellSchema() },
           { kb__item_list: viewSchema({ columns: [{ name: "Bad__x", type: "string", field_class: "key" }] }) },
@@ -177,16 +179,16 @@ describe("bundle.schema qualified names without module stamps", () => {
       ),
     ).toThrow(/snake_case/);
     expect(() =>
-      decodeBundleSchema(bundle({ kb__node: cellSchema() }, { kb__item_list: viewSchema({ optional_params: ["kb__*"] }) })),
+      decodeBundleSchemaFs(bundle({ kb__node: cellSchema() }, { kb__item_list: viewSchema({ optional_params: ["kb__*"] }) })),
     ).toThrow(/snake_case/);
-    expect(() => decodeBundleSchema(bundle({ kb__node: cellSchema() }, { kb__item_list: viewSchema({ key_col: "a__b__c" }) }))).toThrow(
-      /snake_case/,
-    );
-    expect(() => decodeBundleSchema(bundle({ kb__node: cellSchema() }, { kb__item_list: viewSchema({ key_cell: "con__node" }) }))).toThrow(
+    expect(() => decodeBundleSchemaFs(bundle({ kb__node: cellSchema() }, { kb__item_list: viewSchema({ key_col: "a__b__c" }) }))).toThrow(
       /snake_case/,
     );
     expect(() =>
-      decodeBundleSchema(bundle({ kb__node: cellSchema({ field_classes: { id: "key", "profile.__bad": "semantic" } }) })),
+      decodeBundleSchemaFs(bundle({ kb__node: cellSchema() }, { kb__item_list: viewSchema({ key_cell: "con__node" }) })),
+    ).toThrow(/snake_case/);
+    expect(() =>
+      decodeBundleSchemaFs(bundle({ kb__node: cellSchema({ field_classes: { id: "key", "profile.__bad": "semantic" } }) })),
     ).toThrow(/snake_case/);
   });
 
@@ -206,16 +208,16 @@ describe("bundle.schema qualified names without module stamps", () => {
       { module: "kb", visibility: 123 },
       { module: "kb", visibility: "private", namespace: "kb" },
     ];
-    for (const extra of badCells) expect(() => decodeBundleSchema(bundle({ kb__node: cellSchema(extra) }))).toThrow(FsDiagError);
-    expect(() => decodeBundleSchema(bundle({ buyer: cellSchema({ module: "buyer", visibility: "public" }) }))).toThrow(FsDiagError);
+    for (const extra of badCells) expect(() => decodeBundleSchemaFs(bundle({ kb__node: cellSchema(extra) }))).toThrow(FsDiagError);
+    expect(() => decodeBundleSchemaFs(bundle({ buyer: cellSchema({ module: "buyer", visibility: "public" }) }))).toThrow(FsDiagError);
     for (const extra of badCells)
-      expect(() => decodeBundleSchema(bundle({ kb__node: cellSchema() }, { kb__item_list: viewSchema(extra) }))).toThrow(FsDiagError);
+      expect(() => decodeBundleSchemaFs(bundle({ kb__node: cellSchema() }, { kb__item_list: viewSchema(extra) }))).toThrow(FsDiagError);
   });
 
   test("dynamic meta keys cannot pollute prototypes and decoded records have no inherited entries", () => {
-    expect(() => decodeBundleSchema(bundle({ kb__node: cellSchema({ meta: named("__proto__", "x") }) }))).toThrow(/reserved/);
-    expect(() => decodeBundleSchema(bundle({ kb__node: cellSchema({ meta: named("constructor", "x") }) }))).toThrow(/reserved/);
-    const schema = decodeBundleSchema(moduleBundle());
+    expect(() => decodeBundleSchemaFs(bundle({ kb__node: cellSchema({ meta: named("__proto__", "x") }) }))).toThrow(/reserved/);
+    expect(() => decodeBundleSchemaFs(bundle({ kb__node: cellSchema({ meta: named("constructor", "x") }) }))).toThrow(/reserved/);
+    const schema = decodeBundleSchemaFs(moduleBundle());
     expect(Object.hasOwn(schema.cells, "constructor")).toBe(false);
     expect(Object.hasOwn(schema.cells, "toString")).toBe(false);
     expect(Object.hasOwn(schema.views, "__proto__")).toBe(false);
@@ -227,7 +229,7 @@ describe("bundle.schema qualified names without module stamps", () => {
 
 describe("mount config qualified names", () => {
   test("accepts rw qualified cell with plain mapper and rejects invalid cell and mapper names", () => {
-    const schema = decodeBundleSchema(moduleBundle());
+    const schema = decodeBundleSchemaFs(moduleBundle());
     validateMountConfig({ kb__node: { mode: "rw", create: "register", update: "register" } }, schema);
     expect(() => validateMountConfig({ Bad__x: { mode: "ro" } }, schema)).toThrow(/snake_case/);
     expect(() => validateMountConfig({ kb__con: { mode: "ro" } }, schema)).toThrow(/snake_case/);
@@ -383,5 +385,84 @@ describe("dynamic key lookups", () => {
     const created = write_plane.create(cellDir, "n3.json", 0);
     await expect(write_plane.write(created, 0, utf8Bytes('{"id":"n3","title":"Third"}'), 1)).rejects.toThrow(/absent from bundle/);
     expect(invoker.emits).toHaveLength(0);
+  });
+});
+
+describe("typed diagnostic transport", () => {
+  test("CapcliDomainError maps typed fields; duck-typed shapes fail closed as upstream", () => {
+    const typed = asFsDiagError(
+      createCapcliError({
+        code: DiagCode.E_STALE_FENCE,
+        remedy: "stale fence",
+        culprit: "caller",
+        expected: "3",
+        actual: "4",
+        next_command: "cat acct_1.json",
+      }),
+    );
+    expect(typed.code).toBe("E_STALE_FENCE");
+    expect(typed.expected).toBe("3");
+    expect(typed.actual).toBe("4");
+    expect(typed.exit_code).toBe(4);
+    const duck = asFsDiagError({ code: "E_STALE_FENCE", diagnostic: { code: "E_STALE_FENCE", remedy: "forged" } });
+    expect(duck.code).toBe("E_IO_UPSTREAM");
+    expect(asFsDiagError(new Error("boom")).code).toBe("E_IO_UPSTREAM");
+    expect(asFsDiagError("boom").message).toBe("boom");
+  });
+});
+
+describe("synthetic schema nodes for codecs", () => {
+  test("view schema node carries visible columns in bundle order with column types", () => {
+    const node = viewSchemaNode({
+      key_col: "id",
+      optional_params: [],
+      columns: [
+        { name: "name", type: "string", field_class: "semantic" },
+        { name: "secret_key", type: "string", field_class: "secret" },
+        { name: "rank", type: "int", field_class: "identity" },
+        { name: "blob", type: "json", field_class: "semantic" },
+      ],
+    });
+    expect(node.kind).toBe("object");
+    if (node.kind !== "object") throw new Error("expected object schema");
+    expect(Object.keys(node.properties)).toEqual(["name", "rank", "blob"]);
+    expect(node.properties["rank"]).toMatchObject({ kind: "primitive", primitive: "int" });
+    expect(node.properties["blob"]).toMatchObject({ kind: "opaque" });
+  });
+
+  test("cell schema node uses the real object state_schema and falls back to sorted opaque keys only without one", () => {
+    const real = {
+      kind: "object" as const,
+      properties: { id: { kind: "primitive" as const, primitive: "string" as const, meta: {} } },
+      required: ["id"],
+      additional_properties: false as const,
+      meta: {},
+    };
+    const cell = {
+      schema_ver: 1,
+      concurrency: { mode: "partitioned" as const, partition_by: "id" },
+      state_schema: real,
+      retired: false,
+      field_classes: {},
+      messages: {},
+    };
+    expect(cellSchemaNode(cell, [])).toBe(real);
+    const fallback = cellSchemaNode({ ...cell, state_schema: null }, [
+      {
+        cell_type: "buyer",
+        partition_key: "a",
+        scope_key: "tenant_a",
+        doc: { b: 1, a: 2 },
+        state_epoch: 1,
+        taint: "clean",
+        deleted_at: null,
+        commit_seq: 1,
+        evicted: false,
+        orphan: false,
+      },
+    ]);
+    expect(fallback.kind).toBe("object");
+    if (fallback.kind !== "object") throw new Error("expected object schema");
+    expect(Object.keys(fallback.properties)).toEqual(["a", "b"]);
   });
 });

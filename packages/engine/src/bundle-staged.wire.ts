@@ -143,3 +143,26 @@ export function loadStagedBundle(bundlesDir: string, bundleSha: string, runtimeE
   const { unsigned } = verifyStagedBundleSignature(staged, stateDirFromBundlesDir(bundlesDir), runtimeEnv);
   return { ...staged, bundle_unsigned: unsigned };
 }
+
+export function verifyHydratedBundleDir(
+  bundlesDir: string,
+  bundleSha: string,
+  registryText: string,
+  contracts_dts: string,
+  vault_refs: readonly VaultRef[],
+  runtimeEnv: RuntimeEnv,
+): void {
+  const dir = joinPath(bundlesDir, bundleSha);
+  const diskFiles: Record<string, Uint8Array> = {};
+  for (const entry of walkArchiveEntries(dir)) diskFiles[entry.path] = entry.bytes;
+  const files = {
+    ...diskFiles,
+    "registry.json": utf8Bytes(registryText),
+    "contracts.d.ts": utf8Bytes(contracts_dts),
+    "vault_refs.json": utf8Bytes(canonicalizeJcs(vault_refs)),
+  };
+  verifyBundleFiles(
+    { bundle_sha256: bundleSha, files, sig_text: readBundleSigText(dir) },
+    resolveBundleTrust(stateDirFromBundlesDir(bundlesDir), "hydrate", runtimeEnv),
+  );
+}

@@ -142,11 +142,11 @@ export const buildHandle =
           : {}),
       });
     };
-    const makeCancel = (matchKind: "cancel_key" | "corr_id", matchValue: string): Effect =>
+    const makeCancel = (match_kind: "cancel_key" | "corr_id", match_value: string): Effect =>
       Object.freeze({
         kind: "Cancel",
-        match_kind: matchKind,
-        match_value: assertNonEmptyCore(matchValue, matchKind === "cancel_key" ? "cancel_key" : "corr_id"),
+        match_kind: match_kind,
+        match_value: assertNonEmptyCore(match_value, match_kind === "cancel_key" ? "cancel_key" : "corr_id"),
       });
     const makeAwaitTimeout = (slot: string, delay_ms: number, on_timeout: string, payload: unknown): readonly Effect[] =>
       Number.isFinite(delay_ms) && delay_ms >= 0
@@ -223,8 +223,8 @@ export const buildHandle =
     return Object.freeze({ effects, logs: sink.readLogs() });
   };
 
-export function executeWorkerTurnCore(cellModule: BuiltCellModule, input: JcsValue): TurnOutputEnvelope {
-  const out = cellModule.handle(parseTurnInput(input));
+export function executeWorkerTurnCore(cell_module: BuiltCellModule, input: JcsValue): TurnOutputEnvelope {
+  const out = cell_module.handle(parseTurnInput(input));
   return isArrayOf(out.effects) && isArrayOf(out.logs) ? out : contractFail("corrupt TurnOutputEnvelope");
 }
 
@@ -284,22 +284,22 @@ const parseUpcastInput = (raw: JcsValue): UpcastInputEnvelope => {
   return input;
 };
 
-export function executeWorkerUpcastCore(cellModule: BuiltCellModule, raw: JcsValue): UpcastOutputEnvelope {
+export function executeWorkerUpcastCore(cell_module: BuiltCellModule, raw: JcsValue): UpcastOutputEnvelope {
   const input = parseUpcastInput(raw);
-  if (input.to_ver !== cellModule.manifest.schema_ver)
+  if (input.to_ver !== cell_module.manifest.schema_ver)
     throw createCapcliError({
       code: DiagCode.E_SCHEMA_DRIFT,
-      remedy: `upcast to_ver ${input.to_ver} != schema_ver ${cellModule.manifest.schema_ver}`,
+      remedy: `upcast to_ver ${input.to_ver} != schema_ver ${cell_module.manifest.schema_ver}`,
       culprit: "caller",
       measured: input.to_ver,
-      ceiling: cellModule.manifest.schema_ver,
+      ceiling: cell_module.manifest.schema_ver,
     });
   if (input.from_ver === input.to_ver) return { value: assertStrictJcs(input.value) };
   if (input.kind === "state")
-    return { value: assertStrictJcs(cellModule.upcastState ? cellModule.upcastState(input.from_ver, input.value) : input.value) };
+    return { value: assertStrictJcs(cell_module.upcastState ? cell_module.upcastState(input.from_ver, input.value) : input.value) };
   return {
     value: assertStrictJcs(
-      cellModule.upcastSignal ? cellModule.upcastSignal(input.message ?? "", input.from_ver, input.value) : input.value,
+      cell_module.upcastSignal ? cell_module.upcastSignal(input.message ?? "", input.from_ver, input.value) : input.value,
     ),
   };
 }

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { emitContractsDtsCore } from "@capcli/engine";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type RegistryCellEntry, type RegistryJson, type SchemaNode } from "@capcli/protocol";
 import { inferCellRightsCore } from "../src/ast.core.js";
 import { parseTsSource } from "../src/ast.core.js";
-import { emitContractsDtsCore } from "../src/bundle.core.js";
 import { checkFixturesCore, checkPartitionAndIndexesCore } from "../src/graph.core.js";
 import { checkPrefetchParamsCore } from "../src/graph.core.js";
 import { checkInternalSendersCore, checkRightsVsSendsCore } from "../src/graph.core.js";

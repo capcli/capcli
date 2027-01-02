@@ -532,12 +532,16 @@ export async function runScenarioBundle(input: {
   ];
 }
 
-const BUN_BANNER: Uint8Array = utf8Bytes("// @bun\n");
+const BUN_BANNERS: readonly Uint8Array[] = [utf8Bytes("// @bun\r\n"), utf8Bytes("// @bun\n")];
 
-function stripBunBanner(bytes: Uint8Array): Uint8Array {
-  if (bytes.length < BUN_BANNER.length) return bytes;
-  for (let i = 0; i < BUN_BANNER.length; i++) if (bytes[i] !== BUN_BANNER[i]) return bytes;
-  return bytes.slice(BUN_BANNER.length);
+export function stripBunBanner(bytes: Uint8Array): Uint8Array {
+  for (const banner of BUN_BANNERS) {
+    if (bytes.length < banner.length) continue;
+    let match = true;
+    for (let i = 0; i < banner.length; i++) if (bytes[i] !== banner[i]) match = false;
+    if (match) return bytes.slice(banner.length);
+  }
+  return bytes;
 }
 
 export function bundleCellWorkers(stagingDir: string, entryPaths: Readonly<Record<string, string>>): Readonly<Record<string, Uint8Array>> {

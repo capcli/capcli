@@ -19,7 +19,13 @@ const SESSION_OWNER_FILES: ReadonlySet<string> = new Set(["packages/surface/src/
 const FILE_WARN_LINES = 400;
 const FILE_FAIL_LINES = 600;
 const PACKAGE_LINE_CAPS: Readonly<Record<string, number>> = { protocol: 7000, engine: 9000 };
-const DERIVED_TYPE_OPERATORS: ReadonlySet<string> = new Set(["ReturnType", "Parameters", "Awaited"]);
+const DERIVED_TYPE_OPERATORS: ReadonlySet<string> = new Set([
+  "ReturnType",
+  "Parameters",
+  "Awaited",
+  "InstanceType",
+  "ConstructorParameters",
+]);
 const TYPE_DERIVATION_HEADS: ReadonlySet<string> = new Set([
   "Array",
   "Exclude",
@@ -1020,24 +1026,29 @@ function svcEdgeTargets(fromRel: string, spec: string): string[] {
   return [];
 }
 
-function checkSvcIsolation(entries: readonly SourceEntry[], issues: GateIssue[]): void {
+interface ClosureLock {
+  readonly roots: readonly string[];
+  readonly rule: string;
+  readonly specsOf: (entry: SourceEntry) => ReadonlySet<string>;
+  readonly forbiddenSpec: (spec: string) => string | null;
+  readonly forbiddenTarget: (rel: string) => string | null;
+  readonly missing: (root: string, byRel: ReadonlyMap<string, SourceEntry>) => string | null;
+  readonly message: (forbidden: string, chain: string, via: string) => string;
+}
+
+function checkImportClosure(entries: readonly SourceEntry[], issues: GateIssue[], lock: ClosureLock): void {
   const byRel = new Map<string, SourceEntry>();
   for (const entry of entries) if (isProductSrc(entry.rel)) byRel.set(entry.rel, entry);
-  const svcRel = "packages/cli/src/svc.wire.ts";
-  if (!byRel.has(svcRel)) {
-    if ([...byRel.keys()].some((rel) => rel.startsWith("packages/cli/src/")))
-      issues.push({
-        file: svcRel,
-        line: 1,
-        col: 1,
-        rule: "svc-isolation",
-        message: "__svc entry packages/cli/src/svc.wire.ts missing; the isolated svc path must exist under its canonical name",
-      });
-    return;
+  const roots = lock.roots.filter((root) => byRel.has(root));
+  for (const root of lock.roots) {
+    if (byRel.has(root)) continue;
+    const message = lock.missing(root, byRel);
+    if (message !== null) issues.push({ file: root, line: 1, col: 1, rule: lock.rule, message });
   }
+  if (roots.length === 0) return;
   const parent = new Map<string, string>();
-  const queue: string[] = [svcRel];
-  const visited = new Set<string>([svcRel]);
+  const queue: string[] = [...roots];
+  const visited = new Set<string>(roots);
   const flagged = new Set<string>();
   const chainOf = (rel: string): string => {
     const chain = [rel];
@@ -1048,55 +1059,244 @@ function checkSvcIsolation(entries: readonly SourceEntry[], issues: GateIssue[])
     }
     return chain.join(" -> ");
   };
+  const flag = (root: string, forbidden: string, rel: string, via: string): void => {
+    if (flagged.has(forbidden)) return;
+    flagged.add(forbidden);
+    issues.push({ file: root, line: 1, col: 1, rule: lock.rule, message: lock.message(forbidden, chainOf(rel), via) });
+  };
   while (queue.length > 0) {
     const rel = queue.shift() ?? "";
     const entry = byRel.get(rel);
     if (entry === undefined) continue;
-    const specs = new Set<string>();
-    const visit = (node: ts.Node): void => {
-      const spec = moduleSpecifierOf(node, "folded", true);
-      if (spec !== null) specs.add(spec);
-      ts.forEachChild(node, visit);
-    };
-    visit(entry.sf);
-    for (const spec of specs) {
-      for (const forbidden of SVC_FORBIDDEN_PACKAGES) {
-        const hit =
-          forbidden === "typescript"
-            ? spec === "typescript" || spec.startsWith("typescript/")
-            : spec === forbidden || spec.startsWith(`${forbidden}/`);
-        if (hit && !flagged.has(forbidden)) {
-          flagged.add(forbidden);
-          issues.push({
-            file: svcRel,
-            line: 1,
-            col: 1,
-            rule: "svc-isolation",
-            message: `__svc import closure reaches '${forbidden}' via ${chainOf(rel)} -> '${spec}'; svc must stay isolated from governance, surface, and typescript`,
-          });
-        }
-      }
+    const root = chainOf(rel).split(" -> ")[0] ?? rel;
+    for (const spec of lock.specsOf(entry)) {
+      const forbidden = lock.forbiddenSpec(spec);
+      if (forbidden !== null) flag(root, forbidden, rel, `'${spec}'`);
       for (const target of svcEdgeTargets(rel, spec)) {
         if (!byRel.has(target) || visited.has(target)) continue;
-        if (target.startsWith("packages/governance/src/") || target.startsWith("packages/surface/src/")) {
-          const forbidden = target.startsWith("packages/governance/src/") ? "@capcli/governance" : "@capcli/surface";
-          if (!flagged.has(forbidden)) {
-            flagged.add(forbidden);
-            issues.push({
-              file: svcRel,
-              line: 1,
-              col: 1,
-              rule: "svc-isolation",
-              message: `__svc import closure reaches '${forbidden}' via ${chainOf(rel)} -> ${target}; svc must stay isolated from governance, surface, and typescript`,
-            });
-          }
-        }
+        const targetForbidden = lock.forbiddenTarget(target);
+        if (targetForbidden !== null) flag(root, targetForbidden, rel, target);
         visited.add(target);
         parent.set(target, rel);
         queue.push(target);
       }
     }
   }
+}
+
+function allSpecsOf(entry: SourceEntry): ReadonlySet<string> {
+  const specs = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    const spec = moduleSpecifierOf(node, "folded", true);
+    if (spec !== null) specs.add(spec);
+    ts.forEachChild(node, visit);
+  };
+  visit(entry.sf);
+  return specs;
+}
+
+function isTypeOnlyImport(node: ts.ImportDeclaration): boolean {
+  const clause = node.importClause;
+  if (clause === undefined) return false;
+  if (clause.isTypeOnly) return true;
+  const bindings = clause.namedBindings;
+  return (
+    clause.name === undefined &&
+    bindings !== undefined &&
+    ts.isNamedImports(bindings) &&
+    bindings.elements.length > 0 &&
+    bindings.elements.every((el) => el.isTypeOnly)
+  );
+}
+
+function isTypeOnlyExport(node: ts.ExportDeclaration): boolean {
+  if (node.isTypeOnly) return true;
+  const clause = node.exportClause;
+  return clause !== undefined && ts.isNamedExports(clause) && clause.elements.length > 0 && clause.elements.every((el) => el.isTypeOnly);
+}
+
+function staticSpecsOf(entry: SourceEntry): ReadonlySet<string> {
+  const specs = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) && !isTypeOnlyImport(node) && ts.isStringLiteral(node.moduleSpecifier))
+      specs.add(node.moduleSpecifier.text);
+    else if (
+      ts.isExportDeclaration(node) &&
+      !isTypeOnlyExport(node) &&
+      node.moduleSpecifier !== undefined &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    )
+      specs.add(node.moduleSpecifier.text);
+    else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      const spec = foldStringExpr(node.moduleReference.expression);
+      if (spec !== null) specs.add(spec);
+    } else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require") {
+      const arg = node.arguments[0];
+      const spec = arg === undefined ? null : foldStringExpr(arg);
+      if (spec !== null) specs.add(spec);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(entry.sf);
+  return specs;
+}
+
+const DAEMON_ROOTS: readonly string[] = [
+  "packages/surface/src/daemon.wire.ts",
+  "packages/surface/src/daemon-control.wire.ts",
+  "packages/cli/src/channel.wire.ts",
+];
+
+function checkSvcIsolation(entries: readonly SourceEntry[], issues: GateIssue[]): void {
+  checkImportClosure(entries, issues, {
+    roots: ["packages/cli/src/svc.wire.ts"],
+    rule: "svc-isolation",
+    specsOf: allSpecsOf,
+    forbiddenSpec: (spec) => SVC_FORBIDDEN_PACKAGES.find((forbidden) => spec === forbidden || spec.startsWith(`${forbidden}/`)) ?? null,
+    forbiddenTarget: (rel) =>
+      rel.startsWith("packages/governance/src/")
+        ? "@capcli/governance"
+        : rel.startsWith("packages/surface/src/")
+          ? "@capcli/surface"
+          : null,
+    missing: (_root, byRel) =>
+      [...byRel.keys()].some((rel) => rel.startsWith("packages/cli/src/"))
+        ? "__svc entry packages/cli/src/svc.wire.ts missing; the isolated svc path must exist under its canonical name"
+        : null,
+    message: (forbidden, chain, via) =>
+      `__svc import closure reaches '${forbidden}' via ${chain} -> ${via}; svc must stay isolated from governance, surface, and typescript`,
+  });
+}
+
+function checkDaemonGovernanceClosure(entries: readonly SourceEntry[], issues: GateIssue[]): void {
+  checkImportClosure(entries, issues, {
+    roots: DAEMON_ROOTS,
+    rule: "daemon-governance-closure",
+    specsOf: staticSpecsOf,
+    forbiddenSpec: (spec) => (spec === "@capcli/governance" || spec.startsWith("@capcli/governance/") ? "@capcli/governance" : null),
+    forbiddenTarget: (rel) => (rel.startsWith("packages/governance/src/") ? "@capcli/governance" : null),
+    missing: (root, byRel) =>
+      [...byRel.keys()].some((rel) => rel.startsWith(root.split("/").slice(0, 3).join("/")))
+        ? `daemon boot entry ${root} missing; the governance-free daemon closure must exist under its canonical name`
+        : null,
+    message: (forbidden, chain, via) =>
+      `daemon boot static import closure reaches '${forbidden}' via ${chain} -> ${via}; daemon boot stays governance-free, governance loads only through lazy import() of the bundle/init verbs`,
+  });
+}
+
+const PROSE_PARSE_METHODS: ReadonlySet<string> = new Set([
+  "includes",
+  "indexOf",
+  "lastIndexOf",
+  "startsWith",
+  "endsWith",
+  "match",
+  "matchAll",
+  "search",
+  "split",
+  "replace",
+  "replaceAll",
+]);
+const MACHINE_FACT_RE: RegExp = /[a-z][a-z0-9_]*=/;
+const PROSE_NAME_RE: RegExp = /(?:reason|remedy|message)(?:_|$|[A-Z])/i;
+
+function patternTextOf(ctx: LockCtx, expr: ts.Expression, seen = new Set<ts.Symbol>()): string | null {
+  const inner = unwrapExpr(expr);
+  const folded = foldStringExpr(inner);
+  if (folded !== null) return folded;
+  if (ts.isRegularExpressionLiteral(inner)) return inner.text;
+  if (ts.isTemplateExpression(inner)) return inner.templateSpans.reduce((out, span) => `${out} ${span.literal.text}`, inner.head.text);
+  if (ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = patternTextOf(ctx, inner.left, seen);
+    const right = patternTextOf(ctx, inner.right, seen);
+    return left === null && right === null ? null : `${left ?? ""}${right ?? ""}`;
+  }
+  if (ts.isIdentifier(inner)) {
+    const sym = ctx.checker.getSymbolAtLocation(inner);
+    if (sym === undefined || seen.has(sym)) return null;
+    seen.add(sym);
+    for (const decl of sym.getDeclarations() ?? []) {
+      if (ts.isVariableDeclaration(decl) && decl.initializer !== undefined) {
+        const text = patternTextOf(ctx, decl.initializer, seen);
+        if (text !== null) return text;
+      }
+    }
+  }
+  return null;
+}
+
+function proseTerminalName(expr: ts.Expression): string | null {
+  const inner = unwrapExpr(expr);
+  if (ts.isIdentifier(inner)) return inner.text;
+  if (ts.isPropertyAccessExpression(inner)) return inner.name.text;
+  if (ts.isElementAccessExpression(inner)) return foldStringExpr(inner.argumentExpression);
+  if (ts.isCallExpression(inner)) return proseTerminalName(inner.expression);
+  return null;
+}
+
+function isProseExpr(expr: ts.Expression): boolean {
+  const name = proseTerminalName(expr);
+  return name !== null && PROSE_NAME_RE.test(name);
+}
+
+function proseScrapingIssue(ctx: LockCtx, node: ts.Node, detail: string): void {
+  addNodeIssue(
+    ctx.sf,
+    ctx.rel,
+    node,
+    "no-prose-scraping",
+    `${detail}; machine facts travel in typed fields, never parsed from reason/remedy/message prose`,
+    ctx.issues,
+  );
+}
+
+function checkProseScraping(ctx: LockCtx, node: ts.Node): void {
+  if (ts.isIdentifier(node) && node.text.includes("ConfidenceOfReason")) {
+    proseScrapingIssue(ctx, node, `'${node.text}' parses leak confidence from error prose`);
+    return;
+  }
+  if (ts.isElementAccessExpression(node)) {
+    const folded = foldStringExpr(node.argumentExpression);
+    if (folded?.includes("ConfidenceOfReason") === true)
+      proseScrapingIssue(ctx, node, `'${folded}' parses leak confidence from error prose`);
+  }
+  if (ts.isRegularExpressionLiteral(node) && node.text.includes("confidence=")) {
+    proseScrapingIssue(ctx, node, `regex ${node.text} scrapes 'confidence=' from error prose`);
+    return;
+  }
+  if (!ts.isCallExpression(node) && !ts.isNewExpression(node)) return;
+  const callee = unwrapExpr(node.expression);
+  if (ts.isIdentifier(callee) && callee.text === "RegExp") {
+    const arg = node.arguments?.[0];
+    const pattern = arg === undefined ? null : patternTextOf(ctx, arg);
+    if (pattern?.includes("confidence=") === true)
+      proseScrapingIssue(ctx, node, `RegExp '${pattern}' scrapes 'confidence=' from error prose`);
+    return;
+  }
+  if (!ts.isCallExpression(node)) return;
+  if (!ts.isPropertyAccessExpression(callee) && !ts.isElementAccessExpression(callee)) return;
+  const method = ts.isPropertyAccessExpression(callee) ? callee.name.text : foldStringExpr(callee.argumentExpression);
+  if (method === null) return;
+  const receiver = callee.expression;
+  if (method === "test" || method === "exec") {
+    if (ts.isRegularExpressionLiteral(unwrapExpr(receiver))) return;
+    const arg = node.arguments[0];
+    if (arg !== undefined && isProseExpr(arg)) {
+      const pattern = patternTextOf(ctx, receiver);
+      if (pattern !== null && MACHINE_FACT_RE.test(pattern))
+        proseScrapingIssue(ctx, node, `regex '${pattern}' scrapes a machine fact from error prose`);
+    }
+    return;
+  }
+  if (!PROSE_PARSE_METHODS.has(method)) return;
+  const arg = node.arguments[0];
+  if (arg === undefined || ts.isRegularExpressionLiteral(unwrapExpr(arg))) return;
+  const pattern = patternTextOf(ctx, arg);
+  if (pattern === null) return;
+  if (pattern.includes("confidence="))
+    proseScrapingIssue(ctx, node, `'${method}' pattern '${pattern}' scrapes 'confidence=' from error prose`);
+  else if (isProseExpr(receiver) && MACHINE_FACT_RE.test(pattern))
+    proseScrapingIssue(ctx, node, `'${method}' pattern '${pattern}' scrapes a machine fact from error prose`);
 }
 
 function checkEntryLocks(
@@ -1121,6 +1321,7 @@ function checkEntryLocks(
     checkWrappedAlias(ctx, node);
     checkTypeReference(ctx, node);
     checkDerivedTypeOperator(ctx, node);
+    checkProseScraping(ctx, node);
     checkDiagnosticPositional(ctx, node);
     checkStoredModuleRead(ctx, node);
     checkSeamDecl(ctx, node);
@@ -1208,5 +1409,6 @@ export function checkDedup6Locks(entries: readonly SourceEntry[], checker: ts.Ty
     });
   }
   checkSvcIsolation(entries, issues);
+  checkDaemonGovernanceClosure(entries, issues);
   checkSizeCeilings(entries, issues);
 }

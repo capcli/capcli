@@ -1,6 +1,15 @@
-import { CapcliDomainError, DEFAULT_SYSTEM_LIMITS, DiagCode } from "@capcli/protocol";
+import { CapcliDomainError, DEFAULT_SYSTEM_LIMITS, DiagCode, failCore } from "@capcli/protocol";
 import { FROZEN_LIMITS, type MetricsAuthOptions, type RawHttpRequest } from "@capcli/protocol";
-import type { JcsObject, JcsValue, RawHttpResponse, ResourceSpec, SchemaNode, TlsOptions, WebhookEntry } from "@capcli/protocol";
+import type {
+  JcsObject,
+  JcsValue,
+  LookupResult,
+  RawHttpResponse,
+  ResourceSpec,
+  SchemaNode,
+  TlsOptions,
+  WebhookEntry,
+} from "@capcli/protocol";
 import type { WebhookIngressInput, WebhookIngressResult, WebhookScheme, WebhookServerHandle } from "@capcli/protocol";
 import { decodeUtf8, fromEntries, getDotPath, isArrayOf, isJcsObject, isLoopbackHost, objectEntries } from "@capcli/protocol";
 import { objectValues, parseBindAddr, parseJcs, parseSignalTarget } from "@capcli/protocol";
@@ -8,15 +17,14 @@ import { strictBearerToken, utf8Bytes, validateWebhookScopeCore } from "@capcli/
 import { decodeBase64, decodeHex, encodeBase64, formatTypedHttpError, hmacSha256Bytes, hmacSha256Hex, newTraceId } from "@capcli/runtime";
 import { nowMs, sha256Hex, startPolicyHttpServer, timingSafeEqBytes, timingSafeTokenEq, verifyEd25519Sync } from "@capcli/runtime";
 import type { WebhookHost } from "./driver.types.js";
-import { ioFail as fail } from "./io.core.js";
 
-const webhookHeaderCore = (headers: Readonly<Record<string, string>>, key: string): string => {
+const webhookHeader = (headers: Readonly<Record<string, string>>, key: string): string => {
   const low = key.toLowerCase();
   for (const [k, v] of objectEntries(headers)) if (k.toLowerCase() === low) return v;
   return "";
 };
 
-const stripeSignaturePartsCore = (sigHdr: string): { readonly ts: string; readonly v1s: readonly string[] } => {
+const stripeSignatureParts = (sigHdr: string): { readonly ts: string; readonly v1s: readonly string[] } => {
   let ts = "";
   const v1s: string[] = [];
   for (const part of sigHdr.split(",")) {
@@ -30,36 +38,29 @@ const stripeSignaturePartsCore = (sigHdr: string): { readonly ts: string; readon
   return { ts, v1s };
 };
 
-const getPath = (obj: JcsObject, pathExpr: string): JcsValue | undefined => {
-  const hit = getDotPath(obj, pathExpr.replace(/^\$\./, ""));
-  return hit.found ? hit.value : undefined;
-};
-
-const coerceKey = (val: JcsValue | undefined): string | undefined => {
-  if (typeof val === "string" && val.length > 0) return val;
-  if (typeof val === "number" && Number.isFinite(val)) return String(val);
+const coerceKey = (hit: LookupResult<JcsValue>): string | undefined => {
+  if (!hit.found) return undefined;
+  if (typeof hit.value === "string" && hit.value.length > 0) return hit.value;
+  if (typeof hit.value === "number" && Number.isFinite(hit.value)) return String(hit.value);
   return undefined;
 };
 
-export function buildWebhookSignaturePayloadCore(
-  scheme: WebhookScheme,
-  headers: Readonly<Record<string, string>>,
-  rawBody: string,
-): string {
+export function buildWebhookSignaturePayload(scheme: WebhookScheme, headers: Readonly<Record<string, string>>, rawBody: string): string {
   if (scheme === "rfc_standard") {
-    const id = webhookHeaderCore(headers, "webhook-id");
-    const ts = webhookHeaderCore(headers, "webhook-timestamp");
-    if (id.length === 0 || ts.length === 0) throw fail(DiagCode.E_PERMIT_INVALID, "missing standard webhook headers");
+    const id = webhookHeader(headers, "webhook-id");
+    const ts = webhookHeader(headers, "webhook-timestamp");
+    if (id.length === 0 || ts.length === 0) failCore(DiagCode.E_PERMIT_INVALID, "missing standard webhook headers", "caller");
     return `${id}.${ts}.${rawBody}`;
   }
   const ts =
     scheme === "stripe_v1"
-      ? stripeSignaturePartsCore(webhookHeaderCore(headers, "stripe-signature")).ts
-      : webhookHeaderCore(headers, "x-signature-timestamp") || webhookHeaderCore(headers, "webhook-timestamp");
+      ? stripeSignatureParts(webhookHeader(headers, "stripe-signature")).ts
+      : webhookHeader(headers, "x-signature-timestamp") || webhookHeader(headers, "webhook-timestamp");
   if (ts.length === 0)
-    throw fail(
+    failCore(
       DiagCode.E_PERMIT_INVALID,
       scheme === "stripe_v1" ? "missing stripe timestamp" : scheme === "ed25519" ? "missing ed25519 timestamp" : "missing hmac timestamp",
+      "caller",
     );
   return `${ts}.${rawBody}`;
 }
@@ -72,29 +73,33 @@ export function extractWebhookFields(
   payload_map?: Readonly<Record<string, string>>,
 ): { readonly scope_key: string; readonly partition_key?: string | undefined; readonly payload: JcsObject } {
   const parsed = parseJcs(rawBody);
-  if (!isJcsObject(parsed)) throw fail(DiagCode.E_CONTRACT_VIOLATION, "webhook body must be JSON object");
-  const fromScope = scope_key_from !== undefined ? coerceKey(getPath(parsed, scope_key_from)) : undefined;
-  const partition_key = partition_key_from !== undefined ? coerceKey(getPath(parsed, partition_key_from)) : undefined;
+  if (!isJcsObject(parsed)) failCore(DiagCode.E_CONTRACT_VIOLATION, "webhook body must be JSON object", "caller");
+  const fromScope = scope_key_from !== undefined ? coerceKey(getDotPath(parsed, scope_key_from)) : undefined;
+  const partition_key = partition_key_from !== undefined ? coerceKey(getDotPath(parsed, partition_key_from)) : undefined;
   const payload: JcsObject =
     payload_map !== undefined
-      ? fromEntries(objectEntries(payload_map).map(([outK, srcPath]) => [outK, getPath(parsed, srcPath) ?? null]))
+      ? fromEntries(
+          objectEntries(payload_map).map(([outK, srcPath]) => {
+            const hit = getDotPath(parsed, srcPath);
+            return [outK, hit.found ? hit.value : null] as const;
+          }),
+        )
       : parsed;
   return { scope_key: scope_key ?? fromScope ?? "", ...(partition_key !== undefined ? { partition_key } : {}), payload };
 }
 
-export function isWebhookJsonContentTypeCore(headers: Readonly<Record<string, string>>): boolean {
-  const contentType = webhookHeaderCore(headers, "content-type").split(";")[0]?.trim().toLowerCase() ?? "";
+export function isWebhookJsonContentType(headers: Readonly<Record<string, string>>): boolean {
+  const contentType = webhookHeader(headers, "content-type").split(";")[0]?.trim().toLowerCase() ?? "";
   return contentType === "application/json" || contentType.endsWith("+json");
 }
 
-export function deriveWebhookDedupKeyCore(
+export function deriveWebhookDedupKey(
   resourceId: string,
   headers: Readonly<Record<string, string>>,
   rawBody: string,
-  sha256Hex: (text: string) => string,
   scheme?: WebhookScheme,
 ): string {
-  const headerEventId = scheme === "rfc_standard" ? webhookHeaderCore(headers, "webhook-id").trim() : "";
+  const headerEventId = scheme === "rfc_standard" ? webhookHeader(headers, "webhook-id").trim() : "";
   if (headerEventId.length > 0) return `wh:${resourceId}:evt:${headerEventId}`;
   try {
     const parsed = parseJcs(rawBody);
@@ -116,7 +121,7 @@ export function formatWebhookTarget(baseTarget: string, partition_key?: string):
 const assertTs = (rawTs: string, toleranceSeconds: number, nowMsValue: number): void => {
   const ts = Number(rawTs);
   if (!Number.isFinite(ts) || Math.abs(nowMsValue / 1_000 - ts) > toleranceSeconds)
-    throw fail(DiagCode.E_PERMIT_INVALID, "webhook timestamp outside tolerance");
+    failCore(DiagCode.E_PERMIT_INVALID, "webhook timestamp outside tolerance", "caller");
 };
 
 type WebhookVerifyInput = {
@@ -130,17 +135,17 @@ type WebhookVerifyInput = {
 
 const webhookTsOf = (scheme: WebhookScheme, headers: Readonly<Record<string, string>>): string =>
   scheme === "stripe_v1"
-    ? stripeSignaturePartsCore(webhookHeaderCore(headers, "stripe-signature")).ts
+    ? stripeSignatureParts(webhookHeader(headers, "stripe-signature")).ts
     : scheme === "rfc_standard"
-      ? webhookHeaderCore(headers, "webhook-timestamp")
-      : webhookHeaderCore(headers, "x-signature-timestamp") || webhookHeaderCore(headers, "webhook-timestamp");
+      ? webhookHeader(headers, "webhook-timestamp")
+      : webhookHeader(headers, "x-signature-timestamp") || webhookHeader(headers, "webhook-timestamp");
 
 const SCHEME_VERIFIERS: Readonly<Record<WebhookScheme, (input: WebhookVerifyInput) => boolean>> = {
   hmac_sha256: ({ headers, signedPayload, secrets }) => {
     const given = (
-      webhookHeaderCore(headers, "x-hub-signature-256") ||
-      webhookHeaderCore(headers, "x-signature") ||
-      webhookHeaderCore(headers, "webhook-signature")
+      webhookHeader(headers, "x-hub-signature-256") ||
+      webhookHeader(headers, "x-signature") ||
+      webhookHeader(headers, "webhook-signature")
     )
       .replace(/^sha256=/i, "")
       .toLowerCase();
@@ -149,14 +154,14 @@ const SCHEME_VERIFIERS: Readonly<Record<WebhookScheme, (input: WebhookVerifyInpu
     return secrets.some((s) => timingSafeEqBytes(hmacSha256Bytes(utf8Bytes(s), signedPayload), givenBytes));
   },
   stripe_v1: ({ headers, signedPayload, secrets }) => {
-    const { v1s } = stripeSignaturePartsCore(webhookHeaderCore(headers, "stripe-signature"));
+    const { v1s } = stripeSignatureParts(webhookHeader(headers, "stripe-signature"));
     return secrets.some((s) => {
       const exp = utf8Bytes(hmacSha256Hex(s, signedPayload));
       return v1s.some((v) => timingSafeEqBytes(exp, utf8Bytes(v.toLowerCase())));
     });
   },
   rfc_standard: ({ headers, signedPayload, secrets }) => {
-    const sigs = webhookHeaderCore(headers, "webhook-signature")
+    const sigs = webhookHeader(headers, "webhook-signature")
       .split(/\s+/)
       .filter((p) => p.startsWith("v1,"))
       .map((p) => p.slice(3));
@@ -167,7 +172,7 @@ const SCHEME_VERIFIERS: Readonly<Record<WebhookScheme, (input: WebhookVerifyInpu
     });
   },
   ed25519: ({ headers, signedPayload, secrets }) => {
-    const rawSig = webhookHeaderCore(headers, "x-signature-ed25519") || webhookHeaderCore(headers, "webhook-signature");
+    const rawSig = webhookHeader(headers, "x-signature-ed25519") || webhookHeader(headers, "webhook-signature");
     if (rawSig.length === 0) return false;
     const sigBytes = /^[0-9a-f]+$/i.test(rawSig) && rawSig.length === 128 ? decodeHex(rawSig) : decodeBase64(rawSig);
     return secrets.some((pub) => verifyEd25519Sync(pub, signedPayload, encodeBase64(sigBytes)));
@@ -175,9 +180,9 @@ const SCHEME_VERIFIERS: Readonly<Record<WebhookScheme, (input: WebhookVerifyInpu
 };
 
 export async function assertWebhookSignature(input: WebhookVerifyInput): Promise<void> {
-  if (input.secrets.length === 0) throw fail(DiagCode.E_PERMIT_INVALID, "missing webhook secret");
+  if (input.secrets.length === 0) failCore(DiagCode.E_PERMIT_INVALID, "missing webhook secret", "caller");
   assertTs(webhookTsOf(input.scheme, input.headers), input.toleranceSeconds, input.nowMs);
-  if (!SCHEME_VERIFIERS[input.scheme](input)) throw fail(DiagCode.E_PERMIT_INVALID, "invalid webhook signature");
+  if (!SCHEME_VERIFIERS[input.scheme](input)) failCore(DiagCode.E_PERMIT_INVALID, "invalid webhook signature", "caller");
 }
 
 function mapWebhookErrorStatus(err: unknown): 400 | 401 | 429 {
@@ -209,10 +214,10 @@ export async function handleWebhookIngress(args: {
   if (resource.webhook === undefined) return { http_status: 400 };
   if (!Number.isSafeInteger(maxWebhookBytes) || maxWebhookBytes < 0) return { http_status: 413 };
   if (utf8Bytes(input.raw_body).byteLength > maxWebhookBytes) return { http_status: 413 };
-  if (!isWebhookJsonContentTypeCore(input.headers)) return { http_status: 415 };
+  if (!isWebhookJsonContentType(input.headers)) return { http_status: 415 };
   try {
     const permitId = await host.resolveWebhookPermit(resource.id, input.now_ms);
-    const signedPayload = buildWebhookSignaturePayloadCore(resource.webhook.scheme, input.headers, input.raw_body);
+    const signedPayload = buildWebhookSignaturePayload(resource.webhook.scheme, input.headers, input.raw_body);
     await assertWebhookSignature({
       scheme: resource.webhook.scheme,
       headers: input.headers,
@@ -230,7 +235,7 @@ export async function handleWebhookIngress(args: {
         schema: targetSchema,
         permit_id: permitId,
         signal_id: newTraceId(),
-        dedup_key: deriveWebhookDedupKeyCore(resource.id, input.headers, input.raw_body, sha256Hex, resource.webhook.scheme),
+        dedup_key: deriveWebhookDedupKey(resource.id, input.headers, input.raw_body, resource.webhook.scheme),
         dedup_global: true,
         taint: "untrusted",
         require_clean: requireClean,

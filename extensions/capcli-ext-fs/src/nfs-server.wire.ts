@@ -6,7 +6,7 @@ import type { FsStateIndex } from "./index-state.wire.js";
 import type { MountConfig } from "./mount-config.core.js";
 import type { FsNamespaceOptions } from "./namespace-nodes.core.js";
 import { FsNamespace } from "./namespace.wire.js";
-import { FsNfsProcs, procUnavail } from "./nfs-procs.wire.js";
+import { FsNfsProcs } from "./nfs-procs.wire.js";
 import { reqIntRange } from "./transport.core.js";
 import type { RpcInvoker } from "./transport.core.js";
 import { DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES } from "./write-emit.wire.js";
@@ -16,7 +16,6 @@ import {
   ACCEPT_GARBAGE_ARGS,
   ACCEPT_PROG_MISMATCH,
   ACCEPT_PROG_UNAVAIL,
-  ACCEPT_SUCCESS,
   ACCEPT_SYSTEM_ERR,
   AUTH_NULL,
   AUTH_UNIX,
@@ -49,8 +48,6 @@ export interface NfsServerAddress {
   readonly hostname: string;
   readonly port: number;
 }
-
-const MUTATING_PROCS: readonly number[] = [2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 21];
 
 const ownerId = (override: number | undefined, fallback: number | undefined, name: string): number =>
   reqIntRange(override ?? fallback ?? 0, name, 0, 4294967295);
@@ -106,7 +103,8 @@ function resolveServerConfig(index: FsStateIndex, options: NfsServerOptions) {
   };
 }
 
-export class FsNfsServer extends FsNfsProcs {
+export class FsNfsServer {
+  private readonly procs: FsNfsProcs;
   private readonly port: number;
   private readonly max_record_size: number | undefined;
   private readonly allowed_uids: ReadonlySet<number>;
@@ -115,11 +113,30 @@ export class FsNfsServer extends FsNfsProcs {
 
   constructor(index: FsStateIndex, options: NfsServerOptions = {}) {
     const config = resolveServerConfig(index, options);
-    super(config.namespace, config.write_plane, config.mount_path, config.owner_uid, config.owner_gid, config.max_buffer_bytes);
+    this.procs = new FsNfsProcs(
+      config.namespace,
+      config.write_plane,
+      config.mount_path,
+      config.owner_uid,
+      config.owner_gid,
+      config.max_buffer_bytes,
+    );
     this.port = config.port;
     this.max_record_size = config.max_record_size;
     this.allowed_uids = config.allowed_uids;
     this.max_connections = config.max_connections;
+  }
+
+  get namespace(): FsNamespace {
+    return this.procs.namespace;
+  }
+
+  get write_plane(): FsWritePlane | null {
+    return this.procs.write_plane;
+  }
+
+  get mount_path(): string {
+    return this.procs.mount_path;
   }
 
   start(): NfsServerAddress {
@@ -234,11 +251,11 @@ export class FsNfsServer extends FsNfsProcs {
     try {
       if (call.prog === PROG_MOUNT) {
         if (call.vers !== MOUNT_VERSION) return this.progMismatch(reply, MOUNT_VERSION);
-        return await this.handleMount(call, reply);
+        return await this.procs.handleMount(call, reply);
       }
       if (call.prog === PROG_NFS) {
         if (call.vers !== NFS_VERSION) return this.progMismatch(reply, NFS_VERSION);
-        return await this.handleNfs(call, reply);
+        return await this.procs.handleNfs(call, reply);
       }
       return reply.accepted(ACCEPT_PROG_UNAVAIL).build();
     } catch (error) {
@@ -251,73 +268,5 @@ export class FsNfsServer extends FsNfsProcs {
     const writer = reply.accepted(ACCEPT_PROG_MISMATCH);
     writer.uint32(version).uint32(version);
     return writer.build();
-  }
-
-  protected async handleMount(call: RpcCall, reply: RpcReply): Promise<Uint8Array> {
-    const writer = reply.accepted(ACCEPT_SUCCESS);
-    switch (call.proc) {
-      case 0:
-        return writer.build();
-      case 1: {
-        const dirpath = call.args.string(1024);
-        if (dirpath !== this.mount_path) {
-          writer.uint32(2);
-          return writer.build();
-        }
-        writer
-          .uint32(0)
-          .opaqueVariable(this.namespace.handleForPath("/"))
-          .array([AUTH_UNIX], (item, flavor) => item.uint32(flavor));
-        return writer.build();
-      }
-      case 2:
-        writer.bool(false);
-        return writer.build();
-      case 3:
-        call.args.string(1024);
-        return writer.build();
-      case 4:
-        return writer.build();
-      case 5:
-        writer.bool(false);
-        return writer.build();
-      default:
-        return procUnavail(call);
-    }
-  }
-
-  protected async handleNfs(call: RpcCall, reply: RpcReply): Promise<Uint8Array> {
-    if (call.proc === 0) return reply.accepted(ACCEPT_SUCCESS).build();
-    if (call.proc > 21) return procUnavail(call);
-    if (MUTATING_PROCS.includes(call.proc)) return this.handleMutating(call, reply);
-    return this.dispatchReadProc(call, reply);
-  }
-
-  protected dispatchReadProc(call: RpcCall, reply: RpcReply): Promise<Uint8Array> | Uint8Array {
-    const writer = reply.accepted(ACCEPT_SUCCESS);
-    switch (call.proc) {
-      case 1:
-        return this.procGetattr(call, writer);
-      case 3:
-        return this.procLookup(call, writer);
-      case 4:
-        return this.procAccess(call, writer);
-      case 5:
-        return this.procReadlink(call, writer);
-      case 6:
-        return this.procRead(call, writer);
-      case 16:
-        return this.procReaddir(call, writer, false);
-      case 17:
-        return this.procReaddir(call, writer, true);
-      case 18:
-        return this.procFsstat(call, writer);
-      case 19:
-        return this.procFsinfo(call, writer);
-      case 20:
-        return this.procPathconf(call, writer);
-      default:
-        return procUnavail(call);
-    }
   }
 }

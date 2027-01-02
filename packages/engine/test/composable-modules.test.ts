@@ -26,7 +26,7 @@ import { admitSignal } from "../src/admit.wire.js";
 import { repairQuarantinedCell } from "../src/cell.wire.js";
 import { readTurnRows } from "../src/claim.wire.js";
 import { planTurnCommitCore } from "../src/dispatch.core.js";
-import type { ClaimedTurnContext, EngineExecDeps, EngineStore, PermitRow, SignalRow, TurnRows } from "../src/engine.types.js";
+import type { ClaimedTurnContext, EngineExecDeps, EngineStore, TurnRows } from "../src/engine.types.js";
 import { evaluateDryRunWouldDenyCore } from "../src/exec.core.js";
 import {
   assertEffectsModuleTargetsCore,
@@ -39,6 +39,7 @@ import { handleLogSnapshot } from "../src/log.wire.js";
 import { grantPermit, revokePermitRow } from "../src/permit.wire.js";
 import { parseRegistryJsonCore } from "../src/registry.core.js";
 import { insertSignalInTxn } from "../src/signal-queue.wire.js";
+import type { PermitRow, SignalRow } from "../src/store-rows.types.js";
 import { inImmediateTxn, withReadonlyViewDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
@@ -255,11 +256,11 @@ const permitRow = (rights: readonly string[]): PermitRow => ({
 
 const rawTurn = (caller_module?: string): TurnRows => ({
   cell: null,
-  liveEpoch: 0,
+  live_epoch: 0,
   permit: permitRow(["*"]),
-  rootPermit: { ...permitRow(["*"]), id: "perm_root", root_id: "perm_root" },
-  corrTurnCount: 0,
-  registryJson: null,
+  root_permit: { ...permitRow(["*"]), id: "perm_root", root_id: "perm_root" },
+  corr_turn_count: 0,
+  registry_json: null,
   caller_module,
 });
 
@@ -301,7 +302,7 @@ const admitCode = async (
   store: EngineStore,
   permit_id: string,
   target: string,
-  opts?: { readonly scope_key?: string; readonly callerModule?: string; readonly viewFence?: string },
+  opts?: { readonly scope_key?: string; readonly callerModule?: string; readonly view_fence?: string },
 ): Promise<string> => {
   admitSeq += 1;
   const seq = admitSeq;
@@ -317,8 +318,8 @@ const admitCode = async (
         corr_id: `corr_admit_${seq}`,
         taint: "clean",
         scope_key: opts?.scope_key ?? "tenant",
-        ...(opts?.viewFence !== undefined
-          ? { precondition: { view_fence: { view_id: opts.viewFence, params: {}, expected_result_sha256: "b".repeat(64) } } }
+        ...(opts?.view_fence !== undefined
+          ? { precondition: { view_fence: { view_id: opts.view_fence, params: {}, expected_result_sha256: "b".repeat(64) } } }
           : {}),
       },
       NOW + seq,
@@ -555,8 +556,8 @@ describe("admission private gate before rights and wildcards", () => {
       expect(await admitCode(store, revoked, "kb__public.go")).toBe(`${DiagCode.E_PERMIT_REVOKED}:1`);
       expect(await admitCode(store, root, "topic.kb__events")).toBe(`${DiagCode.E_CONTRACT_VIOLATION}:1`);
       expect(await admitCode(store, root, "topic.root_events")).toBe(`${DiagCode.E_CONTRACT_VIOLATION}:1`);
-      expect(await admitCode(store, root, "kb__public.go", { viewFence: "kb__summary" })).toBe(`${DiagCode.E_CONTRACT_VIOLATION}:1`);
-      expect(await admitCode(store, root, "kb__public.go", { viewFence: "kb__open" })).toBe("NO_ERROR");
+      expect(await admitCode(store, root, "kb__public.go", { view_fence: "kb__summary" })).toBe(`${DiagCode.E_CONTRACT_VIOLATION}:1`);
+      expect(await admitCode(store, root, "kb__public.go", { view_fence: "kb__open" })).toBe("NO_ERROR");
     } finally {
       store.close();
     }
@@ -580,15 +581,15 @@ describe("internal send, awaitSend, topic, io reply, fence view", () => {
   test("intra-module send succeeds and child inherits scope, taint, corr, causation, permit, root", () => {
     const reg = registry();
     const ctx = ctxFor(reg, "kb__public.go");
-    expect(ctx.cellModule).toBe("kb");
-    expect(ctx.prefetchDefs.map((def) => def.def.id)).toEqual(["kb__summary"]);
+    expect(ctx.cell_module).toBe("kb");
+    expect(ctx.prefetch_defs.map((def) => def.def.id)).toEqual(["kb__summary"]);
     const output = { effects: [{ kind: "Send" as const, target: "kb__secret.go", payload: {} }], logs: [] };
     expect(validateTurnOutputEffects(ctx, output, reg)).toBeNull();
     const plan = planTurnCommitCore({
       signal: signalRow({}),
       ctx,
       output,
-      redactedInputJson: "{}",
+      redacted_input_json: "{}",
       redactedPrefetchedJson: null,
       redactedPreStateJson: null,
       redactedLogs: [],
@@ -596,8 +597,8 @@ describe("internal send, awaitSend, topic, io reply, fence view", () => {
       durationMs: 1,
       hmac: hmacSha256Hex,
     });
-    expect(plan.childSignals).toHaveLength(1);
-    const child = plan.childSignals[0];
+    expect(plan.child_signals).toHaveLength(1);
+    const child = plan.child_signals[0];
     if (child === undefined) throw new Error("child signal missing");
     expect(child.target).toBe("kb__secret.go");
     expect(child.scope_key).toBe("tenant");
@@ -637,7 +638,7 @@ describe("internal send, awaitSend, topic, io reply, fence view", () => {
     const reg = registry();
     const wf = ctxFor(reg, "wf__public.go");
     expect(validateTurnOutputEffects(wf, { effects: [{ kind: "Send", target: "kb__public.go", payload: {} }], logs: [] }, reg)).toBeNull();
-    const stripped: ClaimedTurnContext = { ...wf, requiredRights: [] };
+    const stripped: ClaimedTurnContext = { ...wf, required_rights: [] };
     expect(
       codeOf(() =>
         validateTurnOutputEffects(stripped, { effects: [{ kind: "Send", target: "kb__public.go", payload: {} }], logs: [] }, reg),
@@ -705,7 +706,7 @@ describe("internal send, awaitSend, topic, io reply, fence view", () => {
   test("topic fan-out: intra allowed, cross and root denied, subscriber boundary enforced both ways", () => {
     const reg = registry();
     const kb = ctxFor(reg, "kb__public.go");
-    expect(kb.topicSubscribers["topic.kb__events"]).toEqual(["kb__public", "kb__secret"]);
+    expect(kb.topic_subscribers["topic.kb__events"]).toEqual(["kb__public", "kb__secret"]);
     expect(
       validateTurnOutputEffects(kb, { effects: [{ kind: "Send", target: "topic.kb__events", payload: {} }], logs: [] }, reg),
     ).toBeNull();
@@ -742,8 +743,8 @@ describe("internal send, awaitSend, topic, io reply, fence view", () => {
 
   test("prefetch private view intra allowed, cross denied at context build, public view cross allowed", () => {
     const reg = registry();
-    expect(ctxFor(reg, "wf__public.go").prefetchDefs.map((def) => def.def.id)).toEqual(["kb__open"]);
-    expect(ctxFor(reg, "kb__secret.go").prefetchDefs.map((def) => def.def.id)).toEqual(["kb__summary"]);
+    expect(ctxFor(reg, "wf__public.go").prefetch_defs.map((def) => def.def.id)).toEqual(["kb__open"]);
+    expect(ctxFor(reg, "kb__secret.go").prefetch_defs.map((def) => def.def.id)).toEqual(["kb__summary"]);
     const crossRegObject: Record<string, unknown> = JSON.parse(JSON.stringify(registryObject()));
     const cells: Record<string, Record<string, unknown>> = JSON.parse(JSON.stringify(crossRegObject["cells"]));
     const wfCell = cells["wf__public"];
@@ -774,8 +775,8 @@ describe("pre-turn gate and dry-run parity", () => {
         { max_attempts: 3, max_call_egress_bytes: 65_536 },
         resolveViewDef(reg),
       );
-      expect(ctx.cellModule).toBe("kb");
-      expect(ctx.cellVisibility).toBe("private");
+      expect(ctx.cell_module).toBe("kb");
+      expect(ctx.cell_visibility).toBe("private");
       expect(ctx.caller_module).toBe(caller);
       expect(codeOf(() => assertPreTurnPermitCore(ctx, signal, NOW))).toBe(DiagCode.E_CONTRACT_VIOLATION);
       expect(exitOf(() => assertPreTurnPermitCore(ctx, signal, NOW))).toBe(1);
@@ -802,33 +803,33 @@ describe("pre-turn gate and dry-run parity", () => {
   test("collect order puts private first; dry-run would_deny matches live admission and pre-turn", () => {
     const reg = registry();
     const collected = collectPreTurnDenialsCore({
-      permitRevoked: true,
-      rootRevoked: false,
-      permitExpiresAt: null,
-      permitPausedUntil: null,
-      permitBudget: 5,
-      rootBudget: 5,
+      permit_revoked: true,
+      root_revoked: false,
+      permit_expires_at: null,
+      permit_paused_until: null,
+      permit_budget: 5,
+      root_budget: 5,
       continuation: false,
-      permitScopeKey: "tenant",
+      permit_scope_key: "tenant",
       scope_key: "tenant",
-      requiredRight: "emit:kb__secret.go",
-      permitRights: ["*"],
+      required_right: "emit:kb__secret.go",
+      permit_rights: ["*"],
       taint: "clean",
-      requireClean: false,
+      require_clean: false,
       target: "kb__secret.go",
-      liveEpoch: 0,
+      live_epoch: 0,
       nowMs: NOW,
       target_module: "kb",
       target_visibility: "private",
     });
     expect(collected[0]?.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    const rawAdm = { permit: permitRow(["*"]), liveEpoch: 0, corrTurnCount: 0, queueFull: false, registryJson: null };
+    const rawAdm = { permit: permitRow(["*"]), live_epoch: 0, corr_turn_count: 0, queue_full: false, registry_json: null };
     const adm = buildAdmissionContextCore("sim", "kb__secret.go", {}, reg, rawAdm);
     expect(adm.target_module).toBe("kb");
     expect(adm.target_visibility).toBe("private");
     expect(adm.caller_module).toBeUndefined();
     const signal = signalRow({ target: "kb__secret.go", taint: "clean" });
-    const turnCtx = buildClaimedTurnContextCore(
+    const turn_ctx = buildClaimedTurnContextCore(
       signal,
       reg,
       rawTurn(),
@@ -838,7 +839,7 @@ describe("pre-turn gate and dry-run parity", () => {
     const dry = evaluateDryRunWouldDenyCore({
       input: { target: "kb__secret.go", payload: {}, permit_id: "perm_1", scope_key: "tenant", taint: "clean" },
       adm,
-      turnCtx,
+      turn_ctx,
       signal,
       rawCell: null,
       actualViewFenceSha256: null,
@@ -859,16 +860,16 @@ describe("pre-turn gate and dry-run parity", () => {
           },
           adm,
           reg,
-          preVaultSet: new Set(),
+          pre_vault_set: new Set(),
         }),
       ),
     ).toBe(dry[0] ?? "");
-    expect(codeOf(() => assertPreTurnPermitCore(turnCtx, signal, NOW))).toBe(dry[0] ?? "");
+    expect(codeOf(() => assertPreTurnPermitCore(turn_ctx, signal, NOW))).toBe(dry[0] ?? "");
     const intraAdm = buildAdmissionContextCore("sim", "kb__secret.go", {}, reg, rawAdm, "kb");
     const intraDry = evaluateDryRunWouldDenyCore({
       input: { target: "kb__secret.go", payload: {}, permit_id: "perm_1", scope_key: "tenant", taint: "clean" },
       adm: intraAdm,
-      turnCtx,
+      turn_ctx,
       signal,
       rawCell: null,
       actualViewFenceSha256: null,

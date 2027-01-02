@@ -13,6 +13,7 @@ import {
   rpcTlsOptionsFromWire,
   runShellMain,
   serveShellApp,
+  wireSyncOfAxisCore,
   writePrimaryFrame,
 } from "@capcli/client";
 import {
@@ -37,7 +38,7 @@ import {
 } from "@capcli/protocol";
 import {
   acquireExclusiveFileLock,
-  assertRuntimeEnvConfigCore,
+  assertRuntimeEnvConfig,
   fileExists,
   probeUnixSocket,
   readEnvMap,
@@ -62,6 +63,7 @@ const wireArgsOf = (invocation: ClientInvocation): JcsObject => {
   const wire: Record<string, JcsValue> = {
     ...invocation.transport.args,
     ...invocation.cli_args,
+    ...wireSyncOfAxisCore(invocation.transport.sync),
   };
   for (const spec of CLI_FLAG_SPECS) {
     if (spec.header_key === undefined || wire[spec.wire_key] !== undefined) continue;
@@ -225,7 +227,7 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
             }
           : ctx;
       const env = readEnvMap();
-      assertRuntimeEnvConfigCore(env);
+      assertRuntimeEnvConfig(env);
       resolveWorkspaceMirror(effectiveCtx.workspace_dir, wireStr(wireArgsOf(rawInvocation), "mirror"));
       const dispatch = await prepareShellDispatch(
         rawInvocation,

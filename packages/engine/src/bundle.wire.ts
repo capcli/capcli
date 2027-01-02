@@ -21,7 +21,7 @@ import {
   utf8Bytes,
   writeU32BeCore,
 } from "@capcli/protocol";
-import { joinPath, resolvePath, zstdCompressBytes, zstdDecompressBytesCapped } from "@capcli/runtime";
+import { assertSingleZstdFrame, joinPath, resolvePath, sha256Bytes, zstdCompressBytes, zstdDecompressBytesCapped } from "@capcli/runtime";
 
 const BUNDLE_MAGIC = utf8Bytes("CAPBNDL");
 const BUNDLE_VERSION = 2;
@@ -91,53 +91,6 @@ export function compressBundleCells(files: Readonly<Record<string, Uint8Array>>)
   return zstdCompressBytes(concatBytes(chunks));
 }
 
-interface ZstdFrameHeader {
-  readonly singleSegment: boolean;
-  readonly dictIdBytes: number;
-  readonly fcsBytes: number;
-  readonly fcsOffset: number;
-  readonly headerBytes: number;
-}
-
-const zstdFrameHeader = (descriptor: number): ZstdFrameHeader => {
-  const singleSegment = (descriptor & 0x20) !== 0;
-  const dictIdBytes = [0, 1, 2, 4][descriptor & 0x03] ?? 0;
-  const fcsBytes = [singleSegment ? 1 : 0, 2, 4, 8][descriptor >> 6] ?? 0;
-  const fcsOffset = 5 + (singleSegment ? 0 : 1) + dictIdBytes;
-  return { singleSegment, dictIdBytes, fcsBytes, fcsOffset, headerBytes: fcsOffset + fcsBytes };
-};
-const zstdBlocksEnd = (bytes: Uint8Array, startOff: number): number => {
-  let off = startOff;
-  for (;;) {
-    if (off + 3 > bytes.byteLength) failCore(DiagCode.E_SCHEMA_DRIFT, "trailing garbage after zstd frame", "engine");
-    const header = (bytes[off] ?? 0) | ((bytes[off + 1] ?? 0) << 8) | ((bytes[off + 2] ?? 0) << 16);
-    off += 3;
-    const blockType = (header >> 1) & 0x03;
-    if (blockType === 3) failCore(DiagCode.E_SCHEMA_DRIFT, "trailing garbage after zstd frame", "engine");
-    off += blockType === 1 ? 1 : header >> 3;
-    if (off > bytes.byteLength) failCore(DiagCode.E_SCHEMA_DRIFT, "trailing garbage after zstd frame", "engine");
-    if ((header & 1) === 1) return off;
-  }
-};
-const assertSingleZstdFrame = (bytes: Uint8Array): void => {
-  if (bytes.byteLength < 6 || bytes[0] !== 0x28 || bytes[1] !== 0xb5 || bytes[2] !== 0x2f || bytes[3] !== 0xfd)
-    failCore(DiagCode.E_SCHEMA_DRIFT, "trailing garbage after zstd frame", "engine");
-  const descriptor = bytes[4] ?? 0;
-  let off = zstdBlocksEnd(bytes, zstdFrameHeader(descriptor).headerBytes);
-  if ((descriptor & 0x04) !== 0) off += 4;
-  if (off !== bytes.byteLength) failCore(DiagCode.E_SCHEMA_DRIFT, "trailing garbage after zstd frame", "engine");
-};
-
-const declaredZstdContentSize = (bytes: Uint8Array): number | null => {
-  const { fcsBytes, fcsOffset: off } = zstdFrameHeader(bytes[4] ?? 0);
-  if (fcsBytes === 0) return null;
-  if (off + fcsBytes > bytes.byteLength) return null;
-  let value = 0n;
-  for (let i = fcsBytes - 1; i >= 0; i -= 1) value = (value << 8n) | BigInt(bytes[off + i] ?? 0);
-  if (fcsBytes === 2) value += 256n;
-  return value > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(value);
-};
-
 const readEntryU32 = (raw: Uint8Array, off: number): number => {
   if (off + 4 > raw.byteLength) failCore(DiagCode.E_SCHEMA_DRIFT, "truncated bundle archive", "engine");
   return readU32BeCore(raw, off);
@@ -185,8 +138,7 @@ export function unpackBundleZst(artifactsZst: Uint8Array, destDir: string): Unpa
       measured: artifactsZst.byteLength,
       ceiling: MAX_COMPRESSED_BYTES,
     });
-  assertSingleZstdFrame(artifactsZst);
-  const declared = declaredZstdContentSize(artifactsZst);
+  const declared = assertSingleZstdFrame(artifactsZst).content_size;
   if (declared !== null && declared > MAX_DECOMPRESSED_BYTES)
     failCore(DiagCode.E_EGRESS_OVERFLOW, `decompressed bundle archive exceeds ${MAX_DECOMPRESSED_BYTES} bytes`, "engine", {
       measured: declared,
@@ -418,4 +370,30 @@ export function buildBundleManifestFromFilesCore(input: BundleFilesInput, sha256
   if (input.files["vault_refs.json"] === undefined)
     failCore(DiagCode.E_CONTRACT_VIOLATION, "bundle signature: bundle missing vault_refs.json", "caller");
   return buildBundleManifestCore(input.bundle_sha256, registry, contracts, input.files, sha256Bytes);
+}
+
+export interface ModuleDigestEntry {
+  readonly rel_path: string;
+  readonly bytes: Uint8Array;
+}
+
+const normalizeLfBytes = (bytes: Uint8Array): Uint8Array => {
+  const out: number[] = [];
+  for (let i = 0; i < bytes.length; i += 1) {
+    const byte = bytes[i] ?? 0;
+    if (byte === 0x0d) {
+      out.push(0x0a);
+      if (bytes[i + 1] === 0x0a) i += 1;
+    } else out.push(byte);
+  }
+  return Uint8Array.from(out);
+};
+
+export function computeModuleDigestCore(entries: readonly ModuleDigestEntry[]): string {
+  const sorted = [...entries].sort((a, b) => cmpLex(a.rel_path, b.rel_path));
+  const chunks = sorted.flatMap((entry) => {
+    const body = normalizeLfBytes(entry.bytes);
+    return [utf8Bytes(`${entry.rel_path}\n${body.byteLength}\n`), body, utf8Bytes("\n")];
+  });
+  return sha256Bytes(concatBytes(chunks));
 }

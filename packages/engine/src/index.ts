@@ -38,15 +38,6 @@ export { readBusToken, resolveServerCmd, writeBusToken } from "./bus-peers.wire.
 export type { ServerLaunchInput } from "./bus-peers.wire.js";
 export {
   assertBusRightCore,
-  assertServerDataDirCore,
-  envForServerKind,
-  serverBinCmdCore,
-  serverDataDirCore,
-  spawnPolicyForServerKind,
-  assertSocketPathFitsCore,
-  busSocketPath,
-  busTokenPath,
-  chanSocketPath,
   checkQueryResultCore,
   normalizeRegisteredViewsCore,
   propagateMinCommitSeqCore,
@@ -98,7 +89,6 @@ export type {
   AdmittedSignalInput,
   ApprovalGateCandidateFact,
   BootPragmaSnapshot,
-  CellRow,
   ClaimedPrefetchRequest,
   ClaimedTurnContext,
   DedupSignalInput,
@@ -106,24 +96,16 @@ export type {
   EngineScopedCounts,
   EngineStore,
   FaultInfo,
-  IoOutboxInsert,
-  IoOutboxRow,
-  JournalInsert,
-  JournalRow,
   MirrorBinding,
   MirrorTarget,
   OpenEngineStoreOptions,
   PendingCellUpcastRow,
   PendingSignalUpcastRow,
-  PermitRow,
   PreparedTurnContext,
   S3Credentials,
   S3Deps,
   S3GetObjectResult,
   ScopedBlobRecord,
-  ServerEntry,
-  SignalInsert,
-  SignalRow,
   SqlViewQueryInput,
   TransitionCountRecord,
   TurnCellWritePlan,
@@ -133,6 +115,17 @@ export type {
   VaultScanFn,
   WorkerRunOptions,
 } from "./engine.types.js";
+export type {
+  CellRow,
+  IoOutboxInsert,
+  IoOutboxRow,
+  JournalInsert,
+  JournalRow,
+  PermitRow,
+  ServerEntry,
+  SignalInsert,
+  SignalRow,
+} from "./store-rows.types.js";
 export { buildClaimedTurnContextCore } from "./exec.core.js";
 export { prepareDryRunTurn, prepareLiveTurn, runDispatchTick, simulateTurn } from "./exec.wire.js";
 export type { PrepareDryRunTurnInput, PrepareLiveTurnInput, PreparedDryRunTurn, PreparedLiveTurn } from "./exec.wire.js";
@@ -202,12 +195,7 @@ export {
   flushMirrorCheckpoint,
   initMirrorSeed,
   pushRestoredMirrorSnapshot,
-  readS3CredentialsFromEnv,
   refreshMirrorHeartbeat,
-  s3DeleteObject,
-  s3GetObject,
-  s3ListKeys,
-  s3PutObject,
   shipMirrorForWrite,
   shipWalChunks,
   verifyMirrorHeadFreshness,
@@ -227,13 +215,10 @@ export {
   assertAgentIntentCore,
   assertPermitRowActiveCore,
   authenticatePermit,
-  findApprovalGateCandidates,
   grantPermit,
   grantPermitFromGrantor,
   inspectPermitRow,
-  isKernelRightCore,
   listPermitsRows,
-  matchPermitRightCore,
   narrowScopeKey,
   penalizePermit,
   readWebhookPermit,
@@ -241,16 +226,9 @@ export {
   recordDenialAndCount,
   revokePermit,
   revokePermitRow,
-  authorizeOutbox,
 } from "./permit.wire.js";
 export type { ThrashCheckResult } from "./permit.wire.js";
-export {
-  decodeRegistryView,
-  decodeResourceSpecCore,
-  redactSecrets,
-  secretLeakConfidenceOfReasonCore,
-  synthesizePii,
-} from "./registry.core.js";
+export { decodeRegistryView, decodeResourceSpecCore, redactSecrets, synthesizePii } from "./registry.core.js";
 export { formatAmzDateCore } from "./s3.core.js";
 export {
   ENGINE_SCHEMA_VERSION,
@@ -261,22 +239,17 @@ export {
 } from "./store-schema.core.js";
 export {
   assertMirrorNotFenced,
-  assertRuntimeEnvConfig,
-  assertWorkspaceSystemManifest,
   beginInFlightTurn,
   disableWalAutocheckpoint,
   endInFlightTurn,
   latchMirrorFenceOnError,
   mirrorSyncEnabledForStore,
-  parseRuntimeInstanceConfigCore,
   parseStagedRegistryJson,
   readAppliedBundle,
   readInFlightTurnCount,
   readInstanceConfig,
-  readInstanceFileConfig,
   readRuntimeMeta,
   readStoreCommitSeq,
-  resolveWorkerSandboxMode,
   subscribeStoreCommit,
   withReadonlyViewDb,
 } from "./store.wire.js";
@@ -293,3 +266,29 @@ export {
   upcastFixtureInput,
 } from "./worker.wire.js";
 export type { ExecutionContext } from "./worker.wire.js";
+export { readS3CredentialsFromEnv, s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire.js";
+export { type ContractsAudience, emitContractsDtsCore } from "./contracts.core.js";
+export { type ModuleDigestEntry, computeModuleDigestCore } from "./bundle.wire.js";
+export { verifyHydratedBundleDir } from "./bundle-staged.wire.js";
+export { ensureBundleSigningKey } from "./bundle-trust.wire.js";
+export {
+  assertRuntimeEnvConfig,
+  assertWorkspaceSystemManifest,
+  parseRuntimeInstanceConfigCore,
+  readInstanceFileConfig,
+  resolveWorkerSandboxMode,
+} from "./instance-config.wire.js";
+export {
+  assertServerDataDirCore,
+  assertSocketPathFitsCore,
+  busSocketPath,
+  busTokenPath,
+  chanSocketPath,
+  envForServerKind,
+  serverBinCmdCore,
+  serverDataDirCore,
+  spawnPolicyForServerKind,
+  type ServerBinCmdInput,
+  type ServerBinStat,
+} from "./bus-launch.core.js";
+export { authorizeOutbox, findApprovalGateCandidates } from "./permit-authorize.wire.js";

@@ -3,10 +3,11 @@ import type { CliFlagValueRule, CliSubcommandRules, DataSubcommand, ParsedComman
 import type { InitCommandOptions, ScaffoldTargetKind, SharedCommandOptions } from "./cli.types.js";
 import type { TransportCapabilities } from "./cli.types.js";
 import { FROZEN_LIMITS, JOURNAL_OUTCOMES, MAX_BUDGET_TOKENS, MAX_LIMIT_ROWS, MAX_TURN_BUDGET } from "./constants.core.js";
-import { OUTPUT_FORMATS, TRANSPORT_HEADERS, isModuleIdCore } from "./constants.core.js";
+import { OUTPUT_FORMATS, TRANSPORT_HEADERS } from "./constants.core.js";
 import { decodeStruct } from "./decode.core.js";
 import type { StructFieldSpec, StructSpec } from "./decode.core.js";
 import { contractError } from "./diagnostics.core.js";
+import { isModuleIdCore } from "./module.core.js";
 import { objectEntries, pickOneOf } from "./record.core.js";
 import type { OutputFormat } from "./system.types.js";
 import { RPC_ADDR_HINT, normalizeRpcAddrCore } from "./url.core.js";

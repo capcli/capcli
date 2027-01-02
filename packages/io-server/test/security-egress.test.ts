@@ -1,6 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
-import { assertRedirectAllowedCore } from "../src/io.core.js";
 import { fetchWithHardenedRedirects } from "../src/io.wire.js";
 
 const servers: Bun.Server<undefined>[] = [];
@@ -14,15 +13,6 @@ const serve = (handler: (req: Request) => Response | Promise<Response>): string 
 const errorCode = async <T>(promise: Promise<T>): Promise<string> => {
   try {
     await promise;
-    return "NO_ERROR";
-  } catch (err) {
-    return err instanceof CapcliDomainError ? err.diagnostic.code : `RAW:${err instanceof Error ? err.message : String(err)}`;
-  }
-};
-
-const syncErrorCode = <T>(fn: () => T): string => {
-  try {
-    fn();
     return "NO_ERROR";
   } catch (err) {
     return err instanceof CapcliDomainError ? err.diagnostic.code : `RAW:${err instanceof Error ? err.message : String(err)}`;
@@ -178,18 +168,51 @@ describe("redirect hardening", () => {
     expect(code).toBe(DiagCode.E_IO_SSRF);
   });
 
-  test("cross-origin redirect carrying a body is refused and downgrade is refused", () => {
-    expect(
-      syncErrorCode(() => assertRedirectAllowedCore(new URL("https://a.example/"), new URL("https://b.example/"), 307, {}, "payload")),
-    ).toBe(DiagCode.E_IO_SSRF);
-    expect(
-      syncErrorCode(() => assertRedirectAllowedCore(new URL("https://a.example/"), new URL("http://a.example/"), 302, {}, undefined)),
-    ).toBe(DiagCode.E_IO_SSRF);
-    expect(
-      syncErrorCode(() =>
-        assertRedirectAllowedCore(new URL("https://a.example/"), new URL("https://b.example/"), 302, { cookie: "session=abc" }, undefined),
+  test("cross-origin redirect carrying a body or cookie is refused before the target is hit", async () => {
+    let targetHits = 0;
+    const target = serve(() => {
+      targetHits += 1;
+      return new Response("target");
+    });
+    const bodyBase = serve(() => new Response(null, { status: 307, headers: { location: `${target}/` } }));
+    const bodyCode = await errorCode(
+      fetchWithHardenedRedirects(
+        { url: `${bodyBase}/`, method: "POST", headers: {}, body: "payload", https_only: false, max_bytes: 4096, timeout_ms: 5_000 },
+        { allow_loopback: true },
       ),
-    ).toBe(DiagCode.E_IO_SSRF);
+    );
+    expect(bodyCode).toBe(DiagCode.E_IO_SSRF);
+    const cookieBase = serve(() => new Response(null, { status: 302, headers: { location: `${target}/` } }));
+    const cookieCode = await errorCode(
+      fetchWithHardenedRedirects(
+        {
+          url: `${cookieBase}/`,
+          method: "GET",
+          headers: { cookie: "session=abc" },
+          https_only: false,
+          max_bytes: 4096,
+          timeout_ms: 5_000,
+        },
+        { allow_loopback: true },
+      ),
+    );
+    expect(cookieCode).toBe(DiagCode.E_IO_SSRF);
+    const protocolRelativeBase = serve(() => new Response(null, { status: 302, headers: { location: `//${new URL(target).host}/` } }));
+    const protocolRelativeCode = await errorCode(
+      fetchWithHardenedRedirects(
+        {
+          url: `${protocolRelativeBase}/`,
+          method: "GET",
+          headers: { authorization: "Bearer <redacted>" },
+          https_only: false,
+          max_bytes: 4096,
+          timeout_ms: 5_000,
+        },
+        { allow_loopback: true },
+      ),
+    );
+    expect(protocolRelativeCode).toBe(DiagCode.E_IO_SSRF);
+    expect(targetHits).toBe(0);
   });
 
   test("same-origin redirect preserves auth and cross-origin GET without auth proceeds stripped", async () => {

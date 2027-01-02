@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { decodeStruct, fromEntries, isArrayOf, isJcsObject, parseJcs } from "@capcli/protocol";
+import { decodeStruct, fromEntries, isArrayOf, isJcsObject, parseJcs, parsePort } from "@capcli/protocol";
 import type { JcsValue } from "@capcli/protocol";
 import {
   currentPlatform,
@@ -16,7 +16,7 @@ import type { CellMountConfig, MountConfig } from "./mount-config.core.js";
 import { FsNfsServer } from "./nfs-server.wire.js";
 import { createRpcInvoker } from "./rpc-client.wire.js";
 import type { RpcClientConfig } from "./rpc-client.wire.js";
-import { asFsDiagError, failDiag, reqIntRange } from "./transport.core.js";
+import { asFsDiagError, failDiag } from "./transport.core.js";
 import type { RpcInvoker } from "./transport.core.js";
 
 export interface FsCliConfig {
@@ -143,7 +143,13 @@ function decodeConfig(value: JcsValue): FsCliConfig {
   return { ...spec, endpoint: spec.endpoint ?? "", scope_key: spec.scope_key ?? "" };
 }
 
-const parsePort = (raw: string, where: string): number => reqIntRange(Number(raw), where, 0, 65535);
+const parseCliPort = (raw: string, where: string): number => {
+  try {
+    return parsePort(raw, { allow_zero_port: true });
+  } catch {
+    return failDiag(`${where} must be an integer 0..65535`);
+  }
+};
 
 const VALUE_FLAGS: Readonly<Record<string, "config_path" | "endpoint" | "port" | "mountpoint">> = {
   "--config": "config_path",
@@ -171,7 +177,7 @@ function parseArgs(argv: readonly string[]): CliArgs {
   return {
     config_path: values["config_path"],
     endpoint: values["endpoint"],
-    port: values["port"] === undefined ? undefined : parsePort(values["port"], "--port"),
+    port: values["port"] === undefined ? undefined : parseCliPort(values["port"], "--port"),
     mountpoint: values["mountpoint"],
     help,
   };
@@ -205,7 +211,7 @@ function loadConfig(
   return {
     ...file,
     endpoint,
-    port: args.port ?? (envPort === undefined ? file.port : parsePort(envPort, "CAPCLI_FS_PORT")),
+    port: args.port ?? (envPort === undefined ? file.port : parseCliPort(envPort, "CAPCLI_FS_PORT")),
     mountpoint: args.mountpoint ?? env["CAPCLI_FS_MOUNTPOINT"] ?? file.mountpoint,
   };
 }

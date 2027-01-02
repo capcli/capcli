@@ -2,11 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ensureBundleSigningKey } from "@capcli/engine";
 import { buildBundleMetadata, materializeStagedBundle } from "@capcli/governance";
 import { DiagCode, parseSystemManifest } from "@capcli/protocol";
 import { readExportedBundleDir } from "../src/bundle-export.wire.js";
 import { exportVerifyClientFiles } from "../src/bundle.wire.js";
-import { ensureBundleSigningKey } from "../src/init.wire.js";
 
 const enc = new TextEncoder();
 const VIEW_SQL =

@@ -8,7 +8,7 @@ import {
   parseHttpDateMsCore,
   utf8Bytes,
 } from "@capcli/protocol";
-import { encodeBase64, generateEd25519KeyPairSync, hmacSha256Bytes, hmacSha256Hex, sha256Bytes, signEd25519Sync } from "@capcli/runtime";
+import { encodeBase64, generateEd25519KeyPairSync, hmacSha256Bytes, hmacSha256Hex, signEd25519Sync } from "@capcli/runtime";
 import type { IoHost } from "../src/driver.types.js";
 import {
   assertIoRateQuotaCore,
@@ -22,11 +22,11 @@ import {
 } from "../src/io.core.js";
 import { executeIoOutboxItem } from "../src/io.wire.js";
 import {
-  buildWebhookSignaturePayloadCore,
-  deriveWebhookDedupKeyCore,
+  buildWebhookSignaturePayload,
+  deriveWebhookDedupKey,
   extractWebhookFields,
   formatWebhookTarget,
-  isWebhookJsonContentTypeCore,
+  isWebhookJsonContentType,
 } from "../src/webhook.wire.js";
 import { assertWebhookSignature } from "../src/webhook.wire.js";
 
@@ -273,17 +273,17 @@ describe("io core target url", () => {
 
 describe("webhook core", () => {
   test("signature payloads per scheme", () => {
-    expect(buildWebhookSignaturePayloadCore("hmac_sha256", { "x-signature-timestamp": "123" }, "body")).toBe("123.body");
-    expect(() => buildWebhookSignaturePayloadCore("hmac_sha256", {}, "body")).toThrow("missing hmac timestamp");
-    expect(buildWebhookSignaturePayloadCore("stripe_v1", { "stripe-signature": "t=123,v1=abc" }, "body")).toBe("123.body");
-    expect(() => buildWebhookSignaturePayloadCore("stripe_v1", {}, "body")).toThrow("missing stripe timestamp");
-    expect(buildWebhookSignaturePayloadCore("rfc_standard", { "webhook-id": "evt1", "webhook-timestamp": "123" }, "body")).toBe(
+    expect(buildWebhookSignaturePayload("hmac_sha256", { "x-signature-timestamp": "123" }, "body")).toBe("123.body");
+    expect(() => buildWebhookSignaturePayload("hmac_sha256", {}, "body")).toThrow("missing hmac timestamp");
+    expect(buildWebhookSignaturePayload("stripe_v1", { "stripe-signature": "t=123,v1=abc" }, "body")).toBe("123.body");
+    expect(() => buildWebhookSignaturePayload("stripe_v1", {}, "body")).toThrow("missing stripe timestamp");
+    expect(buildWebhookSignaturePayload("rfc_standard", { "webhook-id": "evt1", "webhook-timestamp": "123" }, "body")).toBe(
       "evt1.123.body",
     );
-    expect(() => buildWebhookSignaturePayloadCore("rfc_standard", { "webhook-id": "evt1" }, "body")).toThrow("missing standard");
-    expect(buildWebhookSignaturePayloadCore("ed25519", { "x-signature-timestamp": "123" }, "body")).toBe("123.body");
-    expect(buildWebhookSignaturePayloadCore("ed25519", { "webhook-timestamp": "456" }, "body")).toBe("456.body");
-    expect(() => buildWebhookSignaturePayloadCore("ed25519", {}, "body")).toThrow("missing ed25519 timestamp");
+    expect(() => buildWebhookSignaturePayload("rfc_standard", { "webhook-id": "evt1" }, "body")).toThrow("missing standard");
+    expect(buildWebhookSignaturePayload("ed25519", { "x-signature-timestamp": "123" }, "body")).toBe("123.body");
+    expect(buildWebhookSignaturePayload("ed25519", { "webhook-timestamp": "456" }, "body")).toBe("456.body");
+    expect(() => buildWebhookSignaturePayload("ed25519", {}, "body")).toThrow("missing ed25519 timestamp");
   });
   test("extract fields, content type, dedup key, target", () => {
     const body = JSON.stringify({ tenant: "acme", order: { id: 42 }, note: "hi" });
@@ -298,17 +298,16 @@ describe("webhook core", () => {
     });
     expect(extractWebhookFields(body).scope_key).toBe("");
     expect(() => extractWebhookFields('["x"]')).toThrow("must be JSON object");
-    expect(isWebhookJsonContentTypeCore({ "content-type": "application/json; charset=utf-8" })).toBe(true);
-    expect(isWebhookJsonContentTypeCore({ "Content-Type": "application/vnd.api+json" })).toBe(true);
-    expect(isWebhookJsonContentTypeCore({ "content-type": "text/plain" })).toBe(false);
-    expect(isWebhookJsonContentTypeCore({})).toBe(false);
-    const sha = (text: string): string => sha256Bytes(utf8Bytes(text));
-    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "evt9" }, "{}", sha, "rfc_standard")).toBe("wh:res:evt:evt9");
-    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "evt9" }, "{}", sha, "hmac_sha256")).toContain("wh:res:sig:");
-    expect(deriveWebhookDedupKeyCore("res", {}, '{"id":"evt1"}', sha)).toBe("wh:res:evt:evt1");
-    expect(deriveWebhookDedupKeyCore("res", {}, '{"id":7}', sha)).toBe("wh:res:evt:7");
-    expect(deriveWebhookDedupKeyCore("res", {}, '{"other":1}', sha)).toContain("wh:res:sig:");
-    expect(deriveWebhookDedupKeyCore("res", {}, "not json", sha)).toContain("wh:res:sig:");
+    expect(isWebhookJsonContentType({ "content-type": "application/json; charset=utf-8" })).toBe(true);
+    expect(isWebhookJsonContentType({ "Content-Type": "application/vnd.api+json" })).toBe(true);
+    expect(isWebhookJsonContentType({ "content-type": "text/plain" })).toBe(false);
+    expect(isWebhookJsonContentType({})).toBe(false);
+    expect(deriveWebhookDedupKey("res", { "webhook-id": "evt9" }, "{}", "rfc_standard")).toBe("wh:res:evt:evt9");
+    expect(deriveWebhookDedupKey("res", { "webhook-id": "evt9" }, "{}", "hmac_sha256")).toContain("wh:res:sig:");
+    expect(deriveWebhookDedupKey("res", {}, '{"id":"evt1"}')).toBe("wh:res:evt:evt1");
+    expect(deriveWebhookDedupKey("res", {}, '{"id":7}')).toBe("wh:res:evt:7");
+    expect(deriveWebhookDedupKey("res", {}, '{"other":1}')).toContain("wh:res:sig:");
+    expect(deriveWebhookDedupKey("res", {}, "not json")).toContain("wh:res:sig:");
     expect(formatWebhookTarget("orders.create")).toBe("orders.create");
     expect(formatWebhookTarget("orders.create", "tenant1")).toBe("orders:tenant1.create");
     expect(formatWebhookTarget("orders.create", "")).toBe("orders.create");

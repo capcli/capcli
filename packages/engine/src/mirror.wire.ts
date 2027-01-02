@@ -4,36 +4,26 @@ import {
   type MirrorConfig,
   type MirrorHead,
   type MirrorLease,
-  assertSafeEgressUrl,
-  decodeUtf8,
   failCore,
   mirrorChunkMissingError,
 } from "@capcli/protocol";
 import {
-  type PinnedHttpResponse,
-  ensureDir,
   fileExists,
-  hmacSha256Bytes,
   newTraceId,
   openSqliteDatabase,
   overwriteFileBytes,
-  parentDir,
-  pinnedHttpRequest,
-  readEnvVar,
   readFileBytes,
   readFileRange,
   renameWithRetry,
   sha256Bytes,
-  sha256Hex,
   stat,
   unlinkFile,
-  vacuumSqliteInto,
   writeAtomicBytes,
   zstdCompressBytes,
   zstdDecompressBytesCapped,
 } from "@capcli/runtime";
-import type { EngineStore, MirrorBinding, S3Credentials, S3Deps, S3GetObjectResult, S3TransportFn } from "./engine.types.js";
-import { acquireDbReplacementLocks, readDbInstanceId, unlinkStaleWalSidecars, verifyDbFile } from "./instance.wire.js";
+import type { EngineStore, MirrorBinding, S3Deps } from "./engine.types.js";
+import { acquireDbReplacementLocks, readDbInstanceId, unlinkStaleWalSidecars, vacuumDbFileInto, verifyDbFile } from "./instance.wire.js";
 import { openEngineStore } from "./instance.wire.js";
 import {
   type MirrorHeadExtCore,
@@ -54,19 +44,7 @@ import {
   planMirrorWalClaimCore,
   scanWalCore,
 } from "./mirror.core.js";
-import {
-  type S3SigningCreds,
-  S3_GET_RESPONSE_BYTES,
-  S3_LIST_RESPONSE_BYTES,
-  S3_MAX_LIST_PAGES,
-  S3_SMALL_RESPONSE_BYTES,
-  S3_TIMEOUT_MS,
-  assertS3StatusOkCore,
-  formatAmzDateCore,
-  parseS3ListXmlCore,
-  resolveS3UrlCore,
-  signS3RequestCore,
-} from "./s3.core.js";
+import { s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire.js";
 import {
   armMirrorWriteLease,
   disarmMirrorWriteLease,
@@ -411,130 +389,11 @@ function writeWalFile(dbPath: string, bytes: Uint8Array): void {
   overwriteFileBytes(`${dbPath}-wal`, bytes, { mode: 0o600 });
 }
 
-export function readS3CredentialsFromEnv(): S3Credentials {
-  const access_key_id = readEnvVar("AWS_ACCESS_KEY_ID") ?? "";
-  const secret_access_key = readEnvVar("AWS_SECRET_ACCESS_KEY") ?? "";
-  if (access_key_id.length === 0 || secret_access_key.length === 0) {
-    failCore(DiagCode.E_MISSING_SECRET, "missing AWS_ACCESS_KEY_ID or AWS_SECRET_ACCESS_KEY", "caller");
-  }
-  return {
-    access_key_id,
-    secret_access_key,
-    session_token: readEnvVar("AWS_SESSION_TOKEN"),
-    region: readEnvVar("AWS_REGION") ?? readEnvVar("AWS_DEFAULT_REGION") ?? "us-east-1",
-    endpoint: readEnvVar("AWS_ENDPOINT_URL_S3") ?? readEnvVar("S3_ENDPOINT"),
-  };
-}
-
-const signingCredsOf = (deps: S3Deps): S3SigningCreds => ({
-  ...deps.credentials,
-  amz_date: formatAmzDateCore(deps.now_ms()),
-});
-
-const transportOf = (deps: S3Deps): S3TransportFn => deps.transport ?? ((req) => pinnedHttpRequest(req, { allow_loopback: true }));
-
-interface SignedFetchInput {
-  readonly method: string;
-  readonly httpUrl: string;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly deps: S3Deps;
-  readonly maxBytes: number;
-  readonly body?: Uint8Array | undefined;
-}
-
-const signedFetch = async (input: SignedFetchInput): Promise<PinnedHttpResponse> => {
-  const { method, httpUrl, headers, deps, maxBytes, body } = input;
-  const url = assertSafeEgressUrl(httpUrl, { s3: true });
-  const payloadHash = body !== undefined && body.byteLength > 0 ? sha256Bytes(body) : "";
-  const signed = signS3RequestCore({
-    method,
-    urlStr: httpUrl,
-    headers,
-    payloadSha256: payloadHash,
-    creds: signingCredsOf(deps),
-    crypto: { sha256Hex, hmacSha256Bytes },
-  });
-  const res = await transportOf(deps)({
-    url: httpUrl,
-    method,
-    headers: signed,
-    body: body !== undefined && method !== "GET" && method !== "HEAD" ? body : undefined,
-    https_only: url.protocol === "https:",
-    max_bytes: maxBytes,
-    timeout_ms: S3_TIMEOUT_MS,
-  });
-  if (res.status >= 300 && res.status < 400) {
-    failCore(DiagCode.E_IO_SSRF, `s3 ${method} redirect refused (HTTP ${res.status})`, "caller");
-  }
-  return res;
-};
-
-const resolveUrl = (deps: S3Deps, rawUrl: string) => resolveS3UrlCore(rawUrl, deps.credentials.region, deps.credentials.endpoint);
-
-export async function s3PutObject(
-  url: string,
-  headers: Readonly<Record<string, string>>,
-  body: Uint8Array,
-  deps: S3Deps,
-): Promise<string | null> {
-  const { httpUrl } = resolveUrl(deps, url);
-  const res = await signedFetch({ method: "PUT", httpUrl, headers, deps, maxBytes: S3_SMALL_RESPONSE_BYTES, body });
-  assertS3StatusOkCore(res.status, "PUT");
-  return res.headers["etag"] ?? null;
-}
-
-export async function s3GetObject(url: string, headers: Readonly<Record<string, string>>, deps: S3Deps): Promise<S3GetObjectResult | null> {
-  const { httpUrl } = resolveUrl(deps, url);
-  const res = await signedFetch({ method: "GET", httpUrl, headers, deps, maxBytes: S3_GET_RESPONSE_BYTES });
-  if (res.status === 404) return null;
-  assertS3StatusOkCore(res.status, "GET");
-  return { bytes: res.body, etag: res.headers["etag"] ?? null };
-}
-
-export async function s3DeleteObject(url: string, deps: S3Deps): Promise<void> {
-  const { httpUrl } = resolveUrl(deps, url);
-  const res = await signedFetch({ method: "DELETE", httpUrl, headers: {}, deps, maxBytes: S3_SMALL_RESPONSE_BYTES });
-  if (res.status !== 404) assertS3StatusOkCore(res.status, "DELETE");
-}
-
-export async function s3ListKeys(prefixUrl: string, deps: S3Deps): Promise<readonly string[]> {
-  const { httpUrl, schemePrefix, key: prefix } = resolveUrl(deps, prefixUrl);
-  const baseUrl = httpUrl.slice(0, httpUrl.length - prefix.length);
-  const keys: string[] = [];
-  let token: string | undefined;
-  for (let page = 0; page < S3_MAX_LIST_PAGES; page += 1) {
-    const listQuery = `list-type=2&prefix=${encodeURIComponent(prefix)}${token !== undefined ? `&continuation-token=${encodeURIComponent(token)}` : ""}`;
-    const res = await signedFetch({
-      method: "GET",
-      httpUrl: `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}${listQuery}`,
-      headers: {},
-      deps,
-      maxBytes: S3_LIST_RESPONSE_BYTES,
-    });
-    assertS3StatusOkCore(res.status, "LIST");
-    const parsed = parseS3ListXmlCore(decodeUtf8(res.body));
-    for (const k of parsed.keys) keys.push(`${schemePrefix}${k}`);
-    token = parsed.continuationToken ?? undefined;
-    if (parsed.continuationToken === null) return keys.sort();
-  }
-  failCore(DiagCode.E_MIRROR_IO, "s3 LIST page limit exceeded", "engine");
-}
-
 export function checkpointSqliteTruncate(dbPath: string): void {
   const db = openSqliteDatabase(dbPath, { pragmas: { busyTimeoutMs: 500 } });
   try {
     assertCheckpointDone(db.session.get<CheckpointRow>("PRAGMA wal_checkpoint(FULL)"), "FULL");
     assertCheckpointDone(db.session.get<CheckpointRow>("PRAGMA wal_checkpoint(TRUNCATE)"), "TRUNCATE");
-  } finally {
-    db.close();
-  }
-}
-
-function vacuumDbFileInto(dbPath: string, destPath: string): void {
-  ensureDir(parentDir(destPath), { mode: 0o700 });
-  const db = openSqliteDatabase(dbPath, { pragmas: { busyTimeoutMs: 500 } });
-  try {
-    vacuumSqliteInto(db.session, parentDir(destPath), destPath);
   } finally {
     db.close();
   }

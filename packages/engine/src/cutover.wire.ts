@@ -9,18 +9,11 @@ import {
   safeTargetCellParts,
 } from "@capcli/protocol";
 import { type SqlScalar, type SqliteSession, nowMs, sha256Hex, writeStderrJsonLog } from "@capcli/runtime";
-import type {
-  CellSqlRow,
-  EngineStore,
-  MirrorBinding,
-  PendingCellUpcastRow,
-  PendingSignalUpcastRow,
-  SignalIdTargetSqlRow,
-  StaleSignalSqlRow,
-} from "./engine.types.js";
+import type { EngineStore, MirrorBinding, PendingCellUpcastRow, PendingSignalUpcastRow } from "./engine.types.js";
 import { insertJournalInTxn, systemJournalInsert } from "./journal.wire.js";
 import { BUNDLE_CHANGED_TARGET } from "./log.wire.js";
 import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
+import type { CellSqlRow, SignalIdTargetSqlRow, StaleSignalSqlRow } from "./store-rows.types.js";
 import { buildCellIndexDdlCore, decodeCellRow } from "./store-schema.core.js";
 import { readRuntimeMeta } from "./store.wire.js";
 import { bumpMutationSeq, bumpedCount, inImmediateTxn, withStoreDb } from "./store.wire.js";

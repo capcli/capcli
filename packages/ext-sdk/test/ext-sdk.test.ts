@@ -10,6 +10,7 @@ import {
 import { externalView, int, s } from "@capcli/sdk";
 import { createWireClient } from "@capcli/wire";
 import kvIndex from "../examples/kv-index.ext.js";
+import * as extSdk from "../src/index.js";
 import { type ViewDefInput, fromContract, runExtension, sinkExtension, viewExtension } from "../src/index.js";
 import { createMemoryWireTransport, testExtension } from "../src/test.js";
 
@@ -67,6 +68,7 @@ const makeViewSpec = (
     readonly scopes?: readonly string[];
     readonly on_bundle_change?: () => "rebuild" | "noop";
     readonly store?: RowStore;
+    readonly max_seen_clean?: number;
   } = {},
 ) =>
   viewExtension("rows_view")
@@ -79,7 +81,12 @@ const makeViewSpec = (
       poll_ms: 5,
       poison: "quarantine",
     })
-    .limits({ max_query_ms: 50, max_view_rows: 3, checkpoint_every_ops: 2 })
+    .limits({
+      max_query_ms: 50,
+      max_view_rows: 3,
+      checkpoint_every_ops: 2,
+      ...(opts.max_seen_clean !== undefined ? { max_seen_clean: opts.max_seen_clean } : {}),
+    })
     .lifecycle({
       open: () => opts.store ?? createRowStore(),
       on_batch: ({ handle, entries }) => {
@@ -548,6 +555,15 @@ describe("poison modes", () => {
   });
 });
 
+describe("public export surface", () => {
+  test("production export carries no internal or test-double types and built specs carry no _handle", () => {
+    expect(Object.keys(extSdk).sort()).toEqual(["fromContract", "runExtension", "sinkExtension", "viewExtension"]);
+    const spec = makeViewSpec({ taint_policy: "clean_only" });
+    expect(Object.hasOwn(spec, "_handle")).toBe(false);
+    expect(spec.limits.max_seen_clean).toBe(100_000);
+  });
+});
+
 describe("taint laws", () => {
   test("clean_only synthetic tombstone evicts on clean to untrusted flip", async () => {
     const harness = await testExtension(makeViewSpec({ taint_policy: "clean_only" }));
@@ -594,6 +610,47 @@ describe("taint laws", () => {
     harness.pushRows([noteRow("a", "Alpha", { taint: "untrusted" })]);
     await harness.catch_up();
     expect(batches[batches.length - 1]).toEqual(["a:untrusted:tomb"]);
+    await harness.stop();
+  });
+
+  test("seen_clean cap evicts oldest and unknown untrusted after overflow halts instead of stranding a stale clean row", async () => {
+    const store = createRowStore();
+    const harness = await testExtension(makeViewSpec({ taint_policy: "clean_only", store, max_seen_clean: 2 }));
+    harness.pushRows([noteRow("a", "Alpha"), noteRow("b", "Beta")]);
+    await harness.catch_up();
+    harness.pushRows([noteRow("c", "Gamma")]);
+    await harness.catch_up();
+    expect([...store.rows.keys()].sort()).toEqual(["a", "b", "c"]);
+    expect(harness.health().degraded).toBe(true);
+    harness.pushRows([noteRow("a", "Alpha", { taint: "untrusted" })]);
+    const halted = await harness.catch_up();
+    expect(halted.halted).toBe(true);
+    expect(harness.health().ok).toBe(false);
+    expect(harness.runner().rebuilding()).toBe(true);
+    const repaired = await harness.repair();
+    expect(repaired.rebuilt).toBe(true);
+    expect([...store.rows.keys()].sort()).toEqual(["b", "c"]);
+    await harness.stop();
+  });
+
+  test("seen_clean overflow still evicts a tracked key on taint flip without halting", async () => {
+    const store = createRowStore();
+    const harness = await testExtension(makeViewSpec({ taint_policy: "clean_only", store, max_seen_clean: 2 }));
+    harness.pushRows([noteRow("a", "Alpha"), noteRow("b", "Beta"), noteRow("c", "Gamma")]);
+    await harness.catch_up();
+    harness.pushRows([noteRow("c", "Gamma", { taint: "untrusted" })]);
+    const result = await harness.catch_up();
+    expect(result.halted).toBe(false);
+    expect([...store.rows.keys()].sort()).toEqual(["a", "b"]);
+    await harness.stop();
+  });
+
+  test("clean then untrusted for one key in a single batch evicts", async () => {
+    const store = createRowStore();
+    const harness = await testExtension(makeViewSpec({ taint_policy: "clean_only", store }));
+    harness.pushRows([noteRow("a", "Alpha"), noteRow("a", "Alpha", { taint: "untrusted" })]);
+    await harness.catch_up();
+    expect(store.rows.has("a")).toBe(false);
     await harness.stop();
   });
 

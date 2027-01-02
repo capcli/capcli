@@ -165,7 +165,7 @@ class FakeBackend implements RpcInvoker {
     if (verb === "log.snapshot")
       return {
         entries: [...this.rows.entries()].map(([key, row]) => this.entry(key, row)),
-        snapshot_commit_seq: 10,
+        snapshot_commit_seq: this.commit_seq,
         bundle_sha: "b".repeat(64),
         has_more: false,
         next_cursor: null,
@@ -174,6 +174,7 @@ class FakeBackend implements RpcInvoker {
       const after = numberField(payload, "after_seq");
       if (this.bundleChanged) {
         this.bundleChanged = false;
+        this.commit_seq += 1;
         return {
           entries: [
             {
@@ -723,9 +724,9 @@ describe("write plane fences and errors", () => {
     expect(nfsStatusForDiag("E_APPROVAL_REQUIRED", 6)).toBe(10008);
     expect(nfsStatusForDiag("E_IO_AMBIGUOUS", 6)).toBe(10008);
     expect(nfsStatusForDiag("E_WAIT_PARKED", 6)).toBe(10008);
-    expect(nfsStatusForDiag("E_SOMETHING_UNKNOWN", 1)).toBe(5);
-    expect(nfsStatusForDiag("E_SOMETHING_UNKNOWN", 4)).toBe(70);
-    expect(nfsStatusForDiag("E_SOMETHING_UNKNOWN", 6)).toBe(10008);
+    expect(nfsStatusForDiag("E_VERIFY_AST", 1)).toBe(5);
+    expect(nfsStatusForDiag("E_VERIFY_AST", 4)).toBe(70);
+    expect(nfsStatusForDiag("E_VERIFY_AST", 6)).toBe(10008);
   });
 });
 

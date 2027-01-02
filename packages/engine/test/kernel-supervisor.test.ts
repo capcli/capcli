@@ -188,7 +188,15 @@ describe("supervisor external view server", () => {
           scope_key: "tenant",
         },
         Date.now(),
-        { mode: "isolated", mirror: null, vault_scan: async () => ({ leaked: false }), sql_view_query: null, require_vault_scan: false },
+        {
+          mode: "isolated",
+          mirror: null,
+          vault_scan: async () => ({ leaked: false }),
+          sql_view_query: async () => {
+            throw new Error("no sql view in test");
+          },
+          require_vault_scan: false,
+        },
       );
       expect(admitted.deduplicated).toBe(false);
 
@@ -254,7 +262,7 @@ describe("bus handle surface", () => {
     const store = openStore(dir);
     const sha = "d".repeat(64);
     inImmediateTxn(store, (db) => {
-      const registryJson = canonicalizeJcs({
+      const registry_json = canonicalizeJcs({
         bundle_sha256: sha,
         limits: DEFAULT_SYSTEM_LIMITS,
         blobs: DEFAULT_SYSTEM_BLOBS,
@@ -264,7 +272,7 @@ describe("bus handle surface", () => {
       });
       db.run(
         "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', X'', 1)",
-        [sha, registryJson],
+        [sha, registry_json],
       );
     });
     const bus = createKernelBus(store, {

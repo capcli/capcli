@@ -77,35 +77,171 @@ function decodeXmlTextCore(raw: string): string {
   }
 }
 
-type S3ListXmlElement = "Key" | "IsTruncated" | "NextContinuationToken";
+const xmlFail = (remedy: string): never => failCore(DiagCode.E_MIRROR_IO, `s3 LIST XML ${remedy}`, "engine");
 
-interface XmlElementPatterns {
-  readonly open: RegExp;
-  readonly pair: RegExp;
+const XML_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]*(?::[A-Za-z_][A-Za-z0-9_.-]*)?/;
+
+interface XmlFrame {
+  readonly qname: string;
+  readonly local: string;
+  readonly namespaces: ReadonlyMap<string, string>;
+  text: string;
+  has_child: boolean;
 }
 
-const XML_ELEMENT_PATTERNS: Readonly<Record<S3ListXmlElement, XmlElementPatterns>> = {
-  Key: {
-    open: /<(?:[A-Za-z_][\w.-]*:)?Key(?:\s[^>]*)?>/g,
-    pair: /<((?:[A-Za-z_][\w.-]*:)?)Key(?:\s[^>]*)?>([^<]*)<\/\1Key\s*>/g,
-  },
-  IsTruncated: {
-    open: /<(?:[A-Za-z_][\w.-]*:)?IsTruncated(?:\s[^>]*)?>/g,
-    pair: /<((?:[A-Za-z_][\w.-]*:)?)IsTruncated(?:\s[^>]*)?>([^<]*)<\/\1IsTruncated\s*>/g,
-  },
-  NextContinuationToken: {
-    open: /<(?:[A-Za-z_][\w.-]*:)?NextContinuationToken(?:\s[^>]*)?>/g,
-    pair: /<((?:[A-Za-z_][\w.-]*:)?)NextContinuationToken(?:\s[^>]*)?>([^<]*)<\/\1NextContinuationToken\s*>/g,
-  },
+interface XmlListFacts {
+  readonly keys: string[];
+  readonly truncated_values: string[];
+  readonly tokens: string[];
+}
+
+const localNameOf = (qname: string): string => qname.slice(qname.indexOf(":") + 1);
+
+const assertPrefixDeclared = (qname: string, namespaces: ReadonlyMap<string, string>): void => {
+  const colon = qname.indexOf(":");
+  if (colon === -1) return;
+  const prefix = qname.slice(0, colon);
+  if (prefix !== "xml" && !namespaces.has(prefix)) xmlFail(`uses undeclared namespace prefix ${prefix}`);
 };
 
-function extractXmlElementsCore(xml: string, name: S3ListXmlElement): readonly string[] {
-  const patterns = XML_ELEMENT_PATTERNS[name];
-  const opens = [...xml.matchAll(patterns.open)].length;
-  const values = [...xml.matchAll(patterns.pair)].map((m) => decodeXmlTextCore(m[2] ?? ""));
-  if (opens !== values.length) failCore(DiagCode.E_MIRROR_IO, `s3 LIST XML contains malformed <${name}> element`, "engine");
-  return values;
-}
+const parseXmlTag = (
+  xml: string,
+  at: number,
+): { readonly qname: string; readonly attrs: ReadonlyMap<string, string>; readonly self_closing: boolean; readonly next: number } => {
+  const nameMatch = XML_NAME_RE.exec(xml.slice(at));
+  if (nameMatch === null) return xmlFail("contains malformed element tag");
+  const qname = nameMatch[0];
+  let i = at + qname.length;
+  const attrs = new Map<string, string>();
+  for (;;) {
+    let sawSpace = false;
+    while (i < xml.length && " \t\r\n".includes(xml[i] ?? "")) {
+      sawSpace = true;
+      i += 1;
+    }
+    if (xml.startsWith("/>", i)) return { qname, attrs, self_closing: true, next: i + 2 };
+    if (xml[i] === ">") return { qname, attrs, self_closing: false, next: i + 1 };
+    if (!sawSpace || i >= xml.length) return xmlFail(`contains malformed <${qname}> tag`);
+    const attrMatch = XML_NAME_RE.exec(xml.slice(i));
+    if (attrMatch === null) return xmlFail(`contains malformed attribute on <${qname}>`);
+    const attrName = attrMatch[0];
+    i += attrName.length;
+    while (i < xml.length && " \t\r\n".includes(xml[i] ?? "")) i += 1;
+    if (xml[i] !== "=") return xmlFail(`attribute ${attrName} on <${qname}> has no value`);
+    i += 1;
+    while (i < xml.length && " \t\r\n".includes(xml[i] ?? "")) i += 1;
+    const quote = xml[i];
+    if (quote !== '"' && quote !== "'") return xmlFail(`attribute ${attrName} on <${qname}> is not quoted`);
+    const valueEnd = xml.indexOf(quote, i + 1);
+    if (valueEnd === -1) return xmlFail(`attribute ${attrName} on <${qname}> is unterminated`);
+    const rawValue = xml.slice(i + 1, valueEnd);
+    if (rawValue.includes("<")) return xmlFail(`attribute ${attrName} on <${qname}> contains <`);
+    if (attrs.has(attrName)) return xmlFail(`<${qname}> repeats attribute ${attrName}`);
+    attrs.set(attrName, decodeXmlTextCore(rawValue));
+    i = valueEnd + 1;
+  }
+};
+
+const namespacesFor = (parent: ReadonlyMap<string, string>, attrs: ReadonlyMap<string, string>): ReadonlyMap<string, string> => {
+  const declared = [...attrs].filter(([name]) => name === "xmlns" || name.startsWith("xmlns:"));
+  if (declared.length === 0) return parent;
+  const next = new Map(parent);
+  for (const [name, value] of declared) {
+    const prefix = name === "xmlns" ? "" : name.slice("xmlns:".length);
+    if (prefix === "xmlns" || (prefix === "xml" && value !== "http://www.w3.org/XML/1998/namespace"))
+      xmlFail(`redeclares reserved namespace prefix ${prefix}`);
+    if (prefix !== "" && value.length === 0) xmlFail(`binds namespace prefix ${prefix} to an empty URI`);
+    next.set(prefix, value);
+  }
+  return next;
+};
+
+const recordXmlFact = (frame: XmlFrame, facts: XmlListFacts): void => {
+  if (frame.local === "Error") xmlFail("contains Error element");
+  if (frame.local !== "Key" && frame.local !== "IsTruncated" && frame.local !== "NextContinuationToken") return;
+  if (frame.has_child) xmlFail(`contains nested elements inside <${frame.local}>`);
+  if (frame.local === "Key") facts.keys.push(frame.text);
+  else if (frame.local === "IsTruncated") facts.truncated_values.push(frame.text.trim());
+  else facts.tokens.push(frame.text);
+};
+
+const parseS3ListXmlFacts = (xml: string): XmlListFacts => {
+  const facts: XmlListFacts = { keys: [], truncated_values: [], tokens: [] };
+  const stack: XmlFrame[] = [];
+  let rootSeen = false;
+  let rootClosed = false;
+  let i = 0;
+  const appendText = (raw: string): void => {
+    if (raw.includes("]]>")) xmlFail("contains ]]> in character data");
+    const text = decodeXmlTextCore(raw);
+    const top = stack[stack.length - 1];
+    if (top === undefined) {
+      if (text.trim().length > 0) xmlFail("contains character data outside the root element");
+      return;
+    }
+    top.text += text;
+  };
+  while (i < xml.length) {
+    const lt = xml.indexOf("<", i);
+    if (lt === -1) {
+      appendText(xml.slice(i));
+      break;
+    }
+    if (lt > i) appendText(xml.slice(i, lt));
+    if (xml.startsWith("<!--", lt)) {
+      const end = xml.indexOf("-->", lt + 4);
+      if (end === -1 || xml.slice(lt + 4, end).includes("--")) xmlFail("contains malformed comment");
+      i = end + 3;
+      continue;
+    }
+    if (xml.startsWith("<![CDATA[", lt)) xmlFail("contains CDATA section");
+    if (xml.startsWith("<!", lt)) xmlFail("contains DOCTYPE or ENTITY declaration");
+    if (xml.startsWith("<?", lt)) {
+      const end = xml.indexOf("?>", lt + 2);
+      if (end === -1) xmlFail("contains unterminated processing instruction");
+      i = end + 2;
+      continue;
+    }
+    if (xml.startsWith("</", lt)) {
+      const nameMatch = XML_NAME_RE.exec(xml.slice(lt + 2));
+      if (nameMatch === null) return xmlFail("contains malformed end tag");
+      const qname = nameMatch[0];
+      let j = lt + 2 + qname.length;
+      while (j < xml.length && " \t\r\n".includes(xml[j] ?? "")) j += 1;
+      if (xml[j] !== ">") return xmlFail(`contains malformed end tag </${qname}>`);
+      const frame = stack.pop();
+      if (frame === undefined || frame.qname !== qname) return xmlFail(`contains mismatched end tag </${qname}>`);
+      recordXmlFact(frame, facts);
+      if (stack.length === 0) rootClosed = true;
+      i = j + 1;
+      continue;
+    }
+    const tag = parseXmlTag(xml, lt + 1);
+    const parent = stack[stack.length - 1];
+    if (parent === undefined) {
+      if (rootSeen) xmlFail("contains multiple root elements");
+      rootSeen = true;
+      if (localNameOf(tag.qname) === "Error") xmlFail("contains Error element");
+      if (localNameOf(tag.qname) !== "ListBucketResult") xmlFail(`root element is <${tag.qname}>, expected ListBucketResult`);
+    } else {
+      parent.has_child = true;
+    }
+    const namespaces = namespacesFor(parent?.namespaces ?? new Map(), tag.attrs);
+    assertPrefixDeclared(tag.qname, namespaces);
+    for (const attrName of tag.attrs.keys())
+      if (attrName !== "xmlns" && !attrName.startsWith("xmlns:")) assertPrefixDeclared(attrName, namespaces);
+    const frame: XmlFrame = { qname: tag.qname, local: localNameOf(tag.qname), namespaces, text: "", has_child: false };
+    if (tag.self_closing) {
+      recordXmlFact(frame, facts);
+      if (parent === undefined) rootClosed = true;
+    } else {
+      stack.push(frame);
+    }
+    i = tag.next;
+  }
+  if (!rootSeen || !rootClosed || stack.length > 0) xmlFail("is not a complete ListBucketResult document");
+  return facts;
+};
 
 const enc3986 = (s: string): string => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 const encS3Path = (pathname: string): string => pathname.split("/").map(enc3986).join("/");
@@ -211,20 +347,15 @@ interface S3ListPageXml {
 }
 
 export function parseS3ListXmlCore(xml: string): S3ListPageXml {
-  if (/<!DOCTYPE/i.test(xml) || /<!ENTITY/i.test(xml))
-    failCore(DiagCode.E_MIRROR_IO, "s3 LIST XML contains DOCTYPE or ENTITY declaration", "engine");
-  if (xml.includes("<![CDATA[")) failCore(DiagCode.E_MIRROR_IO, "s3 LIST XML contains CDATA section", "engine");
-  if (/<(?:[A-Za-z_][\w.-]*:)?Error(?:\s[^>]*)?>/.test(xml)) failCore(DiagCode.E_MIRROR_IO, "s3 LIST XML contains Error element", "engine");
-  const keys = extractXmlElementsCore(xml, "Key");
-  const truncatedValues = extractXmlElementsCore(xml, "IsTruncated").map((v) => v.trim());
-  for (const value of truncatedValues)
+  const facts = parseS3ListXmlFacts(xml);
+  for (const value of facts.truncated_values)
     if (value !== "true" && value !== "false")
       failCore(DiagCode.E_MIRROR_IO, `s3 LIST XML IsTruncated is not a boolean: ${value}`, "engine");
-  const truncated = truncatedValues.includes("true");
-  const tokens = extractXmlElementsCore(xml, "NextContinuationToken");
-  if (tokens.length > 1) failCore(DiagCode.E_MIRROR_IO, "s3 LIST XML contains multiple NextContinuationToken elements", "engine");
-  const token = tokens[0];
+  if (facts.truncated_values.length > 1) failCore(DiagCode.E_MIRROR_IO, "s3 LIST XML contains multiple IsTruncated elements", "engine");
+  const truncated = facts.truncated_values[0] === "true";
+  if (facts.tokens.length > 1) failCore(DiagCode.E_MIRROR_IO, "s3 LIST XML contains multiple NextContinuationToken elements", "engine");
+  const token = facts.tokens[0];
   if (truncated && (token === undefined || token.length === 0))
     failCore(DiagCode.E_MIRROR_IO, "s3 LIST XML IsTruncated=true without NextContinuationToken", "engine");
-  return { keys, continuationToken: truncated && token !== undefined ? token : null };
+  return { keys: facts.keys, continuationToken: truncated && token !== undefined ? token : null };
 }

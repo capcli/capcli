@@ -197,70 +197,65 @@ interface DaemonLoopInput {
   readonly onFatal: () => void;
 }
 
-interface RetryBackoff {
-  readonly sha: () => string | null;
-  readonly due: (sha: string | null, now: number) => boolean;
-  readonly arm: (sha: string | null) => void;
-  readonly fail: (now: number, event: string, err: unknown) => void;
+interface RetryBackoffState {
+  readonly sha: string | null;
+  readonly attempts: number;
+  readonly next_at: number;
 }
 
 const MAX_RETRY_ATTEMPTS = 5;
+const RETRY_BACKOFF_IDLE: RetryBackoffState = { sha: null, attempts: 0, next_at: 0 };
 
-function createRetryBackoff(): RetryBackoff {
-  const state: { sha: string | null; attempts: number; nextAt: number } = { sha: null, attempts: 0, nextAt: 0 };
-  return {
-    sha: () => state.sha,
-    due: (sha, now) => state.sha !== sha || (state.attempts < MAX_RETRY_ATTEMPTS && now >= state.nextAt),
-    arm: (sha) => {
-      state.sha = sha;
-      state.attempts = 0;
-      state.nextAt = 0;
-    },
-    fail: (now, event, err) => {
-      state.attempts += 1;
-      state.nextAt = now + Math.min(30_000, 1_000 * 2 ** state.attempts);
-      writeStderrJsonLog(event, { attempts: state.attempts, message: err instanceof Error ? err.message : String(err) });
-    },
-  };
+const backoffDue = (state: RetryBackoffState, sha: string | null, now: number): boolean =>
+  state.sha !== sha || (state.attempts < MAX_RETRY_ATTEMPTS && now >= state.next_at);
+
+const backoffArm = (sha: string | null): RetryBackoffState => ({ sha, attempts: 0, next_at: 0 });
+
+function backoffFail(state: RetryBackoffState, now: number, event: string, err: unknown): RetryBackoffState {
+  const attempts = state.attempts + 1;
+  writeStderrJsonLog(event, { attempts, message: err instanceof Error ? err.message : String(err) });
+  return { sha: state.sha, attempts, next_at: now + Math.min(30_000, 1_000 * 2 ** attempts) };
 }
 
-interface LoopRuntime {
-  bundleSha: string | null;
-  resources: Readonly<Record<string, ResourceSpec>>;
-  activeTick: Promise<void>;
+interface LoopState {
+  readonly bundle_sha: string | null;
+  readonly resources: Readonly<Record<string, ResourceSpec>>;
+  readonly active_tick: Promise<void>;
+}
+
+interface LoopStepState {
+  readonly loop: LoopState;
+  readonly bundle_reload: RetryBackoffState;
+  readonly peer_restart: RetryBackoffState;
 }
 
 async function attemptBundleReload(
   input: DaemonLoopInput,
-  rt: LoopRuntime,
-  bundleReload: RetryBackoff,
-  peerRestart: RetryBackoff,
+  step: LoopStepState,
   currSha: string | null,
   now: number,
-): Promise<void> {
-  if (currSha === rt.bundleSha || !bundleReload.due(currSha, now)) return;
-  if (bundleReload.sha() !== currSha) bundleReload.arm(currSha);
+): Promise<LoopStepState> {
+  if (currSha === step.loop.bundle_sha || !backoffDue(step.bundle_reload, currSha, now)) return step;
+  const armed: LoopStepState = step.bundle_reload.sha === currSha ? step : { ...step, bundle_reload: backoffArm(currSha) };
   try {
     const reloaded = input.reloadRuntime();
-    rt.bundleSha = reloaded.active_bundle_sha;
-    rt.resources = reloaded.resources;
-    peerRestart.arm(reloaded.active_bundle_sha);
+    const loop: LoopState = { ...armed.loop, bundle_sha: reloaded.active_bundle_sha, resources: reloaded.resources };
     await input.onReloadWebhooks(reloaded.webhooks);
-    bundleReload.arm(null);
+    return { loop, bundle_reload: backoffArm(null), peer_restart: backoffArm(reloaded.active_bundle_sha) };
   } catch (err) {
-    bundleReload.fail(now, "daemon_bundle_reload_error", err);
+    return { ...armed, bundle_reload: backoffFail(armed.bundle_reload, now, "daemon_bundle_reload_error", err) };
   }
 }
 
-async function attemptPeerRestart(input: DaemonLoopInput, peerRestart: RetryBackoff, now: number): Promise<void> {
-  const sha = peerRestart.sha();
-  if (input.supervisor === undefined || sha === null) return;
-  if (!peerRestart.due(sha, now)) return;
+async function attemptPeerRestart(input: DaemonLoopInput, step: LoopStepState, now: number): Promise<LoopStepState> {
+  const sha = step.peer_restart.sha;
+  if (input.supervisor === undefined || sha === null) return step;
+  if (!backoffDue(step.peer_restart, sha, now)) return step;
   try {
     await restartBundlePeers(input.supervisor, readInstanceConfig(input.activeStore).servers);
-    peerRestart.arm(null);
+    return { ...step, peer_restart: backoffArm(null) };
   } catch (err) {
-    peerRestart.fail(now, "daemon_peer_restart_error", err);
+    return { ...step, peer_restart: backoffFail(step.peer_restart, now, "daemon_peer_restart_error", err) };
   }
 }
 
@@ -289,9 +284,11 @@ export function startDaemonLoop(input: DaemonLoopInput): DaemonLoopHandle {
   let lastConfigSync = 0;
   let lastSweep = 0;
   let driftFatal = false;
-  const peerRestart = createRetryBackoff();
-  const bundleReload = createRetryBackoff();
-  const rt: LoopRuntime = { bundleSha: initialBundleSha, resources: initialResources, activeTick: Promise.resolve() };
+  let step: LoopStepState = {
+    loop: { bundle_sha: initialBundleSha, resources: initialResources, active_tick: Promise.resolve() },
+    bundle_reload: RETRY_BACKOFF_IDLE,
+    peer_restart: RETRY_BACKOFF_IDLE,
+  };
   const stopTimer = startDispatchInterval(
     async (now) => {
       const tick = (async () => {
@@ -310,9 +307,9 @@ export function startDaemonLoop(input: DaemonLoopInput): DaemonLoopHandle {
           }
         }
         const currSha = readRuntimeMeta(activeStore).active_bundle_sha;
-        await attemptBundleReload(input, rt, bundleReload, peerRestart, currSha, now);
-        await attemptPeerRestart(input, peerRestart, now);
-        const bundleDir = rt.bundleSha !== null ? `${bundlesDir}/${rt.bundleSha}` : bundlesDir;
+        step = await attemptBundleReload(input, step, currSha, now);
+        step = await attemptPeerRestart(input, step, now);
+        const bundleDir = step.loop.bundle_sha !== null ? `${bundlesDir}/${step.loop.bundle_sha}` : bundlesDir;
         const mirrorUri = opts.mirror_uri;
         const activeMirror = () => mirror.activeMirror(mirrorUri);
         await runDispatchTick(
@@ -347,7 +344,7 @@ export function startDaemonLoop(input: DaemonLoopInput): DaemonLoopHandle {
           lastSweep = now;
         }
       })();
-      Object.assign(rt, { activeTick: tick });
+      step = { ...step, loop: { ...step.loop, active_tick: tick } };
       await tick;
     },
     FROZEN_LIMITS.DISPATCH_INTERVAL_MS,
@@ -374,7 +371,7 @@ export function startDaemonLoop(input: DaemonLoopInput): DaemonLoopHandle {
       stopHeartbeat();
       stopTimer();
     },
-    waitActive: () => rt.activeTick,
+    waitActive: () => step.loop.active_tick,
   };
 }
 

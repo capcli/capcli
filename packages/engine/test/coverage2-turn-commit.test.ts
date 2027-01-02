@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SqlScalar } from "@capcli/runtime";
-import type { EngineStore, JournalInsert, SignalInsert, SignalRow, TurnCommitPlan, TurnFaultPlan } from "../src/engine.types.js";
+import type { EngineStore, TurnCommitPlan, TurnFaultPlan } from "../src/engine.types.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import {
   commitTurnFaultPlan,
@@ -14,6 +14,7 @@ import {
   stageIoProbeOutbox,
 } from "../src/outbox.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
+import type { JournalInsert, SignalInsert, SignalRow } from "../src/store-rows.types.js";
 import { withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
 
 const CONFIG = JSON.stringify({
@@ -83,7 +84,7 @@ const insertSignal = (
   });
 };
 
-const journalRow = (fx: Fixture, signal_id: string, outcome: JournalInsert["outcome"] = "committed"): JournalInsert => ({
+const journal_row = (fx: Fixture, signal_id: string, outcome: JournalInsert["outcome"] = "committed"): JournalInsert => ({
   turn_id: `turn_${signal_id}`,
   signal_id: signal_id,
   corr_id: `corr_${signal_id}`,
@@ -131,15 +132,15 @@ const childSignal = (fx: Fixture, id: string): SignalInsert => ({
 });
 
 const commitPlan = (fx: Fixture, over: Partial<TurnCommitPlan> = {}): TurnCommitPlan => ({
-  postStateJson: null,
+  post_state_json: null,
   signal_id: "sig_main",
-  terminalStatus: "committed",
-  cancelTargetPrefix: "order.",
-  cellWrite: null,
-  cancelMatches: [],
-  childSignals: [],
-  ioOutboxItems: [],
-  journalRow: journalRow(fx, "sig_main"),
+  terminal_status: "committed",
+  cancel_target_prefix: "order.",
+  cell_write: null,
+  cancel_matches: [],
+  child_signals: [],
+  io_outbox_items: [],
+  journal_row: journal_row(fx, "sig_main"),
   ...over,
 });
 
@@ -154,24 +155,24 @@ describe("commitTurnPlan", () => {
       const result = commitTurnPlan(
         fx.store,
         commitPlan(fx, {
-          postStateJson: JSON.stringify({ total: 5, status: "open" }),
-          cellWrite: {
+          post_state_json: JSON.stringify({ total: 5, status: "open" }),
+          cell_write: {
             cell_type: "order",
             scope_key: "tenant",
             partition_key: "_singleton",
             mode: "set",
-            nextJsonState: JSON.stringify({ total: 5, status: "open" }),
-            nextTaint: "clean",
-            nextEpoch: 1,
+            next_json_state: JSON.stringify({ total: 5, status: "open" }),
+            next_taint: "clean",
+            next_epoch: 1,
             schema_ver: 1,
-            lastTs: 2000,
+            last_ts: 2000,
           },
-          cancelMatches: [
-            { matchKind: "cancel_key", matchValue: "ck1" },
-            { matchKind: "corr_id", matchValue: "corrX" },
+          cancel_matches: [
+            { match_kind: "cancel_key", match_value: "ck1" },
+            { match_kind: "corr_id", match_value: "corrX" },
           ],
-          childSignals: [childSignal(fx, "sig_child")],
-          ioOutboxItems: [
+          child_signals: [childSignal(fx, "sig_child")],
+          io_outbox_items: [
             {
               id: "io_1",
               signal_id: "sig_main",
@@ -217,17 +218,17 @@ describe("commitTurnPlan", () => {
       commitTurnPlan(
         fx.store,
         commitPlan(fx, {
-          postStateJson: JSON.stringify({ total: 1 }),
-          cellWrite: {
+          post_state_json: JSON.stringify({ total: 1 }),
+          cell_write: {
             cell_type: "order",
             scope_key: "tenant",
             partition_key: "_singleton",
             mode: "set",
-            nextJsonState: JSON.stringify({ total: 1 }),
-            nextTaint: "clean",
-            nextEpoch: 1,
+            next_json_state: JSON.stringify({ total: 1 }),
+            next_taint: "clean",
+            next_epoch: 1,
             schema_ver: 1,
-            lastTs: 2000,
+            last_ts: 2000,
           },
         }),
       );
@@ -236,18 +237,18 @@ describe("commitTurnPlan", () => {
         fx.store,
         commitPlan(fx, {
           signal_id: "sig_del",
-          terminalStatus: "dlq",
-          journalRow: journalRow(fx, "sig_del", "dlq"),
-          cellWrite: {
+          terminal_status: "dlq",
+          journal_row: journal_row(fx, "sig_del", "dlq"),
+          cell_write: {
             cell_type: "order",
             scope_key: "tenant",
             partition_key: "_singleton",
             mode: "delete",
-            nextJsonState: null,
-            nextTaint: "clean",
-            nextEpoch: 2,
+            next_json_state: null,
+            next_taint: "clean",
+            next_epoch: 2,
             schema_ver: 1,
-            lastTs: 3000,
+            last_ts: 3000,
           },
         }),
       );
@@ -278,13 +279,13 @@ describe("commitTurnPlan", () => {
 describe("commitTurnFaultPlan", () => {
   const faultPlan = (fx: Fixture, over: Partial<TurnFaultPlan> = {}): TurnFaultPlan => ({
     signal_id: "sig_main",
-    nextSignalStatus: "queued",
-    nextDeliverAt: 9000,
-    quarantineCell: null,
-    revokePermitId: null,
-    refundBudgetPermitIds: [],
-    pauseEngineDispatch: false,
-    journalRow: journalRow(fx, "sig_main", "cell_fault"),
+    next_signal_status: "queued",
+    next_deliver_at: 9000,
+    quarantine_cell: null,
+    revoke_permit_id: null,
+    refund_budget_permit_ids: [],
+    pause_engine_dispatch: false,
+    journal_row: journal_row(fx, "sig_main", "cell_fault"),
     ...over,
   });
   test("quarantine, revoke, refund and requeue", () => {
@@ -302,9 +303,9 @@ describe("commitTurnFaultPlan", () => {
       const result = commitTurnFaultPlan(
         fx.store,
         faultPlan(fx, {
-          quarantineCell: { cell_type: "order", scope_key: "tenant", partition_key: "_singleton" },
-          revokePermitId: fx.permit_id,
-          refundBudgetPermitIds: [fx.permit_id],
+          quarantine_cell: { cell_type: "order", scope_key: "tenant", partition_key: "_singleton" },
+          revoke_permit_id: fx.permit_id,
+          refund_budget_permit_ids: [fx.permit_id],
         }),
       );
       expect(result).toEqual({ claimed: 1, committed: 0, failed: 1 });
@@ -329,7 +330,7 @@ describe("commitTurnFaultPlan", () => {
     const fx = makeFixture();
     try {
       insertSignal(fx, "sig_main", "leased");
-      const result = commitTurnFaultPlan(fx.store, faultPlan(fx, { nextSignalStatus: "dlq", nextDeliverAt: 2000 }));
+      const result = commitTurnFaultPlan(fx.store, faultPlan(fx, { next_signal_status: "dlq", next_deliver_at: 2000 }));
       expect(result).toEqual({ claimed: 1, committed: 0, failed: 1 });
       expect(query<{ status: string }>(fx, "SELECT status FROM signals WHERE id = 'sig_main'")[0]?.status).toBe("dlq");
       insertSignal(fx, "sig_other", "queued");

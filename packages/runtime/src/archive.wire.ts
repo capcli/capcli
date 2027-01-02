@@ -2,11 +2,10 @@ import {
   ARCHIVE_LIMITS,
   DiagCode,
   FROZEN_LIMITS,
-  type JcsObject,
   type JcsValue,
-  type SourceArchive,
   type SourceArchiveEntry,
-  assertClosedKeys,
+  assertArchiveFileCount,
+  assertPortableArchiveEntries,
   assertSafeRelativePath,
   createCapcliError,
   decodeUtf8,
@@ -14,17 +13,13 @@ import {
   guardCallCore,
   isArrayOf,
   isJcsObject,
-  isPortableRelativePathCore,
   mapBlobRefs,
   normalizeArchiveEntries,
   objectEntries,
   parseJcs,
-  pathFoldKeyCore,
-  relativePathEscapes,
 } from "@capcli/protocol";
-import { decodeBase64, encodeBase64 } from "./crypto.adapter.js";
-import { lstat, readConfinedBytes, resolveCanonicalPath, walkDir, wrapFsErr } from "./fs.adapter.js";
-import { joinPath, relativePath, relativizePath, resolvePath } from "./path.adapter.js";
+import { lstat, readConfinedBytes, walkDir, wrapFsErr } from "./fs.adapter.js";
+import { joinPath, relativizePath, resolvePath } from "./path.adapter.js";
 
 export interface ArchiveWalkOptions {
   readonly skipDirs?: ReadonlySet<string> | undefined;
@@ -55,33 +50,6 @@ export function walkArchiveEntries(rootDir: string, opts?: ArchiveWalkOptions): 
   );
   return out;
 }
-
-const assertArchiveFileCount = (fileCount: number): void => {
-  if (fileCount <= ARCHIVE_LIMITS.MAX_FILES) return;
-  throw createCapcliError({
-    code: DiagCode.E_EGRESS_OVERFLOW,
-    remedy: `archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} files`,
-    culprit: "caller",
-    measured: fileCount,
-    ceiling: ARCHIVE_LIMITS.MAX_FILES,
-  });
-};
-
-const assertPortableArchiveEntries = (entries: readonly SourceArchiveEntry[]): void => {
-  const folded = new Set<string>();
-  for (const entry of entries) {
-    if (!isPortableRelativePathCore(entry.path))
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `forbidden archive path ${entry.path}`, culprit: "caller" });
-    const key = pathFoldKeyCore(entry.path);
-    if (folded.has(key))
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `duplicate archive path ${entry.path}`,
-        culprit: "caller",
-      });
-    folded.add(key);
-  }
-};
 
 export interface ArchiveCollectOptions {
   readonly include?: ((path: string) => boolean) | undefined;
@@ -140,63 +108,10 @@ export async function resolveBlobRefsAsync(value: JcsValue, readAndUpload: (blob
   return value;
 }
 
-export function encodeTransportArchive(archive: SourceArchive): JcsObject {
-  return {
-    slice_cell: archive.slice ?? null,
-    entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBase64(e.bytes) })),
-  };
-}
-
-function assertArchiveShape(rawArchive: JcsValue): asserts rawArchive is JcsObject & { readonly entries: readonly JcsValue[] } {
-  if (!isJcsObject(rawArchive) || !isArrayOf(rawArchive["entries"]))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "invalid transport archive", culprit: "caller" });
-  assertClosedKeys(rawArchive, ["slice_cell", "entries"], "archive");
-  const rawSlice = rawArchive["slice_cell"];
-  if (rawSlice !== undefined && rawSlice !== null && typeof rawSlice !== "string")
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "invalid transport archive slice_cell", culprit: "caller" });
-}
-
-export type ArchiveEntryFilter = (entries: readonly SourceArchiveEntry[], slice: string | undefined) => readonly SourceArchiveEntry[];
-
-export function decodeTransportArchive(rawArchive: JcsValue | undefined, filter?: ArchiveEntryFilter): SourceArchive | undefined {
-  if (rawArchive === undefined) return undefined;
-  if (rawArchive === null)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: "archive must not be null; omit it instead",
-      culprit: "caller",
-    });
-  assertArchiveShape(rawArchive);
-  const rawSlice = rawArchive["slice_cell"];
-  assertArchiveFileCount(rawArchive["entries"].length);
-  let totalB64 = 0;
-  const entries = rawArchive["entries"].map((e) => {
-    if (!isJcsObject(e) || typeof e["path"] !== "string" || e["path"].length === 0 || typeof e["b64"] !== "string") {
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "corrupt transport archive entry", culprit: "caller" });
-    }
-    assertClosedKeys(e, ["path", "b64"], "archive entry");
-    totalB64 += e["b64"].length;
-    if (totalB64 > FROZEN_LIMITS.MAX_RPC_BYTES)
-      throw createCapcliError({
-        code: DiagCode.E_EGRESS_OVERFLOW,
-        remedy: "archive exceeds RPC ceiling",
-        culprit: "caller",
-        measured: totalB64,
-        ceiling: FROZEN_LIMITS.MAX_RPC_BYTES,
-      });
-    return { path: e["path"], bytes: decodeBase64(e["b64"]) };
-  });
-  assertPortableArchiveEntries(entries);
-  const slice = typeof rawSlice === "string" && rawSlice.length > 0 ? rawSlice : undefined;
-  const filtered = filter === undefined ? entries : filter(entries, slice);
-  const normalized = normalizeArchiveEntries(filtered, slice);
-  return { entries: normalized.entries, ...(slice !== undefined ? { slice } : {}) };
-}
-
 const wrapBlobRead = <T>(rawPath: string, fn: () => T): T => guardCallCore(fn, (err) => wrapFsErr(err, rawPath));
 
 export function readPayloadText(rawPath: string, rootDir: string): string {
-  return wrapBlobRead(rawPath, () => decodeUtf8(readConfinedBytes(rootDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES)));
+  return wrapBlobRead(rawPath, () => decodeUtf8(readConfinedBytes(rootDir, rawPath, FROZEN_LIMITS.MAX_RPC_BYTES)));
 }
 
 export interface ConfinedBlobOptions {
@@ -214,14 +129,6 @@ export function readConfinedBlobBytes(rawPath: string, rootDir: string, opts?: C
           culprit: "caller",
         });
     }
-    const realBase = resolveCanonicalPath(rootDir);
-    const realTarget = resolveCanonicalPath(joinPath(realBase, clean));
-    if (relativePathEscapes(relativePath(realBase, realTarget), false))
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `blob source ${JSON.stringify(rawPath)} escapes the workspace`,
-        culprit: "caller",
-      });
     return readConfinedBytes(rootDir, clean, FROZEN_LIMITS.MAX_RPC_BYTES);
   });
 }

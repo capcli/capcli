@@ -10,7 +10,7 @@ import { claimNextSignals } from "../src/claim.wire.js";
 import { restoreFromSnapshot } from "../src/backup.wire.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { deleteArchivedJournalRows } from "../src/journal-sweep.wire.js";
-import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
+import { assertSchemaFingerprintCore, buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
 import { withReadonlyViewDb } from "../src/store.wire.js";
 import { runColdCellWorker } from "../src/worker.wire.js";
 
@@ -38,7 +38,7 @@ const CONFIG_JSON = JSON.stringify({
 });
 const SHA64 = "b".repeat(64);
 
-const registryJson = (): string =>
+const registry_json = (): string =>
   canonicalizeJcs({
     bundle_sha256: SHA64,
     limits: DEFAULT_SYSTEM_LIMITS,
@@ -84,7 +84,7 @@ const fileHash = (path: string): string => createHash("sha256").update(readFileS
 const seedRegistry = (db: Database): void => {
   db.run(
     "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', X'', 1000)",
-    [SHA64, registryJson()],
+    [SHA64, registry_json()],
   );
   db.run("UPDATE runtime_meta SET active_bundle_sha = ? WHERE id = 1", [SHA64]);
 };
@@ -171,6 +171,25 @@ describe("schema version gate", () => {
     const before = fileHash(dbPath);
     expect(errorCodeOf(() => openEngineStore(dbPath, { kind: "bootstrap" }))).toBe(DiagCode.E_SCHEMA_DRIFT);
     expect(fileHash(dbPath)).toBe(before);
+  });
+
+  test("schema fingerprint accepts same-schema formatting, statement order, quoting, and column order", () => {
+    const ddl = [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()];
+    const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
+    const variants: readonly (readonly string[])[] = [
+      [...ddl].reverse(),
+      ddl.map((stmt) => stmt.replaceAll(" ", "  \n ")),
+      ddl.map((stmt) => stmt.replace("runtime_meta", '"runtime_meta"').replace("(id INTEGER", "([id] INTEGER")),
+      ddl.map((stmt) =>
+        stmt.replace(
+          "(id INTEGER PRIMARY KEY CHECK (id = 1), instance_id TEXT NOT NULL,",
+          "(instance_id TEXT NOT NULL, id INTEGER PRIMARY KEY CHECK (id = 1),",
+        ),
+      ),
+    ];
+    for (const variant of variants) expect(() => assertSchemaFingerprintCore(variant, sha)).not.toThrow();
+    const literalDrift = ddl.map((stmt) => stmt.replaceAll("'clean'", "'CLEAN'"));
+    expect(errorCodeOf(() => assertSchemaFingerprintCore(literalDrift, sha))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("schema fingerprint drift refuses; dynamic cell indexes are allowed", () => {

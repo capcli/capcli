@@ -335,6 +335,65 @@ function checkDocsSchema(rootDir: string, programSfs: ReadonlyMap<string, ts.Sou
   }
 }
 
+function workflowJobs(lines: readonly string[]): Map<string, string[]> {
+  const jobs = new Map<string, string[]>();
+  let inJobs = false;
+  let job: string | null = null;
+  let inNeedsList = false;
+  for (const line of lines) {
+    if (/^jobs:\s*$/.test(line)) {
+      inJobs = true;
+      continue;
+    }
+    if (!inJobs) continue;
+    if (/^\S/.test(line)) break;
+    const jobMatch = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (jobMatch !== null) {
+      job = jobMatch[1] ?? null;
+      inNeedsList = false;
+      if (job !== null && !jobs.has(job)) jobs.set(job, []);
+      continue;
+    }
+    if (job === null) continue;
+    const needsMatch = /^ {4}needs:\s*(.*)$/.exec(line);
+    if (needsMatch !== null) {
+      const inline = (needsMatch[1] ?? "").trim();
+      inNeedsList = inline.length === 0;
+      const names = inline
+        .replace(/^\[|\]$/g, "")
+        .split(",")
+        .map((name) => name.trim().replace(/^["']|["']$/g, ""))
+        .filter((name) => name.length > 0);
+      jobs.get(job)?.push(...names);
+      continue;
+    }
+    if (inNeedsList) {
+      const item = /^ {6}- +["']?([A-Za-z0-9_-]+)["']?\s*$/.exec(line);
+      if (item !== null && item[1] !== undefined) {
+        jobs.get(job)?.push(item[1]);
+        continue;
+      }
+      inNeedsList = false;
+    }
+  }
+  return jobs;
+}
+
+function pushCiNeedsLock(issues: GateIssue[], message: string): void {
+  issues.push({ file: ".github/workflows/ci.yml", line: 1, col: 1, rule: "ci-needs-lock", message });
+}
+
+function checkWorkflowNeedsLock(rootDir: string, issues: GateIssue[]): void {
+  const workflowPath = join(rootDir, ".github", "workflows", "ci.yml");
+  if (!existsSync(workflowPath)) return;
+  const jobs = workflowJobs(readFileSync(workflowPath, "utf8").split("\n"));
+  if (!jobs.has("gate")) pushCiNeedsLock(issues, "CI gate job missing; the gate job must exist and run independently");
+  for (const job of ["test", "build"]) {
+    if ((jobs.get(job) ?? []).includes("gate"))
+      pushCiNeedsLock(issues, `CI job '${job}' must not need gate; test and build run independently of the gate job`);
+  }
+}
+
 export function checkDocsAndGateLocks(rootDir: string, programSfs: ReadonlyMap<string, ts.SourceFile>, issues: GateIssue[]): void {
   checkGhostDocRefs(rootDir, issues);
   checkDocsSchema(rootDir, programSfs, issues);
@@ -342,4 +401,5 @@ export function checkDocsAndGateLocks(rootDir: string, programSfs: ReadonlyMap<s
   checkJscpdIgnoreLock(rootDir, issues);
   checkGateAllowlistPathsExist(rootDir, issues);
   checkOwnerRulesLive(programSfs, issues);
+  checkWorkflowNeedsLock(rootDir, issues);
 }

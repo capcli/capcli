@@ -1,4 +1,13 @@
 import { DiagCode, findDiagnosticCode, getDiagnosticExitCode } from "@capcli/protocol";
+import type { DiagnosticCode } from "@capcli/protocol";
+
+export type FsLocalDiagCode = "E_TOO_LARGE" | "E_READ_ONLY" | "E_EXIST" | "E_NOTDIR" | "E_NOENT" | "E_UNMAPPED_EDIT";
+export type FsDiagCode = DiagnosticCode | FsLocalDiagCode;
+
+const FS_LOCAL_DIAG_CODES: readonly FsLocalDiagCode[] = ["E_TOO_LARGE", "E_READ_ONLY", "E_EXIST", "E_NOTDIR", "E_NOENT", "E_UNMAPPED_EDIT"];
+
+export const fsDiagCodeOf = (raw: string): FsDiagCode | undefined =>
+  findDiagnosticCode(raw) ?? FS_LOCAL_DIAG_CODES.find((code) => code === raw);
 
 export const NFS3_OK = 0;
 export const NFS3ERR_PERM = 1;
@@ -21,7 +30,7 @@ export const NFS3ERR_NOTSUPP = 10004;
 export const NFS3ERR_TOOSMALL = 10005;
 export const NFS3ERR_JUKEBOX = 10008;
 
-const CODE_TO_NFS: Readonly<Record<string, number>> = {
+const CODE_TO_NFS: Readonly<Partial<Record<FsDiagCode, number>>> = {
   [DiagCode.E_PERMISSION_DENIED]: NFS3ERR_ACCES,
   [DiagCode.E_TAINT_REJECTED]: NFS3ERR_ACCES,
   [DiagCode.E_SCOPE_DENIED]: NFS3ERR_ACCES,
@@ -44,7 +53,7 @@ const CODE_TO_NFS: Readonly<Record<string, number>> = {
   [DiagCode.E_NEEDS_INPUT]: NFS3ERR_JUKEBOX,
 };
 
-export function nfsStatusForDiag(code: string, exit_code?: number): number {
+export function nfsStatusForDiag(code: FsDiagCode, exit_code?: number): number {
   const mapped = CODE_TO_NFS[code];
   if (mapped !== undefined) return mapped;
   if (exit_code === 4) return NFS3ERR_STALE;
@@ -52,7 +61,7 @@ export function nfsStatusForDiag(code: string, exit_code?: number): number {
   return NFS3ERR_IO;
 }
 
-export function exitCodeForDiag(code: string, fallback?: number): number {
+export function exitCodeForDiag(code: FsDiagCode, fallback?: number): number {
   if (fallback !== undefined) return fallback;
   const known = findDiagnosticCode(code);
   return known === undefined ? 5 : getDiagnosticExitCode(known);
@@ -72,7 +81,7 @@ export interface FsDiagErrorOptions {
 }
 
 export class FsDiagError extends Error {
-  readonly code: string;
+  readonly code: FsDiagCode;
   readonly nfs_status: number;
   readonly exit_code: number;
   readonly remedy: string | undefined;
@@ -84,7 +93,7 @@ export class FsDiagError extends Error {
   readonly reported: boolean;
   readonly garbage_args: boolean;
 
-  constructor(code: string, message: string, options: FsDiagErrorOptions = {}) {
+  constructor(code: FsDiagCode, message: string, options: FsDiagErrorOptions = {}) {
     super(message);
     this.name = "FsDiagError";
     this.code = code;
@@ -101,7 +110,7 @@ export class FsDiagError extends Error {
   }
 }
 
-const STATUS_TO_CODE: Readonly<Record<number, string>> = {
+const STATUS_TO_CODE: Readonly<Record<number, FsDiagCode>> = {
   [NFS3ERR_PERM]: DiagCode.E_PERMISSION_DENIED,
   [NFS3ERR_NOENT]: DiagCode.E_HIDDEN_TARGET,
   [NFS3ERR_IO]: DiagCode.E_IO_UPSTREAM,

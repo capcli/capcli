@@ -197,6 +197,124 @@ export function zstdCompressBytes(bytes: Uint8Array): Uint8Array {
   return new Uint8Array(Bun.zstdCompressSync(bytes));
 }
 
+export interface ZstdFrameInfo {
+  readonly frame_kind: "standard" | "skippable";
+  readonly content_size: number | null;
+  readonly dictionary_id: number;
+  readonly window_size: number | null;
+  readonly has_checksum: boolean;
+  readonly frame_bytes: number;
+}
+
+export type ZstdFrameInspection =
+  | { readonly kind: "ok"; readonly frame: ZstdFrameInfo }
+  | { readonly kind: "invalid"; readonly reason: string };
+
+const ZSTD_MAGIC: readonly number[] = [0x28, 0xb5, 0x2f, 0xfd];
+const ZSTD_BLOCK_MAX_BYTES = 131_072;
+
+const zstdInvalid = (reason: string): ZstdFrameInspection => ({ kind: "invalid", reason });
+
+const readLittleEndian = (bytes: Uint8Array, offset: number, length: number): bigint => {
+  let value = 0n;
+  for (let i = length - 1; i >= 0; i -= 1) value = (value << 8n) | BigInt(bytes[offset + i] ?? 0);
+  return value;
+};
+
+const cappedContentSize = (value: bigint): number => (value > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(value));
+
+function inspectSkippableZstdFrame(bytes: Uint8Array): ZstdFrameInspection {
+  if (bytes.byteLength < 8) return zstdInvalid("truncated skippable zstd frame header");
+  const frameBytes = 8 + Number(readLittleEndian(bytes, 4, 4));
+  if (frameBytes > bytes.byteLength) return zstdInvalid("truncated skippable zstd frame");
+  return {
+    kind: "ok",
+    frame: {
+      frame_kind: "skippable",
+      content_size: null,
+      dictionary_id: 0,
+      window_size: null,
+      has_checksum: false,
+      frame_bytes: frameBytes,
+    },
+  };
+}
+
+export function inspectZstdFrame(bytes: Uint8Array): ZstdFrameInspection {
+  if (bytes.byteLength < 4) return zstdInvalid("truncated zstd frame magic");
+  const first = bytes[0] ?? 0;
+  if (first >= 0x50 && first <= 0x5f && bytes[1] === 0x2a && bytes[2] === 0x4d && bytes[3] === 0x18)
+    return inspectSkippableZstdFrame(bytes);
+  if (!ZSTD_MAGIC.every((byte, i) => bytes[i] === byte)) return zstdInvalid("bad zstd frame magic");
+  if (bytes.byteLength < 5) return zstdInvalid("truncated zstd frame header");
+  const descriptor = bytes[4] ?? 0;
+  if ((descriptor & 0x08) !== 0) return zstdInvalid("reserved zstd frame header bit set");
+  const singleSegment = (descriptor & 0x20) !== 0;
+  const hasChecksum = (descriptor & 0x04) !== 0;
+  const dictIdBytes = [0, 1, 2, 4][descriptor & 0x03] ?? 0;
+  const fcsBytes = [singleSegment ? 1 : 0, 2, 4, 8][descriptor >> 6] ?? 0;
+  let offset = 5;
+  let windowSize: number | null = null;
+  if (!singleSegment) {
+    if (offset >= bytes.byteLength) return zstdInvalid("truncated zstd window descriptor");
+    const windowDescriptor = bytes[offset] ?? 0;
+    offset += 1;
+    const windowLog = 10 + (windowDescriptor >> 3);
+    const windowBase = 2 ** windowLog;
+    windowSize = windowBase + (windowBase / 8) * (windowDescriptor & 0x07);
+  }
+  if (offset + dictIdBytes + fcsBytes > bytes.byteLength) return zstdInvalid("truncated zstd frame header");
+  const dictionaryId = Number(readLittleEndian(bytes, offset, dictIdBytes));
+  offset += dictIdBytes;
+  let contentSize: number | null = null;
+  if (fcsBytes > 0) {
+    const raw = readLittleEndian(bytes, offset, fcsBytes);
+    contentSize = cappedContentSize(fcsBytes === 2 ? raw + 256n : raw);
+    offset += fcsBytes;
+  }
+  if (singleSegment) windowSize = contentSize;
+  const blockMaxBytes = Math.min(windowSize ?? ZSTD_BLOCK_MAX_BYTES, ZSTD_BLOCK_MAX_BYTES);
+  for (;;) {
+    if (offset + 3 > bytes.byteLength) return zstdInvalid("truncated zstd block header");
+    const blockHeader = Number(readLittleEndian(bytes, offset, 3));
+    offset += 3;
+    const lastBlock = (blockHeader & 1) === 1;
+    const blockType = (blockHeader >> 1) & 0x03;
+    const blockSize = blockHeader >> 3;
+    if (blockType === 3) return zstdInvalid("reserved zstd block type");
+    if (blockSize > blockMaxBytes) return zstdInvalid("zstd block size exceeds block maximum");
+    offset += blockType === 1 ? 1 : blockSize;
+    if (offset > bytes.byteLength) return zstdInvalid("truncated zstd block");
+    if (lastBlock) break;
+  }
+  if (hasChecksum) {
+    offset += 4;
+    if (offset > bytes.byteLength) return zstdInvalid("truncated zstd content checksum");
+  }
+  return {
+    kind: "ok",
+    frame: {
+      frame_kind: "standard",
+      content_size: contentSize,
+      dictionary_id: dictionaryId,
+      window_size: windowSize,
+      has_checksum: hasChecksum,
+      frame_bytes: offset,
+    },
+  };
+}
+
+export function assertSingleZstdFrame(bytes: Uint8Array): ZstdFrameInfo {
+  const inspected = inspectZstdFrame(bytes);
+  if (inspected.kind === "invalid" || inspected.frame.frame_kind !== "standard" || inspected.frame.frame_bytes !== bytes.byteLength)
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: inspected.kind === "invalid" ? inspected.reason : "trailing garbage after zstd frame",
+      culprit: "caller",
+    });
+  return inspected.frame;
+}
+
 const zstdDecompressCappedSync: (bytes: Uint8Array, opts: { readonly maxOutputLength: number }) => Uint8Array = zstdDecompressSync;
 
 const MAX_ZLIB_OUTPUT_BYTES = 4_294_967_296;

@@ -4,8 +4,8 @@ import { assertClosedKeys, decodeStruct } from "./decode.core.js";
 import { DiagCode, contractFail } from "./diagnostics.core.js";
 import { decodeRpcErrorPayload } from "./errors.core.js";
 import { decodeIpcRequest } from "./ipc-codec.core.js";
+import type { IpcMethod, IpcRequestFrame, IpcResponseFrame } from "./ipc.types.js";
 import { canonicalizeJcs, parseJcs } from "./jcs.core.js";
-import type { IpcMethod, IpcRequestFrame, IpcResponseFrame } from "./protocol.types.js";
 import { isJcsObject, pickOneOf } from "./record.core.js";
 import type { JcsValue } from "./wire.types.js";
 

@@ -29,7 +29,6 @@ export {
   normalizeTurnsLimitCore,
   resolveMirrorUriCore,
 } from "./policy.core.js";
-export { toJcsObjectCore } from "./policy.core.js";
 export {
   createDaemonRpcLineHandler,
   resolveDaemonBindSocket,
@@ -48,8 +47,6 @@ export { projectAttentionSnapshot } from "./projection.core.js";
 export { classifySyncError, mapViewSigCode } from "./sync.core.js";
 export { computeSnapshotSha } from "./projection.core.js";
 export { receiptOutResult } from "./transport.wire.js";
-export { buildApplyVerbResult, runApplyVerb } from "./bundle.wire.js";
-export { runVerifyVerb } from "./bundle.wire.js";
 export type {
   DaemonHandle,
   DaemonStartOptions,
@@ -66,7 +63,6 @@ export { buildSyncCryptoProvider, openSyncCacheDb } from "./sync-cache.wire.js";
 export { assertOfflineDispatchAllowed, dispatchControlVerb, dispatchVerb } from "./dispatch.wire.js";
 
 export { runStatusVerb } from "./projection.wire.js";
-export { runInitVerb } from "./init.wire.js";
 export { runUpCommand } from "./daemon-control.wire.js";
 export {
   renderInstanceConfig,

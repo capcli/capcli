@@ -18,8 +18,8 @@ import { createIpcSocketTransport, encodeBase64, hmacSha256Hex, randomBytes } fr
 import { createIpcFrameCodec } from "@capcli/wire";
 import type { IoHost, WebhookHost } from "../src/driver.types.js";
 import { executeIoOutboxItem, reconcileAmbiguousIo, runIoOutboxTick, validateResourceSimMocks } from "../src/io.wire.js";
-import { deriveWebhookDedupKey } from "../src/server.wire.js";
 import { decodeVaultKey, ensureVaultKeyFile, listVaultFileRefs, readVaultKeyFile } from "../src/vault.wire.js";
+import { deriveWebhookDedupKey } from "../src/webhook.wire.js";
 import { handleWebhookIngress, startWebhookServer } from "../src/webhook.wire.js";
 
 const roots: string[] = [];
@@ -523,7 +523,7 @@ describe("webhook ingress and server", () => {
         })
       ).http_status,
     ).toBe(400);
-    expect(deriveWebhookDedupKey("probe", body)).toBe("wh:probe:evt:evt1");
+    expect(deriveWebhookDedupKey("probe", {}, body)).toBe("wh:probe:evt:evt1");
   });
   test("webhook http server routes", async () => {
     const server = await startWebhookServer(

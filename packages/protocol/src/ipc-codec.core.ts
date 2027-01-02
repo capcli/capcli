@@ -4,9 +4,9 @@ import type { DecodeFail } from "./decode.core.js";
 import { contractFail } from "./diagnostics.core.js";
 import type { IoExecutionResult, IoOutboxQuotaRecord, IoReply } from "./engine.types.js";
 import { findDiagnosticCode } from "./errors.core.js";
+import type { ChangefeedEntry, ChangefeedRowEntry, IpcMethod, IpcOutboxLease, IpcRequestMap } from "./ipc.types.js";
+import type { IpcResponseMap, OutboxCompleteRequest, OutboxGeneration, ServerHealth } from "./ipc.types.js";
 import { canonicalizeJcs } from "./jcs.core.js";
-import type { ChangefeedEntry, ChangefeedRowEntry, IpcMethod, IpcOutboxLease, IpcRequestMap } from "./protocol.types.js";
-import type { IpcResponseMap, OutboxCompleteRequest, OutboxGeneration, ServerHealth } from "./protocol.types.js";
 import { isArrayOf, isJcsObject } from "./record.core.js";
 import { decodeSchemaMetaMapCore } from "./schema.core.js";
 import type { VaultRef } from "./system.types.js";
@@ -45,6 +45,13 @@ export const outboxCompleteRequestCore = (
   ...(result.next_deliver_at !== undefined ? { next_deliver_at: result.next_deliver_at } : {}),
   ...(result.reply_payload !== undefined ? { reply_payload: result.reply_payload } : {}),
 });
+
+export const IO_REQUEST_SPEC = {
+  resource_id: { kind: "string", non_empty: true },
+  op: { kind: "string", non_empty: true },
+  request: { kind: "jcs" },
+  reply_to: { kind: "string", non_empty: true },
+} as const;
 
 const HEALTH_KEYS: readonly string[] = Object.freeze([
   "id",
@@ -387,11 +394,8 @@ const IPC_RESPONSE_DECODERS: IpcResponseDecoders = {
                 {
                   io_id: { kind: "string", non_empty: true },
                   signal_id: { kind: "string", non_empty: true },
-                  resource_id: { kind: "string", non_empty: true },
-                  op: { kind: "string", non_empty: true },
+                  ...IO_REQUEST_SPEC,
                   scope_key: { kind: "string", non_empty: true },
-                  request: { kind: "jcs" },
-                  reply_to: { kind: "string", non_empty: true },
                   idempotency_key: { kind: "string", non_empty: true },
                   attempts: { kind: "int", min: 0 },
                   leased_until: { kind: "int", min: 0 },

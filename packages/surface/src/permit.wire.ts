@@ -5,7 +5,6 @@ import {
   grantPermit,
   grantPermitFromGrantor,
   listPermitsRows,
-  matchPermitRightCore,
   narrowScopeKey,
   readActiveRegistry,
   readInstanceConfig,
@@ -33,9 +32,11 @@ import {
   createCapcliError,
   fromEntries,
   mapTransportFailure,
+  matchPermitRightCore,
   objectEntries,
   objectValues,
   rankApprovalGateMessage,
+  stripUndefined,
 } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
 import type { WireClient } from "@capcli/wire";
@@ -52,7 +53,6 @@ import {
   isPrivateCellCore,
   isPrivateResourceCore,
   isPrivateViewCore,
-  toJcsObjectCore,
   verbOk,
 } from "./policy.core.js";
 import type { CapcliTransportDeps, SurfaceContext } from "./surface.types.js";
@@ -67,7 +67,7 @@ function runPermitListVerb(store: EngineStore, auth: AuthenticatedPermit, opts: 
 
 function runPermitInspectVerb(store: EngineStore, auth: AuthenticatedPermit, target: string): VerbResult {
   const found = authorizePermitInspect(store, auth, target);
-  return verbOk("permit", toJcsObjectCore(projectInspectPermit(found)), "capcli status");
+  return verbOk("permit", stripUndefined(projectInspectPermit(found)), "capcli status");
 }
 
 async function runPermitRevokeVerb(

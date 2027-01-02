@@ -47,7 +47,7 @@ describe("sync cache corruption rebuild", () => {
     expect(db.getScopeMeta("sc1")).toBe(null);
     const outcome = db.consumeRebuildOutcome();
     expect(outcome?.reason.startsWith("corrupt:")).toBe(true);
-    const quarantinePath = outcome?.quarantinePath ?? "";
+    const quarantinePath = outcome?.quarantine_path ?? "";
     expect(quarantinePath.includes(".corrupt-")).toBe(true);
     expect(readFileSync(quarantinePath)).toEqual(Buffer.from(garbage));
     expect(readFileSync(`${quarantinePath}-wal`, "utf8")).toBe("wal-sidecar-bytes");
@@ -71,7 +71,7 @@ describe("sync cache corruption rebuild", () => {
     expect(db.getScopeMeta("sc1")).toBe(null);
     const outcome = db.consumeRebuildOutcome();
     expect(outcome?.reason).toBe("schema_version_99");
-    expect(existsSync(outcome?.quarantinePath ?? "")).toBe(true);
+    expect(existsSync(outcome?.quarantine_path ?? "")).toBe(true);
     putAndRead(db);
     db.close();
   });

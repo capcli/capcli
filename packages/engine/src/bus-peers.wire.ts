@@ -46,13 +46,22 @@ import {
 } from "@capcli/runtime";
 import { type IpcMethodHandler, type IpcServerRouter, callIpcPeer, createIpcFrameCodec, createIpcServerRouter } from "@capcli/wire";
 import {
-  type BusLifecycle,
-  type EmbeddedServerHandler,
-  aggregateHealthCore,
+  type ServerBinCmdInput,
+  type ServerBinStat,
+  assertServerDataDirCore,
   assertSocketPathFitsCore,
   busSocketPath,
   busTokenPath,
   chanSocketPath,
+  envForServerKind,
+  serverBinCmdCore,
+  serverDataDirCore,
+  spawnPolicyForServerKind,
+} from "./bus-launch.core.js";
+import {
+  type BusLifecycle,
+  type EmbeddedServerHandler,
+  aggregateHealthCore,
   checkQueryResultCore,
   downHealthOfCore,
   healthAtKernelSeqCore,
@@ -62,16 +71,9 @@ import {
   propagateMinCommitSeqCore,
   restartBackoffMsCore,
 } from "./bus.core.js";
-import {
-  type ServerBinCmdInput,
-  type ServerBinStat,
-  assertServerDataDirCore,
-  envForServerKind,
-  serverBinCmdCore,
-  serverDataDirCore,
-  spawnPolicyForServerKind,
-} from "./bus.core.js";
-import type { EngineStore, ServerEntry } from "./engine.types.js";
+
+import type { EngineStore } from "./engine.types.js";
+import type { ServerEntry } from "./store-rows.types.js";
 import { readStoreCommitSeq } from "./store.wire.js";
 
 export interface BusPeersOptions {
@@ -307,6 +309,11 @@ export function createBusPeers(store: EngineStore, options: BusPeersOptions): Bu
         ...(cmd.length === 2 && /\.(?:js|mjs)$/i.test(cmd[1] ?? "") ? { BUN_BE_BUN: "1" } : {}),
       },
     });
+    if (server.bin !== undefined && server.bin.length > 0) {
+      const reverified = resolveServerCmd({ state_dir: options.state_dir, profile: options.profile, self_exe: options.self_exe }, server);
+      if (reverified.length !== cmd.length || reverified.some((part, idx) => part !== cmd[idx]))
+        failCore(DiagCode.E_CONTRACT_VIOLATION, `server ${server.id} bin changed between verification and spawn`, "caller");
+    }
     const proc = spawnProcess({ cmd: plan.cmd, cwd: plan.cwd, env: plan.env });
     const outputTail = { text: "" };
     const drain = async (stream: ReadableStream<Uint8Array>): Promise<void> => {
@@ -452,7 +459,7 @@ export interface ServerLaunchInput {
 
 function verifyServerBinSha(server: ServerConfig, bin_path: string): void {
   if (server.bin_sha256 === undefined) return;
-  const actual = sha256Bytes(readFileBytes(bin_path, { noFollow: false }));
+  const actual = sha256Bytes(readFileBytes(bin_path, { noFollow: true }));
   if (!timingSafeTokenEq(actual, server.bin_sha256.toLowerCase()))
     failCore(
       DiagCode.E_CONTRACT_VIOLATION,

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   type ServerSupervisor,
+  computeModuleDigestCore,
   grantPermit,
   initRuntimeMeta,
   openEngineStore,
@@ -12,7 +13,7 @@ import {
   runDispatchTick,
   withReadonlyViewDb,
 } from "@capcli/engine";
-import { applyBundleCutover, computeModuleDigestCore, verifySystemArchive } from "@capcli/governance";
+import { applyBundleCutover, verifySystemArchive } from "@capcli/governance";
 import {
   CapcliDomainError,
   DEFAULT_SYSTEM_BLOBS,

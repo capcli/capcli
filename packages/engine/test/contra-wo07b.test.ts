@@ -13,12 +13,13 @@ import {
   sha256HexPure,
   utf8Bytes,
 } from "@capcli/protocol";
-import type { ClaimedTurnContext, EngineExecDeps, EngineStore, SignalRow } from "../src/engine.types.js";
+import type { ClaimedTurnContext, EngineExecDeps, EngineStore } from "../src/engine.types.js";
 import { finalizeTurnExecution, runDispatchTick } from "../src/exec.wire.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
 import { collectTurnSecretLeafStringsCore } from "../src/registry.core.js";
 import { collectSecretLeafStrings, scrubSecretLeafStrings } from "../src/registry.core.js";
+import type { SignalRow } from "../src/store-rows.types.js";
 import { withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
@@ -120,7 +121,7 @@ describe("collectSecretLeafStrings and scrubSecretLeafStrings", () => {
     expect(scrubSecretLeafStrings("value secret-longer-value end", ["secret-longer", "secret-longer-value"])).toBe("value [REDACTED] end");
   });
   test("secret leaves from effects are collected through turn schemas", () => {
-    const ctx = turnCtx(obj({ tax_ref: secretString, status: plainString }));
+    const ctx = turn_ctx(obj({ tax_ref: secretString, status: plainString }));
     const leaves = collectTurnSecretLeafStringsCore(ctx, { tax_ref: "INPUT-SECRET-1" }, { tax_ref: "STATE-SECRET-2" }, [
       { kind: "Mutate", mode: "set", next_state: { tax_ref: "EFFECT-SECRET-3", status: "open" } },
       { kind: "Send", target: "order.create", payload: { tax_ref: "SEND-SECRET-4" } },
@@ -129,42 +130,42 @@ describe("collectSecretLeafStrings and scrubSecretLeafStrings", () => {
   });
 });
 
-const turnCtx = (schema: SchemaNode): ClaimedTurnContext => ({
+const turn_ctx = (schema: SchemaNode): ClaimedTurnContext => ({
   cell_type: "order",
-  cellMode: "singleton",
+  cell_mode: "singleton",
   partition_key: "_singleton",
-  cellTaint: "clean",
-  lastTs: 0,
-  preStateJson: null,
-  preStateStatus: null,
-  allowedTransitions: [],
-  permitScopeKey: "tenant",
-  permitRights: ["*"],
-  permitRevoked: false,
-  permitPausedUntil: null,
-  permitBudget: 100,
-  permitExpiresAt: null,
-  rootRevoked: false,
-  rootBudget: 100,
-  corrTurnCount: 0,
-  turnBudgetCeiling: null,
-  maxAttempts: 3,
-  wireBytesCeiling: 65_536,
-  fenceSpec: null,
-  liveEpoch: 0,
-  stateSchema: schema,
-  inputSchema: schema,
-  outboundSchemas: { "order.create": schema },
-  ioRequestSchemas: {},
-  requiredRights: [],
-  requireClean: false,
-  signalTaint: "clean",
-  signalScopeKey: "tenant",
-  prefetchDefs: [],
-  topicSubscribers: {},
-  partitionedByCell: {},
-  cellSchemaVers: {},
-  vaultRefs: [],
+  cell_taint: "clean",
+  last_ts: 0,
+  pre_state_json: null,
+  pre_state_status: null,
+  allowed_transitions: [],
+  permit_scope_key: "tenant",
+  permit_rights: ["*"],
+  permit_revoked: false,
+  permit_paused_until: null,
+  permit_budget: 100,
+  permit_expires_at: null,
+  root_revoked: false,
+  root_budget: 100,
+  corr_turn_count: 0,
+  turn_budget_ceiling: null,
+  max_attempts: 3,
+  wire_bytes_ceiling: 65_536,
+  fence_spec: null,
+  live_epoch: 0,
+  state_schema: schema,
+  input_schema: schema,
+  outbound_schemas: { "order.create": schema },
+  io_request_schemas: {},
+  required_rights: [],
+  require_clean: false,
+  signal_taint: "clean",
+  signal_scope_key: "tenant",
+  prefetch_defs: [],
+  topic_subscribers: {},
+  partitioned_by_cell: {},
+  cell_schema_vers: {},
+  vault_refs: [],
 });
 
 const CONFIG = JSON.stringify({
@@ -241,8 +242,8 @@ describe("ctx.log secret redaction before journal persistence", () => {
         store,
         deps,
         sig: signal,
-        turnCtx: turnCtx(schema),
-        turnInput: {
+        turn_ctx: turn_ctx(schema),
+        turn_input: {
           state: { buyer: { tax_ref: "TAX-STATE-222" }, status: "open" },
           message: "create",
           payload: { buyer: { tax_ref: "TAX-INPUT-111" }, status: "open" },
@@ -312,7 +313,7 @@ process.stdout.write(JSON.stringify({
         meta: {},
       };
       const sha64 = "b".repeat(64);
-      const registryJson = canonicalizeJcs({
+      const registry_json = canonicalizeJcs({
         bundle_sha256: sha64,
         limits: DEFAULT_SYSTEM_LIMITS,
         blobs: DEFAULT_SYSTEM_BLOBS,
@@ -339,7 +340,7 @@ process.stdout.write(JSON.stringify({
       withStoreDb(store, "rw", (db) => {
         db.run(
           "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', X'', 1000)",
-          [sha64, registryJson],
+          [sha64, registry_json],
         );
         db.run("UPDATE runtime_meta SET active_bundle_sha = ? WHERE id = 1", [sha64]);
       });

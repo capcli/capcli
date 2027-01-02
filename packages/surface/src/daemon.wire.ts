@@ -24,9 +24,9 @@ import {
   shipMirrorForWrite,
   startServerSupervisor,
   touchHeartbeat,
+  verifyHydratedBundleDir,
 } from "@capcli/engine";
 import { type RuntimeSnapshot, loadRuntimeSnapshot, resolveBundlePublicKeyPin } from "@capcli/engine";
-import { verifyHydratedBundleDir } from "@capcli/governance";
 import {
   assertVaultBackendReady,
   createIoVaultContext,
@@ -50,6 +50,7 @@ import {
   assertMirrorUri,
   quotaRecordOfLeaseCore,
   resolveCommandSpec,
+  stripUndefined,
   utf8Bytes,
 } from "@capcli/protocol";
 import { createAsyncLock, currentPid, nowMs, readEnvVar, sleepMs, unlinkFile, writeAtomicBytes, writeStderrJsonLog } from "@capcli/runtime";
@@ -68,7 +69,7 @@ import {
   startDaemonLoop,
   syncMirrorOnCommit,
 } from "./daemon-runtime.wire.js";
-import { fail, toJcsObjectCore } from "./policy.core.js";
+import { fail } from "./policy.core.js";
 import {
   type RpcControlHandler,
   type RpcTransportHandler,
@@ -336,11 +337,11 @@ async function createDaemonServices(input: DaemonServicesInput): Promise<DaemonS
   let webhook: WebhookServerHandle | undefined;
   try {
     const vaultHandler: IpcHandlerTable<VaultMethod> = {
-      health: (req) => ioServer.handleVault("health", toJcsObjectCore({ ...req })),
-      "vault.scan": (req) => ioServer.handleVault("vault.scan", toJcsObjectCore({ ...req })),
-      "vault.secret_set": (req) => ioServer.handleVault("vault.secret_set", toJcsObjectCore({ ...req })),
-      "vault.reload": (req) => ioServer.handleVault("vault.reload", toJcsObjectCore({ ...req })),
-      "vault.check": (req) => ioServer.handleVault("vault.check", toJcsObjectCore({ ...req })),
+      health: (req) => ioServer.handleVault("health", stripUndefined({ ...req })),
+      "vault.scan": (req) => ioServer.handleVault("vault.scan", stripUndefined({ ...req })),
+      "vault.secret_set": (req) => ioServer.handleVault("vault.secret_set", stripUndefined({ ...req })),
+      "vault.reload": (req) => ioServer.handleVault("vault.reload", stripUndefined({ ...req })),
+      "vault.check": (req) => ioServer.handleVault("vault.check", stripUndefined({ ...req })),
     };
     supervisor = await startServerSupervisor({
       state_dir: opts.state_dir,
@@ -369,7 +370,7 @@ async function createDaemonServices(input: DaemonServicesInput): Promise<DaemonS
               engineOptionsFor(activeStore, opts.state_dir, activeSupervisor, mirror.activeMirror(mirrorUri)),
             ),
           vaultSecrets: (refs) =>
-            resolveVaultSecrets(refs, opts.state_dir, { backend: readInstanceConfig(activeStore).vault.backend }, vaultCache),
+            resolveVaultSecrets(refs, opts.state_dir, { backend: readInstanceConfig(activeStore).vault.backend }, vaultCache).values,
           maxWebhookBytes: () => DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
         },
         addr,

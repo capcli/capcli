@@ -2,6 +2,8 @@ import { DiagCode, type RuntimeEnv, canonicalizeJcs, createCapcliError, failCore
 import {
   assertPrivateKeyFileMode,
   deriveEd25519PublicKeySync,
+  fileExists,
+  generateEd25519KeyPairSync,
   joinPath,
   normalizeEd25519PublicKeySync,
   readEnvVarStrict,
@@ -9,6 +11,7 @@ import {
   sha256Bytes,
   signEd25519Sync,
   verifyEd25519Sync,
+  writePrivateKeyFileAtomic,
   writeStderrJsonLog,
 } from "@capcli/runtime";
 import {
@@ -50,6 +53,12 @@ export function readBundleTrustEnv(): BundleTrustEnv {
 }
 
 export const localBundleSigningKeyPath = (stateDir: string): string => joinPath(stateDir, "private", "keys", "bundle-signing.key");
+
+export function ensureBundleSigningKey(stateDir: string): string {
+  const keyPath = localBundleSigningKeyPath(stateDir);
+  if (!fileExists(keyPath)) writePrivateKeyFileAtomic(keyPath, generateEd25519KeyPairSync().privateKeyPem);
+  return keyPath;
+}
 
 type BundleTrustPolicy =
   | { readonly mode: "pinned"; readonly public_key: string }

@@ -2,12 +2,12 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hexOfBytesCore, utf8Bytes } from "@capcli/protocol";
+import { SecretLeakError, hexOfBytesCore, leakConfidenceOfErrorCore, leakKindOfErrorCore, utf8Bytes } from "@capcli/protocol";
 import { createIoVaultContext, handleVaultMethod, vaultScanText } from "../src/server.wire.js";
 import { assertNoVaultLeak, findVaultLeak, redactVaultFormsCore } from "../src/vault.core.js";
 import { createVaultCacheCore } from "../src/vault.core.js";
 import {
-  buildSecretLeakFormsCore,
+  buildSecretLeakForms,
   leakFormsListOf,
   leakFormsOf,
   reloadVaultCache,
@@ -25,7 +25,7 @@ afterAll(() => {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-const formsOf = (...secrets: readonly string[]) => secrets.map(buildSecretLeakFormsCore);
+const formsOf = (...secrets: readonly string[]) => secrets.map(buildSecretLeakForms);
 const hexOf = (secret: string): string => hexOfBytesCore(utf8Bytes(secret));
 
 describe("secret leak form cache", () => {
@@ -45,7 +45,7 @@ describe("secret leak form cache", () => {
   });
 
   test("form set is the known encoding kinds only, deduped", () => {
-    const bundle = buildSecretLeakFormsCore('Ab3+/= xY9<>"&é漢字zz!!');
+    const bundle = buildSecretLeakForms('Ab3+/= xY9<>"&é漢字zz!!');
     expect(bundle.forms).toHaveLength(21);
     expect([...new Set(bundle.forms.map((form) => form.kind))].sort()).toEqual([
       "base64",
@@ -91,7 +91,7 @@ describe("secret leak form cache", () => {
 
 describe("secret leak length and confidence boundaries", () => {
   test("empty secret never matches; one-char secret matches raw anywhere outside contextual mode", () => {
-    expect(buildSecretLeakFormsCore("").forms).toEqual([]);
+    expect(buildSecretLeakForms("").forms).toEqual([]);
     expect(findVaultLeak("anything", formsOf(""))).toBe(null);
     expect(() => assertNoVaultLeak("anything", formsOf(""))).not.toThrow();
     expect(redactVaultFormsCore("anything", formsOf(""))).toEqual({ text: "anything", match: null });
@@ -137,5 +137,31 @@ describe("secret leak length and confidence boundaries", () => {
     const hex = hexOf(seven);
     const wrapped = `${hex.slice(0, 6)} ${hex.slice(6)}`;
     expect(findVaultLeak(wrapped, formsOf(seven))).toEqual({ kind: "hex", confidence: "high" });
+  });
+});
+
+describe("assertNoVaultLeak typed carrier", () => {
+  test("low and high matches carry typed confidence and kind, prose carries neither", () => {
+    const lowSecret = "hunter2pass";
+    let low: unknown;
+    try {
+      assertNoVaultLeak(`echo ${lowSecret} done`, formsOf(lowSecret));
+    } catch (err) {
+      low = err;
+    }
+    expect(low).toBeInstanceOf(SecretLeakError);
+    expect(leakConfidenceOfErrorCore(low)).toBe("low");
+    expect(leakKindOfErrorCore(low)).toBe("raw");
+    expect(low instanceof Error ? low.message : "").not.toContain("confidence=");
+    const highSecret = "high-confidence-secret-123456";
+    let high: unknown;
+    try {
+      assertNoVaultLeak(`echo ${highSecret} done`, formsOf(highSecret));
+    } catch (err) {
+      high = err;
+    }
+    expect(high).toBeInstanceOf(SecretLeakError);
+    expect(leakConfidenceOfErrorCore(high)).toBe("high");
+    expect(leakKindOfErrorCore(high)).toBe("raw");
   });
 });

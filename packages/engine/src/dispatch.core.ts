@@ -28,8 +28,9 @@ import {
   parseSignalTarget,
   safeTargetCellParts,
 } from "@capcli/protocol";
-import type { ClaimedTurnContext, SignalInsert, SignalRow, TurnCellWritePlan, TurnCommitPlan, TurnFaultPlan } from "./engine.types.js";
-import { redactSecrets, redactTurnEffectsCore, secretLeakConfidenceOfReasonCore } from "./registry.core.js";
+import type { ClaimedTurnContext, TurnCellWritePlan, TurnCommitPlan, TurnFaultPlan } from "./engine.types.js";
+import { redactSecrets, redactTurnEffectsCore } from "./registry.core.js";
+import type { SignalInsert, SignalRow } from "./store-rows.types.js";
 
 const makeChildSignal = (input: {
   readonly signal: SignalRow;
@@ -37,10 +38,10 @@ const makeChildSignal = (input: {
   readonly id: string;
   readonly targetCell: string | null;
   readonly schema_ver: number;
-  readonly nextTaint: Taint;
+  readonly next_taint: Taint;
   readonly nowMs: number;
 }): SignalInsert => {
-  const { signal, e, id, targetCell, schema_ver, nextTaint, nowMs } = input;
+  const { signal, e, id, targetCell, schema_ver, next_taint, nowMs } = input;
   return {
     id,
     target: e.target,
@@ -58,7 +59,7 @@ const makeChildSignal = (input: {
     priority: signal.priority,
     schema_ver: schema_ver,
     precondition_json: e.precondition !== undefined ? canonicalizeJcs(e.precondition) : null,
-    taint: nextTaint,
+    taint: next_taint,
     status: "queued" as const,
     audit_meta_json: signal.audit_meta_json,
   };
@@ -68,11 +69,11 @@ const buildChildSignals = (input: {
   readonly effects: readonly Effect[];
   readonly signal: SignalRow;
   readonly ctx: ClaimedTurnContext;
-  readonly nextTaint: Taint;
+  readonly next_taint: Taint;
   readonly nowMs: number;
   readonly hmac: HmacFn;
 }): readonly SignalInsert[] => {
-  const { effects, signal, ctx, nextTaint, nowMs, hmac } = input;
+  const { effects, signal, ctx, next_taint, nowMs, hmac } = input;
   return effects.flatMap((e, idx): readonly SignalInsert[] => {
     if (e.kind !== "Send") return [];
     const childSignal = (suffix: number, targetCell: string | null, schema_ver: number): SignalInsert =>
@@ -82,13 +83,13 @@ const buildChildSignals = (input: {
         id: deriveTurnUuid(signal.permit_id, `${signal.id}:${idx}:${suffix}`, 0, hmac),
         targetCell,
         schema_ver,
-        nextTaint,
+        next_taint,
         nowMs,
       });
     if (e.target.startsWith("topic."))
-      return (ctx.topicSubscribers[e.target] ?? []).map((cid, sIdx) => childSignal(sIdx, cid, ctx.cellSchemaVers[cid] ?? 1));
+      return (ctx.topic_subscribers[e.target] ?? []).map((cid, sIdx) => childSignal(sIdx, cid, ctx.cell_schema_vers[cid] ?? 1));
     const p = parseSignalTarget(e.target);
-    const schema_ver = p.kind === "cell" ? (ctx.cellSchemaVers[p.cell_id] ?? signal.schema_ver) : signal.schema_ver;
+    const schema_ver = p.kind === "cell" ? (ctx.cell_schema_vers[p.cell_id] ?? signal.schema_ver) : signal.schema_ver;
     return [childSignal(0, null, schema_ver)];
   });
 };
@@ -117,7 +118,7 @@ const buildIoOutboxItems = (effects: readonly Effect[], signal: SignalRow, nowMs
   });
 
 interface CellWritePlanResult {
-  readonly cellWrite: TurnCellWritePlan | null;
+  readonly cell_write: TurnCellWritePlan | null;
   readonly redactedMutateState: JcsValue | null;
 }
 
@@ -126,25 +127,25 @@ const buildCellWritePlan = (input: {
   readonly activeCellType: string;
   readonly signal: SignalRow;
   readonly ctx: ClaimedTurnContext;
-  readonly nextTaint: Taint;
+  readonly next_taint: Taint;
   readonly nowMs: number;
 }): CellWritePlanResult => {
-  const { effects, activeCellType, signal, ctx, nextTaint, nowMs } = input;
+  const { effects, activeCellType, signal, ctx, next_taint, nowMs } = input;
   const mutate = effects.find((e) => e.kind === "Mutate");
-  if (mutate === undefined || activeCellType.length === 0) return { cellWrite: null, redactedMutateState: null };
+  if (mutate === undefined || activeCellType.length === 0) return { cell_write: null, redactedMutateState: null };
   const rawState = mutate.mode === "set" ? mutate.next_state : null;
-  const redactedMutateState = rawState !== null && ctx.stateSchema !== null ? redactSecrets(rawState, ctx.stateSchema) : rawState;
+  const redactedMutateState = rawState !== null && ctx.state_schema !== null ? redactSecrets(rawState, ctx.state_schema) : rawState;
   return {
-    cellWrite: {
+    cell_write: {
       cell_type: activeCellType,
       scope_key: signal.scope_key,
       partition_key: ctx.partition_key,
       mode: mutate.mode,
-      nextJsonState: mutate.mode === "set" ? canonicalizeJcs(mutate.next_state) : null,
-      nextTaint,
-      nextEpoch: ctx.liveEpoch + 1,
+      next_json_state: mutate.mode === "set" ? canonicalizeJcs(mutate.next_state) : null,
+      next_taint,
+      next_epoch: ctx.live_epoch + 1,
       schema_ver: signal.schema_ver,
-      lastTs: nowMs,
+      last_ts: nowMs,
     },
     redactedMutateState,
   };
@@ -154,7 +155,7 @@ interface TurnCommitInput {
   readonly signal: SignalRow;
   readonly ctx: ClaimedTurnContext;
   readonly output: TurnOutputEnvelope;
-  readonly redactedInputJson: string;
+  readonly redacted_input_json: string;
   readonly redactedPrefetchedJson: string | null;
   readonly redactedPreStateJson: string | null;
   readonly redactedLogs: readonly string[];
@@ -164,26 +165,26 @@ interface TurnCommitInput {
 }
 
 const stateDiffJsonOf = (
-  cellWrite: TurnCellWritePlan | null,
+  cell_write: TurnCellWritePlan | null,
   redactedPreStateJson: string | null,
   redactedMutateState: JcsValue | null,
 ): string | null =>
-  cellWrite !== null
+  cell_write !== null
     ? canonicalizeJcs({ before: redactedPreStateJson !== null ? parseJcs(redactedPreStateJson) : null, after: redactedMutateState })
     : null;
 
-const postStateJsonOf = (cellWrite: TurnCellWritePlan | null, redactedMutateState: JcsValue | null): string | null =>
-  cellWrite !== null && cellWrite.mode === "set" && redactedMutateState !== null ? canonicalizeJcs(redactedMutateState) : null;
+const postStateJsonOf = (cell_write: TurnCellWritePlan | null, redactedMutateState: JcsValue | null): string | null =>
+  cell_write !== null && cell_write.mode === "set" && redactedMutateState !== null ? canonicalizeJcs(redactedMutateState) : null;
 
 const nextTaintOf = (ctx: ClaimedTurnContext): Taint =>
-  ctx.signalTaint === "untrusted" || ctx.cellTaint === "untrusted" ? "untrusted" : "clean";
+  ctx.signal_taint === "untrusted" || ctx.cell_taint === "untrusted" ? "untrusted" : "clean";
 
 interface JournalBaseInput {
   readonly signal: SignalRow;
   readonly cell_type: string;
   readonly partition_key: string;
-  readonly redactedInputJson: string;
-  readonly preStateJson: string | null;
+  readonly redacted_input_json: string;
+  readonly pre_state_json: string | null;
   readonly prefetchedJson: string | null;
   readonly nowMs: number;
   readonly durationMs: number;
@@ -207,8 +208,8 @@ const journalBaseCore = (input: JournalBaseInput) => {
     scope_key: signal.scope_key,
     permit_id: signal.permit_id,
     audit_meta_json: signal.audit_meta_json,
-    input_json: input.redactedInputJson,
-    pre_state_json: input.preStateJson,
+    input_json: input.redacted_input_json,
+    pre_state_json: input.pre_state_json,
     prefetched_json: input.prefetchedJson,
     ctx_ts: nowMs,
     duration_ms: input.durationMs,
@@ -225,61 +226,68 @@ const journalBaseCore = (input: JournalBaseInput) => {
 };
 
 export function planTurnCommitCore(input: TurnCommitInput): TurnCommitPlan {
-  const { signal, ctx, output, redactedInputJson, redactedPrefetchedJson, redactedPreStateJson, nowMs, durationMs, hmac } = input;
+  const { signal, ctx, output, redacted_input_json, redactedPrefetchedJson, redactedPreStateJson, nowMs, durationMs, hmac } = input;
   const activeCellType = signal.target_cell ?? cellTypeOf(parseSignalTarget(signal.target));
   const baseJournal = journalBaseCore({
     signal,
     cell_type: activeCellType,
     partition_key: ctx.partition_key,
-    redactedInputJson,
-    preStateJson: redactedPreStateJson,
+    redacted_input_json,
+    pre_state_json: redactedPreStateJson,
     prefetchedJson: redactedPrefetchedJson,
     nowMs,
     durationMs,
     budgetSpent: 1,
     effectsJson: canonicalizeJcs(redactTurnEffectsCore(output.effects, ctx)),
     logsJson: canonicalizeJcs(input.redactedLogs),
-    state_epoch: ctx.liveEpoch,
+    state_epoch: ctx.live_epoch,
     taint: nextTaintOf(ctx),
     hmac,
   });
   if (output.effects.some((e) => e.kind === "Fail")) {
     return {
-      postStateJson: null,
+      post_state_json: null,
       signal_id: signal.id,
-      terminalStatus: "dlq",
-      cancelTargetPrefix: "",
-      cellWrite: null,
-      cancelMatches: [],
-      childSignals: [],
-      ioOutboxItems: [],
-      journalRow: { ...baseJournal, outcome: "dlq", error_code: DiagCode.E_CONTRACT_VIOLATION, state_diff_json: null },
+      terminal_status: "dlq",
+      cancel_target_prefix: "",
+      cell_write: null,
+      cancel_matches: [],
+      child_signals: [],
+      io_outbox_items: [],
+      journal_row: { ...baseJournal, outcome: "dlq", error_code: DiagCode.E_CONTRACT_VIOLATION, state_diff_json: null },
     };
   }
-  const nextTaint: Taint = nextTaintOf(ctx);
-  const { cellWrite, redactedMutateState } = buildCellWritePlan({ effects: output.effects, activeCellType, signal, ctx, nextTaint, nowMs });
-  const cancelMatches = output.effects.flatMap((e) =>
-    e.kind === "Cancel" ? [{ matchKind: e.match_kind, matchValue: e.match_value }] : [],
+  const next_taint: Taint = nextTaintOf(ctx);
+  const { cell_write, redactedMutateState } = buildCellWritePlan({
+    effects: output.effects,
+    activeCellType,
+    signal,
+    ctx,
+    next_taint,
+    nowMs,
+  });
+  const cancel_matches = output.effects.flatMap((e) =>
+    e.kind === "Cancel" ? [{ match_kind: e.match_kind, match_value: e.match_value }] : [],
   );
-  const cancelTargetPrefix =
-    ctx.cellMode === "partitioned" && ctx.partition_key.length > 0 ? `${activeCellType}:${ctx.partition_key}.` : `${activeCellType}.`;
-  const state_diff_json = stateDiffJsonOf(cellWrite, redactedPreStateJson, redactedMutateState);
+  const cancel_target_prefix =
+    ctx.cell_mode === "partitioned" && ctx.partition_key.length > 0 ? `${activeCellType}:${ctx.partition_key}.` : `${activeCellType}.`;
+  const state_diff_json = stateDiffJsonOf(cell_write, redactedPreStateJson, redactedMutateState);
   return {
-    postStateJson: postStateJsonOf(cellWrite, redactedMutateState),
+    post_state_json: postStateJsonOf(cell_write, redactedMutateState),
     signal_id: signal.id,
-    terminalStatus: "committed",
-    cancelTargetPrefix,
-    cellWrite,
-    cancelMatches,
-    childSignals: buildChildSignals({ effects: output.effects, signal, ctx, nextTaint, nowMs, hmac }),
-    ioOutboxItems: buildIoOutboxItems(output.effects, signal, nowMs, hmac),
-    journalRow: {
+    terminal_status: "committed",
+    cancel_target_prefix,
+    cell_write,
+    cancel_matches,
+    child_signals: buildChildSignals({ effects: output.effects, signal, ctx, next_taint, nowMs, hmac }),
+    io_outbox_items: buildIoOutboxItems(output.effects, signal, nowMs, hmac),
+    journal_row: {
       ...baseJournal,
-      state_epoch: cellWrite?.nextEpoch ?? ctx.liveEpoch,
+      state_epoch: cell_write?.next_epoch ?? ctx.live_epoch,
       outcome: "committed",
       error_code: null,
       state_diff_json,
-      deleted_at: cellWrite !== null && cellWrite.mode === "delete" ? nowMs : null,
+      deleted_at: cell_write !== null && cell_write.mode === "delete" ? nowMs : null,
     },
   };
 }
@@ -293,7 +301,7 @@ const faultOutcomeOf = (error_code: DiagnosticCode, culprit: Culprit, terminal: 
   return terminal ? "dlq" : "cell_fault";
 };
 
-const faultSignalStatusOf = (error_code: DiagnosticCode, terminal: boolean): TurnFaultPlan["nextSignalStatus"] => {
+const faultSignalStatusOf = (error_code: DiagnosticCode, terminal: boolean): TurnFaultPlan["next_signal_status"] => {
   if (error_code === DiagCode.E_PERMIT_REVOKED) return "cancelled_revoked";
   if (error_code === DiagCode.E_STALE_FENCE || error_code === DiagCode.E_CAS_DRIFT) return "expired";
   return terminal ? "dlq" : "queued";
@@ -303,8 +311,8 @@ const faultDispositionOf = (input: {
   readonly signal: SignalRow;
   readonly error_code: DiagnosticCode;
   readonly culprit: Culprit;
-  readonly maxAttempts: number;
-  readonly budgetDebited: boolean;
+  readonly max_attempts: number;
+  readonly budget_debited: boolean;
   readonly leakConfidence: SecretLeakConfidence | null;
 }): {
   readonly isLeak: boolean;
@@ -314,12 +322,12 @@ const faultDispositionOf = (input: {
   readonly terminal: boolean;
   readonly refundIds: readonly string[];
 } => {
-  const { signal, error_code, culprit, maxAttempts, budgetDebited, leakConfidence } = input;
+  const { signal, error_code, culprit, max_attempts, budget_debited, leakConfidence } = input;
   const isLeak = error_code === DiagCode.E_SECRET_LEAK;
   const isEngine = culprit === "engine";
-  const terminal = isLeak || isEngine || NON_RETRYABLE_CODES.includes(error_code) || signal.attempts >= maxAttempts;
+  const terminal = isLeak || isEngine || NON_RETRYABLE_CODES.includes(error_code) || signal.attempts >= max_attempts;
   const continuation = signal.causation_id !== null && signal.root_id !== signal.permit_id;
-  const refundIds = refundPermitIdsCore(signal, isEngine && budgetDebited, continuation);
+  const refundIds = refundPermitIdsCore(signal, isEngine && budget_debited, continuation);
   return { isLeak, isHighConfidenceLeak: isLeak && leakConfidence !== "low", isEngine, isCell: culprit === "cell", terminal, refundIds };
 };
 
@@ -336,52 +344,52 @@ interface TurnFaultInput {
   readonly reason: string;
   readonly nowMs: number;
   readonly durationMs: number;
-  readonly maxAttempts: number;
-  readonly budgetDebited: boolean;
+  readonly max_attempts: number;
+  readonly budget_debited: boolean;
   readonly hmac: HmacFn;
-  readonly redactedInputJson?: string | undefined;
-  readonly leakConfidence?: SecretLeakConfidence | null | undefined;
+  readonly redacted_input_json?: string | undefined;
+  readonly leak_confidence: SecretLeakConfidence | null;
 }
 
 const faultDefaultsOf = (
   input: TurnFaultInput,
-): { readonly redactedInputJson: string; readonly leakConfidence: SecretLeakConfidence | null } => ({
-  redactedInputJson: input.redactedInputJson ?? input.signal.payload_ref,
-  leakConfidence: input.leakConfidence === undefined ? secretLeakConfidenceOfReasonCore(input.reason) : input.leakConfidence,
+): { readonly redacted_input_json: string; readonly leakConfidence: SecretLeakConfidence | null } => ({
+  redacted_input_json: input.redacted_input_json ?? input.signal.payload_ref,
+  leakConfidence: input.leak_confidence,
 });
 
 export function planTurnFaultCore(input: TurnFaultInput): TurnFaultPlan {
-  const { signal, error_code, culprit, reason, nowMs, durationMs, maxAttempts, budgetDebited, hmac } = input;
-  const { redactedInputJson, leakConfidence } = faultDefaultsOf(input);
+  const { signal, error_code, culprit, reason, nowMs, durationMs, max_attempts, budget_debited, hmac } = input;
+  const { redacted_input_json, leakConfidence } = faultDefaultsOf(input);
   const { isHighConfidenceLeak, isEngine, isCell, terminal, refundIds } = faultDispositionOf({
     signal,
     error_code,
     culprit,
-    maxAttempts,
-    budgetDebited,
+    max_attempts,
+    budget_debited,
     leakConfidence,
   });
   const { cell_type, partition_key: pk } = safeTargetCellParts(signal.target, signal.target_cell);
   return {
     signal_id: signal.id,
-    nextSignalStatus: faultSignalStatusOf(error_code, terminal),
-    nextDeliverAt: terminal ? nowMs : nowMs + Math.min(60_000, 500 * 2 ** Math.max(0, signal.attempts - 1)),
-    quarantineCell:
+    next_signal_status: faultSignalStatusOf(error_code, terminal),
+    next_deliver_at: terminal ? nowMs : nowMs + Math.min(60_000, 500 * 2 ** Math.max(0, signal.attempts - 1)),
+    quarantine_cell:
       isCell && terminal && cell_type.length > 0 && pk.length > 0 ? { cell_type, scope_key: signal.scope_key, partition_key: pk } : null,
-    revokePermitId: isHighConfidenceLeak ? signal.permit_id : null,
-    refundBudgetPermitIds: refundIds,
-    pauseEngineDispatch: isEngine || isHighConfidenceLeak,
-    journalRow: {
+    revoke_permit_id: isHighConfidenceLeak ? signal.permit_id : null,
+    refund_budget_permit_ids: refundIds,
+    pause_engine_dispatch: isEngine || isHighConfidenceLeak,
+    journal_row: {
       ...journalBaseCore({
         signal,
         cell_type,
         partition_key: pk,
-        redactedInputJson,
-        preStateJson: null,
+        redacted_input_json,
+        pre_state_json: null,
         prefetchedJson: null,
         nowMs,
         durationMs,
-        budgetSpent: !isEngine && budgetDebited ? 1 : 0,
+        budgetSpent: !isEngine && budget_debited ? 1 : 0,
         effectsJson: "[]",
         logsJson: canonicalizeJcs([reason]),
         state_epoch: 0,
@@ -402,11 +410,12 @@ export const ioResResolverOf =
   (resourceId, op) =>
     registry?.resources[resourceId]?.operations[op]?.res;
 
-export const statusOfJson = (raw: string | null): string | null => {
-  if (raw === null) return null;
-  const parsed = parseJcs(raw);
-  return isJcsObject(parsed) && typeof parsed["status"] === "string" ? parsed["status"] : null;
-};
+export const STATE_STATUS_FIELD = "status";
+
+export const stateStatusOf = (state: JcsValue | null): string | null =>
+  isJcsObject(state) && typeof state[STATE_STATUS_FIELD] === "string" ? state[STATE_STATUS_FIELD] : null;
+
+export const statusOfJson = (raw: string | null): string | null => (raw === null ? null : stateStatusOf(parseJcs(raw)));
 
 export const resourceVaultRefsOf = (registry: RegistryJson | null, target: string): readonly VaultRef[] => {
   const parsed = parseSignalTarget(target);

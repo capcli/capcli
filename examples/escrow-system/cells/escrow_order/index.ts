@@ -48,7 +48,7 @@ const msg = <TSchema, TExtra extends object>(
   extra?: TExtra,
 ) => ({ schema, require_clean, transitions, ...extra });
 const findBuyerRisk = (items: readonly JcsObject[], accountId: string): BuyerRiskRow | undefined =>
-  readBuyerRisk(items.find((r) => r["account_id"] === accountId));
+  items.map((r) => readBuyerRisk(r)).find((r) => r?.account_id === accountId);
 type FraudArgs = CellTurnHandlerArgs<
   "partitioned",
   EscrowOrderState,

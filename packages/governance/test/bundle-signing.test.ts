@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadStagedBundle, signStagedBundle, verifyStagedBundleSignature } from "@capcli/engine";
+import { loadStagedBundle, signStagedBundle, verifyHydratedBundleDir, verifyStagedBundleSignature } from "@capcli/engine";
 import {
   DiagCode,
   type JcsObject,
@@ -14,7 +14,7 @@ import {
   parseSystemManifest,
 } from "@capcli/protocol";
 import { generateEd25519KeyPairSync } from "@capcli/runtime";
-import { buildBundleMetadata, materializeStagedBundle, verifyHydratedBundleDir } from "../src/bundle.wire.js";
+import { buildBundleMetadata, materializeStagedBundle } from "../src/bundle.wire.js";
 import { proveViewEntryWithRefsCore } from "../src/sql-proof.core.js";
 
 const enc = new TextEncoder();

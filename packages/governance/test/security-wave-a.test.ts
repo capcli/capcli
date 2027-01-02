@@ -18,7 +18,7 @@ import { runIoOutboxTick } from "@capcli/io-server";
 import { createIoVaultContext, vaultScanText } from "@capcli/io-server";
 import { createVaultCacheCore } from "@capcli/io-server";
 import { reloadVaultCache, resolveVaultSecrets, writeVaultSecret } from "@capcli/io-server";
-import { deriveWebhookDedupKeyCore } from "@capcli/io-server";
+import { deriveWebhookDedupKey } from "@capcli/io-server";
 import { handleWebhookIngress } from "@capcli/io-server";
 import {
   CapcliDomainError,
@@ -294,7 +294,7 @@ describe("endpoint bindings reach io egress", () => {
         revokePermit: (permitId, revokeNow) => {
           revokePermitRow(seeded.store, permitId, revokeNow);
         },
-        vaultSecrets: (refs) => resolveVaultSecrets(refs, seeded.dir, { backend: "plaintext" }, cache),
+        vaultSecrets: (refs) => resolveVaultSecrets(refs, seeded.dir, { backend: "plaintext" }, cache).values,
         leakFormsCache: new Map(),
         authorizeOutbox: async (outboxId) => {
           const auth = authorizeOutbox(seeded.store, outboxId, nowMs);
@@ -424,16 +424,16 @@ describe("endpoint bindings reach io egress", () => {
 
 describe("webhook dedup precedence", () => {
   test("signed webhook-id wins only under rfc_standard; unsigned header ignored, body id and hash fallback derive stable keys", async () => {
-    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"a"}', sha256Hex, "rfc_standard")).toBe(
-      deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"b"}', sha256Hex, "rfc_standard"),
+    expect(deriveWebhookDedupKey("res", { "webhook-id": "msg_1" }, '{"id":"a"}', "rfc_standard")).toBe(
+      deriveWebhookDedupKey("res", { "webhook-id": "msg_1" }, '{"id":"b"}', "rfc_standard"),
     );
-    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"a"}', sha256Hex, "rfc_standard")).toBe("wh:res:evt:msg_1");
-    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"a"}', sha256Hex)).toBe("wh:res:evt:a");
-    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"a"}', sha256Hex, "hmac_sha256")).toBe("wh:res:evt:a");
-    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"b"}', sha256Hex, "stripe_v1")).toBe("wh:res:evt:b");
-    expect(deriveWebhookDedupKeyCore("res", {}, '{"id":"evt_9"}', sha256Hex)).toBe("wh:res:evt:evt_9");
-    expect(deriveWebhookDedupKeyCore("res", {}, '{"id":42}', sha256Hex)).toBe("wh:res:evt:42");
-    expect(deriveWebhookDedupKeyCore("res", {}, "not json at all", sha256Hex)).toBe(`wh:res:sig:${sha256Hex("not json at all")}`);
+    expect(deriveWebhookDedupKey("res", { "webhook-id": "msg_1" }, '{"id":"a"}', "rfc_standard")).toBe("wh:res:evt:msg_1");
+    expect(deriveWebhookDedupKey("res", { "webhook-id": "msg_1" }, '{"id":"a"}')).toBe("wh:res:evt:a");
+    expect(deriveWebhookDedupKey("res", { "webhook-id": "msg_1" }, '{"id":"a"}', "hmac_sha256")).toBe("wh:res:evt:a");
+    expect(deriveWebhookDedupKey("res", { "webhook-id": "msg_1" }, '{"id":"b"}', "stripe_v1")).toBe("wh:res:evt:b");
+    expect(deriveWebhookDedupKey("res", {}, '{"id":"evt_9"}')).toBe("wh:res:evt:evt_9");
+    expect(deriveWebhookDedupKey("res", {}, '{"id":42}')).toBe("wh:res:evt:42");
+    expect(deriveWebhookDedupKey("res", {}, "not json at all")).toBe(`wh:res:sig:${sha256Hex("not json at all")}`);
 
     const dir = makeDir();
     const store = openStore(dir);
@@ -545,7 +545,8 @@ describe("vault key validation and migration coverage", () => {
       ).toBe(DiagCode.E_CONTRACT_VIOLATION);
     });
     expect(resolveVaultSecrets(["vault://probe/api_key"], dir, { backend: "plaintext" }, createVaultCacheCore())).toEqual({
-      "vault://probe/api_key": "file-secret-value",
+      values: { "vault://probe/api_key": "file-secret-value" },
+      sources: { "vault://probe/api_key": "vault_file" },
     });
   });
 

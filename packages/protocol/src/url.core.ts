@@ -1,8 +1,8 @@
 import { utf8Bytes } from "./bytes.core.js";
 import { hasCtrlChar } from "./constants.core.js";
 import { DiagCode, contractError, createCapcliError } from "./diagnostics.core.js";
-import type { RawHttpResponse } from "./protocol.types.js";
 import type { UrlLike } from "./system.types.js";
+import type { RawHttpResponse } from "./transport.types.js";
 
 declare const URL: { new (url: string, base?: string): UrlLike };
 

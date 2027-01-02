@@ -62,6 +62,7 @@ export interface ResolvedSource {
 export interface ViewLimitsInput {
   readonly max_query_ms?: number | undefined;
   readonly max_view_rows?: number | undefined;
+  readonly max_seen_clean?: number | undefined;
   readonly checkpoint_every_ops?: number | undefined;
   readonly checkpoint_every_ms?: number | undefined;
 }
@@ -74,6 +75,7 @@ export interface SinkLimitsInput {
 export interface ResolvedLimits {
   readonly max_query_ms: number;
   readonly max_view_rows: number;
+  readonly max_seen_clean: number;
   readonly checkpoint_every_ops?: number | undefined;
   readonly checkpoint_every_ms?: number | undefined;
 }
@@ -212,29 +214,26 @@ export interface ResolvedViewDef {
   readonly contract?: ExternalViewSpec | undefined;
 }
 
-interface ExtensionSpecBase<TId extends string, THandle> {
+interface ExtensionSpecBase<TId extends string> {
   readonly id: TId;
   readonly doc: string;
   readonly source: ResolvedSource;
   readonly limits: ResolvedLimits;
   readonly lifecycle: ErasedLifecycle;
-  readonly _handle?: (() => THandle) | undefined;
 }
 
-export interface ViewExtensionSpec<TId extends string = string, THandle = unknown> extends ExtensionSpecBase<TId, THandle> {
+export interface ViewExtensionSpec<TId extends string = string> extends ExtensionSpecBase<TId> {
   readonly kind: "view";
   readonly mode: LogMode;
   readonly views: Readonly<Record<string, ResolvedViewDef>>;
   readonly view_names: readonly string[];
 }
 
-export interface SinkExtensionSpec<TId extends string = string, THandle = unknown> extends ExtensionSpecBase<TId, THandle> {
+export interface SinkExtensionSpec<TId extends string = string> extends ExtensionSpecBase<TId> {
   readonly kind: "sink";
 }
 
-export type ExtensionSpec<TId extends string = string, THandle = unknown> =
-  | ViewExtensionSpec<TId, THandle>
-  | SinkExtensionSpec<TId, THandle>;
+export type ExtensionSpec<TId extends string = string> = ViewExtensionSpec<TId> | SinkExtensionSpec<TId>;
 
 type HasCheckpoint<TLimits> = TLimits extends { readonly checkpoint_every_ops: number }
   ? true
@@ -267,7 +266,7 @@ export type ExtSourceStep<TKind extends ExtKind, TId extends string> = {
 };
 type ExtLifecycleFn<TKind extends ExtKind, TId extends string, TCheckpoint extends boolean> = <THandle>(
   input: LifecycleInput<TKind, THandle, TId, TCheckpoint>,
-) => TKind extends "view" ? ExtViewsStep<TId, THandle> : ExtBuildStep<TKind, TId, THandle>;
+) => TKind extends "view" ? ExtViewsStep<TId, THandle> : ExtBuildStep<TKind, TId>;
 export type ExtLimitsStep<TKind extends ExtKind, TId extends string> = {
   readonly limits: <TLimits extends TKind extends "view" ? ViewLimitsInput : SinkLimitsInput>(
     limits: TLimits,
@@ -277,9 +276,9 @@ export type ExtLimitsStep<TKind extends ExtKind, TId extends string> = {
 export type ExtLifecycleStep<TKind extends ExtKind, TId extends string, TCheckpoint extends boolean> = {
   readonly lifecycle: ExtLifecycleFn<TKind, TId, TCheckpoint>;
 };
-export type ExtViewsStep<TId extends string, THandle> = { readonly views: ViewsFn<THandle, ExtBuildStep<"view", TId, THandle>> };
-export type ExtBuildStep<TKind extends ExtKind, TId extends string, THandle> = {
-  readonly build: () => TKind extends "view" ? ViewExtensionSpec<TId, THandle> : SinkExtensionSpec<TId, THandle>;
+export type ExtViewsStep<TId extends string, THandle> = { readonly views: ViewsFn<THandle, ExtBuildStep<"view", TId>> };
+export type ExtBuildStep<TKind extends ExtKind, TId extends string> = {
+  readonly build: () => TKind extends "view" ? ViewExtensionSpec<TId> : SinkExtensionSpec<TId>;
 };
 
 export interface QueryState {
@@ -328,7 +327,6 @@ export interface RunnerState {
   last_checkpoint_at_ms: number;
   polls_since_heartbeat: number;
   last_schema_hash: string | null;
-  seen_clean: Set<string>;
   waiters: Set<() => void>;
   pending_rebuild_reason: RebuildReason;
   pending_bundle_schema_hash: string | undefined;

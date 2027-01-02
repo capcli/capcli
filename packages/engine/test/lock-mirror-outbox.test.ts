@@ -4,6 +4,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sym
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs } from "@capcli/protocol";
+import { authorizeOutbox } from "../src/permit-authorize.wire.js";
 
 import { restoreSnapshotFile } from "../src/backup.wire.js";
 import { putBlob } from "../src/blob.wire.js";
@@ -15,7 +16,7 @@ import { handleLogTail } from "../src/log.wire.js";
 import { encodeMirrorHeadCore } from "../src/mirror.core.js";
 import { verifyMirrorHeadFreshness } from "../src/mirror.wire.js";
 import { settleOutbox } from "../src/outbox.wire.js";
-import { authorizeOutbox, grantPermit } from "../src/permit.wire.js";
+import { grantPermit } from "../src/permit.wire.js";
 import { cancelSignal } from "../src/signal-queue.wire.js";
 import { cachedRegistry } from "../src/store.wire.js";
 import { inImmediateTxn, markMirrorFenced, mirrorFenced, withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
@@ -335,7 +336,7 @@ describe("registry cache key poisoning", () => {
     const dir = makeDir("registry-cache");
     const store = openLive(dir);
     try {
-      const registryJson = (sha: string): string =>
+      const registry_json = (sha: string): string =>
         canonicalizeJcs({
           bundle_sha256: sha,
           limits: { ...DEFAULT_SYSTEM_LIMITS },
@@ -346,10 +347,10 @@ describe("registry cache key poisoning", () => {
         });
       const shaA = "a".repeat(64);
       const shaB = "b".repeat(64);
-      expect(cachedRegistry(store, registryJson(shaA), shaA)?.bundle_sha256).toBe(shaA);
-      expect(cachedRegistry(store, registryJson(shaB), shaB)?.bundle_sha256).toBe(shaB);
-      expect(codeOf(() => cachedRegistry(store, registryJson(shaB), shaA))).toBe(DiagCode.E_SCHEMA_DRIFT);
-      expect(cachedRegistry(store, registryJson(shaA), shaA)?.bundle_sha256).toBe(shaA);
+      expect(cachedRegistry(store, registry_json(shaA), shaA)?.bundle_sha256).toBe(shaA);
+      expect(cachedRegistry(store, registry_json(shaB), shaB)?.bundle_sha256).toBe(shaB);
+      expect(codeOf(() => cachedRegistry(store, registry_json(shaB), shaA))).toBe(DiagCode.E_SCHEMA_DRIFT);
+      expect(cachedRegistry(store, registry_json(shaA), shaA)?.bundle_sha256).toBe(shaA);
     } finally {
       store.close();
     }

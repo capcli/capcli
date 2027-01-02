@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type Socket, createServer } from "node:net";
-import { OperatorHttpError, operatorHttpRequest, startPolicyHttpServer } from "../src/index.js";
+import { CapcliDomainError, DiagCode } from "@capcli/protocol";
+import { OperatorHttpError, operatorHttpRequest, pinnedHttpRequest, startPolicyHttpServer } from "../src/index.js";
 
 const capture = async (promise: Promise<unknown>): Promise<unknown> => {
   try {
@@ -471,6 +472,48 @@ describe("policy http server TLS and mTLS shape", () => {
       expect(await ok.text()).toBe("tls-ok");
     } finally {
       await server.stop();
+    }
+  });
+});
+
+describe("pinnedHttpRequest egress redirect downgrade", () => {
+  test("https to http redirect is refused before the http target is hit", async () => {
+    let httpHits = 0;
+    const httpServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => {
+        httpHits += 1;
+        return new Response("downgraded");
+      },
+    });
+    const httpsServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      tls: { cert: TEST_SERVER_CERT, key: TEST_SERVER_KEY },
+      fetch: () => new Response(null, { status: 302, headers: { location: `http://127.0.0.1:${httpServer.port}/` } }),
+    });
+    try {
+      const err = await capture(
+        pinnedHttpRequest(
+          {
+            url: `https://127.0.0.1:${httpsServer.port}/start`,
+            method: "GET",
+            headers: {},
+            https_only: false,
+            max_bytes: 1024,
+            timeout_ms: 5_000,
+            redirect: "follow",
+            tls: { reject_unauthorized: false },
+          },
+          { allow_loopback: true },
+        ),
+      );
+      expect(err instanceof CapcliDomainError ? err.diagnostic.code : "RAW").toBe(DiagCode.E_IO_SSRF);
+      expect(httpHits).toBe(0);
+    } finally {
+      await httpsServer.stop(true);
+      await httpServer.stop(true);
     }
   });
 });

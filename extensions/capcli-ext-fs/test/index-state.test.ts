@@ -4,7 +4,7 @@ import type { BundleCellSchema, JcsObject, SchemaNode } from "@capcli/protocol";
 import { FsDiagError } from "../src/errno.core.js";
 import { FsStateIndex } from "../src/index-state.wire.js";
 import { createRpcInvoker } from "../src/rpc-client.wire.js";
-import { decodeBundleSchema, projectDoc } from "../src/schema.core.js";
+import { decodeBundleSchemaFs, projectDoc } from "../src/schema.core.js";
 import type { RpcInvoker, RpcVerb } from "../src/transport.core.js";
 
 type Handler = (payload: JcsObject) => unknown;
@@ -176,7 +176,7 @@ const cellOf = (stateSchema: SchemaNode | null): BundleCellSchema => ({
 
 describe("bundle.schema decode and projection", () => {
   test("decodes the wire shape and strips secret, noise, volatile at any depth", () => {
-    const schema = decodeBundleSchema(bundleSchema());
+    const schema = decodeBundleSchemaFs(bundleSchema());
     const cell = schema.cells["buyer"];
     expect(cell?.meta).toEqual({ fs: "rw" });
     expect(cell?.messages["configure"]?.transitions).toEqual([["new", "active"]]);
@@ -289,13 +289,13 @@ describe("bundle.schema decode and projection", () => {
   });
 
   test("rejects malformed payloads with typed errors", () => {
-    expect(() => decodeBundleSchema({ bundle_sha256: null, cells: {}, views: {}, resources: {} })).toThrow(FsDiagError);
-    expect(() => decodeBundleSchema({ bundle_sha256: null, cells: { x: { schema_ver: 1 } }, views: {} })).toThrow(/decode failed/);
+    expect(() => decodeBundleSchemaFs({ bundle_sha256: null, cells: {}, views: {}, resources: {} })).toThrow(FsDiagError);
+    expect(() => decodeBundleSchemaFs({ bundle_sha256: null, cells: { x: { schema_ver: 1 } }, views: {} })).toThrow(/decode failed/);
     const bad = bundleSchema();
     const cells = isJcsObject(bad) ? bad["cells"] : undefined;
     const buyer = isJcsObject(cells) ? cells["buyer"] : undefined;
     if (isJcsObject(buyer)) Object.assign(buyer, { field_classes: { id: "bogus" } });
-    expect(() => decodeBundleSchema(bad)).toThrow(/field_classes\.id must be one of: key, identity, semantic, volatile, secret, noise/);
+    expect(() => decodeBundleSchemaFs(bad)).toThrow(/field_classes\.id must be one of: key, identity, semantic, volatile, secret, noise/);
   });
 
   test("rpc adapter requires a permit token from the named env var", () => {
@@ -496,7 +496,7 @@ describe("rebuild and views", () => {
           });
         return snapshotPage(
           [row({ post_state: { id: "acct_1", name: snapshotCalls === 1 ? "Old" : "New" } })],
-          20,
+          snapshotCalls === 1 ? 10 : 22,
           false,
           null,
           (snapshotCalls === 1 ? "a" : "b").repeat(64),
@@ -510,16 +510,16 @@ describe("rebuild and views", () => {
               [
                 {
                   kind: "bundle_changed",
-                  commit_seq: 15,
+                  commit_seq: 21,
                   from_sha: "a".repeat(64),
                   to_sha: "b".repeat(64),
                   direction: "forward",
                   schema_hash: "c".repeat(64),
                 },
               ],
-              20,
+              21,
             )
-          : tailBatch([], 20);
+          : tailBatch([], 10);
       });
     const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
@@ -580,7 +580,7 @@ describe("rebuild and views", () => {
     expect(index.bundle_sha256).toBe("a".repeat(64));
   });
 
-  test("rebuild whose fresh initial sync fails keeps old index serving", async () => {
+  test("rebuild snapshot below bundle_changed seq fails closed and old index keeps serving", async () => {
     let snapshotCalls = 0;
     let tailCalls = 0;
     const fake = new FakeInvoker()
@@ -612,11 +612,12 @@ describe("rebuild and views", () => {
             ],
             15,
           );
-        throw new FsDiagError("E_IO_UPSTREAM", "fresh tail down");
+        throw new FsDiagError("E_IO_UPSTREAM", "unexpected extra tail");
       });
     const index = new FsStateIndex(fake, { scope_key: "tenant_a" });
     await index.bootstrap();
-    await expect(index.syncOnce()).rejects.toMatchObject({ code: "E_IO_UPSTREAM" });
+    await expect(index.syncOnce()).rejects.toMatchObject({ code: "E_CURSOR_EXPIRED" });
+    expect(tailCalls).toBe(2);
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Old" });
     expect(index.bundle_sha256).toBe("a".repeat(64));
     expect(index.generation).toBe(1);
@@ -633,7 +634,7 @@ describe("rebuild and views", () => {
         snapshotCalls += 1;
         return snapshotPage(
           [row({ post_state: { id: "acct_1", name: snapshotCalls === 1 ? "Old" : "New" } })],
-          20,
+          snapshotCalls === 1 ? 10 : 20,
           false,
           null,
           (snapshotCalls === 1 ? "a" : "b").repeat(64),
@@ -641,7 +642,7 @@ describe("rebuild and views", () => {
       })
       .on("log.tail", async () => {
         tailCalls += 1;
-        if (tailCalls === 1) return tailBatch([], 20);
+        if (tailCalls === 1) return tailBatch([], 10);
         if (tailCalls === 2) {
           await new Promise<void>((resolve) => {
             releaseTail = resolve;
@@ -712,7 +713,7 @@ describe("rebuild and views", () => {
       .on("bundle.schema", () => bundleSchema(snapshotCalls === 0 ? "a".repeat(64) : "b".repeat(64)))
       .on("log.snapshot", () => {
         snapshotCalls += 1;
-        return snapshotPage([row()], 10, false, null, (snapshotCalls === 1 ? "a" : "b").repeat(64));
+        return snapshotPage([row()], snapshotCalls === 1 ? 10 : 20, false, null, (snapshotCalls === 1 ? "a" : "b").repeat(64));
       })
       .on("log.tail", () => {
         const fire = armed;
@@ -731,7 +732,7 @@ describe("rebuild and views", () => {
               ],
               20,
             )
-          : tailBatch([], 20);
+          : tailBatch([], 10);
       })
       .on("query", () => {
         queryCalls += 1;
@@ -807,29 +808,28 @@ describe("rebuild and views", () => {
     expect(queryCalls).toBe(2);
   });
 
-  test("polling uses the injected timer and stops cleanly", async () => {
+  test("polling uses the injected sleep and stops cleanly", async () => {
     const fake = baseFake();
-    let tick: (() => void) | undefined;
-    let cleared = false;
-    const timer = {
-      setInterval: (callback: () => void, _ms: number): unknown => {
-        tick = callback;
-        return 42;
-      },
-      clearInterval: (_handle: unknown): void => {
-        cleared = true;
-      },
+    let releaseSleep: (() => void) | undefined;
+    let sleepCalls = 0;
+    const sleep = (_ms: number): Promise<void> => {
+      sleepCalls += 1;
+      return new Promise<void>((resolve) => {
+        releaseSleep = resolve;
+      });
     };
-    const index = new FsStateIndex(fake, { scope_key: "tenant_a", timer, poll_interval_ms: 250 });
+    const index = new FsStateIndex(fake, { scope_key: "tenant_a", sleep, poll_interval_ms: 250 });
     await index.bootstrap();
     const tailBefore = fake.callsFor("log.tail").length;
     index.start();
     index.start();
-    tick?.();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(fake.callsFor("log.tail").length).toBe(tailBefore + 1);
+    expect(sleepCalls).toBe(1);
     index.stop();
-    expect(cleared).toBe(true);
+    releaseSleep?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fake.callsFor("log.tail").length).toBe(tailBefore + 1);
   });
 });
 
@@ -940,9 +940,9 @@ describe("scope, race, and pagination guards", () => {
       Object.assign(schema, { cells: { [name]: buyer } });
       return schema;
     };
-    expect(() => decodeBundleSchema(withCell("__proto__"))).toThrow(/snake_case/);
-    expect(() => decodeBundleSchema(withCell("con"))).toThrow(/snake_case/);
-    expect(() => decodeBundleSchema(withCell("Buyer"))).toThrow(/snake_case/);
+    expect(() => decodeBundleSchemaFs(withCell("__proto__"))).toThrow(/snake_case/);
+    expect(() => decodeBundleSchemaFs(withCell("con"))).toThrow(/snake_case/);
+    expect(() => decodeBundleSchemaFs(withCell("Buyer"))).toThrow(/snake_case/);
     const dup = bundleSchema();
     if (!isJcsObject(dup) || !isJcsObject(dup["views"]) || !isJcsObject(dup["views"]["buyer_queue"])) throw new Error("fixture shape");
     Object.assign(dup["views"]["buyer_queue"], {
@@ -951,6 +951,6 @@ describe("scope, race, and pagination guards", () => {
         { name: "id", type: "string", field_class: "key" },
       ],
     });
-    expect(() => decodeBundleSchema(dup)).toThrow(/duplicates/);
+    expect(() => decodeBundleSchemaFs(dup)).toThrow(/duplicates/);
   });
 });

@@ -6,6 +6,7 @@ import {
   createBackupSnapshot,
   decodeResourceSpecCore,
   deriveStateDirFromDbPathCore,
+  emitContractsDtsCore,
   governanceSnapshotWorkerOpts,
   initRuntimeMeta,
   latchMirrorFenceOnError,
@@ -36,7 +37,6 @@ import {
 } from "@capcli/protocol";
 import { joinPath, nowMs } from "@capcli/runtime";
 import { collectPendingUpcasts, commitStagedBundleCutover } from "./apply.wire.js";
-import { emitContractsDtsCore } from "./bundle.core.js";
 import { buildBundleMetadata, loadAndBundleArtifacts, materializeBundleDir, stageArchiveToDir, writeContractsDts } from "./bundle.wire.js";
 import { checkGoldenDiffCore } from "./diff.core.js";
 import { checkSafeRetireCore } from "./graph.core.js";

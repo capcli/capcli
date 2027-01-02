@@ -6,7 +6,6 @@ import {
   assertWorkspaceSystemManifest,
   deriveStateDirFromDbPathCore,
   loadStagedBundle,
-  matchPermitRightCore,
   pendingApplies,
   readActiveRegistry,
   readAmbiguousIoCountsByResource,
@@ -26,14 +25,16 @@ import {
   type VerbResult,
   createCapcliError,
   extractErrCode,
+  matchPermitRightCore,
   projectServerHealthCore,
+  stripUndefined,
 } from "@capcli/protocol";
 import { detectStoreIsolation, nowMs, probeWorkerSandbox, registerShutdownHook } from "@capcli/runtime";
 import type { WireClient } from "@capcli/wire";
 import { readLatestBundleSha } from "./bundle-export.wire.js";
 import { createSurfaceBusClient, resolveScopedPermit } from "./bus.wire.js";
 import { startDispatchInterval } from "./daemon-runtime.wire.js";
-import { assertStatusModuleSliceCore, fail, toJcsObjectCore, verbOk } from "./policy.core.js";
+import { assertStatusModuleSliceCore, fail, verbOk } from "./policy.core.js";
 import { AWAITING_APPROVAL, projectAttentionSnapshot, projectCaps, projectDrift } from "./projection.core.js";
 import type { CoveragePermitInput, SurfaceContext } from "./surface.types.js";
 
@@ -133,7 +134,7 @@ async function runCapsProjection(
 ): Promise<VerbResult> {
   const { caps } = await buildCapsSnapshot(store, auth, scopeKey, opts, supervisor);
   const next_command = caps.cells[0] !== undefined ? `capcli inspect ${caps.cells[0].id}` : "capcli verify";
-  return verbOk("status", toJcsObjectCore(caps), next_command, { presentation: { kind: "caps", value: caps } });
+  return verbOk("status", stripUndefined(caps), next_command, { presentation: { kind: "caps", value: caps } });
 }
 
 function runDriftProjection(store: EngineStore, state_dir: string, auth: AuthenticatedPermit): VerbResult {
@@ -147,7 +148,7 @@ function runDriftProjection(store: EngineStore, state_dir: string, auth: Authent
     readLatestBundleSha(bundlesDir);
   const candidate = pendingSha !== null ? loadStagedBundle(bundlesDir, pendingSha, readInstanceConfig(store).env).registry : null;
   const entries = projectDrift(candidate, active);
-  return verbOk("status", toJcsObjectCore({ entries }), entries.length > 0 ? "capcli verify && capcli apply" : "capcli status --caps", {
+  return verbOk("status", stripUndefined({ entries }), entries.length > 0 ? "capcli verify && capcli apply" : "capcli status --caps", {
     presentation: { kind: "drift", value: entries },
   });
 }
@@ -174,7 +175,7 @@ export async function runStatusVerb(store: EngineStore, ctx: SurfaceContext, opt
   const config = readInstanceConfig(store);
   assertWorkspaceSystemManifest(ctx.workspace_dir);
   assertStatusModuleSliceCore(readActiveRegistry(store), opts);
-  const { auth, scopeKey } = resolveScopedPermit(store, ctx, opts);
+  const { auth, scope_key: scopeKey } = resolveScopedPermit(store, ctx, opts);
   const session = opts.session;
   if (opts.caps || opts.attention) {
     return runCapsProjection(store, auth, scopeKey, opts, ctx.supervisor);

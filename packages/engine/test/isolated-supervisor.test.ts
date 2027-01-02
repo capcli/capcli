@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerHealth, VaultMethod } from "@capcli/protocol";
 import type { IpcHandlerTable } from "@capcli/wire";
+import { envForServerKind, spawnPolicyForServerKind } from "../src/bus-launch.core.js";
 import type { EmbeddedServerHandler } from "../src/bus.core.js";
-import { envForServerKind, spawnPolicyForServerKind } from "../src/bus.core.js";
+
 import { createKernelBus } from "../src/bus.wire.js";
 import { startServerSupervisor } from "../src/bus.wire.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";

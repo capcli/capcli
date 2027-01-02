@@ -262,7 +262,7 @@ describe("claimDispatchBatch", () => {
           servers: [],
         }),
       );
-      const registryJson = canonicalizeJcs({
+      const registry_json = canonicalizeJcs({
         bundle_sha256: "a".repeat(64),
         limits: DEFAULT_SYSTEM_LIMITS,
         blobs: DEFAULT_SYSTEM_BLOBS,
@@ -294,7 +294,7 @@ describe("claimDispatchBatch", () => {
       withStoreDb(store, "rw", (db) => {
         db.run(
           "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', X'', 1000)",
-          ["a".repeat(64), registryJson],
+          ["a".repeat(64), registry_json],
         );
         db.run("UPDATE runtime_meta SET active_bundle_sha = ? WHERE id = 1", ["a".repeat(64)]);
       });
@@ -340,7 +340,7 @@ describe("claimDispatchBatch", () => {
   });
 });
 
-const turnInput = (payload: TurnInputEnvelope["payload"] = {}): TurnInputEnvelope => ({
+const turn_input = (payload: TurnInputEnvelope["payload"] = {}): TurnInputEnvelope => ({
   state: null,
   message: "create",
   payload,
@@ -379,7 +379,7 @@ describe("cold cell worker", () => {
       const file = writeWorker(dir, "echo.js", ECHO_WORKER);
       const out = await runColdCellWorker({
         workerFile: file,
-        input: turnInput({ total: 4 }),
+        input: turn_input({ total: 4 }),
         timeoutMs: 10_000,
         maxEgressBytes: 100_000,
         opts: { sandbox: "cooperative", env: "dev" },
@@ -394,22 +394,22 @@ describe("cold cell worker", () => {
     const dir = makeDir();
     try {
       await expect(
-        runColdCellWorker({ workerFile: join(dir, "nope.js"), input: turnInput(), timeoutMs: 5_000, maxEgressBytes: 100_000 }),
+        runColdCellWorker({ workerFile: join(dir, "nope.js"), input: turn_input(), timeoutMs: 5_000, maxEgressBytes: 100_000 }),
       ).rejects.toThrow("missing worker");
       const crash = writeWorker(dir, "crash.js", "console.error('worker exploded'); process.exit(3);");
-      await expect(runColdCellWorker({ workerFile: crash, input: turnInput(), timeoutMs: 5_000, maxEgressBytes: 100_000 })).rejects.toThrow(
-        "worker exploded",
-      );
+      await expect(
+        runColdCellWorker({ workerFile: crash, input: turn_input(), timeoutMs: 5_000, maxEgressBytes: 100_000 }),
+      ).rejects.toThrow("worker exploded");
       const silentCrash = writeWorker(dir, "silent.js", "process.exit(7);");
       await expect(
-        runColdCellWorker({ workerFile: silentCrash, input: turnInput(), timeoutMs: 5_000, maxEgressBytes: 100_000 }),
+        runColdCellWorker({ workerFile: silentCrash, input: turn_input(), timeoutMs: 5_000, maxEgressBytes: 100_000 }),
       ).rejects.toThrow("worker exit 7");
       const slow = writeWorker(dir, "slow.js", "await Bun.sleep(5000); process.stdout.write('{}');");
-      await expect(runColdCellWorker({ workerFile: slow, input: turnInput(), timeoutMs: 200, maxEgressBytes: 100_000 })).rejects.toThrow(
+      await expect(runColdCellWorker({ workerFile: slow, input: turn_input(), timeoutMs: 200, maxEgressBytes: 100_000 })).rejects.toThrow(
         "worker exceeded 200ms",
       );
       const loud = writeWorker(dir, "loud.js", "process.stdout.write('x'.repeat(5000));");
-      await expect(runColdCellWorker({ workerFile: loud, input: turnInput(), timeoutMs: 5_000, maxEgressBytes: 1000 })).rejects.toThrow(
+      await expect(runColdCellWorker({ workerFile: loud, input: turn_input(), timeoutMs: 5_000, maxEgressBytes: 1000 })).rejects.toThrow(
         "worker stdout exceeded 1000 bytes",
       );
     } finally {
@@ -429,7 +429,7 @@ describe("cold cell worker", () => {
       await expect(
         runColdCellWorker({
           workerFile: file,
-          input: turnInput({ note: "marker-secret" }),
+          input: turn_input({ note: "marker-secret" }),
           timeoutMs: 5_000,
           maxEgressBytes: 100_000,
           vault_scan: scan,
@@ -437,15 +437,15 @@ describe("cold cell worker", () => {
       ).rejects.toThrow("vault secret detected in payload");
       const leakyOut = writeWorker(dir, "leaky.js", "process.stdout.write(JSON.stringify({ effects: [], logs: ['marker-secret'] }));");
       await expect(
-        runColdCellWorker({ workerFile: leakyOut, input: turnInput(), timeoutMs: 5_000, maxEgressBytes: 100_000, vault_scan: scan }),
+        runColdCellWorker({ workerFile: leakyOut, input: turn_input(), timeoutMs: 5_000, maxEgressBytes: 100_000, vault_scan: scan }),
       ).rejects.toThrow("vault secret detected in payload");
       const leakyErr = writeWorker(dir, "leaky-err.js", "console.error('marker-secret'); process.exit(1);");
       await expect(
-        runColdCellWorker({ workerFile: leakyErr, input: turnInput(), timeoutMs: 5_000, maxEgressBytes: 100_000, vault_scan: scan }),
+        runColdCellWorker({ workerFile: leakyErr, input: turn_input(), timeoutMs: 5_000, maxEgressBytes: 100_000, vault_scan: scan }),
       ).rejects.toThrow("vault secret detected in worker stderr");
       const clean = await runColdCellWorker({
         workerFile: file,
-        input: turnInput({ total: 1 }),
+        input: turn_input({ total: 1 }),
         timeoutMs: 5_000,
         maxEgressBytes: 100_000,
         vault_scan: scan,

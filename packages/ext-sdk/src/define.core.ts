@@ -77,7 +77,7 @@ interface BuilderCore {
   readonly views: (
     views: Readonly<Record<string, unknown>> | ((define: (def: unknown) => unknown) => Readonly<Record<string, unknown>>),
   ) => BuilderCore;
-  readonly build: () => ViewExtensionSpec<string, unknown> | SinkExtensionSpec<string, unknown>;
+  readonly build: () => ViewExtensionSpec<string> | SinkExtensionSpec<string>;
 }
 
 const posIntOf = (value: unknown, label: string, fail: (message: string) => never): number =>
@@ -152,16 +152,18 @@ const resolveLimits = (state: BuilderState): ResolvedLimits => {
     {
       max_query_ms: { kind: "custom", optional: true, decode: posIntOf },
       max_view_rows: { kind: "custom", optional: true, decode: posIntOf },
+      max_seen_clean: { kind: "custom", optional: true, decode: posIntOf },
       checkpoint_every_ops: { kind: "custom", optional: true, decode: posIntOf },
       checkpoint_every_ms: { kind: "custom", optional: true, decode: posIntOf },
     },
     { label: "limits" },
   );
-  if (state.kind === "sink" && (spec.max_query_ms !== undefined || spec.max_view_rows !== undefined))
-    return contractFail(`sink extension ${state.id} must not set max_query_ms or max_view_rows`);
+  if (state.kind === "sink" && (spec.max_query_ms !== undefined || spec.max_view_rows !== undefined || spec.max_seen_clean !== undefined))
+    return contractFail(`sink extension ${state.id} must not set max_query_ms, max_view_rows, or max_seen_clean`);
   return Object.freeze({
     max_query_ms: spec.max_query_ms ?? 250,
     max_view_rows: spec.max_view_rows ?? 200,
+    max_seen_clean: spec.max_seen_clean ?? 100_000,
     ...(spec.checkpoint_every_ops !== undefined ? { checkpoint_every_ops: spec.checkpoint_every_ops } : {}),
     ...(spec.checkpoint_every_ms !== undefined ? { checkpoint_every_ms: spec.checkpoint_every_ms } : {}),
   });
@@ -326,7 +328,7 @@ const finishViewDef = (
   });
 };
 
-const buildSpec = (state: BuilderState): ViewExtensionSpec<string, unknown> | SinkExtensionSpec<string, unknown> => {
+const buildSpec = (state: BuilderState): ViewExtensionSpec<string> | SinkExtensionSpec<string> => {
   const id = assertEntityId(state.id, "extension id");
   const doc =
     typeof state.doc === "string" && state.doc.length > 0 ? state.doc : contractFail(`extension ${id} doc must be a non-empty string`);
@@ -374,7 +376,7 @@ const extensionMethods = (state: BuilderState, next: PhasedNext<BuilderState>): 
       return contractFail(`view extension ${state.id} views must be an object or a define callback returning an object`);
     return next({ views: once(state.views, "views", resolved) });
   },
-  build: (): ViewExtensionSpec<string, unknown> | SinkExtensionSpec<string, unknown> => buildSpec(state),
+  build: (): ViewExtensionSpec<string> | SinkExtensionSpec<string> => buildSpec(state),
 });
 
 export function viewExtension<TId extends string>(id: TId): ExtDocStep<"view", TId> {

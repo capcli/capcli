@@ -14,6 +14,8 @@ import {
   exitCodeForDiag,
   nfsStatusForDiag,
 } from "./errno.core.js";
+import { fsDiagCodeOf } from "./errno.core.js";
+import type { FsDiagCode } from "./errno.core.js";
 import type { FsStateIndex, IndexRow } from "./index-state.wire.js";
 import { isRwMount, resolveMapper, validateMountConfig } from "./mount-config.core.js";
 import type { CellMapper, CellMountConfig, MountConfig } from "./mount-config.core.js";
@@ -37,6 +39,14 @@ export interface WritePlaneOptions {
   readonly sleep?: ((ms: number) => Promise<void>) | undefined;
 }
 
+export type WritePlaneArgs = readonly [
+  index: FsStateIndex,
+  namespace: FsNamespace,
+  invoker: RpcInvoker,
+  mounts: MountConfig,
+  options?: WritePlaneOptions,
+];
+
 interface Baseline {
   readonly epoch: number;
   readonly doc: JcsValue;
@@ -44,7 +54,7 @@ interface Baseline {
   readonly captured_at: number;
 }
 
-interface TargetRef {
+export interface TargetRef {
   readonly cell_type: string;
   readonly partition_key: string;
   readonly path: string;
@@ -63,25 +73,26 @@ interface EmitInput {
 }
 
 export class FsWriteEmitPlane {
-  protected readonly index: FsStateIndex;
-  protected readonly namespace: FsNamespace;
-  protected readonly invoker: RpcInvoker;
-  protected readonly mounts: MountConfig;
-  protected readonly baseline_ttl_ms: number;
-  protected readonly max_buffer_bytes: number;
-  protected readonly max_buffers: number;
-  protected readonly max_total_buffer_bytes: number;
-  protected readonly pathLocks: Map<string, Promise<void>> = new Map();
-  protected readonly barrier_attempts: number;
-  protected readonly barrier_sleep_ms: number;
-  protected readonly now: () => number;
-  protected readonly sleep: (ms: number) => Promise<void>;
-  protected readonly buffers: Map<string, Uint8Array> = new Map();
-  protected readonly baselines: Map<string, Baseline> = new Map();
-  protected readonly flushedLengths: Map<string, number> = new Map();
-  protected seenGeneration: number;
+  readonly index: FsStateIndex;
+  readonly namespace: FsNamespace;
+  readonly invoker: RpcInvoker;
+  readonly mounts: MountConfig;
+  readonly baseline_ttl_ms: number;
+  readonly max_buffer_bytes: number;
+  readonly max_buffers: number;
+  readonly max_total_buffer_bytes: number;
+  readonly pathLocks: Map<string, Promise<void>> = new Map();
+  readonly barrier_attempts: number;
+  readonly barrier_sleep_ms: number;
+  readonly now: () => number;
+  readonly sleep: (ms: number) => Promise<void>;
+  readonly buffers: Map<string, Uint8Array> = new Map();
+  readonly baselines: Map<string, Baseline> = new Map();
+  readonly flushedLengths: Map<string, number> = new Map();
+  seenGeneration: number;
 
-  constructor(index: FsStateIndex, namespace: FsNamespace, invoker: RpcInvoker, mounts: MountConfig, options: WritePlaneOptions = {}) {
+  constructor(...args: WritePlaneArgs) {
+    const [index, namespace, invoker, mounts, options = {}] = args;
     this.index = index;
     this.namespace = namespace;
     this.invoker = invoker;
@@ -107,7 +118,7 @@ export class FsWriteEmitPlane {
     this.seenGeneration = index.generation;
   }
 
-  protected async withPathLocks<Value>(paths: readonly string[], run: () => Promise<Value>): Promise<Value> {
+  async withPathLocks<Value>(paths: readonly string[], run: () => Promise<Value>): Promise<Value> {
     const ordered = [...new Set(paths)].sort();
     const releases: (() => void)[] = [];
     try {
@@ -131,7 +142,7 @@ export class FsWriteEmitPlane {
     }
   }
 
-  protected syncGeneration(): void {
+  syncGeneration(): void {
     if (this.seenGeneration === this.index.generation) return;
     this.seenGeneration = this.index.generation;
     this.baselines.clear();
@@ -162,13 +173,13 @@ export class FsWriteEmitPlane {
     return hasOwn(this.mounts, cell_type) ? this.mounts[cell_type] : undefined;
   }
 
-  protected fail(path: string, nfs_status: number, code: string, exit_code: number, remedy: string, next_command?: string): never {
+  fail(path: string, nfs_status: number, code: FsDiagCode, exit_code: number, remedy: string, next_command?: string): never {
     const next = next_command ?? `cat ${path}`;
     this.namespace.setLastError({ code, exit_code: exit_code, path, remedy, next_command: next });
     throw new FsDiagError(code, remedy, { nfs_status, exit_code, remedy, next_command: next, reported: true });
   }
 
-  protected failDiagError(path: string, error: FsDiagError): never {
+  failDiagError(path: string, error: FsDiagError): never {
     const remedy =
       error.code === DiagCode.E_STALE_FENCE && error.expected !== undefined && error.actual !== undefined
         ? `${error.remedy ?? error.message} (expected_epoch ${error.expected}, live epoch ${error.actual}); re-read the file before writing`
@@ -183,28 +194,28 @@ export class FsWriteEmitPlane {
     );
   }
 
-  protected failReadOnly(path: string): never {
+  failReadOnly(path: string): never {
     return this.fail(path, NFS3ERR_ROFS, "E_READ_ONLY", 1, `${path} is read-only`);
   }
 
-  protected failInvalid(path: string, remedy: string): never {
+  failInvalid(path: string, remedy: string): never {
     return this.fail(path, NFS3ERR_INVAL, DiagCode.E_CONTRACT_VIOLATION, 1, remedy);
   }
 
-  protected failUnmapped(path: string, remedy: string): never {
+  failUnmapped(path: string, remedy: string): never {
     return this.fail(path, NFS3ERR_PERM, "E_UNMAPPED_EDIT", 1, remedy);
   }
 
-  protected failNonCanonical(path: string): never {
+  failNonCanonical(path: string): never {
     return this.failInvalid(path, `${path} is not a canonical row file name`);
   }
 
-  protected failCodec(path: string, error: unknown, context: string): never {
+  failCodec(path: string, error: unknown, context: string): never {
     if (error instanceof FsDiagError && error.nfs_status === NFS3ERR_INVAL) return this.failInvalid(path, `${context}: ${error.message}`);
     throw error;
   }
 
-  protected requireBaseline(ref: TargetRef, row: IndexRow, action: "removing" | "writing"): Baseline {
+  requireBaseline(ref: TargetRef, row: IndexRow, action: "removing" | "writing"): Baseline {
     const baseline = this.baselineFor(ref);
     const stale = (detail: string): never => {
       this.baselines.delete(ref.path);
@@ -216,7 +227,7 @@ export class FsWriteEmitPlane {
     return baseline;
   }
 
-  protected requireMapper(ref: TargetRef, op: EmitOp, mapper: CellMapper | undefined): CellMapper {
+  requireMapper(ref: TargetRef, op: EmitOp, mapper: CellMapper | undefined): CellMapper {
     if (mapper === undefined)
       return this.failUnmapped(
         ref.path,
@@ -242,12 +253,12 @@ export class FsWriteEmitPlane {
     return `/${cell_type}/${encodePk(partition_key)}.${this.namespace.formatFor(cell_type)}`;
   }
 
-  protected liveRow(ref: TargetRef): IndexRow | undefined {
+  liveRow(ref: TargetRef): IndexRow | undefined {
     const row = this.index.get(ref.cell_type, ref.partition_key);
     return row !== undefined && row.doc !== null && row.deleted_at === null && !row.evicted && !row.orphan ? row : undefined;
   }
 
-  protected baselineFor(ref: TargetRef): Baseline | undefined {
+  baselineFor(ref: TargetRef): Baseline | undefined {
     this.syncGeneration();
     const baseline = this.baselines.get(ref.path);
     if (baseline === undefined) return undefined;
@@ -258,12 +269,12 @@ export class FsWriteEmitPlane {
     return baseline;
   }
 
-  protected cellSchemaOf(cell_type: string): BundleCellSchema | undefined {
+  cellSchemaOf(cell_type: string): BundleCellSchema | undefined {
     const cells = this.index.schema?.cells;
     return cells !== undefined && hasOwn(cells, cell_type) ? cells[cell_type] : undefined;
   }
 
-  protected stateSchema(cell_type: string): SchemaNode {
+  stateSchema(cell_type: string): SchemaNode {
     const cells = this.index.schema?.cells;
     const cell = cells !== undefined && hasOwn(cells, cell_type) ? cells[cell_type] : undefined;
     if (cell === undefined || cell.state_schema === null) {
@@ -275,13 +286,13 @@ export class FsWriteEmitPlane {
     return cell.state_schema;
   }
 
-  protected requireConfig(ref: TargetRef): CellMountConfig {
+  requireConfig(ref: TargetRef): CellMountConfig {
     const config = hasOwn(this.mounts, ref.cell_type) ? this.mounts[ref.cell_type] : undefined;
     if (config === undefined) this.failUnmapped(ref.path, `${ref.path} is not a rw cell row file`);
     return config;
   }
 
-  protected validMessages(cell_type: string): string {
+  validMessages(cell_type: string): string {
     return (
       Object.keys(this.cellSchemaOf(cell_type)?.messages ?? {})
         .sort()
@@ -289,18 +300,18 @@ export class FsWriteEmitPlane {
     );
   }
 
-  protected mapperFor(ref: TargetRef, config: CellMountConfig, isCreate: boolean): CellMapper {
+  mapperFor(ref: TargetRef, config: CellMountConfig, isCreate: boolean): CellMapper {
     const op: EmitOp = isCreate ? "create" : "update";
     return this.requireMapper(ref, op, config[op]);
   }
 
-  protected isHeldInvalid(error: unknown, holdInvalid: boolean): boolean {
+  isHeldInvalid(error: unknown, holdInvalid: boolean): boolean {
     if (!holdInvalid || !(error instanceof FsDiagError) || !error.reported || error.nfs_status !== NFS3ERR_INVAL) return false;
     this.namespace.clearLastError();
     return true;
   }
 
-  protected decodeOrHold(ref: TargetRef, buffer: Uint8Array, config: CellMountConfig, holdInvalid: boolean): JcsValue | null {
+  decodeOrHold(ref: TargetRef, buffer: Uint8Array, config: CellMountConfig, holdInvalid: boolean): JcsValue | null {
     try {
       return this.decodeBuffer(ref, buffer, config);
     } catch (error) {
@@ -309,7 +320,7 @@ export class FsWriteEmitPlane {
     }
   }
 
-  protected fenceFor(ref: TargetRef, row: IndexRow | undefined): { readonly expected_epoch: number; readonly prev: JcsValue | null } {
+  fenceFor(ref: TargetRef, row: IndexRow | undefined): { readonly expected_epoch: number; readonly prev: JcsValue | null } {
     if (row === undefined) return { expected_epoch: this.index.expectedEpochFor(ref.cell_type, ref.partition_key), prev: null };
     const baseline = this.requireBaseline(ref, row, "writing");
     return { expected_epoch: baseline.epoch, prev: baseline.doc };
@@ -319,7 +330,7 @@ export class FsWriteEmitPlane {
     return this.withPathLocks([path], () => this.flushLocked(path, op, holdInvalid));
   }
 
-  protected async flushLocked(path: string, op: string, holdInvalid = false): Promise<boolean> {
+  async flushLocked(path: string, op: string, holdInvalid = false): Promise<boolean> {
     this.syncGeneration();
     const ref = this.targetRefForPath(path);
     if (ref === null) this.failUnmapped(path, `${path} is not a rw cell row file`);
@@ -356,12 +367,7 @@ export class FsWriteEmitPlane {
     return true;
   }
 
-  protected decodeBytes(
-    ref: TargetRef,
-    buffer: Uint8Array,
-    format: CellFormat,
-    config: CellMountConfig,
-  ): JcsValue | readonly JcsValue[] | undefined {
+  decodeBytes(ref: TargetRef, buffer: Uint8Array, format: CellFormat, config: CellMountConfig): JcsValue | readonly JcsValue[] | undefined {
     const codec = format === "yaml" ? strictYaml : strictJson;
     const stateSchema = this.stateSchema(ref.cell_type);
     const schema = config.partial === true ? partialSchemaNode(stateSchema) : stateSchema;
@@ -372,7 +378,7 @@ export class FsWriteEmitPlane {
     }
   }
 
-  protected assertWritableValue(
+  assertWritableValue(
     ref: TargetRef,
     classes: Readonly<Record<string, RegistryFieldClass>>,
     path: string,
@@ -399,12 +405,12 @@ export class FsWriteEmitPlane {
     if (!pick) reject();
   }
 
-  protected assertWritableFields(ref: TargetRef, decoded: JcsObject): void {
+  assertWritableFields(ref: TargetRef, decoded: JcsObject): void {
     const classes = this.cellSchemaOf(ref.cell_type)?.field_classes ?? {};
     this.assertWritableValue(ref, classes, "", decoded, false);
   }
 
-  protected decodeBuffer(ref: TargetRef, buffer: Uint8Array, config: CellMountConfig): JcsValue {
+  decodeBuffer(ref: TargetRef, buffer: Uint8Array, config: CellMountConfig): JcsValue {
     const format = this.namespace.formatFor(ref.cell_type);
     const decoded = this.decodeBytes(ref, buffer, format, config);
     if (!isJcsObject(decoded)) this.failInvalid(ref.path, `${ref.path} must contain a JSON/YAML object document`);
@@ -412,11 +418,7 @@ export class FsWriteEmitPlane {
     return decoded;
   }
 
-  protected resolveEmitMessage(
-    input: EmitInput,
-    config: CellMountConfig,
-    mapper_override: CellMapper | undefined,
-  ): readonly [string, JcsValue] {
+  resolveEmitMessage(input: EmitInput, config: CellMountConfig, mapper_override: CellMapper | undefined): readonly [string, JcsValue] {
     const { ref, op, prev, next } = input;
     const mapper = this.requireMapper(ref, op, mapper_override ?? config[op]);
     let message: string;
@@ -440,7 +442,7 @@ export class FsWriteEmitPlane {
     }
   }
 
-  protected async attemptEmit(target: string, payload: JcsValue, intent: string, epoch: number): Promise<JcsObject> {
+  async attemptEmit(target: string, payload: JcsValue, intent: string, epoch: number): Promise<JcsObject> {
     const dedupKey = sha256Hex(`${target}${epoch}${canonicalizeJcs(payload)}`);
     const raw = await this.invoker.invoke("emit", {
       target,
@@ -455,14 +457,17 @@ export class FsWriteEmitPlane {
     const waitStatus = raw["wait_status"];
     if (typeof errorCode === "string" && errorCode.length > 0) {
       const reason = typeof raw["reason"] === "string" ? raw["reason"] : undefined;
-      throw new FsDiagError(errorCode, reason ?? errorCode, { remedy: reason });
+      const code = fsDiagCodeOf(errorCode);
+      if (code === undefined)
+        throw new FsDiagError(DiagCode.E_IO_UPSTREAM, `emit error_code ${errorCode} is not a diagnostic code`, { remedy: reason });
+      throw new FsDiagError(code, reason ?? code, { remedy: reason });
     }
     if (waitStatus !== undefined && waitStatus !== "settled")
       throw new FsDiagError(DiagCode.E_WAIT_PARKED, `emit wait_status ${String(waitStatus)} for ${target}`);
     return raw;
   }
 
-  protected async emitWithRetry(input: {
+  async emitWithRetry(input: {
     readonly ref: TargetRef;
     readonly op: EmitOp;
     readonly config: CellMountConfig;
@@ -497,7 +502,7 @@ export class FsWriteEmitPlane {
     }
   }
 
-  protected async awaitBarrier(ref: TargetRef, target: string, commit_seq: number): Promise<void> {
+  async awaitBarrier(ref: TargetRef, target: string, commit_seq: number): Promise<void> {
     let reached = this.index.cursor >= commit_seq;
     for (let attemptIndex = 0; !reached && attemptIndex < this.barrier_attempts; attemptIndex += 1) {
       try {
@@ -524,7 +529,7 @@ export class FsWriteEmitPlane {
       );
   }
 
-  protected async emitMapped(
+  async emitMapped(
     input: EmitInput & {
       readonly expected_epoch: number;
       readonly intent_op: string;

@@ -1,7 +1,7 @@
-import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
+import { type Stats, chmodSync, existsSync, lstatSync, mkdirSync, renameSync, unlinkSync } from "node:fs";
 import { type Server, type Socket, createConnection, createServer, isIP } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   DiagCode,
   FROZEN_LIMITS,
@@ -222,7 +222,7 @@ const PROBE_TIMEOUT_MS = Math.min(FROZEN_LIMITS.RPC_TIMEOUT_MS, FROZEN_LIMITS.MI
 
 const PROBE_NOT_LIVE_CODES: readonly string[] = ["ENOENT", "ENOTDIR", "ECONNREFUSED", "ENOTSOCK"];
 
-const probeNotLiveCore = (err: unknown): boolean => {
+const probeNotLive = (err: unknown): boolean => {
   const rawCode: unknown = err instanceof Error ? propertyValueCore(err, "code") : undefined;
   const code = typeof rawCode === "string" ? rawCode : extractErrCode(err instanceof Error ? err : undefined);
   if (code !== undefined) return PROBE_NOT_LIVE_CODES.includes(code);
@@ -255,12 +255,77 @@ export async function probeUnixSocket(socketPath: string): Promise<boolean> {
     socket.end();
     return true;
   } catch (err) {
-    if (probeNotLiveCore(err)) return false;
+    if (probeNotLive(err)) return false;
     if (err instanceof Error && err.name === "CapcliDomainError") throw err;
     throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: err instanceof Error ? err.message : String(err) });
   } finally {
     timer?.cancel();
   }
+}
+
+const socketClaimError = (remedy: string): Error =>
+  createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy, culprit: "engine", retryable: true });
+
+const restoreClaimedSocket = (claimPath: string, socketPath: string): void => {
+  if (!existsSync(socketPath)) renameSync(claimPath, socketPath);
+};
+
+const claimPathFor = (socketPath: string): string => {
+  const dir = dirname(socketPath);
+  const separatorBytes = dir.endsWith("/") || dir.endsWith("\\") ? 0 : 1;
+  const dirBytes = utf8Bytes(dir).byteLength;
+  const fitBudget = SOCKET_PATH_MAX_BYTES - dirBytes - separatorBytes;
+  const marginBudget = SOCKET_PATH_MAX_BYTES - 3 - dirBytes - separatorBytes;
+  const nameLength = fitBudget < 1 ? Math.max(1, utf8Bytes(basename(socketPath)).byteLength) : Math.min(11, Math.max(1, marginBudget));
+  const prefix = nameLength >= 5 ? ".c-" : nameLength >= 3 ? ".c" : nameLength === 2 ? "." : "";
+  for (let attempt = 0; attempt < 64; attempt += 1) {
+    const random = crypto.randomUUID().replaceAll("-", "");
+    const candidate = join(dir, `${prefix}${random.slice(0, nameLength - prefix.length)}`);
+    if (candidate !== socketPath && !existsSync(candidate)) return candidate;
+  }
+  throw socketClaimError(`cannot claim stale socket file ${socketPath}; stop the process holding it and retry`);
+};
+
+export async function claimStaleSocketPath(socketPath: string): Promise<void> {
+  let st: Stats;
+  try {
+    st = lstatSync(socketPath);
+  } catch (err) {
+    const code = extractErrCode(err instanceof Error ? err : null);
+    if (code === "ENOENT" || code === "ENOTDIR") return;
+    if ((code === "EACCES" || code === "EPERM") && IS_WIN32 && /\.sock$/i.test(socketPath)) {
+      if (await probeUnixSocket(socketPath)) throw socketClaimError(`socket already bound by live daemon: ${socketPath}`);
+      ignoreEnoentCore(() => unlinkSync(socketPath));
+      return;
+    }
+    throw socketClaimError(
+      `cannot inspect socket file ${socketPath}${code !== undefined ? ` (${code})` : ""}; fix its permissions and retry`,
+    );
+  }
+  const staleKind = st.isSocket() || (IS_WIN32 && st.isFile() && /\.sock$/i.test(socketPath));
+  if (!staleKind) throw socketClaimError(`refusing non-socket path: ${socketPath}`);
+  if (await probeUnixSocket(socketPath)) throw socketClaimError(`socket already bound by live daemon: ${socketPath}`);
+  const claimPath = claimPathFor(socketPath);
+  let renamed: true | undefined;
+  try {
+    renamed = ignoreEnoentCore(() => {
+      renameSync(socketPath, claimPath);
+      return true as const;
+    });
+  } catch {
+    throw socketClaimError(`cannot claim stale socket file ${socketPath}; stop the process holding it and retry`);
+  }
+  if (renamed === undefined) return;
+  const claimed = lstatSync(claimPath);
+  if (claimed.ino !== st.ino || claimed.dev !== st.dev) {
+    restoreClaimedSocket(claimPath, socketPath);
+    throw socketClaimError(`socket file changed during stale claim: ${socketPath}; retry`);
+  }
+  if (!IS_WIN32 && claimed.isSocket() && (await probeUnixSocket(claimPath))) {
+    restoreClaimedSocket(claimPath, socketPath);
+    throw socketClaimError(`socket already bound by live daemon: ${socketPath}`);
+  }
+  unlinkSync(claimPath);
 }
 
 const PIPE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -292,10 +357,10 @@ export function namedPipePath(name: string, deps?: NamedPipePathDeps): string {
   return fitting;
 }
 
-export function ensurePrivateSocketDir(dir: string): void {
+const ensureSocketDirMode = (dir: string, privateDir: boolean): void => {
   let st = enoentOrUndefinedCore(() => lstatSync(dir));
   if (st === undefined) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    mkdirSync(dir, { recursive: true, mode: privateDir ? 0o700 : 0o755 });
     st = lstatSync(dir);
   }
   if (st.isSymbolicLink() || !st.isDirectory())
@@ -304,7 +369,15 @@ export function ensurePrivateSocketDir(dir: string): void {
       remedy: `socket dir must be a real directory: ${dir}`,
       culprit: "engine",
     });
-  if (!IS_WIN32 && dir !== "." && dir !== "./") chmodSync(dir, 0o700);
+  if (privateDir && !IS_WIN32 && dir !== "." && dir !== "./") chmodSync(dir, 0o700);
+};
+
+export function ensurePrivateSocketDir(dir: string): void {
+  ensureSocketDirMode(dir, true);
+}
+
+export function ensureSocketDir(dir: string): void {
+  ensureSocketDirMode(dir, false);
 }
 
 const wrapNetSocket = (raw: Socket): RuntimeSocket => ({

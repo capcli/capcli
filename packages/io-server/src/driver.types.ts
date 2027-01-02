@@ -40,11 +40,6 @@ export type ResolvedVaultSecrets = {
 };
 export type EgressFetchRequest = Omit<PinnedHttpRequest, "body" | "redirect"> & {
   readonly body?: string | undefined;
-  readonly max_redirects?: number | undefined;
-};
-export type RedirectState = Pick<PinnedHttpRequest, "url" | "method"> & {
-  readonly headers: Record<string, string>;
-  readonly body: string | undefined;
 };
 export interface IoHost {
   readonly settle: (outboxId: string, result: IoExecutionResult, nowMs: number, generation: OutboxGeneration) => void | Promise<void>;

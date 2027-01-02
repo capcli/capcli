@@ -1,6 +1,7 @@
 import { type BlobRefInput, type BlobRow, DiagCode, failCore } from "@capcli/protocol";
 import { type SqlScalar, type SqliteSession, reqSqlBlob, sha256Bytes } from "@capcli/runtime";
-import type { BlobScopeSqlRow, EngineStore, ScopedBlobRecord } from "./engine.types.js";
+import type { EngineStore, ScopedBlobRecord } from "./engine.types.js";
+import type { BlobScopeSqlRow } from "./store-rows.types.js";
 import { bumpedCount, inMetaBumpedTxn, withStoreDb } from "./store.wire.js";
 
 const insertBlobRefInTxn = (db: SqliteSession, sha256: string, ref: BlobRefInput): void => {

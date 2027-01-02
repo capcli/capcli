@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, canonicalizeJcs } from "@capcli/protocol";
 import { admitSignal } from "../src/admit.wire.js";
+import { busSocketPath, busTokenPath } from "../src/bus-launch.core.js";
+import { authorizeOutbox } from "../src/permit-authorize.wire.js";
 
 import { readBusToken, writeBusToken } from "../src/bus-peers.wire.js";
-import { busSocketPath, busTokenPath } from "../src/bus.core.js";
+
 import { createKernelBus } from "../src/bus.wire.js";
 import { repairQuarantinedCell } from "../src/cell.wire.js";
 import type { MirrorBinding } from "../src/engine.types.js";
@@ -16,7 +18,7 @@ import { assertMirrorFreshForWrite, verifyMirrorHeadFreshness } from "../src/mir
 
 import { restoreSnapshotFile } from "../src/backup.wire.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
-import { authorizeOutbox } from "../src/permit.wire.js";
+
 import { inImmediateTxn, mirrorFenced, readInstanceConfig, withStoreDb } from "../src/store.wire.js";
 
 const roots: string[] = [];

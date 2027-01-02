@@ -1,4 +1,4 @@
-import { ENTITY_ID_RE, TOPIC_RE, isPartitionKeyCore } from "./constants.core.js";
+import { ENTITY_ID_RE, TOPIC_RE } from "./constants.core.js";
 import { createCapcliError } from "./diagnostics.core.js";
 import type { CellConcurrency, CellMode } from "./engine.types.js";
 import { hasOwn, isJcsObject } from "./record.core.js";
@@ -263,4 +263,8 @@ export function resolveCellPartitionKey(concurrency: CellConcurrency, payload: J
   if (key === undefined)
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `missing partition key ${JSON.stringify(concurrency.partition_by)}` });
   return key;
+}
+
+export function isPartitionKeyCore(value: string): boolean {
+  return value.length <= 128 && /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/.test(value);
 }

@@ -13,6 +13,7 @@ import {
 import type { TransportInvocationInput, TransportProgressEvent } from "@dyffr/contracts";
 import { pageHelpTextCore, renderHelpTextCore } from "../src/cli-help.core.js";
 import { isAgentHarnessEnv, parseArgv, resolveClientTty, resolveSessionId } from "../src/cli-parse.core.js";
+import { axisFlagsOfWireCore, prepareMcpToolCall, wireSyncOfAxisCore } from "../src/index.js";
 import { handleMcpLine } from "../src/mcp.wire.js";
 import { handleRemoteOkResult } from "../src/shell.wire.js";
 
@@ -120,5 +121,29 @@ describe("dedup-6 client ownership", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("single CLI axis translation", () => {
+  test("wire sync and AxisFlags round-trip incl if_state", () => {
+    const axis = axisFlagsOfWireCore({ format: "json", since: "s", fields: ["id"], budget: 5, if_state: "tok" });
+    expect(axis).toEqual({ format: "json", since: "s", fields: ["id"], budget: 5, ifState: "tok" });
+    expect(wireSyncOfAxisCore(axis)).toEqual({ format: "json", since: "s", fields: ["id"], budget: 5, if_state: "tok" });
+    expect(axisFlagsOfWireCore({}, "compact")).toEqual({ format: "compact" });
+    expect(axisFlagsOfWireCore({ format: "human" }, "compact")).toEqual({ format: "human" });
+  });
+
+  test("argv --if-state lands in sync.ifState", () => {
+    const action = parseArgv(["emit", "cell_a.msg", "{}", "--if-state", "fence1"]);
+    if (action.kind !== "run") throw new Error(action.kind);
+    expect(action.invocation.transport.sync.ifState).toBe("fence1");
+  });
+
+  test("mcp _sync.if_state lands in sync.ifState", () => {
+    const cmd = buildTransportCommands().find((candidate) => candidate.name === "emit");
+    if (cmd === undefined) throw new Error("emit command missing");
+    const prepared = prepareMcpToolCall(cmd, { target: "cell_a.msg", payload: "{}", _sync: { if_state: "fence1", format: "json" } });
+    expect(prepared.sync.ifState).toBe("fence1");
+    expect(prepared.format).toBe("json");
   });
 });

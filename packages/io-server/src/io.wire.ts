@@ -1,27 +1,27 @@
-import { CapcliDomainError, DiagCode, type DiagnosticCode } from "@capcli/protocol";
+import { CapcliDomainError, DiagCode, type DiagnosticCode, failCore } from "@capcli/protocol";
 import type { EndpointBinding, HttpTransportResponse, IoExecutionResult, IoOutboxQuotaRecord, IoReply } from "@capcli/protocol";
 import type { JcsValue, OutboxGeneration, ReconcileIoInput, ResourceOpSpec, ResourceSpec } from "@capcli/protocol";
 import { type SimMode, assertStrictJcs, decodeUtf8, normalizeIoReplyCore, objectEntries } from "@capcli/protocol";
 import { objectValues, parseJcs, parseUrl, utf8Bytes, validateSchemaNode } from "@capcli/protocol";
 import { type PinnedTransportOptions, encodeBase64, hmacSha256Hex, pinnedHttpRequest } from "@capcli/runtime";
 import type { EgressFetchRequest, IoHost, IoOutboxRecordInput, SecretLeakForms } from "./driver.types.js";
-import { MAX_REDIRECTS, MAX_REDIRECT_HOPS, REDIRECT_STATUSES, assertIoRateQuotaCore, buildIoRequestHeadersCore } from "./io.core.js";
-import { classifyIoResponse, classifyIoTransportFaultCore, nextRedirectStateCore, parseIoReqParamsCore } from "./io.core.js";
-import { ioFail as fail, resolveIoTargetUrlCore, resolveOutboxEndpointCore } from "./io.core.js";
+import { assertIoRateQuotaCore, buildIoRequestHeadersCore } from "./io.core.js";
+import { classifyIoResponse, classifyIoTransportFaultCore, parseIoReqParamsCore } from "./io.core.js";
+import { resolveIoTargetUrlCore, resolveOutboxEndpointCore } from "./io.core.js";
 import { assertNoVaultLeak, findVaultLeak } from "./vault.core.js";
 import { leakFormsListOf } from "./vault.wire.js";
 
 async function authorizeOutboxEgress(host: IoHost, outboxId: string): Promise<void> {
   const authorizeOutbox = host.authorizeOutbox;
   if (authorizeOutbox === undefined)
-    throw fail(DiagCode.E_CONTRACT_VIOLATION, "io host must provide authorizeOutbox; refusing unauthenticated settle or egress", "engine", {
+    failCore(DiagCode.E_CONTRACT_VIOLATION, "io host must provide authorizeOutbox; refusing unauthenticated settle or egress", "engine", {
       retryable: true,
     });
   const authorization = await authorizeOutbox(outboxId);
   if (authorization.authorized) return;
   if (authorization.error_code === DiagCode.E_PERMIT_REVOKED)
-    throw fail(DiagCode.E_PERMIT_REVOKED, "permit revoked; egress and settle refused");
-  throw fail(
+    failCore(DiagCode.E_PERMIT_REVOKED, "permit revoked; egress and settle refused", "caller");
+  failCore(
     authorization.error_code ?? DiagCode.E_CONTRACT_VIOLATION,
     "outbox authorization withheld egress; retry after the permit state clears",
     "engine",
@@ -31,7 +31,7 @@ async function authorizeOutboxEgress(host: IoHost, outboxId: string): Promise<vo
 
 function outboxGenerationOf(record: IoOutboxQuotaRecord): OutboxGeneration {
   if (typeof record.row.leased_until !== "number" || !Number.isSafeInteger(record.row.leased_until))
-    throw fail(
+    failCore(
       DiagCode.E_CONTRACT_VIOLATION,
       `io_outbox ${record.row.id} settle requires a claimed lease generation; leased_until is null`,
       "engine",
@@ -79,15 +79,11 @@ const retryResult = (
   reply_payload: normalizeIoReplyCore(false, undefined, errorCode, replyStatus, outboxId),
 });
 
-const assertEgressCaps = (req: EgressFetchRequest): number => {
+const assertEgressCaps = (req: EgressFetchRequest): void => {
   if (!Number.isSafeInteger(req.max_bytes) || req.max_bytes < 0)
-    throw fail(DiagCode.E_CONTRACT_VIOLATION, `egress max_bytes must be a non-negative integer, got ${req.max_bytes}`);
+    failCore(DiagCode.E_CONTRACT_VIOLATION, `egress max_bytes must be a non-negative integer, got ${req.max_bytes}`, "caller");
   if (!Number.isFinite(req.timeout_ms) || req.timeout_ms <= 0)
-    throw fail(DiagCode.E_CONTRACT_VIOLATION, `egress timeout_ms must be positive, got ${req.timeout_ms}`);
-  const maxRedirects = Math.min(Math.max(req.max_redirects ?? MAX_REDIRECTS, 0), MAX_REDIRECT_HOPS);
-  if (!Number.isInteger(maxRedirects))
-    throw fail(DiagCode.E_CONTRACT_VIOLATION, `egress max_redirects must be an integer, got ${req.max_redirects}`);
-  return maxRedirects;
+    failCore(DiagCode.E_CONTRACT_VIOLATION, `egress timeout_ms must be positive, got ${req.timeout_ms}`, "caller");
 };
 
 export async function fetchWithHardenedRedirects(
@@ -95,49 +91,28 @@ export async function fetchWithHardenedRedirects(
   opts: PinnedTransportOptions & { readonly authorize?: ((url: string, hop: number) => Promise<void>) | undefined } = {},
 ): Promise<HttpTransportResponse> {
   const { authorize, ...transport } = opts;
-  let currUrl = req.url;
-  let currMethod = req.method.toUpperCase();
-  let currHeaders: Record<string, string> = { ...req.headers };
-  let currBody = req.body;
-  const maxRedirects = assertEgressCaps(req);
-  for (let hop = 0; hop <= maxRedirects; hop += 1) {
-    const parsed = parseUrl(currUrl);
-    if (authorize !== undefined) await authorize(currUrl, hop);
-    const sendBody = currBody !== undefined && currMethod !== "GET" && currMethod !== "HEAD" ? utf8Bytes(currBody) : undefined;
-    const res = await pinnedHttpRequest(
-      {
-        url: currUrl,
-        method: currMethod,
-        headers: currHeaders,
-        body: sendBody,
-        https_only: req.https_only,
-        egress_hosts: req.egress_hosts,
-        max_bytes: req.max_bytes,
-        timeout_ms: req.timeout_ms,
-        redirect: "manual",
-        ...(req.tls !== undefined ? { tls: req.tls } : {}),
-        ...(req.signal !== undefined ? { signal: req.signal } : {}),
-      },
-      transport,
-    );
-    if (!REDIRECT_STATUSES.includes(res.status)) return { status: res.status, headers: res.headers, body: decodeUtf8(res.body) };
-    const loc = res.headers["location"];
-    if (loc === undefined || loc.length === 0) throw fail(DiagCode.E_IO_SSRF, "redirect without location");
-    if (hop === maxRedirects) throw fail(DiagCode.E_IO_SSRF, "redirect limit exceeded");
-    const nextState = nextRedirectStateCore({
-      parsed,
-      loc,
-      status: res.status,
-      method: currMethod,
-      headers: currHeaders,
-      body: sendBody === undefined ? undefined : currBody,
-    });
-    currUrl = nextState.url;
-    currMethod = nextState.method;
-    currHeaders = nextState.headers;
-    currBody = nextState.body;
-  }
-  throw fail(DiagCode.E_IO_SSRF, "redirect limit exceeded");
+  assertEgressCaps(req);
+  parseUrl(req.url);
+  const method = req.method.toUpperCase();
+  const body = req.body !== undefined && method !== "GET" && method !== "HEAD" ? utf8Bytes(req.body) : undefined;
+  const res = await pinnedHttpRequest(
+    {
+      url: req.url,
+      method,
+      headers: req.headers,
+      body,
+      https_only: req.https_only,
+      egress_hosts: req.egress_hosts,
+      max_bytes: req.max_bytes,
+      timeout_ms: req.timeout_ms,
+      redirect: "follow",
+      max_redirects: req.max_redirects,
+      ...(req.tls !== undefined ? { tls: req.tls } : {}),
+      ...(req.signal !== undefined ? { signal: req.signal } : {}),
+    },
+    { ...transport, timeout_scope: "hop", ...(authorize !== undefined ? { authorize_hop: authorize } : {}) },
+  );
+  return { status: res.status, headers: res.headers, body: decodeUtf8(res.body) };
 }
 
 type IoAttemptInput = IoOutboxRecordInput & { readonly opSpec: ResourceOpSpec };
@@ -294,17 +269,17 @@ function assertSimMock(input: IoAttemptInput): void {
   const { record, spec, opSpec, simMode } = input;
   if (simMode !== "mock") return;
   if (opSpec.sim_mock === undefined)
-    throw fail(DiagCode.E_CONTRACT_VIOLATION, `missing sim_mock for ${spec.id}.${record.row.op} in mock mode`, "cell");
+    failCore(DiagCode.E_CONTRACT_VIOLATION, `missing sim_mock for ${spec.id}.${record.row.op} in mock mode`, "cell");
   const errs = validateSchemaNode(opSpec.res, opSpec.sim_mock);
-  if (errs.length > 0) throw fail(DiagCode.E_CONTRACT_VIOLATION, errs[0] ?? "sim_mock schema mismatch", "cell");
+  if (errs.length > 0) failCore(DiagCode.E_CONTRACT_VIOLATION, errs[0] ?? "sim_mock schema mismatch", "cell");
 }
 
 export async function executeIoOutboxItem(input: IoOutboxRecordInput): Promise<IoExecutionResult> {
   const { host, record, spec, simMode, nowMs } = input;
   const opSpec = Object.hasOwn(spec.operations, record.row.op) ? spec.operations[record.row.op] : undefined;
-  if (opSpec === undefined) throw fail(DiagCode.E_CONTRACT_VIOLATION, `unknown io op ${spec.id}.${record.row.op}`, "engine");
+  if (opSpec === undefined) failCore(DiagCode.E_CONTRACT_VIOLATION, `unknown io op ${spec.id}.${record.row.op}`, "engine");
   if (simMode === "prod-only" && host.env() !== "prod")
-    throw fail(DiagCode.E_ENV_MISMATCH, `io ${spec.id}.${record.row.op} blocked by prod-only sim mode`);
+    failCore(DiagCode.E_ENV_MISMATCH, `io ${spec.id}.${record.row.op} blocked by prod-only sim mode`, "caller");
   const attemptInput: IoAttemptInput = { ...input, opSpec };
   const sim = simMode === "dry-run" || simMode === "mock";
   if (sim) assertSimMock(attemptInput);
@@ -375,7 +350,7 @@ export function validateResourceSimMocks(spec: ResourceSpec): void {
     if (op.sim_mock === undefined) continue;
     const errors = validateSchemaNode(op.res, op.sim_mock);
     if (errors.length > 0)
-      throw fail(DiagCode.E_VERIFY_RESOURCE, `resource ${spec.id}.${opName} sim_mock: ${errors[0] ?? "schema mismatch"}`, "cell");
+      failCore(DiagCode.E_VERIFY_RESOURCE, `resource ${spec.id}.${opName} sim_mock: ${errors[0] ?? "schema mismatch"}`, "cell");
   }
 }
 

@@ -7,6 +7,7 @@ export {
 } from "./cli-help.core.js";
 export {
   type ParseArgvOptions,
+  axisFlagsOfWireCore,
   cliArgsOf,
   invocationWithTransportArg,
   isAgentHarnessEnv,
@@ -19,6 +20,7 @@ export {
   scanOutputFormat,
   transportInputOf,
   validateInvocation,
+  wireSyncOfAxisCore,
 } from "./cli-parse.core.js";
 export type {
   ArgvAction,

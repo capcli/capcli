@@ -1,5 +1,5 @@
-import { SHA256_HEX_RE, suggestionSuffix } from "./constants.core.js";
-import { DiagCode, contractFail, createCapcliError, errorMessageOfCore } from "./diagnostics.core.js";
+import { SHA256_HEX_RE } from "./constants.core.js";
+import { DiagCode, contractFail, createCapcliError, errorMessageOfCore, suggestionSuffix } from "./diagnostics.core.js";
 import type { IoReply } from "./engine.types.js";
 import { fromEntries, isArrayOf, isJcsObject, mapRecordValuesCore, objectEntries, pickOneOf } from "./record.core.js";
 import type { Culprit, DiagnosticCode, JcsObject, JcsValue, PreconditionDecodeOpts, SignalPrecondition } from "./wire.types.js";

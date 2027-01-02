@@ -158,7 +158,7 @@ export function pickSourceOf(result: VerbResult): JcsObject {
 export function withSyncCacheRebuildOutcome(deps: Pick<CapcliTransportDeps, "sync_db_handle">, result: VerbResult): VerbResult {
   const outcome = deps.sync_db_handle.consumeRebuildOutcome();
   if (outcome === null) return result;
-  const field = { reason: outcome.reason, quarantine_path: outcome.quarantinePath };
+  const field = { reason: outcome.reason, quarantine_path: outcome.quarantine_path };
   const frame = frameObjectOf(result);
   return {
     ...result,
@@ -228,22 +228,31 @@ function resolveTokenCageKind(picked: VerbResult, opts: CommandOptions): TokenCa
   return null;
 }
 
-function assertRenderTokenCage(
+function tokenCageExempt(picked: VerbResult, opts: CommandOptions): boolean {
+  return opts.quiet || (opts.out !== undefined && opts.out.length > 0 && picked.ok);
+}
+
+function assertPreFormatTokenCage(picked: VerbResult, opts: CommandOptions, input: TransportInvocationInput, effectiveTty: boolean): void {
+  if (tokenCageExempt(picked, opts)) return;
+  if (input.sync.format === "json") {
+    assertTokenCage("json", utf8Bytes(picked.sync_frame?.json ?? JSON.stringify(picked.data)).byteLength);
+    return;
+  }
+  if (effectiveTty || picked.sync_frame === undefined) return;
+  const cageKind = resolveTokenCageKind(picked, opts);
+  if (cageKind !== null) assertTokenCage(cageKind, utf8Bytes(picked.sync_frame.text).byteLength);
+}
+
+function assertRenderedTokenCage(
   picked: VerbResult,
   opts: CommandOptions,
   input: TransportInvocationInput,
   effectiveTty: boolean,
   rendered: string,
 ): void {
-  if (opts.quiet) return;
-  if (opts.out !== undefined && opts.out.length > 0 && picked.ok) return;
-  if (input.sync.format === "json") {
-    assertTokenCage("json", utf8Bytes(picked.sync_frame?.json ?? JSON.stringify(picked.data)).byteLength);
-    return;
-  }
-  if (effectiveTty) return;
+  if (tokenCageExempt(picked, opts) || input.sync.format === "json" || effectiveTty || picked.sync_frame !== undefined) return;
   const cageKind = resolveTokenCageKind(picked, opts);
-  if (cageKind !== null) assertTokenCage(cageKind, utf8Bytes(picked.sync_frame?.text ?? rendered).byteLength);
+  if (cageKind !== null) assertTokenCage(cageKind, utf8Bytes(rendered).byteLength);
 }
 
 function renderTransportOutput(args: {
@@ -255,9 +264,10 @@ function renderTransportOutput(args: {
   readonly render_text?: SurfaceTextRenderer | undefined;
 }): string {
   const { picked, opts, input, effectiveTty, remote, render_text } = args;
+  const cageApplies = remote || !picked.state_modified;
+  if (cageApplies) assertPreFormatTokenCage(picked, opts, input, effectiveTty);
   const rendered =
     opts.quiet || picked.sync_frame !== undefined ? "" : (render_text?.(picked, effectiveTty) ?? JSON.stringify(picked.data));
-  if (!remote && picked.state_modified) return rendered;
-  assertRenderTokenCage(picked, opts, input, effectiveTty, rendered);
+  if (cageApplies) assertRenderedTokenCage(picked, opts, input, effectiveTty, rendered);
   return rendered;
 }

@@ -1,4 +1,4 @@
-import { type ModuleDigestEntry, computeModuleDigestCore } from "@capcli/governance";
+import { type ModuleDigestEntry, computeModuleDigestCore } from "@capcli/engine";
 import {
   ARCHIVE_LIMITS,
   DEFAULT_SYSTEM_BLOBS,
@@ -25,6 +25,7 @@ import {
   parseSystemManifest,
   parseTemplateManifestCore,
   pickOneOf,
+  stripUndefined,
   suggestionSuffix,
 } from "@capcli/protocol";
 import {
@@ -38,7 +39,7 @@ import {
   writeConfinedFile,
 } from "@capcli/runtime";
 import { embeddedAssetsDir } from "./assets.wire.js";
-import { toJcsObjectCore, verbOk } from "./policy.core.js";
+import { verbOk } from "./policy.core.js";
 import type { SurfaceContext } from "./surface.types.js";
 
 interface TemplateFileDigest {
@@ -245,26 +246,11 @@ function assertTemplateRoot(templateDir: string, label: string): void {
   if (!stat.isDirectory) contractFail(`template path is not a directory: ${label}`);
 }
 
-function assertConfinedRegularFile(templateDir: string, rel: string): { readonly size: number; readonly executable: boolean } {
-  const parts = rel.split("/");
-  let current = templateDir;
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    if (part === undefined || part.length === 0 || part === "." || part === "..")
-      contractFail(`template file path escapes the template directory: ${JSON.stringify(rel)}`);
-    current = joinPath(current, part);
-    if (!fileExists(current)) contractFail(`template file ${JSON.stringify(rel)} is missing from the template directory`);
-    const stat = lstat(current);
-    if (stat.isSymbolicLink)
-      contractFail(`template file ${JSON.stringify(rel)} traverses a symlink at ${JSON.stringify(parts.slice(0, i + 1).join("/"))}`);
-    if (i < parts.length - 1 && !stat.isDirectory)
-      contractFail(`template file ${JSON.stringify(rel)} traverses a non-directory at ${JSON.stringify(parts.slice(0, i + 1).join("/"))}`);
-    if (i === parts.length - 1) {
-      if (!stat.isFile) contractFail(`template file ${JSON.stringify(rel)} is not a regular file`);
-      return { size: stat.size, executable: (stat.mode & 0o111) !== 0 };
-    }
-  }
-  return contractFail(`template file path escapes the template directory: ${JSON.stringify(rel)}`);
+function templateFileExecutable(templateDir: string, rel: string): boolean {
+  const target = joinPath(templateDir, ...rel.split("/"));
+  if (!fileExists(target)) contractFail(`template file ${JSON.stringify(rel)} is missing from the template directory`);
+  const stat = lstat(target);
+  return stat.isFile && (stat.mode & 0o111) !== 0;
 }
 
 function resolveTemplateDir(ctx: SurfaceContext, options: InitCommandOptions): { readonly dir: string; readonly label: string } {
@@ -291,7 +277,8 @@ export function resolveInitTemplatePlan(ctx: SurfaceContext, options: InitComman
     contractFail("workspace already initialized; run capcli init --refresh-surface");
   const { dir, label } = resolveTemplateDir(ctx, options);
   assertTemplateRoot(dir, label);
-  assertConfinedRegularFile(dir, "capcli-template.json");
+  if (!fileExists(joinPath(dir, "capcli-template.json")))
+    contractFail(`template file ${JSON.stringify("capcli-template.json")} is missing from the template directory`);
   const manifestBytes = readConfinedBytes(dir, "capcli-template.json", ARCHIVE_LIMITS.MAX_BYTES);
   const manifest = parseTemplateManifestCore(parseJcs(decodeUtf8(manifestBytes)));
   const payload = new Map<string, Uint8Array>();
@@ -299,14 +286,14 @@ export function resolveInitTemplatePlan(ctx: SurfaceContext, options: InitComman
   const executable = new Set<string>();
   let totalBytes = 0;
   for (const rel of manifest.files) {
-    const stat = assertConfinedRegularFile(dir, rel);
-    totalBytes += stat.size;
+    const isExecutable = templateFileExecutable(dir, rel);
+    const bytes = readConfinedBytes(dir, rel, ARCHIVE_LIMITS.MAX_BYTES);
+    totalBytes += bytes.length;
     if (totalBytes > ARCHIVE_LIMITS.MAX_BYTES)
       contractFail(`template payload exceeds ${ARCHIVE_LIMITS.MAX_BYTES} bytes at ${JSON.stringify(rel)}`);
-    const bytes = readConfinedBytes(dir, rel, ARCHIVE_LIMITS.MAX_BYTES);
     payload.set(rel, bytes);
     digests.set(rel, { sha256: sha256Bytes(bytes), bytes: bytes.length });
-    if (stat.executable) executable.add(rel);
+    if (isExecutable) executable.add(rel);
   }
   const plan = planInitTemplateCore(manifest, digests);
   const baseManifest = payload.get("system.manifest");
@@ -362,7 +349,7 @@ export function templateDryRunResult(ctx: SurfaceContext, options: InitCommandOp
   const plan = resolveInitTemplatePlan(ctx, options);
   return verbOk(
     "init",
-    toJcsObjectCore({
+    stripUndefined({
       dry_run: true,
       mode: options.profile !== undefined ? "profile" : "template",
       env: options.env ?? "dev",

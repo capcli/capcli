@@ -66,6 +66,46 @@ export const OWNER_RULES: readonly OwnerRule[] = [
   { pattern: /^findVaultLeak$/, owners: ["packages/io-server/src/vault.core.ts"], reason: "single vault leak scanner" },
   { pattern: /^createSemaphore$/, owners: ["packages/runtime/src/semaphore.wire.ts"], reason: "single semaphore" },
   { pattern: /^makePhasedBuilder$/, owners: ["packages/sdk/src/builder.core.ts"], reason: "single phased builder" },
+  {
+    pattern: /^(?:is(?:Cell|Require|Grant|Kernel)RightCore|matchPermitRightCore|rankApprovalGateMessage)$/,
+    owners: ["packages/protocol/src/gate.core.ts"],
+    reason: "right grammar owned by protocol gate core",
+  },
+  {
+    pattern: /^decodeBundleSchema$/,
+    owners: ["packages/protocol/src/bundle.core.ts"],
+    reason: "single bundle schema decoder",
+  },
+  {
+    pattern: /^(?:encode|decode)TransportArchive$/,
+    owners: ["packages/protocol/src/bundle.core.ts"],
+    reason: "transport archive codec owned by protocol bundle core",
+  },
+  {
+    pattern: /^(?:inspectZstdFrame|assertSingleZstdFrame|zstdCompressBytes|zstdDecompressBytesCapped)$/,
+    owners: ["packages/runtime/src/crypto.adapter.ts"],
+    reason: "zstd frame inspection and codec owned by runtime crypto adapter",
+  },
+  {
+    pattern: /^emitContractsDtsCore$/,
+    owners: ["packages/engine/src/contracts.core.ts"],
+    reason: "contracts.d.ts emission owned by engine contracts core",
+  },
+  {
+    pattern: /^computeModuleDigestCore$/,
+    owners: ["packages/engine/src/bundle.wire.ts"],
+    reason: "module digest owned by engine bundle wire",
+  },
+  {
+    pattern: /^verifyHydratedBundleDir$/,
+    owners: ["packages/engine/src/bundle-staged.wire.ts"],
+    reason: "hydrated bundle verification owned by engine bundle-staged wire",
+  },
+  {
+    pattern: /^(?:ensureBundleSigningKey|localBundleSigningKeyPath)$/,
+    owners: ["packages/engine/src/bundle-trust.wire.ts"],
+    reason: "bundle signing key owned by engine bundle-trust wire",
+  },
 ];
 
 function checkOwnedExport(sf: ts.SourceFile, rel: string, node: ts.Node, name: string, issues: GateIssue[]): void {

@@ -173,6 +173,11 @@ const proofSinkIsolation = (): void => {
   sinkExtension("otel")
     .doc("x")
     .source({})
+    // @ts-expect-error sink limits forbid max_seen_clean
+    .limits({ max_seen_clean: 10 });
+  sinkExtension("otel")
+    .doc("x")
+    .source({})
     .lifecycle({
       open: createStore,
       on_batch: ({ idempotency_key }) => {

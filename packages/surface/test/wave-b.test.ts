@@ -131,7 +131,7 @@ describe("sync cache empty and foreign rebuild", () => {
     expect(db.getScopeMeta("sc1")).toBe(null);
     const outcome = db.consumeRebuildOutcome();
     expect(outcome?.reason).toBe("empty_file");
-    expect(existsSync(outcome?.quarantinePath ?? "")).toBe(true);
+    expect(existsSync(outcome?.quarantine_path ?? "")).toBe(true);
     expect(db.consumeRebuildOutcome()).toBe(null);
     db.close();
   });
@@ -146,7 +146,7 @@ describe("sync cache empty and foreign rebuild", () => {
     expect(db.getScopeMeta("sc1")).toBe(null);
     const outcome = db.consumeRebuildOutcome();
     expect(outcome?.reason).toBe("foreign_schema: other_app");
-    const quarantined = new Database(outcome?.quarantinePath ?? "", { readonly: true });
+    const quarantined = new Database(outcome?.quarantine_path ?? "", { readonly: true });
     expect(quarantined.query("SELECT id FROM other_app").get()).toEqual({ id: "keep-me" });
     quarantined.close();
     db.close();
@@ -216,7 +216,7 @@ describe("rpc socket garbage", () => {
         });
       });
       expect(Date.now() - started).toBeLessThan(8_000);
-      expect(reply).toContain("rpc frame incomplete");
+      expect(reply).toContain("ipc frame incomplete");
       expect(reply).toContain("E_CONTRACT_VIOLATION");
     } finally {
       await server.stop();

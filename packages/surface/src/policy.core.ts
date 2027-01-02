@@ -8,7 +8,6 @@ import {
   FROZEN_LIMITS,
   type InspectCommandOptions,
   type JcsObject,
-  type JcsValue,
   type ParsedCommand,
   type ParsedSignalTarget,
   type RegistryJson,
@@ -16,16 +15,16 @@ import {
   type VerbResult,
   type ViewPagination,
   type ViewSpec,
-  assertStrictJcs,
   canonicalizeJcs,
   cmpLex,
   createCapcliError,
   errorMessageOfCore,
   findCliFlagSpec,
   getDotPath,
+  grantNamespaceWildcardModuleCore,
   isArrayOf,
+  isGrantRightCore,
   isJcsObject,
-  isModuleIdQualifiedCore,
   normalizeDotPath,
   parseJcs,
   parseKeysetCursor,
@@ -36,10 +35,9 @@ import {
   resolveModuleFieldsCore,
   resolvePartition,
   stripBearerPrefix,
-  stripUndefined,
   validateCliFlagValueCore,
 } from "@capcli/protocol";
-import type { AxisFlags, JsonObject } from "@dyffr/contracts";
+import type { AxisFlags } from "@dyffr/contracts";
 import type { CommandRunOutcome, InspectTargetResolution } from "./surface.types.js";
 
 export const fail: (code: DiagnosticCode, remedy: string, extra?: DiagnosticOptions) => never = (code, remedy, extra) => {
@@ -92,7 +90,7 @@ const NON_TURN_INSPECT_KINDS: readonly InspectTargetResolution["kind"][] = [
 
 export function assertSyncFlagsAllowedCore(
   verb: CapcliVerb,
-  wireArgs: JsonObject,
+  wireArgs: JcsObject,
   sync: AxisFlags,
   inspectKind?: InspectTargetResolution["kind"],
 ): void {
@@ -178,11 +176,6 @@ export function moduleIdsOfRegistryCore(registry: RegistryJson | null): readonly
   return (registry?.modules ?? []).map((entry) => entry.id).sort(cmpLex);
 }
 
-export function qualifiedModuleOwnerCore(registry: RegistryJson | null, entityId: string): string | undefined {
-  if (!isModuleIdQualifiedCore(entityId)) return undefined;
-  return resolveModuleFieldsCore(registry, "resources", entityId).module;
-}
-
 export const isPrivateCellCore = (registry: RegistryJson | null, cellId: string): boolean =>
   registry?.cells[cellId] !== undefined && resolveModuleFieldsCore(registry, "cells", cellId).visibility === "private";
 
@@ -232,10 +225,8 @@ export function assertKnownSliceOrModuleCore(knownCells: ReadonlySet<string>, kn
   );
 }
 
-const NAMESPACE_WILDCARD_RE = /^(emit|view|io|approve):([a-z][a-z0-9_]*)__(\*.*|\*\..*)$/;
-
 export function assertGrantableModuleRightCore(registry: RegistryJson | null, right: string): void {
-  const wildcardModule = NAMESPACE_WILDCARD_RE.exec(right)?.[2];
+  const wildcardModule = grantNamespaceWildcardModuleCore(right);
   if (wildcardModule !== undefined)
     fail(
       DiagCode.E_CONTRACT_VIOLATION,
@@ -267,11 +258,8 @@ export function assertStatusModuleSliceCore(
     assertKnownSliceOrModuleCore(new Set(Object.keys(registry?.cells ?? {})), new Set(moduleIdsOfRegistryCore(registry)), opts.slice);
 }
 
-const RIGHT_RE =
-  /^(verify|apply|blob:put|(emit|io):[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*|\.\*)?|(emit|io|view|approve):\*|view:([a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?|resource:[a-z][a-z0-9_]*)|outbox:claim:[a-z][a-z0-9_]*|approve:[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*)$/;
-
 export function assertRightGrammarCore(right: string): void {
-  if (!RIGHT_RE.test(right))
+  if (!isGrantRightCore(right))
     fail(
       DiagCode.E_CONTRACT_VIOLATION,
       `invalid right ${JSON.stringify(right)}; expected verify, apply, blob:put, emit:<cell>.<msg|*>, io:<resource>.<op>, view:<view>, view:<provider>.<view>, view:journal, view:resource:<id>, outbox:claim:<resource>, or approve:<name>[.<name>]; bare * is root-only and not grantable`,
@@ -384,12 +372,6 @@ export function extractFenceTargetKeyCore(target: string, payload: JcsObject, vi
   const refKey = resolveKeyCellRefKey(payload, parsed, viewEntry, cell);
   if (refKey !== undefined) return refKey;
   return resolvePartition({ parsed, concurrency: cell?.concurrency, payload }, "fence").partition_key ?? target;
-}
-
-export function toJcsObjectCore<T extends Partial<Record<keyof T, unknown>>>(value: T): JcsObject {
-  const jcs: JcsValue = assertStrictJcs(stripUndefined(value));
-  if (!isJcsObject(jcs)) fail(DiagCode.E_CONTRACT_VIOLATION, "expected JCS object payload");
-  return jcs;
 }
 
 export function withFrameMetaCore(json: string, viewId: string, pagination: ViewPagination, meta: JcsObject = {}): string {

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { utf8Bytes } from "@capcli/protocol";
 import {
   UnixSocketRequestError,
-  assertRuntimeEnvConfigCore,
+  assertRuntimeEnvConfig,
   createAsyncLock,
   createSemaphore,
   homeDir,
@@ -27,7 +27,7 @@ import {
   unixSocketRequest,
   verifyAnchoredDirectory,
 } from "../src/index.js";
-import { bunExecutableNotFoundError, retryOnWindowsBusyCore } from "../src/process.adapter.js";
+import { bunExecutableNotFoundError, retryOnWindowsBusy } from "../src/process.adapter.js";
 import { sandboxUnavailableError } from "../src/sandbox.adapter.js";
 
 describe("createSemaphore/createAsyncLock", () => {
@@ -264,17 +264,17 @@ describe("evicted protocol helpers", () => {
     expect(() => reqSqlBlob("x", "bytes")).toThrow("corrupt sqlite blob column bytes");
   });
 
-  test("assertRuntimeEnvConfigCore validates env values", () => {
-    assertRuntimeEnvConfigCore({});
-    assertRuntimeEnvConfigCore({ CAPCLI_ENV: "prod", CAPCLI_WORKER_SANDBOX: "required" });
-    expect(() => assertRuntimeEnvConfigCore({ CAPCLI_ENV: "staging" })).toThrow("invalid CAPCLI_ENV");
-    expect(() => assertRuntimeEnvConfigCore({ CAPCLI_WORKER_SANDBOX: "off" })).toThrow("invalid CAPCLI_WORKER_SANDBOX");
+  test("assertRuntimeEnvConfig validates env values", () => {
+    assertRuntimeEnvConfig({});
+    assertRuntimeEnvConfig({ CAPCLI_ENV: "prod", CAPCLI_WORKER_SANDBOX: "required" });
+    expect(() => assertRuntimeEnvConfig({ CAPCLI_ENV: "staging" })).toThrow("invalid CAPCLI_ENV");
+    expect(() => assertRuntimeEnvConfig({ CAPCLI_WORKER_SANDBOX: "off" })).toThrow("invalid CAPCLI_WORKER_SANDBOX");
   });
 
-  test("retryOnWindowsBusyCore retries windows busy codes only", () => {
+  test("retryOnWindowsBusy retries windows busy codes only", () => {
     let attempts = 0;
     const sleeps: number[] = [];
-    const out = retryOnWindowsBusyCore(
+    const out = retryOnWindowsBusy(
       () => {
         attempts += 1;
         if (attempts < 3) throw Object.assign(new Error("busy"), { code: "EBUSY" });
@@ -286,7 +286,7 @@ describe("evicted protocol helpers", () => {
     expect(out).toBe("ok");
     expect(sleeps).toEqual([25, 25]);
     expect(() =>
-      retryOnWindowsBusyCore(
+      retryOnWindowsBusy(
         () => {
           throw Object.assign(new Error("busy"), { code: "EBUSY" });
         },

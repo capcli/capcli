@@ -537,7 +537,7 @@ export function createScenarioHarness(
       if (extracted.scope_key.length === 0)
         failCore(DiagCode.E_VERIFY_SCENARIO, `webhook ${resourceId} missing scope_key at ${hook.scope_key_from ?? "scope_key"}`, "cell");
       const target = formatWebhookTarget(hook.target, extracted.partition_key);
-      await emitTarget(target, extracted.payload, "untrusted", extracted.scope_key, deriveWebhookDedupKey(resourceId, rawBody));
+      await emitTarget(target, extracted.payload, "untrusted", extracted.scope_key, deriveWebhookDedupKey(resourceId, {}, rawBody));
     },
     assertCell: (cellId, partitionKey, pred) => {
       assertScenarioAccess("cells", cellId);

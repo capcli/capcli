@@ -14,7 +14,7 @@ import {
 } from "@capcli/runtime";
 import { fail } from "./policy.core.js";
 
-export const SURFACE_ASSETS_MANIFEST_SHA256 = "9db13327cd4853f3c8846a109ab949ee5620cc34d92fe80112a34824214e3f54" as const;
+export const SURFACE_ASSETS_MANIFEST_SHA256 = "0a2c72031b92fccf55555c1a4629a348353ef0776464ae6eb4a8eacba05f36fe" as const;
 
 export function writeBundleFiles(outDir: string, bundleFiles: Readonly<Record<string, Uint8Array>>): void {
   try {

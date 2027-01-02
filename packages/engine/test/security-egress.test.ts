@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { CapcliDomainError, DiagCode, isBlockedIp } from "@capcli/protocol";
 import type { S3Deps } from "../src/engine.types.js";
-import { readS3CredentialsFromEnv, s3GetObject, s3PutObject } from "../src/mirror.wire.js";
+import { readS3CredentialsFromEnv, s3GetObject, s3PutObject } from "../src/s3.wire.js";
 
 const s3Deps = (): S3Deps => ({ credentials: readS3CredentialsFromEnv(), now_ms: () => 1_700_000_000_000 });
 

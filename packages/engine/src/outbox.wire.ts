@@ -22,22 +22,12 @@ import {
 } from "@capcli/protocol";
 import { type SqliteSession, hmacSha256Hex, zstdCompressBytes } from "@capcli/runtime";
 import { detachSignalBlobs } from "./blob.wire.js";
-import type {
-  EngineStore,
-  IoOutboxInsert,
-  IoOutboxRow,
-  IoOutboxSqlRow,
-  IoSettleStatus,
-  MirrorBinding,
-  SignalRow,
-  TurnCellWritePlan,
-  TurnCommitPlan,
-  TurnFaultPlan,
-} from "./engine.types.js";
+import type { EngineStore, IoSettleStatus, MirrorBinding, TurnCellWritePlan, TurnCommitPlan, TurnFaultPlan } from "./engine.types.js";
 import { insertJournalInTxn } from "./journal.wire.js";
 import { withMirrorWriteLease } from "./mirror.wire.js";
 import { revokePermitAndCancelQueuedInTxn } from "./permit.wire.js";
 import { cancelAwaitTimeoutsInTxn, enqueueReplyInTxn, insertSignalInTxn } from "./signal-queue.wire.js";
+import type { IoOutboxInsert, IoOutboxRow, IoOutboxSqlRow, SignalRow } from "./store-rows.types.js";
 import { decodeIoOutboxRow } from "./store-schema.core.js";
 import {
   assertMirrorNotFenced,
@@ -356,7 +346,7 @@ const applyCellWrite = (db: SqliteSession, cw: TurnCellWritePlan): void => {
   if (cw.mode === "delete") {
     db.run(
       "UPDATE cells SET deleted_at = ?, status = 'deleted', state_epoch = ?, last_ts = ? WHERE cell_type = ? AND scope_key = ? AND partition_key = ?",
-      [cw.lastTs, cw.nextEpoch, cw.lastTs, cw.cell_type, cw.scope_key, cw.partition_key],
+      [cw.last_ts, cw.next_epoch, cw.last_ts, cw.cell_type, cw.scope_key, cw.partition_key],
     );
     db.run("DELETE FROM blob_refs WHERE scope_key = ? AND ref_kind = 'cell' AND ref_id = ?", [
       cw.scope_key,
@@ -365,71 +355,72 @@ const applyCellWrite = (db: SqliteSession, cw: TurnCellWritePlan): void => {
   } else {
     db.run(
       "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, paused_until, retired_at, deleted_at, last_ts) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', NULL, NULL, NULL, ?) ON CONFLICT(cell_type, scope_key, partition_key) DO UPDATE SET schema_ver=excluded.schema_ver, state_epoch=excluded.state_epoch, taint=excluded.taint, json_state=excluded.json_state, status='active', deleted_at=NULL, last_ts=excluded.last_ts",
-      [cw.cell_type, cw.scope_key, cw.partition_key, cw.schema_ver, cw.nextEpoch, cw.nextTaint, cw.nextJsonState ?? "null", cw.lastTs],
+      [cw.cell_type, cw.scope_key, cw.partition_key, cw.schema_ver, cw.next_epoch, cw.next_taint, cw.next_json_state ?? "null", cw.last_ts],
     );
   }
 };
 
 const postStateZstOf = (plan: TurnCommitPlan): Uint8Array | null =>
-  plan.cellWrite !== null && plan.cellWrite.mode === "set" && plan.postStateJson !== null
-    ? zstdCompressBytes(utf8Bytes(plan.postStateJson))
+  plan.cell_write !== null && plan.cell_write.mode === "set" && plan.post_state_json !== null
+    ? zstdCompressBytes(utf8Bytes(plan.post_state_json))
     : null;
 
 export function commitTurnPlan(store: EngineStore, plan: TurnCommitPlan): DispatchCycleResult {
   assertMirrorNotFenced(store);
   return inImmediateTxn(store, (db) => {
     const claimed = db.run("UPDATE signals SET status = ?, leased_until = NULL WHERE id = ? AND status = 'leased'", [
-      plan.terminalStatus,
+      plan.terminal_status,
       plan.signal_id,
     ]);
     if (claimed.changes === 0) return { claimed: 0, committed: 0, failed: 0 };
-    if (plan.cellWrite !== null) applyCellWrite(db, plan.cellWrite);
-    for (const c of plan.cancelMatches) {
+    if (plan.cell_write !== null) applyCellWrite(db, plan.cell_write);
+    for (const c of plan.cancel_matches) {
       db.run(
-        `UPDATE signals SET status = 'cancelled' WHERE scope_key = ? AND ${c.matchKind === "cancel_key" ? "cancel_key" : "corr_id"} = ? AND status = 'queued' AND target >= ? AND target < ?`,
-        [plan.journalRow.scope_key, c.matchValue, plan.cancelTargetPrefix, `${plan.cancelTargetPrefix}\u{10FFFF}`],
+        `UPDATE signals SET status = 'cancelled' WHERE scope_key = ? AND ${c.match_kind === "cancel_key" ? "cancel_key" : "corr_id"} = ? AND status = 'queued' AND target >= ? AND target < ?`,
+        [plan.journal_row.scope_key, c.match_value, plan.cancel_target_prefix, `${plan.cancel_target_prefix}\u{10FFFF}`],
       );
     }
-    for (const child of plan.childSignals) insertSignalInTxn(store, db, child);
-    for (const item of plan.ioOutboxItems) insertIoOutboxRowInTxn(db, item, plan.journalRow.permit_id);
-    detachSignalBlobs(db, plan.journalRow.scope_key, plan.signal_id);
-    const commitSeq = plan.cellWrite !== null ? bumpMutationSeq(db, "state") : null;
+    for (const child of plan.child_signals) insertSignalInTxn(store, db, child);
+    for (const item of plan.io_outbox_items) insertIoOutboxRowInTxn(db, item, plan.journal_row.permit_id);
+    detachSignalBlobs(db, plan.journal_row.scope_key, plan.signal_id);
+    const commitSeq = plan.cell_write !== null ? bumpMutationSeq(db, "state") : null;
     insertJournalInTxn(db, {
-      ...plan.journalRow,
+      ...plan.journal_row,
       commit_seq: commitSeq,
       post_state_zst: postStateZstOf(plan),
     });
-    if (plan.cellWrite === null) bumpMutationSeq(db, "meta");
-    return { claimed: 1, committed: plan.terminalStatus === "committed" ? 1 : 0, failed: plan.terminalStatus === "dlq" ? 1 : 0 };
+    if (plan.cell_write === null) bumpMutationSeq(db, "meta");
+    return { claimed: 1, committed: plan.terminal_status === "committed" ? 1 : 0, failed: plan.terminal_status === "dlq" ? 1 : 0 };
   });
 }
 
 export function commitTurnFaultPlan(store: EngineStore, plan: TurnFaultPlan): DispatchCycleResult {
   return inImmediateTxn(store, (db) => {
     const updated = db.run("UPDATE signals SET status = ?, deliver_at = ?, leased_until = NULL WHERE id = ? AND status = 'leased'", [
-      plan.nextSignalStatus,
-      plan.nextDeliverAt,
+      plan.next_signal_status,
+      plan.next_deliver_at,
       plan.signal_id,
     ]);
     if (updated.changes !== 1) return { claimed: 0, committed: 0, failed: 0 };
-    if (plan.quarantineCell !== null) {
+    if (plan.quarantine_cell !== null) {
       db.run("UPDATE cells SET status = 'quarantined', paused_until = ? WHERE cell_type = ? AND scope_key = ? AND partition_key = ?", [
-        plan.journalRow.ingest_ts,
-        plan.quarantineCell.cell_type,
-        plan.quarantineCell.scope_key,
-        plan.quarantineCell.partition_key,
+        plan.journal_row.ingest_ts,
+        plan.quarantine_cell.cell_type,
+        plan.quarantine_cell.scope_key,
+        plan.quarantine_cell.partition_key,
       ]);
     }
-    if (plan.revokePermitId !== null) {
-      db.run("UPDATE permits SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", [plan.journalRow.ingest_ts, plan.revokePermitId]);
+    if (plan.revoke_permit_id !== null) {
+      db.run("UPDATE permits SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", [plan.journal_row.ingest_ts, plan.revoke_permit_id]);
       db.run("UPDATE signals SET status = 'cancelled_revoked' WHERE (permit_id = ? OR root_id = ?) AND status = 'queued'", [
-        plan.revokePermitId,
-        plan.revokePermitId,
+        plan.revoke_permit_id,
+        plan.revoke_permit_id,
       ]);
     }
-    for (const refundId of plan.refundBudgetPermitIds) db.run("UPDATE permits SET turn_budget = turn_budget + 1 WHERE id = ?", [refundId]);
-    if (plan.nextSignalStatus === "dlq") detachSignalBlobs(db, plan.journalRow.scope_key, plan.signal_id);
-    insertJournalInTxn(db, plan.journalRow);
+    for (const refundId of plan.refund_budget_permit_ids)
+      db.run("UPDATE permits SET turn_budget = turn_budget + 1 WHERE id = ?", [refundId]);
+    if (plan.next_signal_status === "dlq") detachSignalBlobs(db, plan.journal_row.scope_key, plan.signal_id);
+    insertJournalInTxn(db, plan.journal_row);
     bumpMutationSeq(db, "meta");
     return { claimed: 1, committed: 0, failed: 1 };
   });

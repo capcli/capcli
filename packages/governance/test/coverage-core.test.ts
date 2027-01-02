@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { emitContractsDtsCore } from "@capcli/engine";
 import {
   DEFAULT_SYSTEM_BLOBS,
   DEFAULT_SYSTEM_LIMITS,
@@ -10,8 +11,7 @@ import {
 } from "@capcli/protocol";
 import { assertBaseBundleCasCore, assertQueuedApplyQuota, buildApplyDecisionCore, evaluateApplyGateMatrixCore } from "../src/apply.wire.js";
 import { countCodeLoc, externalViewSourceId, isExternalViewSourcePath, parseCellPath } from "../src/bundle.core.js";
-import { emitContractsDtsCore } from "../src/bundle.core.js";
-import { parseLoadResult, parseScenarioOutcomes } from "../src/bundler.wire.js";
+import { parseLoadResult, parseScenarioOutcomes, stripBunBanner } from "../src/bundler.wire.js";
 import { toRegistryCell } from "../src/bundler.wire.js";
 import { analyzeDeltaCore, diffGoldenNamesCore } from "../src/diff.core.js";
 import { classifySchemaChangeCore, classifyViewChangeCore, diffTransitions, setDelta } from "../src/diff.core.js";
@@ -305,5 +305,13 @@ describe("openapi parse core", () => {
     expect(ops[0]?.op_id).toBe("echo");
     expect(() => parseOpenApiJsonCore(spec, ["missing"], "a".repeat(64))).toThrow();
     expect(() => parseOpenApiJsonCore("not json", ["echo"], "a".repeat(64))).toThrow();
+  });
+  test("stripBunBanner strips LF and CRLF banners only at offset zero", () => {
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    expect(dec.decode(stripBunBanner(enc.encode("// @bun\ncode();")))).toBe("code();");
+    expect(dec.decode(stripBunBanner(enc.encode("// @bun\r\ncode();")))).toBe("code();");
+    expect(dec.decode(stripBunBanner(enc.encode("code(); // @bun\n")))).toBe("code(); // @bun\n");
+    expect(dec.decode(stripBunBanner(enc.encode("// @bun")))).toBe("// @bun");
   });
 });

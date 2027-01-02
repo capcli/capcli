@@ -1,3 +1,4 @@
+import { emitContractsDtsCore } from "@capcli/engine";
 import {
   DiagCode,
   type Diagnostic,
@@ -38,7 +39,6 @@ import {
   inferCellRightsCore,
   parseTsSource,
 } from "./ast.core.js";
-import { emitContractsDtsCore } from "./bundle.core.js";
 import { checkExternalViewProvidersCore, checkRegistryGraphDiagsCore } from "./graph.core.js";
 import { buildModuleIndexCore, checkModuleScopeCore, classifyModulePathCore, diagCore } from "./modules.core.js";
 import { collectTypecheckSupportFiles, readDirectoryTsFiles } from "./staging.wire.js";

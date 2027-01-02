@@ -6,9 +6,9 @@ import { CapcliDomainError, DiagCode, type VaultRef } from "@capcli/protocol";
 import { acquireExclusiveFileLock } from "@capcli/runtime";
 import { assertNoVaultLeak, findVaultLeak, redactVaultFormsCore } from "../src/vault.core.js";
 import { createVaultCacheCore } from "../src/vault.core.js";
-import { buildSecretLeakFormsCore, resolveVaultSecrets, writeVaultSecret } from "../src/vault.wire.js";
+import { buildSecretLeakForms, resolveVaultSecrets, writeVaultSecret } from "../src/vault.wire.js";
 
-const formsOf = (...secrets: readonly string[]) => secrets.map(buildSecretLeakFormsCore);
+const formsOf = (...secrets: readonly string[]) => secrets.map(buildSecretLeakForms);
 const vaultCache = createVaultCacheCore();
 const isWin32 = process.platform === "win32";
 
@@ -59,7 +59,7 @@ describe("vault encryption at rest", () => {
       const raw = readFileSync(join(stateDir, "private/vault/api/key"));
       expect(new TextDecoder().decode(raw).includes("super-secret-value-123")).toBe(false);
       expect(new TextDecoder().decode(raw.subarray(0, 8))).toBe("CAPVLT01");
-      expect(resolveVaultSecrets([ref("api/key")], stateDir, {}, vaultCache)["vault://api/key"]).toBe("super-secret-value-123");
+      expect(resolveVaultSecrets([ref("api/key")], stateDir, {}, vaultCache).values["vault://api/key"]).toBe("super-secret-value-123");
       const other = readFileSync(join(stateDir, "private/vault/api/other"));
       writeFileSync(join(stateDir, "private/vault/api/key"), other);
       expect(syncErrorCode(() => resolveVaultSecrets([ref("api/key")], stateDir, {}, vaultCache))).toBe(DiagCode.E_SCHEMA_DRIFT);
@@ -88,7 +88,9 @@ describe("vault encryption at rest", () => {
     mkdirSync(join(stateDir, "private/vault"), { recursive: true });
     writeFileSync(join(stateDir, "private/vault/plain"), "plaintext-secret\n", { mode: 0o600 });
     withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
-      expect(resolveVaultSecrets([ref("plain")], stateDir, { backend: "plaintext" }, vaultCache)["vault://plain"]).toBe("plaintext-secret");
+      expect(resolveVaultSecrets([ref("plain")], stateDir, { backend: "plaintext" }, vaultCache).values["vault://plain"]).toBe(
+        "plaintext-secret",
+      );
       expect(existsSync(join(stateDir, "private/vault/.legacy-plaintext"))).toBe(false);
     });
     withEnv({ CAPCLI_VAULT_KEY: keyB64(5), CAPCLI_VAULT_BACKEND: undefined }, () => {
@@ -105,11 +107,11 @@ describe("vault encryption at rest", () => {
       writeVaultSecret(stateDir, ref("rot"), "rotation-secret-value", { backend: "aes256gcm" }, vaultCache);
     });
     withEnv({ CAPCLI_VAULT_KEY: keyB64(2), CAPCLI_VAULT_KEY_PREVIOUS: keyB64(1), CAPCLI_VAULT_BACKEND: undefined }, () => {
-      expect(resolveVaultSecrets([ref("rot")], stateDir, {}, vaultCache)["vault://rot"]).toBe("rotation-secret-value");
+      expect(resolveVaultSecrets([ref("rot")], stateDir, {}, vaultCache).values["vault://rot"]).toBe("rotation-secret-value");
       writeVaultSecret(stateDir, ref("rot"), "rotated-secret-value", { backend: "aes256gcm" }, vaultCache);
     });
     withEnv({ CAPCLI_VAULT_KEY: keyB64(2), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
-      expect(resolveVaultSecrets([ref("rot")], stateDir, {}, vaultCache)["vault://rot"]).toBe("rotated-secret-value");
+      expect(resolveVaultSecrets([ref("rot")], stateDir, {}, vaultCache).values["vault://rot"]).toBe("rotated-secret-value");
     });
   });
 
@@ -127,9 +129,9 @@ describe("vault encryption at rest", () => {
         chmodSync(keyPath, 0o600);
       }
       writeVaultSecret(stateDir, ref("k"), "key-file-secret-value", {}, vaultCache);
-      expect(resolveVaultSecrets([ref("k")], stateDir, {}, vaultCache)["vault://k"]).toBe("key-file-secret-value");
+      expect(resolveVaultSecrets([ref("k")], stateDir, {}, vaultCache).values["vault://k"]).toBe("key-file-secret-value");
       writeVaultSecret(stateDir, ref("k"), "key-file-secret-v2", {}, vaultCache);
-      expect(resolveVaultSecrets([ref("k")], stateDir, {}, vaultCache)["vault://k"]).toBe("key-file-secret-v2");
+      expect(resolveVaultSecrets([ref("k")], stateDir, {}, vaultCache).values["vault://k"]).toBe("key-file-secret-v2");
     });
   });
 
@@ -145,8 +147,8 @@ describe("vault encryption at rest", () => {
         CAPCLI_VAULT_KEY: undefined,
       },
       () => {
-        expect(resolveVaultSecrets([ref("api/key")], stateDir, {}, vaultCache)["vault://api/key"]).toBe("primary-env-secret");
-        expect(resolveVaultSecrets([ref("api-key")], stateDir, {}, vaultCache)["vault://api-key"]).toBe("dash-env-secret");
+        expect(resolveVaultSecrets([ref("api/key")], stateDir, {}, vaultCache).values["vault://api/key"]).toBe("primary-env-secret");
+        expect(resolveVaultSecrets([ref("api-key")], stateDir, {}, vaultCache).values["vault://api-key"]).toBe("dash-env-secret");
       },
     );
     withEnv({ [primary]: undefined, CAPCLI_SECRET_API_KEY: "ignored-env-secret", CAPCLI_VAULT_KEY: undefined }, () => {
@@ -219,7 +221,7 @@ describe("vault write lock", () => {
       lock.release();
     }
     writeVaultSecret(stateDir, ref("locked"), "locked-secret-value", { backend: "plaintext" }, vaultCache);
-    expect(resolveVaultSecrets([ref("locked")], stateDir, { backend: "plaintext" }, vaultCache)["vault://locked"]).toBe(
+    expect(resolveVaultSecrets([ref("locked")], stateDir, { backend: "plaintext" }, vaultCache).values["vault://locked"]).toBe(
       "locked-secret-value",
     );
   });

@@ -6,7 +6,6 @@ export type {
   CheckpointArg,
   CheckpointFn,
   ContractViewDef,
-  ErasedLifecycle,
   ExtCursor,
   ExtKind,
   ExtensionRunner,

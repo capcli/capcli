@@ -3,17 +3,17 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_SYSTEM_LIMITS, DiagCode, type IoExecutionResult, type ResourceSpec, type SchemaNode } from "@capcli/protocol";
-import { hmacSha256Hex, sha256Hex } from "@capcli/runtime";
+import { hmacSha256Hex } from "@capcli/runtime";
 import type { IoHost } from "../src/driver.types.js";
 import { classifyIoResponse } from "../src/io.core.js";
 import { executeIoOutboxItem, runIoOutboxTick } from "../src/io.wire.js";
 import { findVaultLeak, redactVaultFormsCore } from "../src/vault.core.js";
 import { createVaultCacheCore } from "../src/vault.core.js";
-import { buildSecretLeakFormsCore, resolveAllVaultLeakForms, writeVaultSecret } from "../src/vault.wire.js";
-import { deriveWebhookDedupKeyCore } from "../src/webhook.wire.js";
+import { buildSecretLeakForms, resolveAllVaultLeakForms, writeVaultSecret } from "../src/vault.wire.js";
+import { deriveWebhookDedupKey } from "../src/webhook.wire.js";
 import { handleWebhookIngress } from "../src/webhook.wire.js";
 
-const formsOf = (...secrets: readonly string[]) => secrets.map(buildSecretLeakFormsCore);
+const formsOf = (...secrets: readonly string[]) => secrets.map(buildSecretLeakForms);
 const idSchema: SchemaNode = {
   kind: "object",
   properties: { id: { kind: "primitive", primitive: "string", meta: {} } },
@@ -205,8 +205,8 @@ describe("worker c io regressions", () => {
 
   test("P1-12 unsigned webhook-id rotation cannot bypass dedup and hmac replay window rejects stale", async () => {
     const body = JSON.stringify({ data: { x: 1 } });
-    const first = deriveWebhookDedupKeyCore("probe", { "webhook-id": "evt-a" }, body, sha256Hex, "hmac_sha256");
-    const rotated = deriveWebhookDedupKeyCore("probe", { "webhook-id": "evt-b" }, body, sha256Hex, "hmac_sha256");
+    const first = deriveWebhookDedupKey("probe", { "webhook-id": "evt-a" }, body, "hmac_sha256");
+    const rotated = deriveWebhookDedupKey("probe", { "webhook-id": "evt-b" }, body, "hmac_sha256");
     expect(rotated).toBe(first);
     const secret = "webhook-secret-123456";
     const resource: ResourceSpec = {

@@ -10,7 +10,7 @@ import { resolveWorkerSandboxMode } from "@capcli/engine";
 import { openEngineStore } from "@capcli/engine";
 import { type HydratedBundleVerifier, hydrateBundleArtifacts } from "@capcli/engine";
 import { runColdCellWorker } from "@capcli/engine";
-import { buildSecretLeakFormsCore, findVaultLeak } from "@capcli/io-server";
+import { buildSecretLeakForms, findVaultLeak } from "@capcli/io-server";
 import { CapcliDomainError, DiagCode, type TurnInputEnvelope, canonicalizeJcs } from "@capcli/protocol";
 import { sha256Bytes } from "@capcli/runtime";
 import { generateEd25519KeyPairSync, signEd25519Sync, verifyEd25519Sync } from "@capcli/runtime";
@@ -192,7 +192,7 @@ describe("worker sandbox modes", () => {
         timeoutMs: 5_000,
         maxEgressBytes: 1_048_576,
         vault_scan: async (text: string) => {
-          const hit = findVaultLeak(text, [buildSecretLeakFormsCore(secret)]);
+          const hit = findVaultLeak(text, [buildSecretLeakForms(secret)]);
           return hit === null ? { leaked: false } : { leaked: true, confidence: hit.confidence, kind: hit.kind };
         },
         opts: { sandbox: "cooperative", env: "dev" },

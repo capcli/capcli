@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { DiagCode } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/runtime";
 import { planTurnFaultCore } from "../src/dispatch.core.js";
-import type { SignalRow } from "../src/engine.types.js";
+import type { SignalRow } from "../src/store-rows.types.js";
 
 describe("secret leak fault plan confidence law", () => {
-  test("low confidence neither revokes nor pauses; high does both", () => {
+  test("typed low confidence neither revokes nor pauses; typed high does both; prose is ignored", () => {
     const signal: SignalRow = {
       id: "sig_1",
       target: "cell.go",
@@ -33,27 +33,29 @@ describe("secret leak fault plan confidence law", () => {
       signal,
       error_code: DiagCode.E_SECRET_LEAK,
       culprit: "cell",
-      reason: "vault secret detected in payload (confidence=low kind=raw)",
+      reason: "vault secret detected in payload (confidence=high kind=raw)",
       nowMs: 2_000,
       durationMs: 1,
-      maxAttempts: 3,
-      budgetDebited: true,
+      max_attempts: 3,
+      budget_debited: true,
       hmac: hmacSha256Hex,
+      leak_confidence: "low",
     });
-    expect(lowPlan.revokePermitId).toBe(null);
-    expect(lowPlan.pauseEngineDispatch).toBe(false);
+    expect(lowPlan.revoke_permit_id).toBe(null);
+    expect(lowPlan.pause_engine_dispatch).toBe(false);
     const highPlan = planTurnFaultCore({
       signal,
       error_code: DiagCode.E_SECRET_LEAK,
       culprit: "cell",
-      reason: "vault secret detected in payload (confidence=high kind=hex)",
+      reason: "vault secret detected in payload (confidence=low kind=hex)",
       nowMs: 2_000,
       durationMs: 1,
-      maxAttempts: 3,
-      budgetDebited: true,
+      max_attempts: 3,
+      budget_debited: true,
       hmac: hmacSha256Hex,
+      leak_confidence: "high",
     });
-    expect(highPlan.revokePermitId).toBe("perm_1");
-    expect(highPlan.pauseEngineDispatch).toBe(true);
+    expect(highPlan.revoke_permit_id).toBe("perm_1");
+    expect(highPlan.pause_engine_dispatch).toBe(true);
   });
 });

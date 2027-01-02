@@ -6,12 +6,13 @@ import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCod
 import { matchesMetaTagsCore } from "@capcli/protocol";
 import { hmacSha256Hex, zstdCompressBytes } from "@capcli/runtime";
 import { planTurnCommitCore } from "../src/dispatch.core.js";
-import type { ClaimedTurnContext, EngineStore, JournalInsert, JournalRow, SignalRow } from "../src/engine.types.js";
+import type { ClaimedTurnContext, EngineStore } from "../src/engine.types.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { insertJournalInTxn } from "../src/journal.wire.js";
 import { bundleChangedEntryCore, handleLogSnapshot, handleLogTail } from "../src/log.wire.js";
 import { commitTurnPlan } from "../src/outbox.wire.js";
 import { insertSignalInTxn } from "../src/signal-queue.wire.js";
+import type { JournalInsert, JournalRow, SignalRow } from "../src/store-rows.types.js";
 import { bumpMutationSeq, inImmediateTxn, withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
@@ -49,7 +50,7 @@ const codeOf = (fn: () => unknown): string => {
     return err instanceof CapcliDomainError ? err.diagnostic.code : `RAW:${err instanceof Error ? err.message : String(err)}`;
   }
 };
-const journalRow = (over: Partial<JournalInsert>): JournalInsert => ({
+const journal_row = (over: Partial<JournalInsert>): JournalInsert => ({
   turn_id: "turn_1",
   signal_id: "sig_1",
   corr_id: "corr_1",
@@ -77,7 +78,7 @@ const journalRow = (over: Partial<JournalInsert>): JournalInsert => ({
 const commitCell = (store: EngineStore, over: Partial<JournalInsert>, journalPostState: string | null, cellJsonState?: string): number =>
   inImmediateTxn(store, (db) => {
     const seq = bumpMutationSeq(db, "state");
-    const row = journalRow(over);
+    const row = journal_row(over);
     insertJournalInTxn(db, {
       ...row,
       commit_seq: seq,
@@ -265,7 +266,7 @@ describe("fs-ext taint wall", () => {
       inImmediateTxn(store, (db) => {
         const seq = bumpMutationSeq(db, "state");
         insertJournalInTxn(db, {
-          ...journalRow({}),
+          ...journal_row({}),
           turn_id: `bundle_changed_${seq}`,
           signal_id: "",
           corr_id: "",
@@ -391,7 +392,7 @@ describe("fs-ext secret masking, tombstones, isolation, cursor expiry", () => {
       inImmediateTxn(store, (db) => {
         const seq = bumpMutationSeq(db, "state");
         insertJournalInTxn(db, {
-          ...journalRow({}),
+          ...journal_row({}),
           turn_id: `bundle_changed_${seq}`,
           signal_id: "",
           corr_id: "",
@@ -493,44 +494,44 @@ describe("fs-ext log core helpers", () => {
 });
 
 describe("fs-ext real delete turn tombstone", () => {
-  const turnCtx = (liveEpoch: number): ClaimedTurnContext => ({
+  const turn_ctx = (live_epoch: number): ClaimedTurnContext => ({
     cell_type: "order",
-    cellMode: "partitioned",
+    cell_mode: "partitioned",
     partition_key: "ord_1",
-    cellTaint: "clean",
-    lastTs: 0,
-    preStateJson: null,
-    preStateStatus: null,
-    allowedTransitions: [],
-    permitScopeKey: "tenant_a",
-    permitRights: ["*"],
-    permitRevoked: false,
-    permitPausedUntil: null,
-    permitBudget: 100,
-    permitExpiresAt: null,
-    rootRevoked: false,
-    rootBudget: 100,
-    corrTurnCount: 0,
-    turnBudgetCeiling: null,
-    maxAttempts: 3,
-    wireBytesCeiling: 65_536,
-    fenceSpec: null,
-    liveEpoch,
-    stateSchema: null,
-    inputSchema: null,
-    outboundSchemas: {},
-    ioRequestSchemas: {},
-    requiredRights: [],
-    requireClean: false,
-    signalTaint: "clean",
-    signalScopeKey: "tenant_a",
-    prefetchDefs: [],
-    topicSubscribers: {},
-    partitionedByCell: {},
-    cellSchemaVers: {},
-    vaultRefs: [],
+    cell_taint: "clean",
+    last_ts: 0,
+    pre_state_json: null,
+    pre_state_status: null,
+    allowed_transitions: [],
+    permit_scope_key: "tenant_a",
+    permit_rights: ["*"],
+    permit_revoked: false,
+    permit_paused_until: null,
+    permit_budget: 100,
+    permit_expires_at: null,
+    root_revoked: false,
+    root_budget: 100,
+    corr_turn_count: 0,
+    turn_budget_ceiling: null,
+    max_attempts: 3,
+    wire_bytes_ceiling: 65_536,
+    fence_spec: null,
+    live_epoch,
+    state_schema: null,
+    input_schema: null,
+    outbound_schemas: {},
+    io_request_schemas: {},
+    required_rights: [],
+    require_clean: false,
+    signal_taint: "clean",
+    signal_scope_key: "tenant_a",
+    prefetch_defs: [],
+    topic_subscribers: {},
+    partitioned_by_cell: {},
+    cell_schema_vers: {},
+    vault_refs: [],
   });
-  const runTurn = (store: EngineStore, signal_id: string, mode: "set" | "delete", liveEpoch: number, nowMs: number): void => {
+  const runTurn = (store: EngineStore, signal_id: string, mode: "set" | "delete", live_epoch: number, nowMs: number): void => {
     const signal: SignalRow = {
       id: signal_id,
       target: mode === "set" ? "order:ord_1.create" : "order:ord_1.remove",
@@ -560,12 +561,12 @@ describe("fs-ext real delete turn tombstone", () => {
     });
     const plan = planTurnCommitCore({
       signal,
-      ctx: turnCtx(liveEpoch),
+      ctx: turn_ctx(live_epoch),
       output: {
         effects: [mode === "set" ? { kind: "Mutate", mode: "set", next_state: { n: 1 } } : { kind: "Mutate", mode: "delete" }],
         logs: [],
       },
-      redactedInputJson: "{}",
+      redacted_input_json: "{}",
       redactedPrefetchedJson: null,
       redactedPreStateJson: mode === "set" ? null : canonicalizeJcs({ n: 1 }),
       redactedLogs: [],

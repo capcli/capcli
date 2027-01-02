@@ -112,23 +112,25 @@ const guardBundleDir = <T>(bundleDir: string, fn: () => T): T =>
   );
 
 export function readExportedBundleBytes(bundleDir: string, isValidEntry: (name: string) => boolean): ExportedBundleBytes {
-  return guardBundleDir(bundleDir, () => {
-    if (!lstat(bundleDir).isDirectory) fail(DiagCode.E_CONTRACT_VIOLATION, `bundle dir invalid: ${bundleDir}`, { culprit: "caller" });
-    const rootReal = resolvePath(bundleDir);
-    for (const entry of readDirEntries(rootReal)) {
-      if (!EXPORTED_BUNDLE_ENTRIES.includes(entry.name)) {
-        fail(DiagCode.E_CONTRACT_VIOLATION, `unexpected bundle entry: ${entry.name}`, { culprit: "caller" });
-      }
+  return guardBundleDir(bundleDir, () => readExportedBundleBytesInner(bundleDir, isValidEntry));
+}
+
+function readExportedBundleBytesInner(bundleDir: string, isValidEntry: (name: string) => boolean): ExportedBundleBytes {
+  if (!lstat(bundleDir).isDirectory) fail(DiagCode.E_CONTRACT_VIOLATION, `bundle dir invalid: ${bundleDir}`, { culprit: "caller" });
+  const rootReal = resolvePath(bundleDir);
+  for (const entry of readDirEntries(rootReal)) {
+    if (!EXPORTED_BUNDLE_ENTRIES.includes(entry.name)) {
+      fail(DiagCode.E_CONTRACT_VIOLATION, `unexpected bundle entry: ${entry.name}`, { culprit: "caller" });
     }
-    const files: Record<string, Uint8Array> = {};
-    for (const entry of walkArchiveEntries(rootReal)) {
-      if (!isExportedBundleFilePath(entry.path, isValidEntry)) {
-        fail(DiagCode.E_CONTRACT_VIOLATION, `disallowed bundle entry ${entry.path}`, { culprit: "caller" });
-      }
-      files[entry.path] = entry.bytes;
+  }
+  const files: Record<string, Uint8Array> = {};
+  for (const entry of walkArchiveEntries(rootReal)) {
+    if (!isExportedBundleFilePath(entry.path, isValidEntry)) {
+      fail(DiagCode.E_CONTRACT_VIOLATION, `disallowed bundle entry ${entry.path}`, { culprit: "caller" });
     }
-    return { rootReal, files };
-  });
+    files[entry.path] = entry.bytes;
+  }
+  return { rootReal, files };
 }
 
 const readRequiredBundleFile = (files: Readonly<Record<string, Uint8Array>>, name: string, rootReal: string): Uint8Array => {
@@ -143,7 +145,7 @@ export function readExportedBundleDir(
   opts: { readonly state_dir: string; readonly runtimeEnv: RuntimeEnv },
 ): SignedStagedBundle {
   return guardBundleDir(bundleDir, () => {
-    const { rootReal, files } = readExportedBundleBytes(bundleDir, isValidEntry);
+    const { rootReal, files } = readExportedBundleBytesInner(bundleDir, isValidEntry);
     const registryBytes = readRequiredBundleFile(files, "registry.json", rootReal);
     readRequiredBundleFile(files, "contracts.d.ts", rootReal);
     const registryHead = parseJsonValue(decodeUtf8(registryBytes));

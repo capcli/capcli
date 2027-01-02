@@ -2,12 +2,11 @@ import {
   BUNDLE_SIG_FILENAME,
   type SignedStagedBundle,
   assertUnsignedBundleAllowedFromEnv,
+  emitContractsDtsCore,
   loadStagedBundle,
   readBundleSigText,
-  resolveBundleTrust,
   signStagedBundle,
   stateDirFromBundlesDir,
-  verifyBundleFiles,
   verifyStagedBundleSignature,
 } from "@capcli/engine";
 import {
@@ -56,7 +55,6 @@ import {
   collectVaultRefsCore,
   emitRegistryJsonCore,
 } from "./bundle.core.js";
-import { emitContractsDtsCore } from "./bundle.core.js";
 import {
   type LoadedCellDescriptor,
   type LoadedExternalViewsCore,
@@ -158,40 +156,12 @@ export const writeContractsDts = (destFile: string, contracts_dts: string): void
 export const promotePublicSdkContracts = (bundlesDir: string, contracts_dts: string): void =>
   writeContractsDts(joinPath(parentDir(bundlesDir), "sdk", "contracts.d.ts"), contracts_dts);
 
-export function readBundleDirFiles(bundle_dir: string): Readonly<Record<string, Uint8Array>> {
-  const out: Record<string, Uint8Array> = {};
-  for (const entry of walkArchiveEntries(bundle_dir)) out[entry.path] = entry.bytes;
-  return out;
-}
-
 function writeBundleSig(bundle_dir: string, sigJson: string): void {
   writeAtomicBytes(joinPath(bundle_dir, BUNDLE_SIG_FILENAME), utf8Bytes(sigJson), { mode: PUBLIC_FILE_MODE });
 }
 
 export function stageArchiveToDir(archive: SourceArchive): string {
   return stageSourceArchive(normalizeArchiveEntries(archive.entries), resolveRepoPackagesDir());
-}
-
-export function verifyHydratedBundleDir(
-  bundlesDir: string,
-  bundleSha: string,
-  registryText: string,
-  contracts_dts: string,
-  vault_refs: readonly VaultRef[],
-  runtimeEnv: RuntimeEnv,
-): void {
-  const dir = joinPath(bundlesDir, bundleSha);
-  const files = {
-    ...readBundleDirFiles(dir),
-    "registry.json": utf8Bytes(registryText),
-    "contracts.d.ts": utf8Bytes(contracts_dts),
-    "vault_refs.json": utf8Bytes(canonicalizeJcs(vault_refs)),
-  };
-  const stateDir = stateDirFromBundlesDir(bundlesDir);
-  verifyBundleFiles(
-    { bundle_sha256: bundleSha, files, sig_text: readBundleSigText(dir) },
-    resolveBundleTrust(stateDir, "hydrate", runtimeEnv),
-  );
 }
 
 export function materializeStagedBundle(bundlesDir: string, staged: SignedStagedBundle, runtimeEnv: RuntimeEnv): SignedStagedBundle {

@@ -34,7 +34,7 @@ import {
   validateUpTls,
   wireStr,
 } from "@capcli/protocol";
-import type { TransportInvocationInput } from "@dyffr/contracts";
+import type { AxisFlags, TransportInvocationInput } from "@dyffr/contracts";
 import type { ArgvAction, ClientInvocation, McpHttpAddr, RpcTlsFlagOptions } from "./client.types.js";
 
 export interface ParseArgvOptions {
@@ -404,6 +404,33 @@ const cliOnlyKeysOf = (verb: CapcliVerb): Set<string> =>
     ...(LOCAL_BIND_KEYS[verb] ?? []),
   ]);
 
+export function axisFlagsOfWireCore(wire: JcsObject, format?: OutputFormat): AxisFlags {
+  const axis = axisFlagFieldsCore(wire);
+  return {
+    ...(axis.format !== undefined ? { format: axis.format } : format !== undefined ? { format } : {}),
+    ...(axis.since !== undefined ? { since: axis.since } : {}),
+    ...(axis.have !== undefined ? { have: axis.have } : {}),
+    ...(axis.repair !== undefined ? { repair: axis.repair } : {}),
+    ...(axis.fields !== undefined ? { fields: axis.fields } : {}),
+    ...(axis.budget !== undefined ? { budget: axis.budget } : {}),
+    ...(axis.after !== undefined ? { after: axis.after } : {}),
+    ...(axis.if_state !== undefined ? { ifState: axis.if_state } : {}),
+  };
+}
+
+export function wireSyncOfAxisCore(axis: AxisFlags): Record<string, JcsValue> {
+  const wire: Record<string, JcsValue> = {};
+  if (axis.format !== undefined) wire["format"] = axis.format;
+  if (axis.since !== undefined) wire["since"] = axis.since;
+  if (axis.have !== undefined) wire["have"] = axis.have;
+  if (axis.repair !== undefined) wire["repair"] = axis.repair;
+  if (axis.fields !== undefined) wire["fields"] = [...axis.fields];
+  if (axis.budget !== undefined) wire["budget"] = axis.budget;
+  if (axis.after !== undefined) wire["after"] = axis.after;
+  if (axis.ifState !== undefined) wire["if_state"] = axis.ifState;
+  return wire;
+}
+
 export function transportInputOf(
   verb: CapcliVerb,
   wire_args: Readonly<Record<string, JcsValue>>,
@@ -421,7 +448,7 @@ export function transportInputOf(
   return {
     command: verb,
     args,
-    sync: { ...(format !== undefined ? { format } : {}), ...axisFlagFieldsCore(wire_args) },
+    sync: axisFlagsOfWireCore(wire_args, format),
     traceId: "",
     headers,
   };
@@ -457,16 +484,7 @@ function validateVerbArgs(verb: CapcliVerb, wire: JcsObject, headers: Readonly<R
 export function validateInvocation(invocation: ClientInvocation): void {
   const { transport } = invocation;
   if (invocation.verb === "up") validateUpTls({ ...transport.args, ...invocation.cli_args });
-  const sync: Record<string, JcsValue> = {
-    ...(transport.sync.format !== undefined ? { format: transport.sync.format } : {}),
-    ...(transport.sync.since !== undefined ? { since: transport.sync.since } : {}),
-    ...(transport.sync.have !== undefined ? { have: transport.sync.have } : {}),
-    ...(transport.sync.repair !== undefined ? { repair: transport.sync.repair } : {}),
-    ...(transport.sync.fields !== undefined ? { fields: [...transport.sync.fields] } : {}),
-    ...(transport.sync.budget !== undefined ? { budget: transport.sync.budget } : {}),
-    ...(transport.sync.after !== undefined ? { after: transport.sync.after } : {}),
-    ...(transport.sync.ifState !== undefined ? { if_state: transport.sync.ifState } : {}),
-  };
+  const sync: Record<string, JcsValue> = wireSyncOfAxisCore(transport.sync);
   validateTransportArgs(invocation.verb, { args: transport.args, headers: transport.headers, sync });
 }
 

@@ -333,11 +333,11 @@ export function createMemoryWireTransport(options: MemoryTransportOptions = {}):
   return Object.freeze(transport);
 }
 
-export async function testExtension(spec: ExtensionSpec<string, unknown>, options: TestExtensionOptions = {}): Promise<ExtensionHarness> {
+export async function testExtension(spec: ExtensionSpec<string>, options: TestExtensionOptions = {}): Promise<ExtensionHarness> {
   const transport = options.transport ?? createMemoryWireTransport({ manual_sleep: options.manual_sleep });
   const poisonSeqs = new Set<number>();
   let checkpoints = 0;
-  const wrapped: ExtensionSpec<string, unknown> = {
+  const wrapped: ExtensionSpec<string> = {
     ...spec,
     lifecycle: {
       ...spec.lifecycle,

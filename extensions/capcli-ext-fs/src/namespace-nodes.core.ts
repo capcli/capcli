@@ -1,12 +1,13 @@
 import { cmpLex, decodeUtf8, fromEntries, utf8Bytes } from "@capcli/protocol";
 import type { BundleCellSchema, BundleViewSchema, SchemaNode } from "@capcli/protocol";
 import { NFS3ERR_STALE, fsStatusError } from "./errno.core.js";
+import type { FsDiagCode } from "./errno.core.js";
 import type { IndexRow } from "./index-state.wire.js";
 import type { MountConfig } from "./mount-config.core.js";
 
 export interface LastError {
   readonly seq: number;
-  readonly code: string;
+  readonly code: FsDiagCode;
   readonly exit_code: number;
   readonly path: string;
   readonly remedy: string;

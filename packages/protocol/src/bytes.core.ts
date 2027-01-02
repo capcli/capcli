@@ -1,3 +1,5 @@
+import { contractFail } from "./diagnostics.core.js";
+
 export function concatBytes(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
   const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
   const out = new Uint8Array(total);
@@ -29,6 +31,32 @@ function encodeTriplet(bytes: Uint8Array, index: number): string {
 export function encodeBase64Pure(bytes: Uint8Array): string {
   let out = "";
   for (let i = 0; i < bytes.byteLength; i += 3) out += encodeTriplet(bytes, i);
+  return out;
+}
+
+export function decodeBase64Pure(encoded: string): Uint8Array<ArrayBuffer> {
+  if (encoded.length % 4 !== 0) contractFail("value is not valid base64");
+  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
+  const bodyLength = encoded.length - padding;
+  const out = new Uint8Array((encoded.length / 4) * 3 - padding);
+  let written = 0;
+  for (let i = 0; i < encoded.length; i += 4) {
+    let acc = 0;
+    for (let j = 0; j < 4; j += 1) {
+      const ch = encoded[i + j] ?? "";
+      if (i + j >= bodyLength) {
+        if (ch !== "=") contractFail("value is not valid base64");
+        acc <<= 6;
+        continue;
+      }
+      const value = B64_ALPHABET.indexOf(ch);
+      if (value === -1) contractFail("value is not valid base64");
+      acc = (acc << 6) | value;
+    }
+    if (written < out.length) out[written++] = (acc >> 16) & 0xff;
+    if (written < out.length) out[written++] = (acc >> 8) & 0xff;
+    if (written < out.length) out[written++] = acc & 0xff;
+  }
   return out;
 }
 

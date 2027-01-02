@@ -142,7 +142,7 @@ describe("HMAC idempotency vectors", () => {
     const ctx = buildClaimedTurnContextCore(
       signal,
       null,
-      { cell: null, permit: null, rootPermit: null, corrTurnCount: 0, registryJson: null },
+      { cell: null, permit: null, root_permit: null, corr_turn_count: 0, registry_json: null },
       { max_attempts: 3, max_call_egress_bytes: 65_536 },
     );
     const plan = planTurnCommitCore({
@@ -152,7 +152,7 @@ describe("HMAC idempotency vectors", () => {
         effects: [{ kind: "Io", resource_id: "r1", op: "charge", request: { amount: 1 }, reply_to: "order.paid" }],
         logs: [],
       },
-      redactedInputJson: "{}",
+      redacted_input_json: "{}",
       redactedPrefetchedJson: null,
       redactedPreStateJson: null,
       redactedLogs: [],
@@ -160,7 +160,7 @@ describe("HMAC idempotency vectors", () => {
       durationMs: 1,
       hmac: hmacSha256Hex,
     });
-    const item = plan.ioOutboxItems[0];
+    const item = plan.io_outbox_items[0];
     if (item === undefined) throw new Error("io item missing");
     expect(item.idempotency_key).toBe(deriveIoIdempotencyKey("perm_1", item.id, hmacSha256Hex));
     expect(item.idempotency_key).not.toBe(item.id);

@@ -24,7 +24,9 @@ import {
   decodeStruct,
   fromEntries,
   isArrayOf,
+  isCellRightCore,
   isJcsObject,
+  isRequireRightCore,
   objectEntries,
   pickOneOf,
 } from "@capcli/protocol";
@@ -57,7 +59,7 @@ interface CellState {
   readonly rights: readonly string[];
   readonly concurrency?: CellConcurrency;
   readonly hasState: boolean;
-  readonly stateSchema: SchemaNode | null;
+  readonly state_schema: SchemaNode | null;
   readonly indexes: readonly (string | readonly string[])[];
   readonly stateUpcasts: readonly UpcastStep[];
   readonly prefetch?: Readonly<Record<string, PrefetchBindingSpec>>;
@@ -101,22 +103,19 @@ export const normalizePrefetch = (views: unknown, label: string): Readonly<Recor
   );
 };
 
-const RIGHT_RE = /^(emit|io|view):[A-Za-z0-9_*-]+(\.[A-Za-z0-9_*-]+)*$/;
-const REQUIRE_RIGHT_RE = /^(approve|emit|io|view):[A-Za-z0-9_-]+(\.[A-Za-z0-9_*-]+)*$/;
-
 export const normalizeRights = (rights: unknown): readonly string[] => {
   if (!isArrayOf(rights)) return contractFail("rights must be an array");
   return Object.freeze([
     ...new Set(
       rights.map((r) =>
-        typeof r === "string" && RIGHT_RE.test(r) ? r : contractFail(`invalid cell right ${String(r)}; expected emit:|io:|view:<target>`),
+        typeof r === "string" && isCellRightCore(r) ? r : contractFail(`invalid cell right ${String(r)}; expected emit:|io:|view:<target>`),
       ),
     ),
   ]);
 };
 
 const normalizeRequireRight = (right: unknown, label: string): string =>
-  typeof right === "string" && REQUIRE_RIGHT_RE.test(right)
+  typeof right === "string" && isRequireRightCore(right)
     ? right
     : contractFail(`invalid require_right ${label}: ${String(right)}; expected approve:|emit:|io:|view:<target>`);
 
@@ -318,7 +317,7 @@ const assertPartitionKeySatisfied = (id: string, state: CellState): void => {
   if (state.concurrency?.mode !== "partitioned") return;
   const key = state.concurrency.partition_by;
   const schemas: readonly (SchemaNode | null)[] = [
-    state.stateSchema,
+    state.state_schema,
     ...Object.values(state.messages ?? {}).map((m) => m.schema),
     ...Object.values(state.subscribes ?? {}).map((m) => m.schema),
   ];
@@ -343,7 +342,7 @@ const buildCellManifest = (id: string, state: CellState, schema_ver: number): Ce
     concurrency: state.concurrency ?? Object.freeze({ mode: "stateless" }),
     retired: state.retired,
     indexes: state.indexes,
-    state_schema: state.stateSchema,
+    state_schema: state.state_schema,
     required_rights: state.rights,
     limits: state.limits,
     messages: state.messages ?? Object.freeze({}),
@@ -386,7 +385,7 @@ const emptyCell = (): CellState => ({
   limits: Object.freeze({}),
   rights: Object.freeze([]),
   hasState: false,
-  stateSchema: null,
+  state_schema: null,
   indexes: Object.freeze([]),
   stateUpcasts: Object.freeze([]),
   signalUpcasts: new Map(),
@@ -498,7 +497,7 @@ const cellMethods =
       next({
         concurrency: once(state.concurrency, "mode", Object.freeze({ mode: "stateless" as const })),
         hasState: true,
-        stateSchema: null,
+        state_schema: null,
       }),
     singleton: () => next({ concurrency: once(state.concurrency, "mode", Object.freeze({ mode: "singleton" as const })) }),
     state: (schema: unknown, configure?: unknown) => {
@@ -510,7 +509,7 @@ const cellMethods =
       const returned: unknown = configure !== undefined ? configure(init) : init;
       const entry = stateCfgEntryOf(returned);
       if (entry === undefined || entry.owner !== cfgOwner) return contractFail("invalid StateConfigBuilder returned");
-      return next({ hasState: true, stateSchema: schema.node, indexes: entry.cfg.indexes, stateUpcasts: entry.cfg.upcasts });
+      return next({ hasState: true, state_schema: schema.node, indexes: entry.cfg.indexes, stateUpcasts: entry.cfg.upcasts });
     },
     prefetch: (views: unknown) =>
       state.hasState ? next({ prefetch: normalizePrefetch(views, id) }) : contractFail("call .state() before .prefetch()"),

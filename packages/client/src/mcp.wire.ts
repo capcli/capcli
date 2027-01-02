@@ -21,14 +21,12 @@ import {
   decodeStruct,
   decodeUtf8Lossy,
   httpRequireBearer,
-  isArrayOf,
   isJcsObject,
   parseJcs,
   resolveCommandSpec,
   suggestionSuffix,
   toErrorPayload,
   validateMcpArgsCore,
-  wireStr,
 } from "@capcli/protocol";
 import {
   formatJsonHttpResponse,
@@ -41,6 +39,7 @@ import {
 } from "@capcli/runtime";
 import type { AxisFlags, TransportInvocationInput, TransportProgressEvent } from "@dyffr/contracts";
 import { HELP_ENV_LINES, helpPageJsonCore, pageHelpTextCore, renderHelpTextCore } from "./cli-help.core.js";
+import { axisFlagsOfWireCore } from "./cli-parse.core.js";
 import type { McpHttpOptions, McpHttpServerHandle, ServeMcpOptions } from "./client.types.js";
 
 interface PreparedMcpCall {
@@ -95,18 +94,8 @@ export function prepareMcpToolCall(cmd: TransportCommandSpec, raw_args: JcsObjec
   const verb = resolveCommandSpec(cmd.name)?.verb;
   if (verb === undefined) throw contractError(`unknown tool ${JSON.stringify(cmd.name)}`);
   const { args, sync } = validateMcpArgsCore(verb, cmd.arg_keys, cmd.kind, raw_args);
-  const format: OutputFormat = sync["format"] === "json" || sync["format"] === "human" ? sync["format"] : "compact";
-  const fields_raw = sync["fields"];
-  const axis: AxisFlags = {
-    format,
-    ...(wireStr(sync, "since") !== undefined ? { since: wireStr(sync, "since") } : {}),
-    ...(wireStr(sync, "have") !== undefined ? { have: wireStr(sync, "have") } : {}),
-    ...(wireStr(sync, "repair") !== undefined ? { repair: wireStr(sync, "repair") } : {}),
-    ...(isArrayOf<JcsValue>(fields_raw) ? { fields: fields_raw.filter((f): f is string => typeof f === "string") } : {}),
-    ...(typeof sync["budget"] === "number" ? { budget: sync["budget"] } : {}),
-    ...(wireStr(sync, "after") !== undefined ? { after: wireStr(sync, "after") } : {}),
-    ...(wireStr(sync, "ifState") !== undefined ? { ifState: wireStr(sync, "ifState") } : {}),
-  };
+  const axis: AxisFlags = axisFlagsOfWireCore(sync, "compact");
+  const format: OutputFormat = axis.format ?? "compact";
   return { args, sync: axis, format, help: args["help"] === true };
 }
 

@@ -2,7 +2,6 @@ import {
   type EngineStore,
   type JournalRow,
   inspectPermitRow,
-  matchPermitRightCore,
   narrowScopeKey,
   readActiveRegistry,
   readAmbiguousIoCountsByResource,
@@ -21,7 +20,9 @@ import {
   type JcsObject,
   type RegistryJson,
   type SurfacePresentation,
+  matchPermitRightCore,
   parseDurationMsCore,
+  stripUndefined,
 } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
 import type { AxisFlags } from "@dyffr/contracts";
@@ -36,7 +37,7 @@ import {
   resolveInspectTargetCore,
   resolveStaticInspectTargetCore,
 } from "./inspect.core.js";
-import { assertInspectFlagApplicabilityCore, fail, normalizeTurnsLimitCore, toJcsObjectCore } from "./policy.core.js";
+import { assertInspectFlagApplicabilityCore, fail, normalizeTurnsLimitCore } from "./policy.core.js";
 import { summarizeCoverage } from "./projection.core.js";
 import { toCoveragePermit } from "./projection.wire.js";
 import type { CoveragePermitInput, InspectProjectionDispatch } from "./surface.types.js";
@@ -69,7 +70,7 @@ function inspectResultDispatch<T extends Partial<Record<keyof T, unknown>>>(
       ok: true,
       verb: "inspect",
       state_modified: false,
-      data: toJcsObjectCore(value),
+      data: stripUndefined(value),
       ...(presentation !== undefined ? { presentation } : {}),
       next_command,
     },
@@ -107,10 +108,10 @@ function dispatchCellInspect(input: {
   readonly registry: RegistryJson | null;
   readonly auth: AuthenticatedPermit;
   readonly cellId: string;
-  readonly scopeKey: string;
+  readonly scope_key: string;
   readonly opts: InspectCommandOptions;
 }): InspectProjectionDispatch {
-  const { store, registry, auth, cellId, scopeKey, opts } = input;
+  const { store, registry, auth, cellId, scope_key: scopeKey, opts } = input;
   if (registry === null)
     fail(DiagCode.E_NEEDS_INPUT, `no active bundle for inspect ${cellId}; run capcli verify && capcli apply`, { culprit: "caller" });
   assertInspectRight(auth, `view:${cellId}`);
@@ -264,6 +265,6 @@ export function runInspectTargetProjection(
     case "corr":
       return dispatchCorrInspect(registry, auth, resolved.corrId, corrRows, corrSignals);
     case "cell":
-      return dispatchCellInspect({ store, registry, auth, cellId: resolved.cellId, scopeKey, opts });
+      return dispatchCellInspect({ store, registry, auth, cellId: resolved.cellId, scope_key: scopeKey, opts });
   }
 }

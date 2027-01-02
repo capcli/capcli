@@ -2,9 +2,8 @@ export { BANNED_FLAGS, CLI_COMBO_RULES, CLI_COMMAND_SPECS, CLI_FLAG_SPECS, CLI_S
 export { DATA_SUBCOMMANDS, LIFECYCLE_VERBS, PERMIT_SUBCOMMANDS, TRANSPORT_CAPABILITIES, VIEW_SYNC_FLAGS } from "./cli-spec.core.js";
 export { acceptedFlagsForVerb, findCliFlagSpec, isOutputFormat, parsedCommandOfWireCore, positionalKeysForCore } from "./cli-spec.core.js";
 export { resolveCommandSpec, specAppliesToVerb, specForWireKeyCore, universalFlagAllowed, wireStr } from "./cli-spec.core.js";
-export type { EffectiveTtyInput, OutFileRequestShape } from "./cli-validate.core.js";
-export { assertCliComboRules, axisFlagFieldsCore, bannedFlagsInText, coerceCliFlagValueCore } from "./cli-validate.core.js";
-export { hasRequestedOutFileCore, parseDurationMsCore, resolveEffectiveTty, resolveEmitPositionals } from "./cli-validate.core.js";
+export { assertCliComboRules, bannedFlagsInText, coerceCliFlagValueCore } from "./cli-validate.core.js";
+export { resolveEmitPositionals } from "./cli-validate.core.js";
 export { validateCliFlagValueCore, validateUpTls, validateVerbArgs } from "./cli-validate.core.js";
 export type { ApplyCommandOptions, AxisFlagFields, CapcliLifecycleVerb, CapcliTransportVerb, CapcliVerb } from "./cli.types.js";
 export type { CapsCellEntry, CapsCoverage, CapsModuleEntry, CapsResourceEntry, CapsResult, CliComboRule } from "./cli.types.js";
@@ -18,7 +17,7 @@ export type { SharedCommandOptions, StatusCommandOptions, SurfacePresentation, T
 export type { TransportCommandSpec, UpCommandOptions, VerbFailure, VerbResult, VerifyCommandOptions } from "./cli.types.js";
 export type { VerifyPresentation } from "./cli.types.js";
 export type { Utf8StreamDecoder } from "./bytes.core.js";
-export { concatBytes, createUtf8StreamDecoder, decodeUtf8, decodeUtf8Lossy, encodeBase64Pure } from "./bytes.core.js";
+export { concatBytes, createUtf8StreamDecoder, decodeBase64Pure, decodeUtf8, decodeUtf8Lossy, encodeBase64Pure } from "./bytes.core.js";
 export { hexOfBytesCore, readU32BeCore, readU32LeCore, utf8Bytes, writeU32BeCore, writeU32LeCore } from "./bytes.core.js";
 export { buildViewSpecCore, getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core.js";
 export { getDotPath, normalizeDotPath, pickJsonField } from "./dot-path.core.js";
@@ -26,25 +25,24 @@ export { daysFromCivilCore, floorDivCore, isLeapYearCore, parseHttpDateMsCore } 
 export { assertStrictJcs, canonicalizeJcs, computeViewResultHashCore, isValidJcsValueCore } from "./jcs.core.js";
 export { parseJcs, parseJcsObjectCore, parseJcsTrusted, stripUndefined, toJcsValue } from "./jcs.core.js";
 export { assertBlobMimeMatches } from "./mime.core.js";
-export type { ModuleEntityKind, ModuleResolution } from "./module.core.js";
-export { resolveModuleFieldsCore } from "./module.core.js";
-export type { PatchPhase } from "./record.core.js";
+export type { ModuleEntityKind, ModuleResolution, PrivateModuleTargetInput } from "./module.core.js";
+export { ENTITY_VISIBILITIES, MODULE_SOURCE_DIRS, assertModulePrefixCore, isModuleIdCore } from "./module.core.js";
+export { isModuleIdQualifiedCore, isModuleSourcePath, isPrivateModuleTargetCore, isSnakeNameCore } from "./module.core.js";
+export { qualifiedModuleOfCore, qualifiedModuleOwnerCore, resolveModuleFieldsCore } from "./module.core.js";
 export { cmpLex, fromEntries, hasOwn, isArrayOf, isJcsObject, mapRecordValuesCore } from "./record.core.js";
 export { objectEntries, objectValues, pickOneOf, propertyValueCore, sortRecord, sortRecordEntries, unknownArrayOf } from "./record.core.js";
 export { deriveIoIdempotencyKey, deriveTurnUuid, hmacSha256HexPure, sha256BytesHexPure, sha256HexPure } from "./sha256.core.js";
-export type { PrivateModuleTargetInput } from "./constants.core.js";
 export { ARCHIVE_LIMITS, ARCHIVE_MODES, AUTH_TYPES, AWAITING_APPROVAL_STATUS, CAPCLI_VERSION, CELL_STATUSES } from "./constants.core.js";
 export { CHANGE_CLASSES, CRLF_RE, DAY_MS, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DELIVERY_MODES } from "./constants.core.js";
-export { EFFECT_KINDS, ENTITY_ID_RE, ENTITY_VISIBILITIES, FIELD_PATH_RE, FROZEN_LIMITS, HTTP_METHODS } from "./constants.core.js";
+export { EFFECT_KINDS, ENTITY_ID_RE, FIELD_PATH_RE, FROZEN_LIMITS, HTTP_METHODS } from "./constants.core.js";
 export { INIT_PROFILES, IO_OUTBOX_STATUSES, JOURNAL_OUTCOMES, MAX_BUDGET_TOKENS, MAX_LIMIT_ROWS } from "./constants.core.js";
-export { MAX_TURN_BUDGET, MODULE_SOURCE_DIRS, OUTPUT_FORMATS, PENDING_APPLY_STATUSES, PRINCIPALS } from "./constants.core.js";
+export { MAX_TURN_BUDGET, OUTPUT_FORMATS, PENDING_APPLY_STATUSES, PRINCIPALS } from "./constants.core.js";
 export { RESERVED_VIEW_PARAMS, RUNTIME_ENVS, SHA256_HEX_RE, SIGNAL_PRIORITIES, SIGNAL_STATUSES, SIM_MODES } from "./constants.core.js";
 export { SKILL_MD_FILE, SNAPSHOT_ID_RE, SYSTEM_MANIFEST_VERSION, TAINT_VALUES, TOKEN_CAGE, TOPIC_RE } from "./constants.core.js";
 export { TOPOLOGY_MODES, TRANSPORT_HEADERS, WEBHOOK_ALLOW_PLAINTEXT_ENV, WEBHOOK_SCHEMES, assertEntityId } from "./constants.core.js";
-export { assertFieldPath, assertModulePrefixCore, assertSafeId, assertSha256Hex, assertSnapshotId } from "./constants.core.js";
-export { assertTokenCage, assertVaultRef, didYouMean, editDistance, estimateTokenCountCore, hasCtrlChar } from "./constants.core.js";
-export { isEndpointRef, isModuleIdCore, isModuleIdQualifiedCore, isPrivateModuleTargetCore, isVaultRef } from "./constants.core.js";
-export { isModuleSourcePath, suggestionSuffix } from "./constants.core.js";
+export { assertFieldPath, assertSha256Hex, assertSnapshotId } from "./constants.core.js";
+export { assertVaultRef, hasCtrlChar } from "./constants.core.js";
+export { isEndpointRef, isVaultRef } from "./constants.core.js";
 export type { DecodeFail, DecodeOpts, StructFieldSpec, StructOf, StructSpec } from "./decode.core.js";
 export { assertClosedKeys, assertJcsObject, assertJsonText, assertNoDuplicateJsonKeys, decodePrecondition } from "./decode.core.js";
 export { decodeStruct, decodeViewFence, decodeViewFenceWindow, normalizeIoReplyCore, optField } from "./decode.core.js";
@@ -63,13 +61,14 @@ export {
   ignoreEnoentCore,
 } from "./diagnostics.core.js";
 export { enoentOrUndefinedCore, ioAmbiguousError, ioUpstreamError, ioUpstreamRetryableError } from "./diagnostics.core.js";
-export { isCursorExpiredCore, isDomainErrorLike, isEnoent } from "./diagnostics.core.js";
+export { didYouMean, editDistance, isCursorExpiredCore, isDomainErrorLike, isEnoent, suggestionSuffix } from "./diagnostics.core.js";
 export { isTxnTimeoutError, mirrorChunkMissingError, needsInputError, rethrowDomainOrError, txnTimeoutError } from "./diagnostics.core.js";
+export { SecretLeakError, leakConfidenceOfErrorCore, leakKindOfErrorCore } from "./diagnostics.core.js";
 export { vaultLeakDetectedError, vaultScanUnavailableError } from "./diagnostics.core.js";
 export type { AdmissionEmitInput, AdmissionEmitResult, AppliedBundleInput, AttentionSnapshot, BlobRefInput } from "./engine.types.js";
 export type { BlobRow, BuiltCellModule, BundleRow, CellAwaitIoOptions, CellAwaitSendOptions, CellConcurrency } from "./engine.types.js";
 export type { CellContext, CellFixtureTurn, CellIoOperationShape, CellLimits, CellManifest, CellMessageManifest } from "./engine.types.js";
-export type { CellMode, CellNoTimeoutSpec, CellRepairResult, CellRight, CellSendOptions, CellStateUpgrade } from "./engine.types.js";
+export type { CellMode, CellNoTimeoutSpec, CellRepairResult, CellSendOptions, CellStateUpgrade } from "./engine.types.js";
 export type { CellStatus, CellSubscribeManifest, CellTimeoutSpec, CellTurnHandlerArgs, CellViewSlot } from "./engine.types.js";
 export type { DispatchCycleResult, EffectLike, EngineStoreHandle, EntityVisibility, ExpectedEffectSpec } from "./engine.types.js";
 export type { FullCutoverCommitInput, HttpTransportResponse, IoExecutionResult, IoOutboxQuotaRecord } from "./engine.types.js";
@@ -83,38 +82,58 @@ export type { ToErrorPayloadOpts, WaitFailureProjection } from "./errors.core.js
 export { buildDivergenceConflict, buildTransportOkResult, classifyErrorInstance, decodeRpcErrorPayload } from "./errors.core.js";
 export { errorOfRpcPayload, findDiagnosticCode, formatErrLineCore, getDiagnosticExitCode, isDiagnosticCode } from "./errors.core.js";
 export { mapTransportFailure, mapWaitFailure, toErrorPayload } from "./errors.core.js";
+export type { CellRight, IpcRight, RequireRight } from "./gate.core.js";
+export { grantNamespaceWildcardModuleCore, hasNamespaceWildcardCore, isCellRightCore } from "./gate.core.js";
+export { isGrantRightCore, isKernelRightCore, isRequireRightCore, matchPermitRightCore } from "./gate.core.js";
+export { rankApprovalGateMessage } from "./gate.core.js";
 export { decodeChangefeedEntry, decodeChangefeedRowEntry, decodeIpcRequest, decodeIpcResponse } from "./ipc-codec.core.js";
-export { decodeServerHealthCore, outboxCompleteRequestCore, quotaRecordOfLeaseCore, serverHealthOfRawCore } from "./ipc-codec.core.js";
+export {
+  IO_REQUEST_SPEC,
+  decodeServerHealthCore,
+  outboxCompleteRequestCore,
+  quotaRecordOfLeaseCore,
+  serverHealthOfRawCore,
+} from "./ipc-codec.core.js";
 export type { IpcFrameDecode, IpcFramesDecode } from "./ipc-frame.core.js";
 export { IPC_METHODS, STATE_EPOCH_SEMANTICS, decodeIpcFrame, decodeIpcFrames } from "./ipc-frame.core.js";
 export { decodeIpcRequestFrame, decodeIpcResponseFrame, encodeIpcFrame } from "./ipc-frame.core.js";
-export { CELL_HANDLERS_SPEC, CELL_IDENTITY_SPEC, EXTERNAL_VIEW_TAINT_POLICIES, STARTER_CONTRACTS_DTS } from "./manifest.core.js";
-export { decodeCellConcurrencyCore, decodeCellFixtureCore, decodeCellFixturesCore, decodeCellManifestCore } from "./manifest.core.js";
-export { decodeCellMessageCore, decodeCellSchemaCore, decodeCellSubscribeCore, decodeExternalViewSpecCore } from "./manifest.core.js";
-export { decodeIndexesCore, decodePrefetchCore, decodeTransitionsCore, normalizeVaultBackendCore } from "./manifest.core.js";
+export { CELL_HANDLERS_SPEC, CELL_IDENTITY_SPEC } from "./cell-manifest.core.js";
+export { EXTERNAL_VIEW_TAINT_POLICIES, STARTER_CONTRACTS_DTS } from "./manifest.core.js";
+export { decodeCellConcurrencyCore, decodeCellFixtureCore, decodeCellFixturesCore, decodeCellManifestCore } from "./cell-manifest.core.js";
+export { decodeCellMessageCore, decodeCellSchemaCore, decodeCellSubscribeCore } from "./cell-manifest.core.js";
+export { decodeExternalViewSpecCore } from "./manifest.core.js";
+export { decodeIndexesCore, decodePrefetchCore, decodeTransitionsCore } from "./cell-manifest.core.js";
+export { normalizeVaultBackendCore } from "./manifest.core.js";
 export { parseRootConfig, parseSystemManifest, parseSystemModulesCore, registeredViewKeyCore } from "./manifest.core.js";
-export type { ManifestAnchor, ManifestAnchorParseOptions } from "./path.core.js";
-export { BUNDLE_FILE_RE, assertManifestHashesCore, assertResolvedPayload, assertSafeRelativePath, confinedTarget } from "./path.core.js";
-export { archivePathModule, dirOfPath, filterArchiveEntries, isPortableRelativePathCore, joinPosix } from "./path.core.js";
-export { mapBlobRefs, normPosix, normalizeArchiveEntries } from "./path.core.js";
-export { parseManifestAnchorCore, pathFoldKeyCore, relativePathEscapes, relativePosix, resolveStateDir } from "./path.core.js";
+export type { ArchiveEntryFilter, ManifestAnchor, ManifestAnchorParseOptions } from "./bundle.core.js";
+export { BUNDLE_FILE_RE, archivePathModule, assertManifestHashesCore, assertResolvedPayload } from "./bundle.core.js";
+export { assertArchiveFileCount, assertPortableArchiveEntries, decodeBundleSchema, decodeTransportArchive } from "./bundle.core.js";
+export { encodeTransportArchive, filterArchiveEntries, mapBlobRefs, normalizeArchiveEntries } from "./bundle.core.js";
+export { parseManifestAnchorCore } from "./bundle.core.js";
+export { assertSafeId, assertSafeRelativePath, confinedTarget, dirOfPath, joinPosix } from "./path.core.js";
+export { isPortableRelativePathCore } from "./path.core.js";
+export { normPosix, pathFoldKeyCore, relativePathEscapes, relativePosix, resolveStateDir } from "./path.core.js";
 export type { ApplyDecisionOutcome, ApplyOptions, ApplyResult, AuthenticatedPermit } from "./protocol.types.js";
-export type { ChangefeedBundleChangedEntry, ChangefeedEntry, ChangefeedRowEntry, HealthRequest } from "./protocol.types.js";
-export type { HttpResponseShape, IpcFrameCodec, IpcMethod, IpcOutboxLease, IpcRequestFrame, IpcRequestMap } from "./protocol.types.js";
-export type { IpcResponseFrame, IpcResponseMap, IpcRight, LogMode, LogSnapshotRequest, LogSnapshotResponse } from "./protocol.types.js";
-export type { LogTailRequest, LogTailResponse, MetricsAuthOptions, OpenApiOpLock, OpenApiSyncInput } from "./protocol.types.js";
-export type { OpenApiSyncResult, OutboxAuthorizeRequest, OutboxAuthorizeResponse, OutboxClaimRequest } from "./protocol.types.js";
-export type { OutboxClaimResponse, OutboxCompleteRequest, OutboxCompleteResponse, OutboxGeneration } from "./protocol.types.js";
-export type { PermitAuthContext, PermitGrantInput, PermitGrantResult, PermitSummary, QueryRouteRequest } from "./protocol.types.js";
-export type { QueryRouteResult, QueuedApplyRow, QueuedApplyStatus, RawHttpErrorFormatter, RawHttpHandler } from "./protocol.types.js";
-export type { RawHttpRequest, RawHttpResponse, RawHttpServerHandle, RawHttpServerOptions, RepairRequest } from "./protocol.types.js";
-export type { RepairResponse, ScenarioDrainOptions, ScenarioHarness, ScenarioIoFault, ScenarioIoSequenceStep } from "./protocol.types.js";
-export type { ScenarioQueryResult, ScenarioScopeView, ScenarioSpec, ServerHealth, ServerRegisterRequest } from "./protocol.types.js";
-export type { ServerRegisterResponse, ServerStatus, SourceArchive, SourceArchiveEntry, StagedBundleArtifact } from "./protocol.types.js";
-export type { TlsConfig, TlsLabels, TlsOptions, VaultCheckRequest, VaultCheckResponse, VaultMethod } from "./protocol.types.js";
-export type { VaultReloadRequest, VaultReloadResponse, VaultScanRequest, VaultScanResponse } from "./protocol.types.js";
-export type { VaultSecretSetRequest, VaultSecretSetResponse, VerifyOptions, VerifyReport, VerifyStageName } from "./protocol.types.js";
-export type { VerifyStageResult, WebhookAdmitRequest, WireQuarantineSleep, WireServerHandle, WireTransport } from "./protocol.types.js";
+export type { OpenApiOpLock, OpenApiSyncInput, OpenApiSyncResult, PermitAuthContext } from "./protocol.types.js";
+export type { PermitGrantInput, PermitGrantResult, PermitSummary, QueuedApplyRow } from "./protocol.types.js";
+export type { QueuedApplyStatus, SourceArchive, SourceArchiveEntry, StagedBundleArtifact } from "./protocol.types.js";
+export type { VerifyOptions, VerifyReport, VerifyStageName, VerifyStageResult } from "./protocol.types.js";
+export type { ChangefeedBundleChangedEntry, ChangefeedEntry, ChangefeedRowEntry, HealthRequest } from "./ipc.types.js";
+export type { IpcFrameCodec, IpcMethod, IpcOutboxLease, IpcRequestFrame, IpcRequestMap } from "./ipc.types.js";
+export type { IpcResponseFrame, IpcResponseMap, LogMode, LogSnapshotRequest } from "./ipc.types.js";
+export type { LogSnapshotResponse, LogTailRequest, LogTailResponse, OutboxAuthorizeRequest } from "./ipc.types.js";
+export type { OutboxAuthorizeResponse, OutboxClaimRequest, OutboxClaimResponse, OutboxCompleteRequest } from "./ipc.types.js";
+export type { OutboxCompleteResponse, OutboxGeneration, QueryRouteRequest, QueryRouteResult } from "./ipc.types.js";
+export type { RepairRequest, RepairResponse, ServerHealth, ServerRegisterRequest } from "./ipc.types.js";
+export type { ServerRegisterResponse, ServerStatus, VaultCheckRequest, VaultCheckResponse } from "./ipc.types.js";
+export type { VaultMethod, VaultReloadRequest, VaultReloadResponse, VaultScanRequest } from "./ipc.types.js";
+export type { VaultScanResponse, VaultSecretSetRequest, VaultSecretSetResponse, WebhookAdmitRequest } from "./ipc.types.js";
+export type { HttpResponseShape, MetricsAuthOptions, RawHttpErrorFormatter, RawHttpHandler } from "./transport.types.js";
+export type { RawHttpRequest, RawHttpResponse, RawHttpServerHandle, RawHttpServerOptions } from "./transport.types.js";
+export type { TlsConfig, TlsLabels, TlsOptions, WireQuarantineSleep } from "./transport.types.js";
+export type { WireServerHandle, WireTransport } from "./transport.types.js";
+export type { ScenarioDrainOptions, ScenarioHarness, ScenarioIoFault, ScenarioIoSequenceStep } from "./scenario.types.js";
+export type { ScenarioQueryResult, ScenarioScopeView, ScenarioSpec } from "./scenario.types.js";
 export type { ClassifySchemaFieldOpts, SchemaDecodeFail, SchemaLookupCore, SchemaValueTransform } from "./schema.core.js";
 export type { UnwrappedSchemaMeta } from "./schema.core.js";
 export { classifySchemaField, decodeSchemaMetaMapCore, decodeSchemaNodeCore, isNullableSchema } from "./schema.core.js";
@@ -147,18 +166,21 @@ export { admittedTarget, cellModeOf, cellTypeOf, deriveRequiredRightCore, extrac
 export { fixedPartitionKey, isDataRepairTargetCore, isQueryTargetCore, messageOfTarget, parseCellRef } from "./target.core.js";
 export { parseExternalViewTargetCore, parseSignalTarget, parseTargetPrefix, partitionByOfCore } from "./target.core.js";
 export { partitionKeyFromPayloadValueCore, partitionKeyOf, resolveCellPartitionKey, resolvePartition } from "./target.core.js";
-export { safeTargetCellParts } from "./target.core.js";
+export { isPartitionKeyCore, safeTargetCellParts } from "./target.core.js";
 export type { ParseServerBinOpts, ServerBinSpec } from "./template.core.js";
-export { RESOURCE_AUTH_SPEC, isAbsoluteBinPathCore, isBannedServerEnvKeyCore, isExtensionBinPathCore } from "./template.core.js";
-export { parseServerBinSpec, parseServerEnvSpec, parseTemplateManifestCore, rankApprovalGateMessage } from "./template.core.js";
-export { validateResourceSpec, validateWebhookScopeCore } from "./template.core.js";
-export type { HelpOnlySpec, SyncObjectSpec, TransportArgsInput, ValidatedArgsResult, WireArgsSpec } from "./transport-args.core.js";
+export { isAbsoluteBinPathCore, isBannedServerEnvKeyCore, isExtensionBinPathCore } from "./template.core.js";
+export { RESOURCE_AUTH_SPEC, validateResourceSpec, validateWebhookScopeCore } from "./resource.core.js";
+export { parseServerBinSpec, parseServerEnvSpec, parseTemplateManifestCore } from "./template.core.js";
+export type { EffectiveTtyInput, HelpOnlySpec, OutFileRequestShape, SyncObjectSpec } from "./transport-args.core.js";
+export type { TransportArgsInput, ValidatedArgsResult, WireArgsSpec } from "./transport-args.core.js";
 export { SYNC_ARG_KEYS_CORE, allowedSyncWireKeysCore, assertHelpOnlyWireCore, buildTransportCommands } from "./transport-args.core.js";
 export { mergeSyncArgsCore, validateMcpArgsCore, validateSyncObjectCore, validateTransportArgs } from "./transport-args.core.js";
+export { axisFlagFieldsCore, hasRequestedOutFileCore, parseDurationMsCore, resolveEffectiveTty } from "./transport-args.core.js";
 export { validateWireArgsCore, validatedSyncValueCore } from "./transport-args.core.js";
 export type { DecodeResultFrameOpts, DecodedTransportResult, ReceiptOutFrame, WireEnvelopeInput } from "./transport-codec.core.js";
 export { bindBearerToFrame, buildWireEnvelopeCore, decodeResultFrameCore, decodeTransportResult } from "./transport-codec.core.js";
-export { encodeTransportResult, receiptOutFrame, toRpcErrorLine } from "./transport-codec.core.js";
+export { assertTokenCage, encodeTransportResult, estimateTokenCountCore, receiptOutFrame } from "./transport-codec.core.js";
+export { toRpcErrorLine } from "./transport-codec.core.js";
 export type { BearerAuthResult, BindAddr, EgressUrlOpts, HttpBindPolicyOptions } from "./url.core.js";
 export { RPC_ADDR_HINT, SOCKET_PATH_MAX_BYTES, assertHttpBindPolicy, assertMirrorUri, assertSafeEgressUrl } from "./url.core.js";
 export { formatJsonHttpError, hostHeaderOk, httpRequireBearer, isBlockedIp, isLoopbackAddress, isLoopbackHost } from "./url.core.js";
@@ -166,18 +188,13 @@ export { normalizeHostname, normalizeRpcAddrCore, parseBindAddr, parsePort, pars
 export { socketEndpointPath, strictBearerToken, stripBearerPrefix, stripIpv6Brackets } from "./url.core.js";
 export type { KeysetCursor } from "./view.core.js";
 export { QUERY_RESULT_SPEC, STRING_ARRAY_SPEC, VIEW_COLUMN_TYPES, VIEW_DEF_SPEC_BASE, VIEW_FIELD_CLASSES } from "./view.core.js";
-export { assertViewRowLimitCore, decodeScalarValueCore, decodeScalarValuesCore, encodeKeysetCursor } from "./view.core.js";
-export { deriveServerHealthCore, parseKeysetCursor, projectServerHealthCore, queryResultMetaCore } from "./view.core.js";
-export { queryRouteRequestOfParamsCore } from "./view.core.js";
-export type { ServerHealthFlags, ServerHealthLiveFields } from "./view.core.js";
-export {
-  buildViewDefinition,
-  resolvedViewSpecOfJcsCore,
-  rewriteSqlParams,
-  serverHealthFlagsCore,
-  stripSqlLiteralsAndComments,
-  viewSqlIsRootOnlyCore,
-} from "./view.core.js";
+export { assertViewRowLimitCore, decodeScalarValueCore, decodeScalarValuesCore, decodeViewColumnCore } from "./view.core.js";
+export { encodeKeysetCursor } from "./view.core.js";
+export { parseKeysetCursor, queryResultMetaCore, queryRouteRequestOfParamsCore } from "./view.core.js";
+export { buildViewDefinition, resolvedViewSpecOfJcsCore } from "./view.core.js";
+export type { ServerHealthFlags, ServerHealthLiveFields } from "./health.core.js";
+export { deriveServerHealthCore, projectServerHealthCore, serverHealthFlagsCore } from "./health.core.js";
+export { rewriteSqlParams, stripSqlLiteralsAndComments, viewSqlIsRootOnlyCore } from "./sql.core.js";
 export {
   normalizeViewKeyFieldsCore,
   toPrefetchedViewsMap,

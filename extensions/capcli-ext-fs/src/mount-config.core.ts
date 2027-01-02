@@ -1,8 +1,7 @@
-import { DiagCode, hasOwn } from "@capcli/protocol";
+import { DiagCode, hasOwn, isSnakeNameCore } from "@capcli/protocol";
 import type { JcsValue } from "@capcli/protocol";
 import type { BundleCellSchema, BundleSchema } from "@capcli/protocol";
 import { FsDiagError } from "./errno.core.js";
-import { isSnakeName } from "./schema.core.js";
 
 export type MountMode = "ro" | "rw";
 export type MountFormat = "json" | "yaml";
@@ -44,7 +43,7 @@ function failMount(detail: string): never {
 }
 
 function validateCellShape(cell_type: string, cellConfig: CellMountConfig): void {
-  if (!isSnakeName(cell_type)) failMount(`mount config cell ${JSON.stringify(cell_type)} must be snake_case and not a reserved name`);
+  if (!isSnakeNameCore(cell_type)) failMount(`mount config cell ${JSON.stringify(cell_type)} must be snake_case and not a reserved name`);
   if (cellConfig.mode !== "ro" && cellConfig.mode !== "rw")
     failMount(`mount config for ${cell_type} has unknown mode ${JSON.stringify(cellConfig.mode)}`);
   if (cellConfig.format !== undefined && cellConfig.format !== "json" && cellConfig.format !== "yaml")
@@ -54,7 +53,7 @@ function validateCellShape(cell_type: string, cellConfig: CellMountConfig): void
 function validateMapperMessages(cell_type: string, cellConfig: CellMountConfig, cell: BundleCellSchema): void {
   for (const op of MAPPER_OPS) {
     const message = mapperMessage(cellConfig[op]);
-    if (message !== undefined && !isSnakeName(message))
+    if (message !== undefined && !isSnakeNameCore(message))
       failMount(`mount config ${cell_type}.${op} mapper ${JSON.stringify(message)} must be snake_case and not a reserved name`);
     if (message !== undefined && !hasOwn(cell.messages, message))
       failMount(

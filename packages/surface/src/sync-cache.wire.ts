@@ -1,6 +1,7 @@
 import {
   DiagCode,
   canonicalizeJcs,
+  decodeUtf8,
   extractErrCode,
   isArrayOf,
   isJcsObject,
@@ -14,11 +15,11 @@ import {
   type SqliteDatabase,
   type SqliteSession,
   acquireExclusiveFileLock,
+  assertSqliteQuickCheck,
   currentPlatform,
   ensureDir,
   hasSqliteMagic,
   hmacSha256Hex,
-  lstat,
   mapSqliteError,
   openSqliteDatabase,
   parentDir,
@@ -27,7 +28,8 @@ import {
   randomBytes,
   readDirNames,
   readEnvVar,
-  readTextFile,
+  readPragma,
+  readPrivateKeyFile,
   reqSqlNum,
   reqSqlStr,
   sha256Hex,
@@ -48,19 +50,9 @@ import type {
 } from "./surface.types.js";
 import { parseScopeMetadataCore } from "./sync.core.js";
 
-export function assertHmacKeyPermissions(hmacKeyPath: string, mode: number, platform: string = currentPlatform()): void {
-  if (platform === "win32") return;
-  if ((mode & 0o077) !== 0)
-    fail(DiagCode.E_CONTRACT_VIOLATION, `hmac key permissions too open: ${hmacKeyPath}; run: chmod 600 ${hmacKeyPath}`, {
-      culprit: "engine",
-    });
-}
-
-function readValidatedHmacKey(hmacKeyPath: string, platform: string): string {
-  const st = lstat(hmacKeyPath);
-  if (!st.isFile) fail(DiagCode.E_CONTRACT_VIOLATION, `hmac key must be regular file: ${hmacKeyPath}`, { culprit: "engine" });
-  assertHmacKeyPermissions(hmacKeyPath, st.mode, platform);
-  const key = readTextFile(hmacKeyPath).trim();
+function readValidatedHmacKey(hmacKeyPath: string): string {
+  if (!pathExists(hmacKeyPath)) throw Object.assign(new Error(`hmac key not found: ${hmacKeyPath}`), { code: "ENOENT" });
+  const key = decodeUtf8(readPrivateKeyFile(hmacKeyPath, "hmac key")).trim();
   if (key.length === 0) fail(DiagCode.E_CONTRACT_VIOLATION, `empty hmac key file: ${hmacKeyPath}`, { culprit: "engine" });
   return key;
 }
@@ -68,7 +60,7 @@ function readValidatedHmacKey(hmacKeyPath: string, platform: string): string {
 async function readConcurrentlyCreatedKey(hmacKeyPath: string, platform: string): Promise<string> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return readValidatedHmacKey(hmacKeyPath, platform);
+      return readValidatedHmacKey(hmacKeyPath);
     } catch (err) {
       const remedy = err instanceof Error ? err.message : "";
       if (platform !== "win32" || !remedy.startsWith(`empty hmac key file: ${hmacKeyPath}`) || attempt >= 50) throw err;
@@ -87,7 +79,7 @@ export async function loadOrCreateHmacKey(hmacKeyPath: string, platform: string 
   const generated = Array.from(randomBytes(32), (b) => b.toString(16).padStart(2, "0")).join("");
   try {
     writeNewFile(hmacKeyPath, generated, { mode: 0o600 });
-    return readValidatedHmacKey(hmacKeyPath, platform);
+    return readValidatedHmacKey(hmacKeyPath);
   } catch (err) {
     if (extractErrCode(err) === "EEXIST") return await readConcurrentlyCreatedKey(hmacKeyPath, platform);
     throw err;
@@ -98,10 +90,12 @@ const SYNC_SCHEMA_VER = 1;
 
 type OpenAttempt = { readonly db: SqliteDatabase; readonly reason: null } | { readonly db: null; readonly reason: string };
 
-function cacheIntegrityReason(session: SqliteSession, ddl: string): string | null {
-  const quick = session.all<Record<string, SqlScalar>>("PRAGMA quick_check");
-  if (quick.length !== 1 || quick[0]?.["quick_check"] !== "ok")
-    return `corrupt: quick_check ${quick.map((r) => String(r["quick_check"])).join("; ")}`;
+function cacheIntegrityReason(db_path: string, session: SqliteSession, ddl: string): string | null {
+  try {
+    assertSqliteQuickCheck(db_path, session);
+  } catch (err) {
+    return `corrupt: ${err instanceof Error ? err.message : String(err)}`;
+  }
   const tables = session
     .all<Record<string, SqlScalar>>("SELECT name FROM sqlite_master WHERE type = 'table'")
     .map((r) => reqSqlStr(r["name"], "name"));
@@ -137,14 +131,14 @@ function attemptOpenCacheDb(db_path: string, ddl: string): OpenAttempt {
   if (precheck !== null) return { db: null, reason: precheck };
   const db = openSqliteDatabase(db_path, { create: true });
   try {
-    const verRow = db.session.get<Record<string, SqlScalar>>("PRAGMA user_version");
+    const verRow = readPragma<Record<string, SqlScalar>>(db.session, "user_version");
     const ver = verRow !== null ? reqSqlNum(verRow["user_version"], "user_version") : 0;
     if (ver !== 0 && ver !== SYNC_SCHEMA_VER) {
       db.close();
       return { db: null, reason: `schema_version_${ver}` };
     }
     db.session.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 500;");
-    const corruptReason = cacheIntegrityReason(db.session, ddl);
+    const corruptReason = cacheIntegrityReason(db_path, db.session, ddl);
     if (corruptReason !== null) {
       db.close();
       return { db: null, reason: corruptReason };
@@ -220,7 +214,7 @@ async function openCacheDb(db_path: string, ddl: string, allowRebuild: boolean):
     pruneQuarantines(db_path);
     const fresh = attemptOpenCacheDb(db_path, ddl);
     if (fresh.db === null) fail(DiagCode.E_SCHEMA_DRIFT, `sync cache rebuild failed (${fresh.reason})`, { culprit: "engine" });
-    return { db: fresh.db, rebuiltFromCorruption: { quarantinePath, reason: retry.reason } };
+    return { db: fresh.db, rebuiltFromCorruption: { quarantine_path: quarantinePath, reason: retry.reason } };
   });
 }
 

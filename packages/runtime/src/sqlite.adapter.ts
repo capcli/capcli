@@ -10,7 +10,7 @@ import {
   ignoreEnoentCore,
   needsInputError,
 } from "@capcli/protocol";
-import { retryOnWindowsBusyCore, sleepSyncCore } from "./process.adapter.js";
+import { retryOnWindowsBusy, sleepSync } from "./process.adapter.js";
 
 export type SqlScalar = string | number | bigint | Uint8Array | null;
 
@@ -260,11 +260,7 @@ export function quarantineCorruptDbFiles(dbPath: string): string {
   while (existsSync(quarantinePath)) quarantinePath = `${quarantinePath}-x`;
   for (const suffix of ["", "-wal", "-shm"]) {
     ignoreEnoentCore(() =>
-      retryOnWindowsBusyCore(
-        () => renameSync(`${dbPath}${suffix}`, `${quarantinePath}${suffix}`),
-        sleepSyncCore,
-        process.platform === "win32",
-      ),
+      retryOnWindowsBusy(() => renameSync(`${dbPath}${suffix}`, `${quarantinePath}${suffix}`), sleepSync, process.platform === "win32"),
     );
   }
   return quarantinePath;

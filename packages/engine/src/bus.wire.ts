@@ -33,6 +33,7 @@ import {
 import { ensureDir, joinPath, newTraceId, nowMs, readEnvMap, timingSafeTokenEq } from "@capcli/runtime";
 import { type IpcHandlerTable, type IpcPeerIdentity, callIpcPeer, createIpcServerRouter } from "@capcli/wire";
 import { admitSignal } from "./admit.wire.js";
+import { assertServerDataDirCore } from "./bus-launch.core.js";
 import {
   type BusPeersOptions,
   type ServerLaunchInput,
@@ -45,19 +46,20 @@ import {
   type BusLifecycle,
   type VaultMethodCaller,
   assertBusRightCore,
-  assertServerDataDirCore,
   hasOutboxClaimRightCore,
   markServerRegisteredCore,
   rightsForServerKindCore,
 } from "./bus.core.js";
 import { requireRegistryMessageSpecCore } from "./dispatch.core.js";
-import type { EngineExecDeps, EngineStore, MirrorBinding, ServerEntry, SqlViewQueryInput } from "./engine.types.js";
+import type { EngineExecDeps, EngineStore, MirrorBinding, SqlViewQueryInput } from "./engine.types.js";
 import { seedRuntimeMeta } from "./instance.wire.js";
 import { openEngineStore, readActiveRegistry } from "./instance.wire.js";
 import { handleLogSnapshot, handleLogTail } from "./log.wire.js";
 import { shipMirrorForWrite } from "./mirror.wire.js";
 import { claimOutboxLeases, completeOutboxRequest } from "./outbox.wire.js";
-import { assertPermitRowActiveCore, authorizeOutbox, readWebhookPermit } from "./permit.wire.js";
+import { authorizeOutbox } from "./permit-authorize.wire.js";
+import { assertPermitRowActiveCore, readWebhookPermit } from "./permit.wire.js";
+import type { ServerEntry } from "./store-rows.types.js";
 import { readStoreCommitSeq } from "./store.wire.js";
 
 export interface KernelBusOptions extends BusPeersOptions {
@@ -78,6 +80,7 @@ interface KernelBus extends BusLifecycle {
   readonly handleFrame: (frame: Uint8Array) => Promise<Uint8Array>;
   readonly servers: () => readonly ServerEntry[];
   readonly peerRequest: <M extends IpcMethod>(serverId: string, method: M, req: IpcRequestMap[M]) => Promise<IpcResponseMap[M]>;
+  readonly sql_view_query: (input: SqlViewQueryInput) => Promise<ViewEnvelope>;
   readonly kernelSocketPath: string;
   readonly start: () => Promise<void>;
 }
@@ -121,11 +124,35 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
             options.mirror?.on_lease?.(lease);
           },
         };
+  const sqlViewQuery = async (query: SqlViewQueryInput): Promise<ViewEnvelope> => {
+    const server = [...entries.values()].find((entry) => entry.config.kind === "sql_view");
+    if (server === undefined)
+      failCore(
+        DiagCode.E_IO_UPSTREAM,
+        "no sql_view server is configured for internal view SQL; run capcli up with profile isolated defaults or configure a sql_view server",
+        "engine",
+        { retryable: true },
+      );
+    const result = await peers.queryRoute({
+      provider: server.config.id,
+      view: query.def.id,
+      scope_key: query.scope_key,
+      params: query.params,
+      def: query.def,
+      ...(query.after_key !== undefined ? { after_key: query.after_key } : {}),
+      ...(query.cut_key !== undefined ? { cut_key: query.cut_key } : {}),
+      ...(query.limit !== undefined ? { limit: query.limit } : {}),
+    });
+    return viewEnvelopeOfQueryResultCore(
+      result,
+      `sql_view server ${server.config.id} returned a view envelope without view_sha256/result_sha256`,
+    );
+  };
   const engineDeps: EngineExecDeps = {
     mode: "isolated",
     mirror: busMirror ?? null,
     vault_scan: (text) => vaultMethod("vault.scan", { text }, ["vault:*"]),
-    sql_view_query: null,
+    sql_view_query: sqlViewQuery,
     require_vault_scan: false,
   };
 
@@ -167,7 +194,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
 
   const webhookAdmit: IpcHandlerTable<IpcMethod>["webhook.admit"] = async (req) => {
     const permit = assertPermitRowActiveCore(readWebhookPermit(store, req.resource_id), "webhook permit", req.now_ms);
-    const msgSpec = requireRegistryMessageSpecCore(
+    const msg_spec = requireRegistryMessageSpecCore(
       readActiveRegistry(store),
       parseSignalTarget(req.target),
       `webhook.admit target ${req.target} has no registry message schema`,
@@ -177,11 +204,11 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       {
         target: req.target,
         payload: req.payload,
-        schema: msgSpec.schema,
+        schema: msg_spec.schema,
         permit_id: permit.id,
         signal_id: req.signal_id,
         taint: "untrusted",
-        require_clean: msgSpec.require_clean,
+        require_clean: msg_spec.require_clean,
         scope_key: req.scope_key,
         ...(req.dedup_key !== undefined ? { dedup_key: req.dedup_key, dedup_global: true } : {}),
       },
@@ -268,6 +295,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     health: peers.health,
     repair: peers.repair,
     peerRequest: (serverId, method, req) => peers.peerRequest(peers.entryOf(serverId).config, method, req),
+    sql_view_query: sqlViewQuery,
     restartServer: peers.restartServer,
   };
 }
@@ -303,8 +331,8 @@ export interface ServerSupervisor {
   readonly repair: (req: RepairRequest) => Promise<RepairResponse>;
   readonly vault_scan: (text: string) => Promise<VaultScanResponse>;
   readonly vault_secret_set: (vaultRef: VaultRef, secret: string) => Promise<VaultSecretSetResponse>;
-  readonly vault_reload: (vaultRefs: readonly VaultRef[]) => Promise<VaultReloadResponse>;
-  readonly vault_check: (vaultRefs: readonly VaultRef[]) => Promise<VaultCheckResponse>;
+  readonly vault_reload: (vault_refs: readonly VaultRef[]) => Promise<VaultReloadResponse>;
+  readonly vault_check: (vault_refs: readonly VaultRef[]) => Promise<VaultCheckResponse>;
   readonly server_config: (id: string) => ServerConfig | undefined;
   readonly restart_server: (id: string) => Promise<void>;
   readonly stop: () => Promise<void>;
@@ -441,28 +469,6 @@ export async function startServerSupervisor(input: SupervisorInput): Promise<Ser
     return kernelBus.call(method, req, { rights: ["*"] });
   };
 
-  const sql_view_query = async (query: SqlViewQueryInput): Promise<ViewEnvelope> => {
-    const server = configs.find((config) => config.kind === "sql_view");
-    if (server === undefined)
-      failCore(
-        DiagCode.E_IO_UPSTREAM,
-        "no sql_view server is configured for internal view SQL; run capcli up with profile isolated defaults or configure a sql_view server",
-        "engine",
-        { retryable: true },
-      );
-    const result = await kernelBus.queryRoute({
-      provider: server.id,
-      view: query.def.id,
-      scope_key: query.scope_key,
-      params: query.params,
-      def: query.def,
-      ...(query.after_key !== undefined ? { after_key: query.after_key } : {}),
-      ...(query.cut_key !== undefined ? { cut_key: query.cut_key } : {}),
-      ...(query.limit !== undefined ? { limit: query.limit } : {}),
-    });
-    return viewEnvelopeOfQueryResultCore(result, `sql_view server ${server.id} returned a view envelope without view_sha256/result_sha256`);
-  };
-
   return {
     state_dir: input.state_dir,
     token,
@@ -470,7 +476,7 @@ export async function startServerSupervisor(input: SupervisorInput): Promise<Ser
     server_config: (id) => byId.get(id),
     restart_server: (id) => kernelBus.restartServer(id),
     projections: async () => Promise.all(configs.map(projectionOf)),
-    sql_view_query,
+    sql_view_query: kernelBus.sql_view_query,
     query_route: async (req) => {
       if (!byId.has(req.provider))
         failCore(DiagCode.E_IO_UPSTREAM, `view provider ${req.provider} is not a configured server`, "engine", { retryable: true });
@@ -483,8 +489,8 @@ export async function startServerSupervisor(input: SupervisorInput): Promise<Ser
     },
     vault_scan: async (text) => vaultVia("vault.scan", { text }),
     vault_secret_set: async (vaultRef, secret) => vaultVia("vault.secret_set", { vault_ref: vaultRef, secret }),
-    vault_reload: async (vaultRefs) => vaultVia("vault.reload", { vault_refs: vaultRefs }),
-    vault_check: async (vaultRefs) => vaultVia("vault.check", { vault_refs: vaultRefs }),
+    vault_reload: async (vault_refs) => vaultVia("vault.reload", { vault_refs: vault_refs }),
+    vault_check: async (vault_refs) => vaultVia("vault.check", { vault_refs: vault_refs }),
     stop: async () => {
       try {
         await kernelBus.stop();

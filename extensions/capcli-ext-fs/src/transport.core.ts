@@ -1,4 +1,4 @@
-import { DiagCode, propertyValueCore } from "@capcli/protocol";
+import { CapcliDomainError, DiagCode } from "@capcli/protocol";
 import type { JcsObject } from "@capcli/protocol";
 import { FsDiagError } from "./errno.core.js";
 
@@ -17,62 +17,18 @@ export function reqIntRange(value: number, name: string, min: number, max: numbe
   return value;
 }
 
-export const prefixedDecodeOpts = (
-  prefix: string,
-): ((label: string) => { readonly label: string; readonly fail: (message: string) => never }) => {
-  const fail = (message: string): never => failDiag(`${prefix}: ${message}`);
-  return (label: string) => ({ label, fail });
-};
-
-const stringProp = (record: unknown, key: string): string | undefined => {
-  const value = propertyValueCore(record, key);
-  return typeof value === "string" ? value : undefined;
-};
-
-const numberProp = (record: unknown, key: string): number | undefined => {
-  const value = propertyValueCore(record, key);
-  return typeof value === "number" ? value : undefined;
-};
-
-const stringifiedProp = (record: unknown, primary: string, fallback: string): string | undefined => {
-  const value = propertyValueCore(record, primary);
-  return value !== undefined ? String(value) : stringProp(record, fallback);
-};
-
-function diagnosticError(record: unknown, diagnostic: unknown): FsDiagError | null {
-  const code = stringProp(diagnostic, "code");
-  if (code === undefined) return null;
-  const remedy = stringProp(diagnostic, "remedy");
-  return new FsDiagError(code, remedy ?? code, {
-    remedy,
-    exit_code: numberProp(record, "exit_code") ?? numberProp(diagnostic, "exit_code"),
-    expected: stringifiedProp(diagnostic, "ceiling", "expected"),
-    actual: stringifiedProp(diagnostic, "measured", "actual"),
-    next_command: stringProp(diagnostic, "next_command"),
-  });
-}
-
-function codedError(record: unknown, error: unknown): FsDiagError | null {
-  const code = stringProp(record, "code");
-  if (code === undefined) return null;
-  return new FsDiagError(code, error instanceof Error ? error.message : code, {
-    remedy: stringProp(record, "message") ?? stringProp(record, "remedy"),
-    exit_code: numberProp(record, "exit_code"),
-    expected: stringProp(record, "expected"),
-    actual: stringProp(record, "actual"),
-    next_command: stringProp(record, "next_command"),
-  });
-}
-
 export function asFsDiagError(error: unknown): FsDiagError {
   if (error instanceof FsDiagError) return error;
-  const diagnostic = propertyValueCore(error, "diagnostic");
-  if (diagnostic !== undefined) {
-    const fromDiagnostic = diagnosticError(error, diagnostic);
-    if (fromDiagnostic !== null) return fromDiagnostic;
+  if (error instanceof CapcliDomainError) {
+    const diagnostic = error.diagnostic;
+    return new FsDiagError(diagnostic.code, diagnostic.remedy, {
+      remedy: diagnostic.remedy,
+      exit_code: error.exit_code,
+      expected: diagnostic.expected ?? (diagnostic.ceiling === undefined ? undefined : String(diagnostic.ceiling)),
+      actual: diagnostic.actual ?? (diagnostic.measured === undefined ? undefined : String(diagnostic.measured)),
+      next_command: diagnostic.next_command,
+    });
   }
-  const coded = codedError(error, error);
-  if (coded !== null) return coded;
   return new FsDiagError(DiagCode.E_IO_UPSTREAM, error instanceof Error ? error.message : String(error));
 }
 

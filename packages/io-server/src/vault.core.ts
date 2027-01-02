@@ -1,4 +1,4 @@
-import { DiagCode, type SecretLeakConfidence, createCapcliError, hexOfBytesCore, utf8Bytes } from "@capcli/protocol";
+import { type SecretLeakConfidence, hexOfBytesCore, utf8Bytes, vaultLeakDetectedError } from "@capcli/protocol";
 import type { SecretLeakForm, SecretLeakForms, SecretLeakKind, VaultCache, VaultFileFingerprint } from "./driver.types.js";
 
 export const VAULT_MAGIC: Uint8Array = utf8Bytes("CAPVLT01");
@@ -255,12 +255,7 @@ const redactSplitSecret = (text: string, bundle: SecretLeakForms): string => {
 
 export function assertNoVaultLeak(payloadText: string, bundles: readonly SecretLeakForms[]): void {
   const match = findVaultLeak(payloadText, bundles);
-  if (match !== null)
-    throw createCapcliError({
-      code: DiagCode.E_SECRET_LEAK,
-      remedy: `vault secret detected in payload (confidence=${match.confidence} kind=${match.kind})`,
-      culprit: "cell",
-    });
+  if (match !== null) throw vaultLeakDetectedError(match.confidence, match.kind);
 }
 
 export function redactVaultFormsCore(

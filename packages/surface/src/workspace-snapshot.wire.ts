@@ -43,7 +43,7 @@ interface WorkspaceViewRequest {
   readonly store: EngineStore;
   readonly state_dir: string;
   readonly viewId: string;
-  readonly scopeKey: string;
+  readonly scope_key: string;
   readonly params: JcsObject;
   readonly entry: ViewSpec;
   readonly afterKey?: string | undefined;
@@ -55,7 +55,7 @@ interface WorkspaceViewRequest {
 async function executeWorkspaceView(
   req: WorkspaceViewRequest,
 ): Promise<{ readonly items: readonly JcsObject[]; readonly read_epoch: number; readonly envelope: ViewEnvelope }> {
-  const { store, state_dir, viewId, scopeKey, params, entry, afterKey, activeBundleSha, limit, supervisor } = req;
+  const { store, state_dir, viewId, scope_key: scopeKey, params, entry, afterKey, activeBundleSha, limit, supervisor } = req;
   const safeId = assertSafeId(viewId, "view_id");
   const bundleSha = activeBundleSha !== undefined ? activeBundleSha : readRuntimeMeta(store).active_bundle_sha;
   const sql = resolveViewSql(store, state_dir, safeId, bundleSha);

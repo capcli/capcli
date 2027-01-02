@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type VaultBackend, type VaultRef } from "@capcli/protocol";
 import { assertNoVaultLeak, findVaultLeak, redactVaultFormsCore } from "../src/vault.core.js";
 import { createVaultCacheCore } from "../src/vault.core.js";
-import { assertVaultBackendReady, buildSecretLeakFormsCore, reloadVaultCache, rotateVaultSecrets } from "../src/vault.wire.js";
-import { resolveVaultSecrets, resolveVaultSecretsWithSources, writeVaultSecret } from "../src/vault.wire.js";
+import { assertVaultBackendReady, buildSecretLeakForms, reloadVaultCache, rotateVaultSecrets } from "../src/vault.wire.js";
+import { resolveVaultSecrets, writeVaultSecret } from "../src/vault.wire.js";
 
-const formsOf = (...secrets: readonly string[]) => secrets.map(buildSecretLeakFormsCore);
+const formsOf = (...secrets: readonly string[]) => secrets.map(buildSecretLeakForms);
 const vaultCache = createVaultCacheCore();
 const isWin32 = process.platform === "win32";
 
@@ -129,7 +129,7 @@ describe("vault backend enforcement", () => {
       expect(reloadVaultCache([ref("rot")], stateDir, { backend: "aes256gcm" }, vaultCache).reloadedCount).toBe(1);
     });
     withEnv({ CAPCLI_VAULT_KEY: keyB64(2), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
-      expect(resolveVaultSecrets([ref("rot")], stateDir, { backend: "aes256gcm" }, vaultCache)["vault://rot"]).toBe(
+      expect(resolveVaultSecrets([ref("rot")], stateDir, { backend: "aes256gcm" }, vaultCache).values["vault://rot"]).toBe(
         "rotation-secret-value",
       );
     });
@@ -189,7 +189,7 @@ describe("vault backend enforcement", () => {
     });
     const envOnlyDir = makeStateDir();
     withEnv({ CAPCLI_VAULT_KEY: keyB64(4), CAPCLI_VAULT_BACKEND: undefined, CAPCLI_SECRET_V2_746F6B: "env-only-value" }, () => {
-      const resolved = resolveVaultSecretsWithSources([ref("tok")], envOnlyDir, { backend: "aes256gcm" }, vaultCache);
+      const resolved = resolveVaultSecrets([ref("tok")], envOnlyDir, { backend: "aes256gcm" }, vaultCache);
       expect(resolved.values["vault://tok"]).toBe("env-only-value");
       expect(resolved.sources["vault://tok"]).toBe("env");
       const reloaded = reloadVaultCache([ref("tok")], envOnlyDir, { backend: "aes256gcm" }, vaultCache);

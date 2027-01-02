@@ -14,8 +14,9 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import { type SqliteSession, zstdCompressBytes } from "@capcli/runtime";
-import type { CellRow, CellSqlRow, EngineStore } from "./engine.types.js";
+import type { EngineStore } from "./engine.types.js";
 import { insertJournalInTxn, systemJournalInsert } from "./journal.wire.js";
+import type { CellRow, CellSqlRow } from "./store-rows.types.js";
 import { decodeCellRow, inFilterClauseCore, mergeClauseSetsCore } from "./store-schema.core.js";
 import { cachedRegistry } from "./store.wire.js";
 import { readAppliedBundle, readRuntimeMeta } from "./store.wire.js";

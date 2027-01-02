@@ -27,10 +27,11 @@ import {
 } from "@capcli/protocol";
 import { afterMs, nowMs, zstdDecompressBytesCapped } from "@capcli/runtime";
 import { readSnapshotCells } from "./cell.wire.js";
-import type { CellRow, EngineStore, JournalRow } from "./engine.types.js";
+import type { EngineStore } from "./engine.types.js";
 import { readActiveRegistry } from "./instance.wire.js";
 import { type JournalTailFilter, readJournalTailRows, readMinRetainedCommitSeq } from "./journal.wire.js";
 import { redactSecrets } from "./registry.core.js";
+import type { CellRow, JournalRow } from "./store-rows.types.js";
 import { inReadTxn, readInFlightTurnCount, readRuntimeMeta, subscribeStoreCommit, withStoreDb } from "./store.wire.js";
 
 export const BUNDLE_CHANGED_TARGET = "bundle.changed";
@@ -232,12 +233,12 @@ const entryAfterCheapFilters = (
 const snapshotPostState = (
   deletedAt: number | null,
   json_state: string,
-  stateSchema: SchemaNode | null | undefined,
+  state_schema: SchemaNode | null | undefined,
   noRegistry: boolean,
 ): JcsValue | null => {
   if (deletedAt !== null) return null;
   const raw = parseJcs(json_state);
-  if (stateSchema != null) return redactSecrets(raw, stateSchema);
+  if (state_schema != null) return redactSecrets(raw, state_schema);
   return noRegistry ? raw : null;
 };
 

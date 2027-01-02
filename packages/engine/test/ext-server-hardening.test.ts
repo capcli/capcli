@@ -16,13 +16,14 @@ import {
 } from "@capcli/protocol";
 import { ipcSocketRequest, sleepMs } from "@capcli/runtime";
 import { createIpcFrameCodec } from "@capcli/wire";
-import { busSocketPath, normalizeRegisteredViewsCore, rightsForServerKindCore } from "../src/bus.core.js";
-import { envForServerKind, spawnPolicyForServerKind } from "../src/bus.core.js";
+import { busSocketPath, envForServerKind, spawnPolicyForServerKind } from "../src/bus-launch.core.js";
+import { normalizeRegisteredViewsCore, rightsForServerKindCore } from "../src/bus.core.js";
+
 import { createKernelBus } from "../src/bus.wire.js";
 import { startServerSupervisor } from "../src/bus.wire.js";
 import type { EngineStore } from "../src/engine.types.js";
+import { parseRuntimeInstanceConfigCore } from "../src/instance-config.wire.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
-import { parseRuntimeInstanceConfigCore } from "../src/store.wire.js";
 
 const frameOf = (value: Record<string, unknown>): Uint8Array => {
   const payload = utf8Bytes(canonicalizeJcs(value));

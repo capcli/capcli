@@ -128,9 +128,9 @@ describe("bundle archive", () => {
     const packed = compressBundleCells({ "a.txt": utf8Bytes("hello") });
     const trailing = concat([packed, new Uint8Array([1, 2, 3])]);
     expect(() => unpackBundleZst(trailing, "/tmp/x")).toThrow("trailing garbage after zstd frame");
-    expect(() => unpackBundleZst(utf8Bytes("not zstd at all, plain bytes"), "/tmp/x")).toThrow("trailing garbage");
-    expect(() => unpackBundleZst(new Uint8Array([0x28, 0xb5]), "/tmp/x")).toThrow("trailing garbage");
-    expect(() => unpackBundleZst(packed.subarray(0, packed.byteLength - 3), "/tmp/x")).toThrow("trailing garbage");
+    expect(() => unpackBundleZst(utf8Bytes("not zstd at all, plain bytes"), "/tmp/x")).toThrow("bad zstd frame magic");
+    expect(() => unpackBundleZst(new Uint8Array([0x28, 0xb5]), "/tmp/x")).toThrow("truncated zstd frame magic");
+    expect(() => unpackBundleZst(packed.subarray(0, packed.byteLength - 3), "/tmp/x")).toThrow("truncated zstd block");
   });
 
   test("zstdDecompressBytesCapped caps and corruption", () => {

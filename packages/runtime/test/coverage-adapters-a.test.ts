@@ -14,10 +14,8 @@ import {
   currentCwd,
   currentPid,
   decodeHex,
-  decodeTransportArchive,
   deriveEd25519PublicKeySync,
   detectStoreIsolation,
-  encodeTransportArchive,
   fdIsOpen,
   fileExists,
   generateEd25519KeyPairSync,
@@ -173,23 +171,11 @@ describe("archive and blob source", () => {
     writeFileSync(join(dir, ".capcli", "secret.txt"), "shh");
     return dir;
   };
-  test("collect/encode/decode archive round trip and corruption", () => {
+  test("collect archive entries", () => {
     const dir = seedWorktree();
     const archive = { entries: collectArchiveEntries(dir) };
     expect(archive.entries.map((e) => e.path)).toContain("registry.json");
-    const encoded = encodeTransportArchive(archive);
-    const decoded = decodeTransportArchive(encoded);
-    expect(decoded?.entries.length).toBe(archive.entries.length);
-    expect(decodeTransportArchive(undefined)).toBeUndefined();
-    expect(() => decodeTransportArchive(null)).toThrow("must not be null");
-    expect(() => decodeTransportArchive("nope")).toThrow("invalid transport archive");
-    expect(() => decodeTransportArchive({ entries: "nope" })).toThrow("invalid transport archive");
-    expect(() => decodeTransportArchive({ slice_cell: 5, entries: [] })).toThrow("slice_cell");
-    expect(() => decodeTransportArchive({ entries: [{ path: "", b64: "" }] })).toThrow("corrupt transport archive entry");
-    expect(() => decodeTransportArchive({ entries: [{ path: "a.txt" }] })).toThrow("corrupt transport archive entry");
-    const sliced = decodeTransportArchive({ slice_cell: "orders", entries: [] });
-    expect(sliced?.slice).toBe("orders");
-    expect(encodeTransportArchive(sliced ?? { entries: [] })).toEqual({ slice_cell: "orders", entries: [] });
+    expect(archive.entries.length).toBeGreaterThan(0);
   });
   test("resolveBlobRefsAsync and client payload input", async () => {
     const resolved = await resolveBlobRefsAsync({ a: "@blob:x.png", b: ["@blob:y.png", 2], c: "plain" }, async (p) => `sha-${p}`);

@@ -1,6 +1,8 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { normPosix, relativePathEscapes } from "@capcli/protocol";
+import { relativePosix } from "@capcli/protocol";
+
+const IS_WIN32 = process.platform === "win32";
 
 export function parentDir(path: string): string {
   return dirname(path);
@@ -22,18 +24,27 @@ export function resolvePath(...parts: readonly string[]): string {
   return resolve(...parts);
 }
 
+const insideRelPath = (base: string, target: string): string | null => {
+  const rel = IS_WIN32 ? relativePosix(base.toLowerCase(), target.toLowerCase()) : relativePosix(base, target);
+  if (!rel.startsWith("./")) return null;
+  if (!IS_WIN32) return rel.slice(2);
+  const segmentCount = rel.slice(2).split("/").length;
+  const targetSegments = target
+    .replaceAll("\\", "/")
+    .split("/")
+    .filter((segment) => segment.length > 0 && segment !== ".");
+  return targetSegments.slice(-segmentCount).join("/");
+};
+
 export function isPathInsideDir(candidatePath: string, rootDir: string): boolean {
   try {
-    return !relativePathEscapes(relative(realpathSync(rootDir), realpathSync(candidatePath)), false);
+    return insideRelPath(realpathSync(rootDir), realpathSync(candidatePath)) !== null;
   } catch {
     return false;
   }
 }
 
-const relOrTarget = (base: string, target: string, displayTarget: string): string => {
-  const rel = relative(base, target);
-  return rel.length > 0 && !relativePathEscapes(rel, false) ? normPosix(rel) : displayTarget;
-};
+const relOrTarget = (base: string, target: string, displayTarget: string): string => insideRelPath(base, target) ?? displayTarget;
 
 const canonicalPath = (path: string): string => {
   try {

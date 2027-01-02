@@ -36,7 +36,6 @@ jobs:
           if git diff "$BASE...HEAD" -- 'packages/*/src/**/*.ts' | grep -E '^\+.*export .*(V2|Legacy|Old|Compat)\b'; then exit 1; fi
 
   test:
-    needs: gate
     strategy:
       fail-fast: false
       matrix:
@@ -52,7 +51,6 @@ jobs:
         run: bun run lint
 
   build:
-    needs: gate
     strategy:
       fail-fast: false
       matrix:

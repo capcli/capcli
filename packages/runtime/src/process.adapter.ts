@@ -117,11 +117,11 @@ export function nowMs(): number {
   return Date.now();
 }
 
-export function sleepSyncCore(ms: number): void {
+export function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-export function retryOnWindowsBusyCore<T>(fn: () => T, sleep: (ms: number) => void, isWindows: boolean): T {
+export function retryOnWindowsBusy<T>(fn: () => T, sleep: (ms: number) => void, isWindows: boolean): T {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return fn();
@@ -266,7 +266,7 @@ export function tempDir(): string {
   return tmpdir();
 }
 
-export function assertRuntimeEnvConfigCore(env: Readonly<Record<string, string | undefined>>): void {
+export function assertRuntimeEnvConfig(env: Readonly<Record<string, string | undefined>>): void {
   const envOverride = env["CAPCLI_ENV"];
   if (envOverride !== undefined && envOverride !== "dev" && envOverride !== "sim" && envOverride !== "prod")
     throw createCapcliError({

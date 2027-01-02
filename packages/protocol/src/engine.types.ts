@@ -355,8 +355,6 @@ export interface PrefetchBindingSpec {
   readonly params?: Readonly<Record<string, PrefetchParamBinding>> | undefined;
 }
 
-export type CellRight = `emit:${string}` | `io:${string}` | `view:${string}`;
-
 export interface CellMessageManifest {
   readonly schema: SchemaNode;
   readonly prefetch?: Readonly<Record<string, PrefetchBindingSpec>> | undefined;

@@ -17,8 +17,10 @@ import {
   resourceVaultRefsOf,
   statusOfJson,
 } from "../src/dispatch.core.js";
-import type { CellRow } from "../src/engine.types.js";
-import { findApprovalGateCandidatesCore } from "../src/permit.wire.js";
+import { findApprovalGateCandidatesCore } from "../src/permit-authorize.wire.js";
+import type { CellRow } from "../src/store-rows.types.js";
+
+import { assertRuntimeEnvConfig, resolveWorkerSandboxMode } from "../src/instance-config.wire.js";
 import { resolveRegistry, synthesizePii } from "../src/registry.core.js";
 import {
   assertBootPragmaCore,
@@ -28,7 +30,6 @@ import {
   buildJournalArchiveFilenameCore,
   deriveStateDirFromDbPathCore,
 } from "../src/store-schema.core.js";
-import { assertRuntimeEnvConfig, resolveWorkerSandboxMode } from "../src/store.wire.js";
 
 const strSchema: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
 const objSchema = (props: readonly string[]): SchemaNode => ({

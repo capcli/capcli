@@ -1,16 +1,14 @@
+import { type ModuleDigestEntry, computeModuleDigestCore } from "@capcli/engine";
 import {
   DiagCode,
   type SourceArchive,
   assertEntityId,
   assertSafeRelativePath,
-  cmpLex,
-  concatBytes,
   decodeUtf8Lossy,
   failCore,
   normPosix,
   optField,
   parseSystemManifest,
-  utf8Bytes,
 } from "@capcli/protocol";
 import {
   bunExecutableOrThrow,
@@ -28,7 +26,6 @@ import {
   removeTree,
   resolveEntryPath,
   resolvePkgRoot,
-  sha256Bytes,
   tempDir,
   walkArchiveEntries,
   walkDir,
@@ -227,12 +224,10 @@ const assertNoModuleSymlinks = (stagingDir: string): void => {
 const ROOT_SOURCE_HEADS: readonly string[] = Object.freeze(["cells", "views", "resources", "lib", "scenarios", "contracts"]);
 
 const validateModuleStructure = (
-  stagingDir: string,
   index: ModuleIndexCore,
   sliceModule: string | undefined,
   entries: readonly { readonly path: string; readonly bytes: Uint8Array }[],
 ): void => {
-  assertNoModuleSymlinks(stagingDir);
   const digestEntries = new Map<string, ModuleDigestEntry[]>();
   for (const entry of entries) {
     const segments = entry.path.split("/");
@@ -293,8 +288,10 @@ export function readStagedSourceTexts(
   const system_manifest = parseSystemManifest(manifestRaw);
   const index = buildModuleIndexCore(system_manifest.modules);
   const sliceModule = slice !== undefined && index.by_id.has(slice) ? slice : undefined;
+  assertNoModuleSymlinks(stagingDir);
   const entries = walkArchiveEntries(stagingDir);
-  validateModuleStructure(stagingDir, index, sliceModule, entries);
+  assertNoModuleSymlinks(stagingDir);
+  validateModuleStructure(index, sliceModule, entries);
   const acc: StageAcc = {
     stagingDir,
     slice,
@@ -354,30 +351,4 @@ export function collectTypecheckSupportFiles(stagingDir: string, sources: Staged
   }
   for (const sup of sources.cell_support_sources) extra[normPosix(sup.file_path.slice(stagingDir.length + 1))] = sup.source_text;
   return extra;
-}
-
-export interface ModuleDigestEntry {
-  readonly rel_path: string;
-  readonly bytes: Uint8Array;
-}
-
-const normalizeLfBytes = (bytes: Uint8Array): Uint8Array => {
-  const out: number[] = [];
-  for (let i = 0; i < bytes.length; i += 1) {
-    const byte = bytes[i] ?? 0;
-    if (byte === 0x0d) {
-      out.push(0x0a);
-      if (bytes[i + 1] === 0x0a) i += 1;
-    } else out.push(byte);
-  }
-  return Uint8Array.from(out);
-};
-
-export function computeModuleDigestCore(entries: readonly ModuleDigestEntry[]): string {
-  const sorted = [...entries].sort((a, b) => cmpLex(a.rel_path, b.rel_path));
-  const chunks = sorted.flatMap((entry) => {
-    const body = normalizeLfBytes(entry.bytes);
-    return [utf8Bytes(`${entry.rel_path}\n${body.byteLength}\n`), body, utf8Bytes("\n")];
-  });
-  return sha256Bytes(concatBytes(chunks));
 }

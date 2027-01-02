@@ -28,13 +28,12 @@ export type {
   ConformanceReport,
 } from "./conformance.core.js";
 export { asFsDiagError, type RpcInvoker, type RpcVerb } from "./transport.core.js";
-export { FsDiagError, type FsDiagErrorOptions } from "./errno.core.js";
-export { decodeBundleSchema, isPickFieldClass, isSnakeName, isStripFieldClass, projectDoc, projectViewRow } from "./schema.core.js";
+export { FsDiagError, fsDiagCodeOf, type FsDiagCode, type FsDiagErrorOptions, type FsLocalDiagCode } from "./errno.core.js";
+export { decodeBundleSchemaFs, isPickFieldClass, isStripFieldClass, projectDoc, projectViewRow } from "./schema.core.js";
 export {
   DEFAULT_MAX_INDEX_ROWS,
   FsStateIndex,
   type FsStateIndexOptions,
-  type FsTimer,
   type IndexRow,
   type SyncResult,
 } from "./index-state.wire.js";

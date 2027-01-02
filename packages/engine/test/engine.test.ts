@@ -10,13 +10,14 @@ import { claimNextSignals, reclaimExpiredLeases } from "../src/claim.wire.js";
 
 import { createBackupSnapshot } from "../src/backup.wire.js";
 import { planTurnCommitCore, planTurnFaultCore } from "../src/dispatch.core.js";
-import type { EngineStore, JournalInsert, SignalRow } from "../src/engine.types.js";
+import type { EngineStore } from "../src/engine.types.js";
 import { buildClaimedTurnContextCore, buildTurnInputCore } from "../src/exec.core.js";
 import { openEngineStore } from "../src/instance.wire.js";
 import { readJournalByCorrScoped } from "../src/journal.wire.js";
 import { aggregateCellCounts, readCellCountByType } from "../src/metrics.wire.js";
 import { commitTurnFaultPlan, readIoOutboxItem } from "../src/outbox.wire.js";
 import { insertSignalInTxn } from "../src/signal-queue.wire.js";
+import type { JournalInsert, SignalRow } from "../src/store-rows.types.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
 import { inImmediateTxn, withReadonlyViewDb, withStoreDb } from "../src/store.wire.js";
 
@@ -153,22 +154,22 @@ describe("topic fan-out dispatch", () => {
     const ctx = buildClaimedTurnContextCore(
       signal,
       null,
-      { cell: null, permit: null, rootPermit: null, corrTurnCount: 0, registryJson: registryWithSubscriber() },
+      { cell: null, permit: null, root_permit: null, corr_turn_count: 0, registry_json: registryWithSubscriber() },
       { max_attempts: 3, max_call_egress_bytes: 65_536 },
     );
-    expect(ctx.requireClean).toBe(true);
-    expect(ctx.cellMode).toBe("singleton");
+    expect(ctx.require_clean).toBe(true);
+    expect(ctx.cell_mode).toBe("singleton");
     expect(ctx.partition_key).toBe("_singleton");
-    expect(ctx.inputSchema).toEqual({ kind: "primitive", primitive: "string", meta: {} });
-    expect(ctx.topicSubscribers["topic.order.created"]).toEqual(["subscriber"]);
-    expect(ctx.cellSchemaVers["subscriber"]).toBe(3);
-    const turnInput = buildTurnInputCore(signal, 1_000, ctx, {});
-    expect(turnInput.message).toBe("topic.order.created");
+    expect(ctx.input_schema).toEqual({ kind: "primitive", primitive: "string", meta: {} });
+    expect(ctx.topic_subscribers["topic.order.created"]).toEqual(["subscriber"]);
+    expect(ctx.cell_schema_vers["subscriber"]).toBe(3);
+    const turn_input = buildTurnInputCore(signal, 1_000, ctx, {});
+    expect(turn_input.message).toBe("topic.order.created");
     const plan = planTurnCommitCore({
       signal,
       ctx,
       output: { effects: [{ kind: "Mutate", mode: "set", next_state: "ok" }], logs: [] },
-      redactedInputJson: "{}",
+      redacted_input_json: "{}",
       redactedPrefetchedJson: null,
       redactedPreStateJson: null,
       redactedLogs: [],
@@ -176,12 +177,12 @@ describe("topic fan-out dispatch", () => {
       durationMs: 1,
       hmac: hmacSha256Hex,
     });
-    expect(plan.cellWrite?.cell_type).toBe("subscriber");
+    expect(plan.cell_write?.cell_type).toBe("subscriber");
     const sendPlan = planTurnCommitCore({
       signal: syntheticSignal({ id: "sig_parent" }),
       ctx,
       output: { effects: [{ kind: "Send", target: "topic.order.created", payload: "hi", dedup_key: "dedup_1" }], logs: [] },
-      redactedInputJson: "{}",
+      redacted_input_json: "{}",
       redactedPrefetchedJson: null,
       redactedPreStateJson: null,
       redactedLogs: [],
@@ -189,7 +190,7 @@ describe("topic fan-out dispatch", () => {
       durationMs: 1,
       hmac: hmacSha256Hex,
     });
-    expect(sendPlan.childSignals[0]?.idempotency_key).toBe("dedup_1");
+    expect(sendPlan.child_signals[0]?.idempotency_key).toBe("dedup_1");
   });
 });
 
@@ -274,11 +275,12 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
       reason: "boom",
       nowMs: 1_000,
       durationMs: 1,
-      maxAttempts: 3,
-      budgetDebited: false,
+      max_attempts: 3,
+      budget_debited: false,
       hmac: hmacSha256Hex,
+      leak_confidence: null,
     });
-    expect(plan.refundBudgetPermitIds).toEqual([]);
+    expect(plan.refund_budget_permit_ids).toEqual([]);
     expect(commitTurnFaultPlan(store, plan).claimed).toBe(0);
     store.close();
   });

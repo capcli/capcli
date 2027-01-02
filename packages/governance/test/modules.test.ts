@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { initRuntimeMeta, openEngineStore } from "@capcli/engine";
+import { computeModuleDigestCore, initRuntimeMeta, openEngineStore } from "@capcli/engine";
+import { emitContractsDtsCore } from "@capcli/engine";
 import type {
   ModuleManifestEntry,
   RegistryCellEntry,
@@ -26,7 +27,6 @@ import { enforceLibCeilingsCore, enforceModuleLibCeilingsCore } from "../src/ast
 import { parseTsSource } from "../src/ast.core.js";
 import { buildManifestSeedJsonCore, emitRegistryJsonCore, isRuntimeArchiveEntry } from "../src/bundle.core.js";
 import { assertBundleViewsCanonicalCore } from "../src/bundle.core.js";
-import { emitContractsDtsCore } from "../src/bundle.core.js";
 import { buildSemanticRiskCardCore, classifyBundleDiffCore } from "../src/diff.core.js";
 import { checkSafeRetireCore } from "../src/graph.core.js";
 import {
@@ -39,7 +39,7 @@ import {
   moduleOwnerOfPathCore,
 } from "../src/modules.core.js";
 import { proveViewEntryWithRefsCore } from "../src/sql-proof.core.js";
-import { computeModuleDigestCore, readStagedSourceTexts } from "../src/staging.wire.js";
+import { readStagedSourceTexts } from "../src/staging.wire.js";
 import { verifySystemArchive } from "../src/verify.wire.js";
 
 const KB: ModuleManifestEntry = {
@@ -832,6 +832,23 @@ describe("module staging", () => {
     const err = errorOf(() => readStagedSourceTexts(dir));
     expect(err.diagnostic.code).toBe(DiagCode.E_VERIFY_COMPILE);
     expect(err.diagnostic.remedy).toContain("symlink forbidden");
+  });
+
+  test("symlink to outside target and symlinked modules dir fail closed", () => {
+    if (process.platform === "win32") return;
+    const outside = mkdtempSync(join(tmpdir(), "capcli-outside-"));
+    try {
+      writeFileSync(join(outside, "evil.ts"), "export const evil = 1;\n");
+      const dir = stage(baseFiles);
+      symlinkSync(join(outside, "evil.ts"), join(dir, "modules", "kb", "lib", "evil.ts"));
+      expect(errorOf(() => readStagedSourceTexts(dir)).diagnostic.remedy).toContain("symlink forbidden");
+      const dir2 = stage(baseFiles);
+      rmSync(join(dir2, "modules"), { recursive: true, force: true });
+      symlinkSync(outside, join(dir2, "modules"));
+      expect(errorOf(() => readStagedSourceTexts(dir2)).diagnostic.remedy).toContain("symlink forbidden");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   test("prefix and duplicate entrypoints fail at staging", () => {

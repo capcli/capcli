@@ -32,7 +32,7 @@ import {
   viewColCore,
   wireStr,
 } from "../src/index.js";
-import type { ParsedCommand, PatchPhase, ResolvedViewSpec, SchemaNode, ViewSpec } from "../src/index.js";
+import type { ParsedCommand, ResolvedViewSpec, SchemaNode, ViewSpec } from "../src/index.js";
 
 describe("unified decoders", () => {
   test("decodeStruct strict types, labels, fail override, nullable", () => {
@@ -87,16 +87,13 @@ describe("unified decoders", () => {
 });
 
 describe("canonical helpers", () => {
-  test("frozen, isJcsObject, PatchPhase shape", () => {
+  test("frozen, isJcsObject shape", () => {
     const frozenObj = frozen({ a: 1 });
     expect(Object.isFrozen(frozenObj)).toBe(true);
     expect(isJcsObject({})).toBe(true);
     expect(isJcsObject(Object.create(null))).toBe(true);
     expect(isJcsObject([])).toBe(false);
     expect(isJcsObject(new Date(0))).toBe(false);
-    type Phase = PatchPhase<{ readonly hasDoc: boolean; readonly hasRow: boolean }, { readonly hasDoc: true }>;
-    const phase: Phase = { hasDoc: true, hasRow: false };
-    expect(phase).toEqual({ hasDoc: true, hasRow: false });
   });
   test("civil date", () => {
     expect(floorDivCore(-3, 2)).toBe(-2);

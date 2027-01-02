@@ -15,7 +15,6 @@ import {
   type CompiledEntityPolicy,
   type EntityRecord,
   type FieldsRegistry,
-  type JsonObject,
   type ParsedToken,
   type ScopeMetadata,
   type TransportInvocationInput,
@@ -51,10 +50,10 @@ export function buildSyncScopeMeta(input: {
   readonly session: SyncSession;
   readonly entry: ViewSpec;
   readonly viewId: string;
-  readonly params: JsonObject;
+  readonly params: JcsObject;
 }): SyncScopeMeta {
   const { session, entry, viewId, params } = input;
-  const { protocol_ver: protocolVer, principal, scopeKey, crypto } = session;
+  const { protocol_ver: protocolVer, principal, scope_key: scopeKey, crypto } = session;
   const policyConfig = compileEntityPolicyConfigCore(entry);
   const policy = bindEntityPolicy(viewId, policyConfig, policyConfig.knownPaths);
   const codec = createCodec(policy, { crypto, protocolVer });
@@ -72,7 +71,7 @@ interface SaveSyncStateInput {
   readonly fieldsEntry: FrameResult["fieldsEntry"];
   readonly state_digest: string;
   readonly cas: string;
-  readonly entities: readonly JsonObject[];
+  readonly entities: readonly JcsObject[];
   readonly read_epoch: number;
 }
 
@@ -90,15 +89,15 @@ async function assertSyncScopeCompatible(input: {
   readonly tokenScope: string | null;
   readonly defaultReadScope: string;
   readonly viewId: string;
-  readonly params: JsonObject;
+  readonly params: JcsObject;
   readonly schemaHash: string;
 }): Promise<void> {
   const { session, tokenScope, defaultReadScope, viewId, params, schemaHash } = input;
   await assertScopeCompatible({
     tokenScope,
     defaultReadScope,
-    expectedWriteScopeFilters: buildQueryFiltersCore(viewId, session.scopeKey, params),
-    expectedAuthzIdentity: buildAuthzIdentityKeyCore(session.principal, session.scopeKey),
+    expectedWriteScopeFilters: buildQueryFiltersCore(viewId, session.scope_key, params),
+    expectedAuthzIdentity: buildAuthzIdentityKeyCore(session.principal, session.scope_key),
     expectedSchemaHash: schemaHash,
     resolveScopeMeta: (scope: string) => session.sync_db.getScopeMeta(scope),
   });
@@ -108,9 +107,9 @@ interface EntitySyncCfg {
   readonly verb: Extract<CapcliTransportVerb, "query" | "inspect" | "status">;
   readonly viewId: string;
   readonly viewEntry: ViewSpec;
-  readonly params: JsonObject;
+  readonly params: JcsObject;
   readonly principal: string;
-  readonly scopeKey: string;
+  readonly scope_key: string;
   readonly writeSeq: number;
   readonly effectiveTty: boolean;
   readonly activeBundleSha: string;
@@ -135,7 +134,7 @@ export async function runEntitySyncCycle(
       session: {
         protocol_ver: deps.sync_db.protocol_ver,
         principal: cfg.principal,
-        scopeKey: cfg.scopeKey,
+        scope_key: cfg.scope_key,
         crypto: await buildSyncCryptoProvider(deps.sync_db_handle),
         sync_db: deps.sync_db_handle,
         active_bundle_sha: cfg.activeBundleSha,
@@ -197,7 +196,7 @@ interface SinceScopeInput {
   readonly since: ParsedToken | null;
   readonly scope: string;
   readonly viewId: string;
-  readonly params: JsonObject;
+  readonly params: JcsObject;
   readonly schemaHash: string;
 }
 
@@ -211,7 +210,7 @@ function checkHaveAttestation(
   meta: SyncScopeMeta,
   session: SyncSession,
   haveToken: string | undefined,
-  entities: readonly JsonObject[],
+  entities: readonly JcsObject[],
 ): boolean {
   if (haveToken === undefined) return true;
   const expected = parseHaveAttestation(haveToken);
@@ -296,8 +295,8 @@ function buildNextScopeMeta(input: SyncReadCycleInput, meta: SyncScopeMeta, exis
   return {
     scope: meta.scope,
     command: input.viewId,
-    canonical_filters: buildQueryFiltersCore(input.viewId, input.session.scopeKey, input.params),
-    authz_identity: buildAuthzIdentityKeyCore(input.session.principal, input.session.scopeKey),
+    canonical_filters: buildQueryFiltersCore(input.viewId, input.session.scope_key, input.params),
+    authz_identity: buildAuthzIdentityKeyCore(input.session.principal, input.session.scope_key),
     schema_hash: meta.codec.schemaHash,
     ...(existingScopeMeta?.known_fields !== undefined ? { known_fields: existingScopeMeta.known_fields } : {}),
     ...(existingScopeMeta?.issued_views !== undefined ? { issued_views: existingScopeMeta.issued_views } : {}),
@@ -406,7 +405,7 @@ interface DivergenceInput {
   readonly entry: ViewSpec;
   readonly fieldsRegistry: FieldsRegistry;
   readonly prevRecord: CachedBaselineRecord | null;
-  readonly currItems: readonly JsonObject[];
+  readonly currItems: readonly JcsObject[];
   readonly currState: string;
   readonly currentCas: string;
   readonly read_epoch: number;
@@ -468,7 +467,7 @@ function buildEmitViewFence(
   tok: ParsedToken,
   scopeMeta: ScopeMetadata,
   entry: ViewSpec,
-  params: JsonObject,
+  params: JcsObject,
   resultSha256: string | undefined,
 ): ViewFenceSpec | undefined {
   if (resultSha256 === undefined || isDefaultViewIdCore(scopeMeta.command)) return undefined;
@@ -495,7 +494,7 @@ interface CheckEmitIfStateInput {
   readonly tok: ParsedToken;
   readonly scopeMeta: ScopeMetadata;
   readonly entry: ViewSpec;
-  readonly params: JsonObject;
+  readonly params: JcsObject;
   readonly targetKey: string;
   readonly requiredFields: readonly string[];
   readonly currentCas: string;
@@ -504,7 +503,7 @@ interface CheckEmitIfStateInput {
 
 export async function checkEmitIfState(input: CheckEmitIfStateInput): Promise<EmitPreFlightResult> {
   const { session, tok, scopeMeta, entry, params, targetKey, requiredFields, currentCas, loadSnapshot } = input;
-  const { protocol_ver: protocolVer, scopeKey, sync_db } = session;
+  const { protocol_ver: protocolVer, scope_key: scopeKey, sync_db } = session;
   const meta = buildSyncScopeMeta({ session, entry, viewId: scopeMeta.command, params });
   await assertSyncScopeCompatible({
     session,
@@ -523,7 +522,7 @@ export async function checkEmitIfState(input: CheckEmitIfStateInput): Promise<Em
   const targetVisible = snap.items.some((item) => String(item[entry.key_col] ?? "") === targetKey);
   if (currState.startsWith(tok.state) && visErr === null && targetVisible) {
     const view_fence = buildEmitViewFence(tok, scopeMeta, entry, params, snap.result_sha256);
-    return { ok: true, scopeKey, scopeMeta, ...(view_fence !== undefined ? { view_fence: view_fence } : {}) };
+    return { ok: true, scope_key: scopeKey, scopeMeta, ...(view_fence !== undefined ? { view_fence: view_fence } : {}) };
   }
   const { code, message } = resolveDivergenceCodeMessage({ visErr, targetVisible, tok, currentCas, targetKey, command: scopeMeta.command });
   return buildDivergenceResult({

@@ -231,19 +231,26 @@ describe("merchant splits and rounding law", () => {
 });
 
 describe("view row decoding", () => {
-  test("extra view columns are ignored and hostile field types reject", () => {
+  test("extra view columns are ignored and malformed rows throw instead of reading as absent", () => {
     expect(readBuyerRisk({ account_id: "a1", blocked: 1, manual_review: 0, tier: "vip", row_epoch: 3 })).toEqual({
       account_id: "a1",
       blocked: true,
       manual_review: false,
     });
-    expect(readBuyerRisk({ account_id: "a1", blocked: "1", manual_review: 0 })).toBeUndefined();
-    expect(readBuyerRisk({ account_id: 7, blocked: 0, manual_review: 0 })).toBeUndefined();
+    expect(() => readBuyerRisk({ account_id: "a1", blocked: "1", manual_review: 0 })).toThrow(/malformed buyer_risk_profile row: blocked/);
+    expect(() => readBuyerRisk({ account_id: 7, blocked: 0, manual_review: 0 })).toThrow(/malformed buyer_risk_profile row: account_id/);
+    expect(() => readBuyerRisk({ account_id: "a1", blocked: 2, manual_review: 0 })).toThrow(/malformed buyer_risk_profile row: blocked/);
+    expect(readBuyerRisk(undefined)).toBeUndefined();
     expect(readRiskPolicy({ policy_key: "current", high_value_cents: 50000, freeze_captures: 1, row_epoch: 2 })).toEqual({
       high_value_cents: 50000,
       freeze_captures: true,
     });
-    expect(readRiskPolicy({ high_value_cents: Number.NaN, freeze_captures: 0 })).toBeUndefined();
+    expect(() => readRiskPolicy({ high_value_cents: Number.NaN, freeze_captures: 0 })).toThrow(
+      /malformed risk_policy_current row: high_value_cents/,
+    );
+    expect(() => readRiskPolicy({ high_value_cents: -1, freeze_captures: 0 })).toThrow(/malformed risk_policy_current row/);
+    expect(() => readRiskPolicy({ high_value_cents: 1.5, freeze_captures: 0 })).toThrow(/malformed risk_policy_current row/);
+    expect(() => readRiskPolicy({ freeze_captures: 0 })).toThrow(/malformed risk_policy_current row: high_value_cents/);
     expect(readRiskPolicy(undefined)).toBeUndefined();
   });
 });

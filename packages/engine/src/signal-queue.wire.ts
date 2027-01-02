@@ -17,9 +17,10 @@ import {
   safeTargetCellParts,
 } from "@capcli/protocol";
 import { type SqlScalar, type SqliteSession, hmacSha256Hex } from "@capcli/runtime";
-import type { CorrIdSqlRow, EngineStore, ReplySourceSqlRow, SignalInsert, SignalRow, SignalSqlRow } from "./engine.types.js";
+import type { EngineStore } from "./engine.types.js";
 import { insertJournalInTxn } from "./journal.wire.js";
 import { redactSecrets } from "./registry.core.js";
+import type { CorrIdSqlRow, ReplySourceSqlRow, SignalInsert, SignalRow, SignalSqlRow } from "./store-rows.types.js";
 import { decodeSignalRow } from "./store-schema.core.js";
 import { cachedRegistry } from "./store.wire.js";
 import { activeRegistryJson, bumpMutationSeq, bumpedCount, countRows, inImmediateTxn, withStoreDb } from "./store.wire.js";

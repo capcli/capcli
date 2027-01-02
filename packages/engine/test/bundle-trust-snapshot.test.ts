@@ -29,7 +29,7 @@ afterAll(() => {
 
 const SHA = "a".repeat(64);
 const enc = new TextEncoder();
-const registryJson = canonicalizeJcs({
+const registry_json = canonicalizeJcs({
   bundle_sha256: SHA,
   limits: { ...DEFAULT_SYSTEM_LIMITS },
   blobs: { ...DEFAULT_SYSTEM_BLOBS },
@@ -40,7 +40,7 @@ const registryJson = canonicalizeJcs({
 const bundleFiles = (): TrustBundleFilesInput => ({
   bundle_sha256: SHA,
   files: {
-    "registry.json": enc.encode(registryJson),
+    "registry.json": enc.encode(registry_json),
     "contracts.d.ts": enc.encode("export {};\n"),
     "vault_refs.json": enc.encode("[]"),
     "views/root_view.sql": enc.encode("SELECT id FROM cells"),
@@ -109,7 +109,7 @@ describe("bundle trust in engine", () => {
     mkdirSync(join(bundleDir, "views"), { recursive: true });
     withTrustEnv({}, () => {
       const sig_text = signBundleFiles(bundleFiles(), resolveBundleTrust(stateDir, "apply", "dev"));
-      writeFileSync(join(bundleDir, "registry.json"), registryJson);
+      writeFileSync(join(bundleDir, "registry.json"), registry_json);
       writeFileSync(join(bundleDir, "contracts.d.ts"), "export {};\n");
       writeFileSync(join(bundleDir, "vault_refs.json"), "[]");
       writeFileSync(join(bundleDir, "views", "root_view.sql"), "SELECT id FROM cells");

@@ -9,7 +9,7 @@ import { attachBlobRefRow, detachBlobRefsRow, detachSignalBlobs, getBlob, putBlo
 import { compressBundleCells, unpackBundleZst } from "../src/bundle.wire.js";
 import { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState, repairQuarantinedCell } from "../src/cell.wire.js";
 import { commitCutoverAtomic, expireStaleSignals, readPendingUpcastCells, readPendingUpcastSignals } from "../src/cutover.wire.js";
-import type { EngineStore, JournalInsert } from "../src/engine.types.js";
+import type { EngineStore } from "../src/engine.types.js";
 import {
   applyBootPragmas,
   applyFreshSchema,
@@ -75,6 +75,7 @@ import {
   readSignalsByCorrScoped,
   replayDlqSignal,
 } from "../src/signal-queue.wire.js";
+import type { JournalInsert } from "../src/store-rows.types.js";
 import { readAppliedBundle, readRuntimeMeta } from "../src/store.wire.js";
 import { bumpMutationSeq, inImmediateTxn, withStoreDb } from "../src/store.wire.js";
 
@@ -264,7 +265,7 @@ describe("permit repo and wire", () => {
 });
 
 describe("journal, metrics, signal repos", () => {
-  const journalRow = (over: Partial<JournalInsert>): JournalInsert => ({
+  const journal_row = (over: Partial<JournalInsert>): JournalInsert => ({
     turn_id: "turn_1",
     signal_id: "sig_1",
     corr_id: "corr_1",
@@ -295,7 +296,7 @@ describe("journal, metrics, signal repos", () => {
       inImmediateTxn(store, (db) => {
         const seq = bumpMutationSeq(db, "state");
         insertJournalInTxn(db, {
-          ...journalRow({ turn_id: "t1" }),
+          ...journal_row({ turn_id: "t1" }),
           commit_seq: seq,
           post_state_zst: zstdCompressBytes(utf8Bytes('{"total":1}')),
         });
@@ -303,11 +304,11 @@ describe("journal, metrics, signal repos", () => {
       inImmediateTxn(store, (db) => {
         const seq = bumpMutationSeq(db, "state");
         insertJournalInTxn(db, {
-          ...journalRow({ turn_id: "t2", outcome: "cell_fault", error_code: DiagCode.E_WORKER_CRASH }),
+          ...journal_row({ turn_id: "t2", outcome: "cell_fault", error_code: DiagCode.E_WORKER_CRASH }),
           commit_seq: seq,
         });
         insertJournalInTxn(db, {
-          ...journalRow({}),
+          ...journal_row({}),
           turn_id: `bundle_changed_${seq + 100}`,
           signal_id: "",
           corr_id: "",

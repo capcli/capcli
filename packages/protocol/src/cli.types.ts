@@ -1,8 +1,8 @@
 import type { CellConcurrency, ExpectedEffectSpec } from "./engine.types.js";
 import type { LiveCellSummary, ObservedTransition, SimulateTurnResult } from "./engine.types.js";
-import type { ServerHealth } from "./protocol.types.js";
+import type { ServerHealth } from "./ipc.types.js";
 import type { QueuedApplyRow, VerifyOptions, VerifyReport } from "./protocol.types.js";
-import type { RegistryCellEntry, RuntimeEnv, VaultRef } from "./system.types.js";
+import type { OutputFormat, RegistryCellEntry, RuntimeEnv, VaultRef } from "./system.types.js";
 import type { DiagnosticCode, Effect, ExitCode, JcsObject, JcsValue, JournalOutcome, TransportInvocationResult } from "./wire.types.js";
 import type { Principal, SyncFrameShape, Taint } from "./wire.types.js";
 
@@ -445,10 +445,12 @@ export interface CliSubcommandRules {
 }
 
 export interface AxisFlagFields {
+  readonly format?: OutputFormat | undefined;
   readonly since?: string | undefined;
   readonly have?: string | undefined;
   readonly repair?: string | undefined;
   readonly fields?: readonly string[] | undefined;
   readonly budget?: number | undefined;
   readonly after?: string | undefined;
+  readonly if_state?: string | undefined;
 }

@@ -1,7 +1,6 @@
 import {
   type ChangefeedBundleChangedEntry,
   type ChangefeedEntry,
-  type ChangefeedRowEntry,
   DiagCode,
   type QueryRouteRequest,
   type QueryRouteResult,
@@ -34,12 +33,13 @@ import type {
   ViewExtensionSpec,
 } from "./ext.types.js";
 import { executeQuery } from "./query.wire.js";
+import { SeenCleanTracker } from "./runner-clean.wire.js";
 const extCursorOf = (cursor: CursorState): ExtCursor => ({
   to_seq: cursor.after_seq,
   after_seq: cursor.after_seq,
   bundle_sha: cursor.bundle_sha,
 });
-export async function runExtension(spec: ExtensionSpec<string, unknown>, options: RunExtensionOptions): Promise<ExtensionRunner> {
+export async function runExtension(spec: ExtensionSpec<string>, options: RunExtensionOptions): Promise<ExtensionRunner> {
   const transport = options.transport;
   const client: WireClient = options.client ?? createWireClient(transport);
   const now = options.now;
@@ -59,7 +59,6 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     last_checkpoint_at_ms: now(),
     polls_since_heartbeat: 0,
     last_schema_hash: null,
-    seen_clean: new Set(),
     waiters: new Set(),
     pending_rebuild_reason: "bootstrap",
     pending_bundle_schema_hash: undefined,
@@ -67,6 +66,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     sink_latest_expired: false,
     expiry_snapshot_entries: 0,
   };
+  const seenClean = new SeenCleanTracker(cleanOnly, spec.limits.max_seen_clean);
   let serverHandle: { readonly stop: () => Promise<void> } | null = null;
   let poller: ChangefeedPoller | null = null;
   let stopResolve: (() => void) | null = null;
@@ -114,31 +114,9 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     state.rebuild_complete_pending = false;
     await flushCursor();
     state.rebuilding = false;
-    state.degraded = state.quarantined_count > 0 || state.cursor.after_seq < state.known_high_water;
+    state.degraded = state.quarantined_count > 0 || seenClean.overflow || state.cursor.after_seq < state.known_high_water;
     state.ok = true;
     wakeWaiters();
-  };
-  const seenKeyOf = (entry: ChangefeedRowEntry): string => `${entry.cell_type}\u0000${entry.scope_key}\u0000${entry.partition_key}`;
-  const isUntrustedLive = (entry: ChangefeedEntry): entry is ChangefeedRowEntry =>
-    entry.kind === "row" && entry.taint === "untrusted" && entry.deleted_at === null;
-  const transformEntries = (entries: readonly ChangefeedEntry[]): readonly ChangefeedEntry[] =>
-    cleanOnly
-      ? entries.flatMap((entry): readonly ChangefeedEntry[] =>
-          isUntrustedLive(entry)
-            ? state.seen_clean.has(seenKeyOf(entry))
-              ? [{ ...entry, deleted_at: entry.ctx_ts, post_state: null }]
-              : []
-            : [entry],
-        )
-      : entries;
-  const trackSeenClean = (entries: readonly ChangefeedEntry[]): void => {
-    if (!cleanOnly) return;
-    for (const entry of entries) {
-      if (entry.kind !== "row") continue;
-      const key = seenKeyOf(entry);
-      if (entry.deleted_at !== null || entry.taint === "untrusted") state.seen_clean.delete(key);
-      else state.seen_clean.add(key);
-    }
   };
   const batchArg = (
     entries: readonly ChangefeedEntry[],
@@ -153,17 +131,15 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     idempotency_key: `${spec.kind}:${spec.id}:${from_seq}-${to_seq}`,
     snapshot,
   });
-  const hasEviction = (entries: readonly ChangefeedEntry[]): boolean =>
-    cleanOnly && entries.some((entry) => isUntrustedLive(entry) && state.seen_clean.has(seenKeyOf(entry)));
   const haltForPoison = (entries: readonly ChangefeedEntry[]): false => {
     state.ok = false;
     state.halted = true;
     state.degraded = true;
-    if (hasEviction(entries)) state.rebuilding = true;
+    if (seenClean.hasEviction(entries)) state.rebuilding = true;
     return false;
   };
   const markBatchApplied = (entries: readonly ChangefeedEntry[]): void => {
-    trackSeenClean(entries);
+    if (seenClean.track(entries)) state.degraded = true;
     state.ops_since_checkpoint += entries.length;
   };
   const retryBatch = async (batch: {
@@ -204,9 +180,9 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   const applyBatchPerEntry = async (entries: readonly ChangefeedEntry[], snapshot: boolean): Promise<boolean> => {
     for (const entry of entries) {
       try {
-        await spec.lifecycle.on_batch(batchArg(transformEntries([entry]), entry.commit_seq - 1, entry.commit_seq, snapshot));
+        await spec.lifecycle.on_batch(batchArg(seenClean.transform([entry]), entry.commit_seq - 1, entry.commit_seq, snapshot));
       } catch (singleErr) {
-        if (hasEviction([entry])) {
+        if (seenClean.hasEviction([entry])) {
           state.rebuilding = true;
           return haltForPoison([]);
         }
@@ -218,7 +194,11 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   };
   const applyBatch = async (entries: readonly ChangefeedEntry[], from_seq: number, to_seq: number, snapshot: boolean): Promise<boolean> => {
     if (entries.length === 0) return true;
-    const transformed = transformEntries(entries);
+    if (!snapshot && seenClean.hasAmbiguousUntrusted(entries)) {
+      state.rebuilding = true;
+      return haltForPoison([]);
+    }
+    const transformed = seenClean.transform(entries);
     if (transformed.length === 0) {
       markBatchApplied(entries);
       return true;
@@ -276,7 +256,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
           state.rebuilding = true;
           const reason = state.pending_rebuild_reason;
           await spec.lifecycle.on_rebuild?.({ handle: state.handle, reason });
-          state.seen_clean.clear();
+          seenClean.reset();
           const applied = await applyBatch(entries, ctx.from_seq, ctx.to_seq, true);
           if (!applied) {
             state.rebuilding = true;
@@ -422,7 +402,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
   const query = async (req: QueryRouteRequest): Promise<QueryRouteResult> => {
     if (spec.kind !== "view")
       throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: `sink ${spec.id} serves no views`, culprit: "caller" });
-    const viewSpec: ViewExtensionSpec<string, unknown> = spec;
+    const viewSpec: ViewExtensionSpec<string> = spec;
     let staleSnapshot = false;
     if (!state.rebuilding && req.min_commit_seq !== undefined && state.cursor.after_seq < req.min_commit_seq) {
       const minSeq = req.min_commit_seq;
@@ -459,7 +439,7 @@ export async function runExtension(spec: ExtensionSpec<string, unknown>, options
     state.ok = true;
     if (spec.kind === "sink") {
       state.ops_since_checkpoint = 0;
-      state.seen_clean.clear();
+      seenClean.reset();
       await requirePoller().reset({ after_seq: 0, bundle_sha: null });
       state.cursor = requirePoller().cursor();
       await flushCursor();

@@ -10,7 +10,8 @@ import type { S3Deps } from "../src/engine.types.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { decodeMirrorHeadExtCore, encodeMirrorHeadCore, planMirrorWalClaimCore, scanWalCore } from "../src/mirror.core.js";
 import { checkpointSqliteTruncate } from "../src/mirror.wire.js";
-import { claimMirrorOnBoot, initMirrorSeed, readS3CredentialsFromEnv, shipWalChunks } from "../src/mirror.wire.js";
+import { claimMirrorOnBoot, initMirrorSeed, shipWalChunks } from "../src/mirror.wire.js";
+import { readS3CredentialsFromEnv } from "../src/s3.wire.js";
 import { disableWalAutocheckpoint, withStoreDb } from "../src/store.wire.js";
 
 const s3Deps = (): S3Deps => ({ credentials: readS3CredentialsFromEnv(), now_ms: () => 1_700_000_000_000 });

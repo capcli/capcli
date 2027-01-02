@@ -1,5 +1,5 @@
-import { DiagCode, contractFail, createCapcliError, frozen } from "./diagnostics.core.js";
-import type { CellStatus, EntityVisibility } from "./engine.types.js";
+import { contractFail, createCapcliError, frozen } from "./diagnostics.core.js";
+import type { CellStatus } from "./engine.types.js";
 import type { IoOutboxStatus } from "./engine.types.js";
 import type { QueuedApplyStatus } from "./protocol.types.js";
 import type { EndpointRef, HttpAuthType, HttpMethod, IoDeliveryMode, VaultRef, WebhookScheme } from "./system.types.js";
@@ -98,39 +98,6 @@ export const ARCHIVE_LIMITS: Readonly<{ MAX_FILES: number; MAX_BYTES: number; SK
 export const MAX_BUDGET_TOKENS: number = TOKEN_CAGE.L3_LEAF_TOKENS;
 export const MAX_LIMIT_ROWS: number = FROZEN_LIMITS.MAX_VIEW_ROWS;
 export const MAX_TURN_BUDGET = 1_000_000 as const;
-
-const cageError = (remedy: string, measured: number, ceiling: number): never => {
-  throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy, culprit: "caller", measured, ceiling });
-};
-
-function enforceCage(tokens: number, tokenCeil: number, bytes: number, byteCeil: number, kind: string): void {
-  if (tokens > tokenCeil)
-    cageError(`${kind} payload ${tokens} tokens exceeds ${tokenCeil}; re-read with --fields or --out`, tokens, tokenCeil);
-  if (bytes > byteCeil) cageError(`${kind} payload ${bytes} bytes exceeds ${byteCeil}; re-read with --fields or --out`, bytes, byteCeil);
-}
-
-const CAGE_BOUNDS: Readonly<Record<"status" | "caps" | "leaf" | "skill", readonly [number, number]>> = {
-  status: [TOKEN_CAGE.L1_STATUS_TOKENS, TOKEN_CAGE.L1_STATUS_BYTES],
-  caps: [TOKEN_CAGE.L2_CAPS_TOKENS, TOKEN_CAGE.L2_CAPS_BYTES],
-  leaf: [TOKEN_CAGE.L3_LEAF_TOKENS, TOKEN_CAGE.L3_LEAF_BYTES],
-  skill: [TOKEN_CAGE.SKILL_MD_TOKENS, TOKEN_CAGE.L3_LEAF_BYTES],
-};
-
-export const estimateTokenCountCore = (utf8Bytes: number): number => Math.ceil(utf8Bytes / 4);
-
-export function assertTokenCage(kind: "status" | "caps" | "leaf" | "skill" | "json", utf8Bytes: number): void {
-  if (kind === "json") {
-    if (utf8Bytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES)
-      cageError(
-        `json envelope ${utf8Bytes} bytes exceeds ${TOKEN_CAGE.ENVELOPE_MAX_BYTES}; re-read with --fields or --out`,
-        utf8Bytes,
-        TOKEN_CAGE.ENVELOPE_MAX_BYTES,
-      );
-    return;
-  }
-  const [tokCeil, byteCeil] = CAGE_BOUNDS[kind];
-  enforceCage(estimateTokenCountCore(utf8Bytes), tokCeil, utf8Bytes, byteCeil, kind);
-}
 
 export const TRANSPORT_HEADERS = {
   TTY: "x-capcli-tty",
@@ -232,19 +199,6 @@ export const SNAPSHOT_ID_RE: RegExp = /^snap_[0-9]+_[0-9a-f]{8}$/;
 export const CRLF_RE: RegExp = /[\r\n\0]/;
 export const TOPIC_RE: RegExp = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
 
-const SAFE_SEGMENT_RE: RegExp = /^[A-Za-z0-9._-]+$/;
-
-export function assertSafeId(value: string, label: string): string {
-  if (!SAFE_SEGMENT_RE.test(value) || value === "." || value === "..") {
-    throw createCapcliError({ code: "E_IO_UPSTREAM", remedy: `Unsafe ${label} path component "${value}"`, culprit: "caller" });
-  }
-  return value;
-}
-
-export function isPartitionKeyCore(value: string): boolean {
-  return value.length <= 128 && /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/.test(value);
-}
-
 const assertPattern = (value: string, pattern: RegExp, label: string): string =>
   pattern.test(value) ? value : contractFail(`invalid ${label} ${JSON.stringify(value)}`);
 
@@ -287,97 +241,3 @@ export function hasCtrlChar(value: string, allowedChars = ""): boolean {
   }
   return false;
 }
-
-export const ENTITY_VISIBILITIES: readonly [EntityVisibility, EntityVisibility] = Object.freeze(["public", "private"] as const);
-
-const RESERVED_SEGMENTS: readonly string[] = Object.freeze([
-  "constructor",
-  "prototype",
-  "con",
-  "prn",
-  "aux",
-  "nul",
-  ...Array.from({ length: 9 }, (_, i) => `com${i + 1}`),
-  ...Array.from({ length: 9 }, (_, i) => `lpt${i + 1}`),
-  "private",
-  "modules",
-]);
-
-export const isModuleIdCore = (value: string): boolean =>
-  !RESERVED_SEGMENTS.includes(value) &&
-  value.split("_").every((part, index) => (index === 0 ? /^[a-z][a-z0-9]*$/.test(part) : /^[a-z0-9]+$/.test(part)));
-
-export function isModuleIdQualifiedCore(entityId: string, moduleId?: string): boolean {
-  const parts = entityId.split("__");
-  if (parts.length !== 2) return false;
-  const namespace = parts[0];
-  const local = parts[1];
-  if (namespace === undefined || local === undefined) return false;
-  if (!isModuleIdCore(namespace) || !isModuleIdCore(local)) return false;
-  return moduleId === undefined || (isModuleIdCore(moduleId) && namespace === moduleId);
-}
-
-export function assertModulePrefixCore(moduleId: string, entityId: string): string {
-  if (!isModuleIdQualifiedCore(entityId, moduleId))
-    contractFail(`entity id ${JSON.stringify(entityId)} must be qualified as ${JSON.stringify(`${moduleId}__<local>`)}`);
-  return entityId;
-}
-
-export interface PrivateModuleTargetInput {
-  readonly target_module?: string | undefined;
-  readonly visibility?: EntityVisibility | undefined;
-  readonly caller_module?: string | undefined;
-}
-
-export function isPrivateModuleTargetCore(input: PrivateModuleTargetInput): boolean {
-  if (input.visibility !== "private") return false;
-  return !(input.caller_module !== undefined && input.caller_module === input.target_module);
-}
-
-export const MODULE_SOURCE_DIRS: readonly string[] = Object.freeze(["cells", "views", "resources", "lib", "scenarios"]);
-
-export const isModuleSourcePath = (path: string): boolean => {
-  const segments = path.split("/");
-  const head = segments[2];
-  if (head !== undefined && MODULE_SOURCE_DIRS.includes(head)) return segments.length > 3;
-  return head === "contracts" && segments[3] === "views" && segments.length > 4;
-};
-
-export function editDistance(a: string, b: string): number {
-  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
-  for (let i = 1; i <= a.length; i++) {
-    const row = [i];
-    for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      row.push(Math.min((prev[j] ?? 0) + 1, (row[j - 1] ?? 0) + 1, (prev[j - 1] ?? 0) + cost));
-    }
-    prev = row;
-  }
-  return prev[b.length] ?? Number.MAX_SAFE_INTEGER;
-}
-
-export function didYouMean(input: string, candidates: readonly string[]): string | undefined {
-  const clean = input.replace(/^--/, "").toLowerCase();
-  if (clean.length < 3) return undefined;
-  let best: string | undefined;
-  let bestDist = Number.MAX_SAFE_INTEGER;
-  let prefix: string | undefined;
-  for (const cand of candidates) {
-    const bare = cand.replace(/^--/, "").toLowerCase();
-    if (bare === clean) return cand;
-    if (bare.startsWith(clean) && (prefix === undefined || cand.length < prefix.length)) prefix = cand;
-    if (bare[0] !== clean[0]) continue;
-    const dist = editDistance(clean, bare);
-    if (dist < bestDist) {
-      bestDist = dist;
-      best = cand;
-    }
-  }
-  if (bestDist <= Math.max(2, Math.floor(clean.length / 3))) return best;
-  return prefix;
-}
-
-export const suggestionSuffix = (input: string, candidates: readonly string[]): string => {
-  const hit = didYouMean(input, candidates);
-  return hit !== undefined && hit !== input ? `; did you mean ${hit}?` : "";
-};

@@ -202,7 +202,7 @@ export async function runDataVerb(
   target: string,
   opts: DataCommandOptions,
 ): Promise<VerbResult> {
-  const { auth, scopeKey } = resolveScopedPermit(store, ctx, opts);
+  const { auth, scope_key: scopeKey } = resolveScopedPermit(store, ctx, opts);
   if (sub === "blob-put") return runDataBlobPutVerb({ store, ctx, scopeKey, target, opts });
   if (sub === "blob-get") return runDataBlobGetVerb({ store, ctx, scopeKey, target, opts });
   if (auth.principal !== "human") fail(DiagCode.E_SCOPE_DENIED, `data ${sub} requires human principal`);

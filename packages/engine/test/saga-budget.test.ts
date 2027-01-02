@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { DiagCode } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/runtime";
 import { planTurnFaultCore } from "../src/dispatch.core.js";
-import type { SignalRow } from "../src/engine.types.js";
 import { assertPreTurnPermitCore, buildClaimedTurnContextCore } from "../src/exec.core.js";
 import { decodeRegistryView } from "../src/registry.core.js";
+import type { SignalRow } from "../src/store-rows.types.js";
 
 const signalRow = (overrides: Partial<SignalRow>): SignalRow => ({
   id: "sig_1",
@@ -32,21 +32,21 @@ const signalRow = (overrides: Partial<SignalRow>): SignalRow => ({
 });
 
 describe("budget continuation law", () => {
-  const ctxWith = (permitBudget: number, rootBudget: number, permitExpiresAt: number | null = 500) => {
+  const ctxWith = (permit_budget: number, root_budget: number, permit_expires_at: number | null = 500) => {
     const base = buildClaimedTurnContextCore(
       signalRow({}),
       null,
-      { cell: null, permit: null, rootPermit: null, corrTurnCount: 0, registryJson: null },
+      { cell: null, permit: null, root_permit: null, corr_turn_count: 0, registry_json: null },
       { max_attempts: 3, max_call_egress_bytes: 65_536 },
     );
     return {
       ...base,
-      permitRevoked: false,
-      permitScopeKey: "tenant_acme",
-      permitBudget,
-      permitExpiresAt,
-      rootRevoked: false,
-      rootBudget,
+      permit_revoked: false,
+      permit_scope_key: "tenant_acme",
+      permit_budget,
+      permit_expires_at,
+      root_revoked: false,
+      root_budget,
     };
   };
 
@@ -69,11 +69,12 @@ describe("budget continuation law", () => {
       reason: "boom",
       nowMs: 1_000,
       durationMs: 1,
-      maxAttempts: 3,
-      budgetDebited: true,
+      max_attempts: 3,
+      budget_debited: true,
       hmac: hmacSha256Hex,
+      leak_confidence: null,
     });
-    expect(plan.refundBudgetPermitIds).toEqual(["perm_root"]);
+    expect(plan.refund_budget_permit_ids).toEqual(["perm_root"]);
     const externalPlan = planTurnFaultCore({
       signal: signalRow({}),
       error_code: DiagCode.E_WORKER_CRASH,
@@ -81,11 +82,12 @@ describe("budget continuation law", () => {
       reason: "boom",
       nowMs: 1_000,
       durationMs: 1,
-      maxAttempts: 3,
-      budgetDebited: true,
+      max_attempts: 3,
+      budget_debited: true,
       hmac: hmacSha256Hex,
+      leak_confidence: null,
     });
-    expect(externalPlan.refundBudgetPermitIds).toEqual(["perm_leaf", "perm_root"]);
+    expect(externalPlan.refund_budget_permit_ids).toEqual(["perm_leaf", "perm_root"]);
   });
 });
 

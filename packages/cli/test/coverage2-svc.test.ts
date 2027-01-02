@@ -2,12 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { renderReadonlySvcMetrics } from "@capcli/engine";
 import { decodeIpcFrame, encodeIpcFrame, isJcsObject } from "@capcli/protocol";
 import { connectSocket, serveIpcSocket } from "@capcli/runtime";
-import { type SurfaceContext, runInitVerb } from "@capcli/surface";
+import { type SurfaceContext, dispatchVerb } from "@capcli/surface";
 import { createIpcFrameCodec } from "@capcli/wire";
-import { SVC_NAMES, readSvcEnv, runSvcMain, startSvcMain } from "../src/svc.wire.js";
+import { SVC_NAMES, readSvcEnv, renderSvcMetrics, runSvcMain, startSvcMain } from "../src/svc.wire.js";
 
 const roots: string[] = [];
 let ws = "";
@@ -47,11 +46,15 @@ beforeAll(async () => {
     is_tty: false,
     host_uid: process.getuid?.(),
   };
-  const init = await runInitVerb(ctx, { seed: true }, [], {
-    invoke_control_verb: async () => {
-      throw new Error("no rpc in coverage2 svc test");
+  const init = await dispatchVerb(
+    ctx,
+    { verb: "init", positional: [], options: { seed: true } },
+    {
+      invoke_control_verb: async () => {
+        throw new Error("no rpc in coverage2 svc test");
+      },
     },
-  });
+  );
   expect(init.ok).toBe(true);
 });
 
@@ -188,7 +191,7 @@ describe("svc env and dispatch gates", () => {
 
 describe("svc metrics readonly snapshot route", () => {
   test("renders daemon store counts without opening the store rw", () => {
-    const text = renderReadonlySvcMetrics(ctx.store_path);
+    const text = renderSvcMetrics(ctx.store_path);
     expect(text).toContain("capcli_quarantined_cells ");
     expect(text).toContain("capcli_dlq_depth ");
     expect(text).toContain("capcli_ambiguous_io ");
@@ -198,7 +201,7 @@ describe("svc metrics readonly snapshot route", () => {
   });
   test("missing daemon store fails typed naming the store path", () => {
     const missing = join(ws, "nope", "private", "capcli.db");
-    expect(() => renderReadonlySvcMetrics(missing)).toThrow(missing);
+    expect(() => renderSvcMetrics(missing)).toThrow(missing);
   });
 });
 

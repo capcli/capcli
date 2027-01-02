@@ -1,11 +1,11 @@
-import type { ServerProjection } from "./cli.types.js";
 import { FROZEN_LIMITS, TAINT_VALUES, assertEntityId } from "./constants.core.js";
 import { NON_EMPTY_STRING_SPEC, OPTIONAL_STRING_SPEC, assertClosedKeys, decodeStruct, optField } from "./decode.core.js";
 import { DiagCode, contractFail, createCapcliError } from "./diagnostics.core.js";
 import type { ViewEnvelope } from "./engine.types.js";
+import type { QueryRouteRequest, QueryRouteResult } from "./ipc.types.js";
 import { canonicalizeJcs } from "./jcs.core.js";
-import type { QueryRouteRequest, QueryRouteResult, ServerHealth, ServerHealthLive } from "./protocol.types.js";
 import { fromEntries, isArrayOf, isJcsObject, objectEntries, pickOneOf } from "./record.core.js";
+import { viewSqlIsRootOnlyCore } from "./sql.core.js";
 import type {
   RegistryColumnType,
   RegistryFieldClass,
@@ -106,26 +106,26 @@ export const decodeScalarValuesCore = (value: JcsValue, fail: (detail: string) =
   return value.map((entry) => decodeScalarValueCore(entry, fail));
 };
 
-const scalarValuesOf = (value: JcsValue): readonly (string | number | boolean)[] => decodeScalarValuesCore(value, failDef);
-
-const columnOf = (value: JcsValue): RegistryViewColumn => {
-  if (!isJcsObject(value)) return failDef("column must be an object");
-  assertClosedKeys(value, ["name", "type", "field_class", "nullable", "values"], "view def column");
-  const type = typeof value["type"] === "string" ? pickOneOf(VIEW_COLUMN_TYPES, value["type"]) : undefined;
-  const field_class = typeof value["field_class"] === "string" ? pickOneOf(VIEW_FIELD_CLASSES, value["field_class"]) : undefined;
-  if (type === undefined) return failDef("column type is invalid");
-  if (field_class === undefined) return failDef("column field_class is invalid");
-  const obj = decodeStruct(
-    { nullable: value["nullable"], name: value["name"] },
+export function decodeViewColumnCore(value: unknown, label: string, fail: (message: string) => never = contractFail): RegistryViewColumn {
+  const spec = decodeStruct(
+    value,
     {
-      nullable: { kind: "boolean", optional: true, label: "view def column nullable" },
-      name: { kind: "string", non_empty: true, label: "view def column name" },
+      name: { kind: "string", non_empty: true, label: `${label}.name` },
+      type: { kind: "enum", values: VIEW_COLUMN_TYPES, label: `${label}.type` },
+      field_class: { kind: "enum", values: VIEW_FIELD_CLASSES, label: `${label}.field_class` },
+      nullable: { kind: "boolean", optional: true, label: `${label}.nullable` },
+      values: {
+        kind: "custom",
+        optional: true,
+        decode: (raw) => decodeScalarValuesCore(raw, (detail) => fail(`${label} ${detail}`)),
+      },
     },
-    { label: "view def column" },
+    { label, fail },
   );
-  const values = value["values"] === undefined ? undefined : scalarValuesOf(value["values"]);
-  return viewColCore(obj.name, type, field_class, { nullable: obj.nullable, values });
-};
+  return viewColCore(spec.name, spec.type, spec.field_class, { nullable: spec.nullable, values: spec.values });
+}
+
+const columnOf = (value: JcsValue): RegistryViewColumn => decodeViewColumnCore(value, "view def column");
 
 const paramOf = (value: JcsValue): RegistryViewParam => {
   if (!isJcsObject(value)) return failDef("param must be an object");
@@ -452,108 +452,6 @@ export function assertViewRowLimitCore(
   return rawLimit;
 }
 
-export function serverHealthFlagsCore(health: {
-  readonly quarantined_count?: number | undefined;
-  readonly degraded?: boolean | undefined;
-}): {
-  readonly quarantined: number;
-  readonly degraded: boolean;
-} {
-  const quarantined = health.quarantined_count ?? 0;
-  return { quarantined, degraded: health.degraded === true || quarantined > 0 };
-}
-
-export type ServerHealthLiveFields = Omit<ServerHealthLive, "ok" | "degraded" | "rebuilding">;
-
-export interface ServerHealthFlags {
-  readonly rebuilding: boolean;
-  readonly down?: boolean | undefined;
-  readonly degraded: boolean;
-  readonly rebuilding_ok?: boolean | undefined;
-}
-
-export function deriveServerHealthCore(live: ServerHealthLiveFields, flags: ServerHealthFlags): ServerHealth {
-  if (flags.rebuilding)
-    return { ...live, status: "rebuilding", ok: flags.rebuilding_ok ?? false, degraded: flags.degraded, rebuilding: true };
-  if (flags.down === true)
-    return { ...live, status: "down", ok: false, ...(flags.degraded ? { degraded: true as const } : {}), rebuilding: false };
-  if (flags.degraded) return { ...live, status: "degraded", ok: true, degraded: true, rebuilding: false };
-  return { ...live, status: "up", ok: true, degraded: false, rebuilding: false };
-}
-
-export function projectServerHealthCore(id: string, health: ServerHealth, commitSeq: number): ServerProjection {
-  const { quarantined, degraded } = serverHealthFlagsCore(health);
-  return {
-    id,
-    status: health.status === "up" && degraded ? "degraded" : health.status,
-    lag_commit_seq: Math.max(0, commitSeq - health.high_water_commit_seq),
-    quarantined_count: quarantined,
-    degraded,
-    ...(health.status === "down" && health.last_exit_code !== undefined ? { last_exit_code: health.last_exit_code } : {}),
-    ...(health.status === "down" && health.last_crash_at !== undefined ? { last_crash_at: health.last_crash_at } : {}),
-  };
-}
-
-const sqlIdentStart = (ch: string): boolean => /[a-zA-Z_]/.test(ch);
-const sqlIdentPart = (ch: string): boolean => /[a-zA-Z0-9_]/.test(ch);
-
-const skipQuoted = (sql: string, start: number): number => {
-  let j = start + 1;
-  while (j < sql.length) {
-    if (sql[j] === "'") {
-      if (sql[j + 1] !== "'") return j + 1;
-      j += 2;
-    } else j += 1;
-  }
-  return sql.length;
-};
-
-const skipComment = (sql: string, start: number): number | null => {
-  if (sql[start] === "-" && sql[start + 1] === "-") {
-    const eol = sql.indexOf("\n", start);
-    return eol === -1 ? sql.length : eol;
-  }
-  if (sql[start] === "/" && sql[start + 1] === "*") {
-    const end = sql.indexOf("*/", start + 2);
-    return end === -1 ? sql.length : end + 2;
-  }
-  return null;
-};
-
-const scanSql = (sql: string, onParam: (lowerName: string) => string, strip: boolean): string => {
-  let out = "";
-  let i = 0;
-  while (i < sql.length) {
-    const ch = sql[i] ?? "";
-    const commentEnd = skipComment(sql, i);
-    if (ch === "'") {
-      const end = skipQuoted(sql, i);
-      out += strip ? "''" : sql.slice(i, end);
-      i = end;
-    } else if (commentEnd !== null) {
-      if (!strip) out += sql.slice(i, commentEnd);
-      i = commentEnd;
-    } else if (ch === ":" && sqlIdentStart(sql[i + 1] ?? "")) {
-      let j = i + 2;
-      while (j < sql.length && sqlIdentPart(sql[j] ?? "")) j += 1;
-      out += onParam(sql.slice(i + 1, j).toLowerCase());
-      i = j;
-    } else {
-      out += ch;
-      i += 1;
-    }
-  }
-  return out;
-};
-
-export function stripSqlLiteralsAndComments(sql: string): string {
-  return scanSql(sql, (name) => `:${name}`, true);
-}
-
-const ROOT_ONLY_TABLE_RE = /\bpending_applies\b/i;
-
-export const viewSqlIsRootOnlyCore = (sql: string): boolean => ROOT_ONLY_TABLE_RE.test(stripSqlLiteralsAndComments(sql));
-
 export function buildViewDefinition(viewId: string, sql: string, entry: ViewSpec): ResolvedViewSpec {
   if (viewId.length === 0 || sql.length === 0 || entry.key_col.length === 0)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid view definition ${viewId}`, culprit: "engine" });
@@ -571,8 +469,4 @@ export function buildViewDefinition(viewId: string, sql: string, entry: ViewSpec
     root_only: entry.root_only || viewSqlIsRootOnlyCore(sql),
     columns: entry.columns,
   };
-}
-
-export function rewriteSqlParams(sql: string, replace: (lowerName: string) => string): string {
-  return scanSql(sql, replace, false);
 }

@@ -2,10 +2,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ServerSupervisor, assertRuntimeEnvConfig } from "@capcli/engine";
+import { type ServerSupervisor, assertRuntimeEnvConfig, ensureBundleSigningKey } from "@capcli/engine";
 import type { JcsObject, ParsedCommand, VerbResult } from "@capcli/protocol";
 import { assertOfflineDispatchAllowed, dispatchVerb } from "../src/dispatch.wire.js";
-import { activeContracts, dryRunPlan, ensureBundleSigningKey, knownCellIds, runInitVerb } from "../src/init.wire.js";
+import { activeContracts, dryRunPlan, knownCellIds, runInitVerb } from "../src/init.wire.js";
 import type { LocalSurfaceContext, SurfaceContext } from "../src/surface.types.js";
 import { withLocalTransportApp } from "../src/transport.wire.js";
 

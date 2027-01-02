@@ -23,7 +23,6 @@ import type {
   CompiledEntityPolicy,
   CryptoProvider,
   EntityRecord,
-  JsonObject,
   ProtocolVersion,
   ScopeMetadata,
   TransportInvocationInput,
@@ -110,7 +109,7 @@ export type InspectProjectionDispatch =
   | { readonly kind: "view"; readonly viewId: string; readonly params: JcsObject; readonly limit?: number | undefined };
 
 export interface SyncRebuildOutcome {
-  readonly quarantinePath: string;
+  readonly quarantine_path: string;
   readonly reason: string;
 }
 
@@ -187,7 +186,7 @@ export interface SyncSnapshotPayload extends Omit<ViewEnvelope, "result_sha256">
 export interface SyncSession {
   readonly protocol_ver: ProtocolVersion;
   readonly principal: string;
-  readonly scopeKey: string;
+  readonly scope_key: string;
   readonly crypto: CryptoProvider;
   readonly sync_db: SyncDbHandle;
   readonly active_bundle_sha: string;
@@ -196,7 +195,7 @@ export interface SyncSession {
 export interface SyncReadCycleInput {
   readonly session: SyncSession;
   readonly viewId: string;
-  readonly params: JsonObject;
+  readonly params: JcsObject;
   readonly currWriteSeq: number;
   readonly view: ViewOptions;
   readonly sinceToken?: string | undefined;
@@ -209,7 +208,7 @@ export interface SyncReadCycleResult extends Omit<ViewEnvelope, "items" | "read_
 }
 
 export type EmitPreFlightResult =
-  | { readonly ok: true; readonly scopeKey: string; readonly scopeMeta: ScopeMetadata; readonly view_fence?: ViewFenceSpec | undefined }
+  | { readonly ok: true; readonly scope_key: string; readonly scopeMeta: ScopeMetadata; readonly view_fence?: ViewFenceSpec | undefined }
   | {
       readonly ok: false;
       readonly code: DiagnosticCode;
@@ -226,7 +225,7 @@ export interface SyncCycleActor {
   readonly deps: CapcliTransportDeps;
   readonly input: TransportInvocationInput;
   readonly principal: string;
-  readonly scopeKey: string;
+  readonly scope_key: string;
   readonly effectiveTty: boolean;
   readonly limit?: number | undefined;
 }

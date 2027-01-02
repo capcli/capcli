@@ -1,13 +1,7 @@
 import { type LogTailRequest, messageOfTarget } from "@capcli/protocol";
 import type { SqlScalar, SqliteSession } from "@capcli/runtime";
-import type {
-  EngineStore,
-  JournalInsert,
-  JournalRow,
-  JournalSqlRow,
-  TransitionCountRecord,
-  TransitionGroupSqlRow,
-} from "./engine.types.js";
+import type { EngineStore, TransitionCountRecord } from "./engine.types.js";
+import type { JournalInsert, JournalRow, JournalSqlRow, TransitionGroupSqlRow } from "./store-rows.types.js";
 import { decodeJournalRow, inFilterClauseCore, mergeClauseSetsCore, whereSqlOf, withScopeClauseCore } from "./store-schema.core.js";
 import { withStoreDb } from "./store.wire.js";
 

@@ -15,14 +15,8 @@ import {
   parseJcs,
   validateSchemaNode,
 } from "@capcli/protocol";
-import { invokeRpcControlVerb } from "../src/index.js";
 
 describe("fs-ext export stability", () => {
-  test("client exports invokeRpcControlVerb", () => {
-    expect(typeof invokeRpcControlVerb).toBe("function");
-    expect(invokeRpcControlVerb.length).toBeGreaterThanOrEqual(3);
-  });
-
   test("protocol exports JCS and schema validators", () => {
     expect(typeof canonicalizeJcs).toBe("function");
     expect(typeof parseJcs).toBe("function");

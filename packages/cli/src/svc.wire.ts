@@ -1,11 +1,28 @@
-import { type RuntimeSnapshot, loadRuntimeSnapshotFromStateDir, renderReadonlySvcMetrics } from "@capcli/engine";
+import { type RuntimeSnapshot, loadRuntimeSnapshotFromStateDir, openEngineStore, renderReadonlySvcMetrics } from "@capcli/engine";
 import { createIoVaultContext, createIsolatedWebhookHost, resolveVaultSecrets, startIoServer } from "@capcli/io-server";
-import { EXIT_CODES, type ExitCode, FROZEN_LIMITS, WEBHOOK_ALLOW_PLAINTEXT_ENV } from "@capcli/protocol";
-import { awaitShutdownStop, createIpcSocketTransport, readEnvVar, writeStderrText } from "@capcli/runtime";
+import { DiagCode, EXIT_CODES, type ExitCode, FROZEN_LIMITS, WEBHOOK_ALLOW_PLAINTEXT_ENV, createCapcliError } from "@capcli/protocol";
+import { awaitShutdownStop, createIpcSocketTransport, fileExists, readEnvVar, writeStderrText } from "@capcli/runtime";
 import { startSqlViewServer } from "@capcli/sql-view-server";
 import { type WireClient, createIpcFrameCodec, createWireClient } from "@capcli/wire";
 
 export const SVC_NAMES: readonly string[] = ["io", "view"];
+
+export function renderSvcMetrics(db_path: string): string {
+  if (!fileExists(db_path))
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `svc metrics snapshot unavailable: daemon store ${db_path} does not exist; run capcli init and capcli up`,
+      culprit: "engine",
+      retryable: true,
+      next_command: "capcli up",
+    });
+  const store = openEngineStore(db_path, { kind: "readonly" });
+  try {
+    return renderReadonlySvcMetrics(store);
+  } finally {
+    store.close();
+  }
+}
 
 interface SvcEnv {
   readonly chan_socket: string;
@@ -66,12 +83,12 @@ async function startIoSvc(env: SvcEnv): Promise<SvcHandle> {
       entries: () => runtime.webhooks,
       host: createIsolatedWebhookHost({
         client,
-        vaultSecrets: (refs) => resolveVaultSecrets(refs, env.state_dir, { backend: runtime.vault_backend }, vault.cache),
+        vaultSecrets: (refs) => resolveVaultSecrets(refs, env.state_dir, { backend: runtime.vault_backend }, vault.cache).values,
         maxWebhookBytes: () => runtime.limits.max_webhook_payload_bytes,
       }),
       options: {
         max_webhook_bytes: runtime.limits.max_webhook_payload_bytes,
-        render_metrics: () => renderReadonlySvcMetrics(runtime.db_path),
+        render_metrics: () => renderSvcMetrics(runtime.db_path),
         ...(readEnvVar("CAPCLI_METRICS_TOKEN") !== undefined ? { metrics_token: readEnvVar("CAPCLI_METRICS_TOKEN") } : {}),
         ...(readEnvVar(WEBHOOK_ALLOW_PLAINTEXT_ENV) === "1" ? { allow_plaintext_non_loopback: true } : {}),
       },

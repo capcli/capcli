@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type JournalRow, openEngineStore } from "@capcli/engine";
 import { renderPrometheusMetrics } from "@capcli/engine";
-import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "@capcli/protocol";
+import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore, stripUndefined } from "@capcli/protocol";
 import {
   type CaughtFailure,
   DEFAULT_SYSTEM_BLOBS,
@@ -53,7 +53,7 @@ import {
   resolveStaticInspectTargetCore,
 } from "../src/inspect.core.js";
 import { extractFenceTargetKeyCore } from "../src/policy.core.js";
-import { mergeBoundaryPaginationCore, toJcsObjectCore, withCursorFooterCore, withFrameMetaCore } from "../src/policy.core.js";
+import { mergeBoundaryPaginationCore, withCursorFooterCore, withFrameMetaCore } from "../src/policy.core.js";
 import {
   assertInspectFlagApplicabilityCore,
   assertKnownSlice,
@@ -687,7 +687,7 @@ describe("fence key + inspect cores", () => {
 
 describe("jcs payload + surface policy cores", () => {
   test("jcs object, frame meta, cursor footer, boundary pagination", () => {
-    expect(toJcsObjectCore({ a: 1, skip: undefined })).toEqual({ a: 1 });
+    expect(stripUndefined({ a: 1, skip: undefined })).toEqual({ a: 1 });
     const framed = withFrameMetaCore('{"entities":[{"id":"o1"}],"items":null}', "orders", { has_more: true, next_cursor: "c2" });
     expect(framed).toContain('"view":"orders"');
     expect(withFrameMetaCore('{"entities":[]}', "orders", { has_more: false, next_cursor: null })).toContain('"items":[]');
@@ -854,7 +854,7 @@ describe("sync scope meta + entity policy cores", () => {
     const session: SyncSession = {
       protocol_ver: 1,
       principal: "perm_1",
-      scopeKey: "tenant_a",
+      scope_key: "tenant_a",
       crypto: { hmac: (value: string): string => `sig:${value}` },
       sync_db: {
         consumeRebuildOutcome: (): null => null,

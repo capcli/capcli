@@ -26,10 +26,6 @@ export function isJcsObject(value: unknown): value is JcsObject {
   return proto === Object.prototype || proto === null;
 }
 
-export type PatchPhase<TPhase, TPatch extends Partial<Record<string, unknown>>> = {
-  readonly [K in keyof TPhase]: K extends keyof TPatch ? TPatch[K] : TPhase[K];
-};
-
 export function objectEntries<T extends Partial<Record<keyof T, unknown>>>(obj: T): (readonly [keyof T & string, T[keyof T]])[];
 export function objectEntries<T>(obj: Readonly<Record<string, T>>): (readonly [string, T])[];
 export function objectEntries(obj: Readonly<Record<string, unknown>>): (readonly [string, unknown])[] {

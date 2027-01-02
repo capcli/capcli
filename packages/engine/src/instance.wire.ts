@@ -21,6 +21,7 @@ import {
   assertSqliteQuickCheck,
   chmodPath,
   copyFile,
+  ensureDir,
   fileExists,
   joinPath,
   openSqliteDatabase,
@@ -31,11 +32,14 @@ import {
   sha256Hex,
   stat,
   unlinkFile,
+  vacuumSqliteInto,
   writeAtomicBytes,
   writeStderrJsonLog,
 } from "@capcli/runtime";
 import { unpackBundleZst } from "./bundle.wire.js";
-import type { BootPragmaSnapshot, EngineStore, OpenEngineStoreOptions, SchemaStateCore } from "./engine.types.js";
+import type { BootPragmaSnapshot, EngineStore, OpenEngineStoreOptions } from "./engine.types.js";
+import { assertRuntimeEnvConfig, assertWorkspaceSystemManifest, readInstanceFileConfig } from "./instance-config.wire.js";
+import type { SchemaStateCore } from "./store-rows.types.js";
 import {
   ENGINE_SCHEMA_VERSION,
   assertBootPragmaCore,
@@ -53,8 +57,6 @@ import {
 } from "./store-schema.core.js";
 import {
   assertMirrorNotFenced,
-  assertRuntimeEnvConfig,
-  assertWorkspaceSystemManifest,
   bumpMutationSeq,
   cachedRegistry,
   countRows,
@@ -63,11 +65,20 @@ import {
   inImmediateTxn,
   readAppliedBundle,
   readInstanceConfig,
-  readInstanceFileConfig,
   readRuntimeMeta,
   withStoreDb,
   writeStoreConfig,
 } from "./store.wire.js";
+
+export function vacuumDbFileInto(dbPath: string, destPath: string): void {
+  ensureDir(parentDir(destPath), { mode: 0o700 });
+  const db = openSqliteDatabase(dbPath, { pragmas: { busyTimeoutMs: 500 } });
+  try {
+    vacuumSqliteInto(db.session, parentDir(destPath), destPath);
+  } finally {
+    db.close();
+  }
+}
 
 export const readActiveRegistry = (store: EngineStore): RegistryJson | null => {
   const { bundle } = readActiveBundle(store);

@@ -15,6 +15,7 @@ import {
   bindBearerToFrame,
   canonicalizeJcs,
   createDiagnostic,
+  decodeTransportArchive,
   decodeUtf8,
   encodeTransportResult,
   filterArchiveEntries,
@@ -26,15 +27,7 @@ import {
   parseJcs,
   toRpcErrorLine,
 } from "@capcli/protocol";
-import {
-  createSemaphore,
-  decodeTransportArchive,
-  formatJsonHttpResponse,
-  joinPath,
-  newTraceId,
-  startPolicyHttpServer,
-  timingSafeTokenEq,
-} from "@capcli/runtime";
+import { createSemaphore, formatJsonHttpResponse, joinPath, newTraceId, startPolicyHttpServer, timingSafeTokenEq } from "@capcli/runtime";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import { fail, upstreamLineError } from "./policy.core.js";
 import { startRpcSocketServer } from "./rpc-socket.wire.js";

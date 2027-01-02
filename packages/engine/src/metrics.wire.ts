@@ -1,16 +1,14 @@
 import {
-  DiagCode,
   type LiveCellSummary,
   type PrometheusSnapshot,
   type SafeRetireMetrics,
-  failCore,
   fromEntries,
   parseSignalTarget,
   safeTargetCellParts,
 } from "@capcli/protocol";
-import { type SqlScalar, fileExists, readFileSize, readFreeDiskPct } from "@capcli/runtime";
+import { type SqlScalar, readFileSize, readFreeDiskPct } from "@capcli/runtime";
+import { STATE_STATUS_FIELD } from "./dispatch.core.js";
 import type { EngineScopedCounts, EngineStore } from "./engine.types.js";
-import { openEngineStore } from "./instance.wire.js";
 import { whereSqlOf, withScopeClauseCore } from "./store-schema.core.js";
 import { countRows, withStoreDb } from "./store.wire.js";
 
@@ -42,7 +40,7 @@ export function readEngineScopedCounts(store: EngineStore, scope_key: string, ce
     ambiguous_io: countRows(db, `SELECT COUNT(*) AS cnt FROM io_outbox WHERE status = 'ambiguous'${sc}`, p),
     status_cells: countRows(
       db,
-      `SELECT COUNT(*) AS cnt FROM cells WHERE deleted_at IS NULL AND status = 'active' AND json_extract(json_state, '$.status') = ?${sc}`,
+      `SELECT COUNT(*) AS cnt FROM cells WHERE deleted_at IS NULL AND status = 'active' AND json_extract(json_state, '$.${STATE_STATUS_FIELD}') = ?${sc}`,
       [cellStatusValue, ...p],
     ),
   }));
@@ -156,18 +154,6 @@ export function renderPrometheusMetrics(metrics: PrometheusSnapshot): string {
   ].join("\n")}\n`;
 }
 
-export function renderReadonlySvcMetrics(dbPath: string): string {
-  if (!fileExists(dbPath))
-    failCore(
-      DiagCode.E_IO_UPSTREAM,
-      `svc metrics snapshot unavailable: daemon store ${dbPath} does not exist; run capcli init and capcli up`,
-      "engine",
-      { retryable: true, next_command: "capcli up" },
-    );
-  const store = openEngineStore(dbPath, { kind: "readonly" });
-  try {
-    return renderPrometheusMetrics(readEngineMetricsSnapshot(store));
-  } finally {
-    store.close();
-  }
+export function renderReadonlySvcMetrics(store: EngineStore): string {
+  return renderPrometheusMetrics(readEngineMetricsSnapshot(store));
 }

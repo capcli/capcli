@@ -22,7 +22,7 @@ import {
   writePrivateKeyFileAtomic,
   writeTextFile,
 } from "../src/index.js";
-import { sleepSyncCore } from "../src/process.adapter.js";
+import { sleepSync } from "../src/process.adapter.js";
 
 const IS_WIN32 = process.platform === "win32";
 const root = mkdtempSync(join(tmpdir(), "capcli-runtime-dedup4-"));
@@ -336,10 +336,10 @@ describe("tls material via fs", () => {
   });
 });
 
-describe("sleepSyncCore", () => {
+describe("sleepSync", () => {
   test("blocks briefly and returns", () => {
     const start = Date.now();
-    sleepSyncCore(5);
+    sleepSync(5);
     expect(Date.now() - start).toBeGreaterThanOrEqual(4);
   });
 });

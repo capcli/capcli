@@ -1,10 +1,22 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapcliDomainError, DiagCode, canonicalizeJcs } from "@capcli/protocol";
+import {
+  CapcliDomainError,
+  DEFAULT_SYSTEM_BLOBS,
+  DEFAULT_SYSTEM_LIMITS,
+  DiagCode,
+  type RegistryCellEntry,
+  type RegistryJson,
+  type SchemaNode,
+  canonicalizeJcs,
+} from "@capcli/protocol";
 import { putBlob } from "../src/blob.wire.js";
+import { ensureBundleSigningKey, localBundleSigningKeyPath } from "../src/bundle-trust.wire.js";
+import { computeModuleDigestCore } from "../src/bundle.wire.js";
+import { emitContractsDtsCore } from "../src/contracts.core.js";
 import type { ClaimedTurnContext, EngineExecDeps, MirrorBinding } from "../src/engine.types.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { readSafeRetireMetrics } from "../src/metrics.wire.js";
@@ -247,6 +259,33 @@ describe("parseS3ListXmlCore adversarial", () => {
       continuationToken: null,
     });
   });
+  test("tokenizer: comments, processing instructions, and quoted attributes carry no elements", () => {
+    expect(
+      parseS3ListXmlCore(
+        `<?xml version="1.0" encoding="UTF-8"?><!-- <Key>forged</Key> --><ListBucketResult xmlns="urn:x" note="a&gt;b &lt;Key&gt;forged&lt;/Key&gt;"><Contents><Key>real</Key></Contents><IsTruncated>false</IsTruncated></ListBucketResult>`,
+      ),
+    ).toEqual({ keys: ["real"], continuationToken: null });
+    expect(parseS3ListXmlCore("<ListBucketResult><Contents><Key/></Contents></ListBucketResult>")).toEqual({
+      keys: [""],
+      continuationToken: null,
+    });
+  });
+  test("tokenizer fail-closed fixtures", () => {
+    const bad = [
+      "<ListBucketResult><Contents><x:Key>k</x:Key></Contents></ListBucketResult>",
+      "<ListBucketResult><Contents><Key><Nested>k</Nested></Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><IsTruncated>true</IsTruncated></ListBucketResult>",
+      "junk<ListBucketResult></ListBucketResult>",
+      "<ListBucketResult></ListBucketResult><ListBucketResult></ListBucketResult>",
+      "<ListBucketResult><!-- <Key>k</Key> --!></ListBucketResult>",
+      "<ListBucketResult><Contents><Key a=1>k</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><Contents><Key a='1' a='2'>k</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><Contents><Key>a]]>b</Key></Contents></ListBucketResult>",
+      "<Other><Contents><Key>k</Key></Contents></Other>",
+      "<ListBucketResult><Contents><Key>k</Key></Contents>",
+    ];
+    for (const xml of bad) expect(codeOf(() => parseS3ListXmlCore(xml))).toBe(DiagCode.E_MIRROR_IO);
+  });
   test("fail-closed fixtures", () => {
     const bad = [
       "<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>",
@@ -273,7 +312,15 @@ describe("parseS3ListXmlCore adversarial", () => {
 describe("driver contracts", () => {
   test("EngineExecDeps variants and ClaimedTurnContext sub-records construct", () => {
     const deps: readonly EngineExecDeps[] = [
-      { mode: "isolated", mirror: null, vault_scan: async () => ({ leaked: false }), sql_view_query: null, require_vault_scan: true },
+      {
+        mode: "isolated",
+        mirror: null,
+        vault_scan: async () => ({ leaked: false }),
+        sql_view_query: async () => {
+          throw new Error("no sql view in test");
+        },
+        require_vault_scan: true,
+      },
       {
         mode: "embedded",
         mirror: null,
@@ -292,41 +339,113 @@ describe("driver contracts", () => {
     expect(deps.map((d) => d.mode)).toEqual(["isolated", "embedded", "governance_snapshot"]);
     const ctx: ClaimedTurnContext = {
       cell_type: "c",
-      cellMode: "singleton",
+      cell_mode: "singleton",
       partition_key: "_singleton",
-      cellTaint: "clean",
-      lastTs: 0,
-      preStateJson: null,
-      preStateStatus: null,
-      allowedTransitions: [],
-      permitScopeKey: "t",
-      permitRights: [],
-      permitRevoked: false,
-      permitPausedUntil: null,
-      permitBudget: 1,
-      permitExpiresAt: null,
-      rootRevoked: false,
-      rootBudget: 1,
-      corrTurnCount: 0,
-      turnBudgetCeiling: null,
-      maxAttempts: 1,
-      wireBytesCeiling: 1,
-      fenceSpec: null,
-      liveEpoch: 0,
-      stateSchema: null,
-      inputSchema: null,
-      outboundSchemas: {},
-      ioRequestSchemas: {},
-      requiredRights: [],
-      requireClean: false,
-      signalTaint: "clean",
-      signalScopeKey: "t",
-      prefetchDefs: [],
-      topicSubscribers: {},
-      partitionedByCell: {},
-      cellSchemaVers: {},
-      vaultRefs: [],
+      cell_taint: "clean",
+      last_ts: 0,
+      pre_state_json: null,
+      pre_state_status: null,
+      allowed_transitions: [],
+      permit_scope_key: "t",
+      permit_rights: [],
+      permit_revoked: false,
+      permit_paused_until: null,
+      permit_budget: 1,
+      permit_expires_at: null,
+      root_revoked: false,
+      root_budget: 1,
+      corr_turn_count: 0,
+      turn_budget_ceiling: null,
+      max_attempts: 1,
+      wire_bytes_ceiling: 1,
+      fence_spec: null,
+      live_epoch: 0,
+      state_schema: null,
+      input_schema: null,
+      outbound_schemas: {},
+      io_request_schemas: {},
+      required_rights: [],
+      require_clean: false,
+      signal_taint: "clean",
+      signal_scope_key: "t",
+      prefetch_defs: [],
+      topic_subscribers: {},
+      partitioned_by_cell: {},
+      cell_schema_vers: {},
+      vault_refs: [],
     };
     expect(ctx.cell_type).toBe("c");
+  });
+});
+
+describe("engine-owned bundle custody and contracts", () => {
+  test("ensureBundleSigningKey mints once, preserves existing key, private mode", () => {
+    const dir = makeDir("signing-key");
+    const keyPath = ensureBundleSigningKey(dir);
+    expect(keyPath).toBe(localBundleSigningKeyPath(dir));
+    const first = readFileSync(keyPath, "utf8");
+    expect(first).toContain("PRIVATE KEY");
+    expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+    expect(ensureBundleSigningKey(dir)).toBe(keyPath);
+    expect(readFileSync(keyPath, "utf8")).toBe(first);
+  });
+
+  test("computeModuleDigestCore is order-insensitive and LF-normalized", () => {
+    const enc = new TextEncoder();
+    const a = computeModuleDigestCore([
+      { rel_path: "b.ts", bytes: enc.encode("x\r\ny\r") },
+      { rel_path: "a.ts", bytes: enc.encode("z\n") },
+    ]);
+    const b = computeModuleDigestCore([
+      { rel_path: "a.ts", bytes: enc.encode("z\n") },
+      { rel_path: "b.ts", bytes: enc.encode("x\ny\n") },
+    ]);
+    expect(a).toBe(b);
+    expect(a).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test("emitContractsDtsCore hides private module entities from public audience", () => {
+    const obj: SchemaNode = { kind: "object", properties: {}, required: [], additional_properties: false, meta: {} };
+    const cell = (messages: RegistryCellEntry["messages"]): RegistryCellEntry => ({
+      doc: "cell",
+      schema_ver: 1,
+      concurrency: { mode: "singleton" },
+      indexes: [],
+      required_rights: [],
+      state_schema: null,
+      transitions: {},
+      messages,
+      subscribes: {},
+      prefetch: {},
+      refs: [],
+      outbound_edges: [],
+      fixtures: [],
+    });
+    const registry: RegistryJson = {
+      bundle_sha256: "a".repeat(64),
+      limits: DEFAULT_SYSTEM_LIMITS,
+      blobs: DEFAULT_SYSTEM_BLOBS,
+      cells: {
+        app: cell({ go: { schema: obj, require_clean: true } }),
+        kb__node: cell({ create: { schema: obj, require_clean: true } }),
+        kb__secret: cell({ record: { schema: obj, require_clean: true } }),
+      },
+      views: {},
+      resources: {},
+      modules: [
+        {
+          id: "kb",
+          source: "modules/kb",
+          sha256: "b".repeat(64),
+          exports: { cells: ["kb__node"], views: [], external_views: [], resources: [] },
+        },
+      ],
+    };
+    const pub = emitContractsDtsCore(registry, { kind: "public" });
+    expect(pub).toContain('"app.go"');
+    expect(pub).toContain('"kb__node.create"');
+    expect(pub).not.toContain("kb__secret");
+    const mod = emitContractsDtsCore(registry, { kind: "module", module_id: "kb" });
+    expect(mod).toContain('"kb__secret.record"');
   });
 });

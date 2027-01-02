@@ -7,14 +7,13 @@ import {
   specAppliesToVerb,
   wireStr,
 } from "./cli-spec.core.js";
-import type { AxisFlagFields, CapcliVerb, CliComboRule, CliFlagSpec } from "./cli.types.js";
-import { INIT_PROFILES, TRANSPORT_HEADERS, suggestionSuffix } from "./constants.core.js";
-import { optField } from "./decode.core.js";
-import { contractError, needsInputError } from "./diagnostics.core.js";
+import type { CapcliVerb, CliComboRule, CliFlagSpec } from "./cli.types.js";
+import { INIT_PROFILES } from "./constants.core.js";
+import { contractError, needsInputError, suggestionSuffix } from "./diagnostics.core.js";
 import { parseJcs } from "./jcs.core.js";
 import { isArrayOf, pickOneOf } from "./record.core.js";
 import { isDataRepairTargetCore, isQueryTargetCore, parseSignalTarget } from "./target.core.js";
-import type { JcsObject, JcsValue, Principal } from "./wire.types.js";
+import type { JcsObject, JcsValue } from "./wire.types.js";
 
 const usageFor = (verb: CapcliVerb | undefined): string | undefined => (verb === undefined ? undefined : `capcli ${verb} --help`);
 
@@ -533,50 +532,4 @@ export function bannedFlagsInText(text: string): readonly string[] {
     }
   }
   return found;
-}
-
-export interface OutFileRequestShape {
-  readonly args: Readonly<Record<string, JcsValue>>;
-  readonly headers?: Readonly<Record<string, string>> | undefined;
-}
-
-export function hasRequestedOutFileCore(input: OutFileRequestShape): boolean {
-  const outArg = input.args["out"];
-  const headerOut = input.headers?.[TRANSPORT_HEADERS.OUT];
-  return (typeof outArg === "string" && outArg.length > 0) || (headerOut?.length ?? 0) > 0;
-}
-
-const DURATION_FACTORS: Readonly<Record<string, number>> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
-
-export function parseDurationMsCore(raw: string): number | null {
-  const match = /^([0-9]+)(ms|s|m|h|d)?$/.exec(raw);
-  if (match === null) return null;
-  const value = Number(match[1]) * (DURATION_FACTORS[match[2] ?? "ms"] ?? 1);
-  return Number.isSafeInteger(value) ? value : null;
-}
-
-export const axisFlagFieldsCore = (wire: JcsObject): AxisFlagFields => {
-  const str = (key: string): string | undefined => (typeof wire[key] === "string" ? wire[key] : undefined);
-  const fields = wire["fields"];
-  return {
-    ...optField("since", str("since")),
-    ...optField("have", str("have")),
-    ...optField("repair", str("repair")),
-    ...(isArrayOf(fields) ? { fields: fields.filter((field): field is string => typeof field === "string") } : {}),
-    ...(typeof wire["budget"] === "number" ? { budget: wire["budget"] } : {}),
-    ...optField("after", str("after")),
-  };
-};
-
-export interface EffectiveTtyInput {
-  readonly is_tty: boolean;
-  readonly principal: Principal;
-  readonly ci: boolean;
-  readonly no_color: boolean;
-  readonly dumb_term: boolean;
-  readonly agent_harness: boolean;
-}
-
-export function resolveEffectiveTty(input: EffectiveTtyInput): boolean {
-  return input.is_tty && input.principal === "human" && !input.ci && !input.no_color && !input.dumb_term && !input.agent_harness;
 }

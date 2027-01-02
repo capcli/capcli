@@ -10,10 +10,12 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import { writeAtomicBytes, zstdCompressBytes } from "@capcli/runtime";
-import type { EngineStore, JournalRow, JournalSqlRow, MirrorBinding } from "./engine.types.js";
+import type { EngineStore, MirrorBinding } from "./engine.types.js";
 import { readActiveRegistry } from "./instance.wire.js";
 import { buildMirrorArchiveKeyCore } from "./mirror.core.js";
-import { assertMirrorFreshForWrite, s3PutObject, shipMirrorForWrite } from "./mirror.wire.js";
+import { assertMirrorFreshForWrite, shipMirrorForWrite } from "./mirror.wire.js";
+import { s3PutObject } from "./s3.wire.js";
+import type { JournalRow, JournalSqlRow } from "./store-rows.types.js";
 import { buildJournalArchiveFilenameCore, decodeJournalRow } from "./store-schema.core.js";
 import {
   bumpMutationSeq,

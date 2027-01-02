@@ -15,6 +15,7 @@ import {
   cmpLex,
   createDiagnostic,
   hasOwn,
+  matchPermitRightCore,
   objectEntries,
   objectFields,
   objectValues,
@@ -314,9 +315,6 @@ export const checkInternalSendersCore = (registry: RegistryJson): readonly Diagn
   ...checkWebhookSenders(registry),
 ];
 
-const rightCovered = (declared: readonly string[], right: string): boolean =>
-  declared.some((d) => d === "*" || d === right || ((d.endsWith(".*") || d.endsWith(":*")) && right.startsWith(d.slice(0, -1))));
-
 export const checkRightsVsSendsCore = (
   registry: RegistryJson,
   inferred_rights: Readonly<Record<string, readonly string[]>>,
@@ -329,10 +327,10 @@ export const checkRightsVsSendsCore = (
     const dynamicPrefixes = inferred.filter((r) => r.endsWith(":*")).map((r) => r.slice(0, -1));
     return [
       ...literal
-        .filter((r) => !rightCovered(declared, r))
+        .filter((r) => !matchPermitRightCore(declared, r))
         .map((r) => diagCore(DiagCode.E_VERIFY_COMPILE, `cell ${cid} handler uses right ${r} without declaring it in .rights([...])`)),
       ...declared
-        .filter((d) => !literal.some((r) => rightCovered([d], r)) && !dynamicPrefixes.some((p) => d.startsWith(p)))
+        .filter((d) => !literal.some((r) => matchPermitRightCore([d], r)) && !dynamicPrefixes.some((p) => d.startsWith(p)))
         .map((d) => diagCore(DiagCode.E_VERIFY_COMPILE, `cell ${cid} declares unused right ${d}; remove it from .rights([...])`)),
       ...(declared.includes("view:*") && !dynamicPrefixes.includes("view:")
         ? [diagCore(DiagCode.E_VERIFY_COMPILE, `cell ${cid} declares wildcard view:*; declare explicit view:<id> rights`)]

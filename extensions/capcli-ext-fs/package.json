@@ -28,7 +28,6 @@
     "e2e:live": "bun run scripts/live-daemon.wire.ts --live"
   },
   "dependencies": {
-    "@capcli/client": "1.0.0",
     "@capcli/protocol": "1.0.0",
     "@capcli/runtime": "1.0.0",
     "@capcli/wire": "1.0.0",

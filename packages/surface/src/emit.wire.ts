@@ -46,13 +46,14 @@ import {
   parseJcs,
   parseSignalTarget,
   resolveCellPartitionKey,
+  stripUndefined,
   toPrefetchedViewsMap,
 } from "@capcli/protocol";
 import { newTraceId, nowMs, resolveClientPayloadInput, sha256Hex } from "@capcli/runtime";
 import { engineOptionsFor, resolveRequestPermit } from "./bus.wire.js";
 import { uploadWorkspaceBlob } from "./data.wire.js";
 import { projectDryRunMatch } from "./inspect.core.js";
-import { assertExternalCellCallableCore, assertExternalResourceCallableCore, fail, toJcsObjectCore, verbOk } from "./policy.core.js";
+import { assertExternalCellCallableCore, assertExternalResourceCallableCore, fail, verbOk } from "./policy.core.js";
 import type { SurfaceContext } from "./surface.types.js";
 
 interface ResolvedFixtureTarget {
@@ -170,7 +171,7 @@ async function runDryRunEmit(emit: EmitContext): Promise<VerbResult> {
   const outcome = fixResolved !== null ? projectDryRunMatch(fixResolved.fixture, sim) : sim;
   return verbOk(
     "emit",
-    toJcsObjectCore(outcome),
+    stripUndefined(outcome),
     `capcli emit ${effectiveTarget}${opts.fixture !== undefined ? ` --fixture ${opts.fixture}` : ""}`,
     { presentation: { kind: "dry_run", value: outcome } },
   );

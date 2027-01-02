@@ -2,6 +2,8 @@ import {
   type EngineStore,
   assertWorkspaceSystemManifest,
   authenticatePermit,
+  emitContractsDtsCore,
+  ensureBundleSigningKey,
   grantPermit,
   initMirrorSeed,
   initRuntimeMeta,
@@ -16,7 +18,7 @@ import {
   syncInstanceConfigFromFile,
   synthesizePii,
 } from "@capcli/engine";
-import { emitContractsDtsCore, fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
+import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
 import { ensureVaultKeyFile } from "@capcli/io-server";
 import {
   DiagCode,
@@ -37,11 +39,11 @@ import {
   parseJcs,
   parseSignalTarget,
   parseSystemManifest,
+  stripUndefined,
   utf8Bytes,
 } from "@capcli/protocol";
 import {
   fileExists,
-  generateEd25519KeyPairSync,
   hmacSha256Hex,
   isAbsolutePath,
   isPathInsideDir,
@@ -56,7 +58,6 @@ import {
   removeTree,
   resolveCanonicalPath,
   writeAtomicBytes,
-  writePrivateKeyFileAtomic,
   writeTextFile,
 } from "@capcli/runtime";
 import { materializeEmbeddedSdk, materializeWorktreeSdk, syncSkillMd } from "./assets.wire.js";
@@ -76,7 +77,7 @@ import {
   templateDryRunResult,
   templatePlanData,
 } from "./init-template.wire.js";
-import { assertKnownSliceOrModuleCore, fail, moduleIdsOfRegistryCore, toJcsObjectCore, verbOk } from "./policy.core.js";
+import { assertKnownSliceOrModuleCore, fail, moduleIdsOfRegistryCore, verbOk } from "./policy.core.js";
 import type { RemoteControlRpc, SurfaceContext } from "./surface.types.js";
 
 interface ActiveContracts {
@@ -175,12 +176,6 @@ export function dryRunPlan(ctx: SurfaceContext, options: InitCommandOptions, pos
     },
     "capcli init",
   );
-}
-
-export function ensureBundleSigningKey(state_dir: string): string {
-  const keyPath = joinPath(state_dir, "private", "keys", "bundle-signing.key");
-  if (!fileExists(keyPath)) writePrivateKeyFileAtomic(keyPath, generateEd25519KeyPairSync().privateKeyPem);
-  return keyPath;
 }
 
 const createTracker = () => {
@@ -545,7 +540,7 @@ const routeScaffoldSubVerb = (
 async function runInitTemplateVerb(ctx: SurfaceContext, options: InitCommandOptions): Promise<VerbResult> {
   const plan = resolveInitTemplatePlan(ctx, options);
   const result = await runInitWorkspaceVerb(ctx, options, plan);
-  return { ...result, data: toJcsObjectCore({ ...result.data, ...templatePlanData(plan) }) };
+  return { ...result, data: stripUndefined({ ...result.data, ...templatePlanData(plan) }) };
 }
 
 const resourceIdOf = (positional: readonly string[]): string =>

@@ -20,7 +20,6 @@ import {
   type ResourceSpec,
   SYSTEM_MANIFEST_VERSION,
   type SchemaNode,
-  type SecretLeakConfidence,
   VIEW_DEF_SPEC_BASE,
   type VaultRef,
   type ViewSpec,
@@ -369,12 +368,6 @@ export function decodeResourceSpecCore(raw: unknown): ResourceSpec {
 export const resolveRegistry = (registry: RegistryJson | null, rawJson: string | null): RegistryJson | null =>
   registry ?? (rawJson !== null ? parseRegistryJsonCore(rawJson) : null);
 
-export function secretLeakConfidenceOfReasonCore(reason: string): SecretLeakConfidence | null {
-  if (reason.includes("confidence=high")) return "high";
-  if (reason.includes("confidence=low")) return "low";
-  return null;
-}
-
 export function redactSecrets(value: JcsValue, schema: SchemaNode): JcsValue {
   return mapValueWithSchemaCore(value, schema, (_value, node) => (unwrapSchemaMeta(node).meta.secret === true ? "[REDACTED]" : undefined));
 }
@@ -435,14 +428,14 @@ interface EffectSecretTarget {
 
 const effectSecretTarget = (e: Effect, ctx: ClaimedTurnContext): EffectSecretTarget | null => {
   if (e.kind === "Mutate" && e.mode === "set")
-    return { value: e.next_state, schema: ctx.stateSchema, rebuild: (next_state) => ({ kind: "Mutate", mode: "set", next_state }) };
+    return { value: e.next_state, schema: ctx.state_schema, rebuild: (next_state) => ({ kind: "Mutate", mode: "set", next_state }) };
   if (e.kind === "Send") {
     const p = parseSignalTarget(e.target);
-    const schema = ctx.outboundSchemas[e.target] ?? (p.kind === "cell" ? ctx.outboundSchemas[`${p.cell_id}.${p.msg_name}`] : undefined);
+    const schema = ctx.outbound_schemas[e.target] ?? (p.kind === "cell" ? ctx.outbound_schemas[`${p.cell_id}.${p.msg_name}`] : undefined);
     return { value: e.payload, schema, rebuild: (payload) => ({ ...e, payload }) };
   }
   if (e.kind === "Io")
-    return { value: e.request, schema: ctx.ioRequestSchemas[`${e.resource_id}.${e.op}`], rebuild: (request) => ({ ...e, request }) };
+    return { value: e.request, schema: ctx.io_request_schemas[`${e.resource_id}.${e.op}`], rebuild: (request) => ({ ...e, request }) };
   return null;
 };
 
@@ -464,13 +457,13 @@ const effectSecretLeaves = (e: Effect, ctx: ClaimedTurnContext): readonly string
 export function collectTurnSecretLeafStringsCore(
   ctx: ClaimedTurnContext,
   payload: JcsValue,
-  preState: JcsValue | null,
+  pre_state: JcsValue | null,
   effects: readonly Effect[],
 ): readonly string[] {
   return [
     ...new Set([
-      ...collectSecretLeafStrings(payload, ctx.inputSchema),
-      ...(preState !== null ? collectSecretLeafStrings(preState, ctx.stateSchema) : []),
+      ...collectSecretLeafStrings(payload, ctx.input_schema),
+      ...(pre_state !== null ? collectSecretLeafStrings(pre_state, ctx.state_schema) : []),
       ...effects.flatMap((e) => effectSecretLeaves(e, ctx)),
     ]),
   ];

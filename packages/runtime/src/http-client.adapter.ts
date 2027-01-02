@@ -11,9 +11,11 @@ import {
   assertSafeEgressUrl,
   createCapcliError,
   extractErrCode,
+  fromEntries,
   isBlockedIp,
   isLoopbackAddress,
   isLoopbackHost,
+  objectEntries,
   utf8Bytes,
 } from "@capcli/protocol";
 import { type TimerHandle, afterMs } from "./process.adapter.js";
@@ -25,6 +27,7 @@ interface HttpRequestBase {
   readonly signal?: AbortSignal | undefined;
   readonly tls?: TlsConfig | undefined;
   readonly redirect?: "error" | "follow" | "manual" | undefined;
+  readonly max_redirects?: number | undefined;
 }
 
 export interface PinnedHttpRequest extends HttpRequestBase {
@@ -44,6 +47,8 @@ export interface PinnedHttpResponse {
 export interface PinnedTransportOptions {
   readonly allow_loopback?: boolean | undefined;
   readonly lookup_fn?: ((hostname: string) => Promise<readonly { readonly address: string; readonly family: number }[]>) | undefined;
+  readonly authorize_hop?: ((url: string, hop: number) => Promise<void>) | undefined;
+  readonly timeout_scope?: "total" | "hop" | undefined;
 }
 
 export interface OperatorHttpRequest extends HttpRequestBase {
@@ -76,17 +81,21 @@ export class OperatorHttpError extends Error {
 }
 
 const EGRESS_TIMEOUT_CAP_MS = 15_000;
-const MAX_REDIRECT_HOPS = 20;
+const OPERATOR_MAX_REDIRECT_HOPS = 20;
+const EGRESS_DEFAULT_MAX_REDIRECTS = 3;
+const EGRESS_MAX_REDIRECT_HOPS = 10;
+const CROSS_ORIGIN_STRIPPED_HEADERS: readonly string[] = "authorization cookie x-signature x-api-key idempotency-key".split(" ");
 const CONNECT_RETRY_CODES: readonly string[] = "ECONNREFUSED ETIMEDOUT EHOSTUNREACH ENETUNREACH EAI_AGAIN".split(" ");
 const FORBIDDEN_REQUEST_HEADERS: readonly string[] =
   "host content-length connection proxy-authorization proxy-connection transfer-encoding te trailer upgrade".split(" ");
 const REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
 
-type CoreHttpRequest = Omit<OperatorHttpRequest, "headers" | "body" | "timeout_ms" | "redirect"> & {
+type CoreHttpRequest = Omit<OperatorHttpRequest, "headers" | "body" | "timeout_ms" | "redirect" | "max_redirects"> & {
   readonly headers: Readonly<Record<string, string>>;
   readonly body: Uint8Array | undefined;
   readonly timeout_ms: number | undefined;
   readonly redirect: "error" | "follow" | "manual";
+  readonly max_redirects: number;
   readonly policy: HttpPolicy;
   readonly https_only: boolean;
   readonly egress_hosts: readonly string[] | undefined;
@@ -348,32 +357,84 @@ async function executeOnce(req: CoreHttpRequest, deadlineMs: number | undefined)
   );
 }
 
+const ssrfRedirectError = (remedy: string): Error => createCapcliError({ code: DiagCode.E_IO_SSRF, remedy, culprit: "caller" });
+
+const egressRedirectRequest = (req: CoreHttpRequest, res: PinnedHttpResponse, nextUrl: URL, fromUrl: URL): CoreHttpRequest => {
+  if (fromUrl.protocol === "https:" && nextUrl.protocol === "http:") throw ssrfRedirectError("https to http redirect downgrade refused");
+  const method = req.method.toUpperCase();
+  const dropBody = res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST");
+  const body = dropBody ? undefined : req.body;
+  let headers: Record<string, string> = { ...req.headers };
+  if (nextUrl.origin !== fromUrl.origin) {
+    const carriesAuth = objectEntries(headers).some(
+      ([name, value]) => CROSS_ORIGIN_STRIPPED_HEADERS.includes(name.toLowerCase()) && value.length > 0,
+    );
+    if (carriesAuth || (body !== undefined && body.byteLength > 0))
+      throw ssrfRedirectError("cross-origin redirect carrying body or auth headers refused");
+    headers = fromEntries(objectEntries(headers).filter(([name]) => !CROSS_ORIGIN_STRIPPED_HEADERS.includes(name.toLowerCase())));
+  }
+  if (dropBody)
+    headers = fromEntries(
+      objectEntries(headers).filter(([name]) => name.toLowerCase() !== "content-type" && name.toLowerCase() !== "content-length"),
+    );
+  return { ...req, url: nextUrl.href, method: dropBody ? "GET" : req.method, headers, body };
+};
+
 const redirectRequest = (req: CoreHttpRequest, res: PinnedHttpResponse, location: string): CoreHttpRequest => {
   const nextUrl = new URL(location, req.url);
+  const fromUrl = new URL(req.url);
+  if (req.policy === "egress") return egressRedirectRequest(req, res, nextUrl, fromUrl);
   const method = req.method.toUpperCase();
   const dropBody = res.status === 303 ? method !== "HEAD" : (res.status === 301 || res.status === 302) && method === "POST";
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(req.headers)) {
     const lower = name.toLowerCase();
     if (dropBody && (lower === "content-length" || lower === "content-type")) continue;
-    if (lower === "authorization" && nextUrl.origin !== new URL(req.url).origin) continue;
+    if (lower === "authorization" && nextUrl.origin !== fromUrl.origin) continue;
     headers[name] = value;
   }
   return { ...req, url: nextUrl.toString(), method: dropBody ? "GET" : req.method, headers, body: dropBody ? undefined : req.body };
 };
 
+function resolveMaxRedirects(policy: HttpPolicy, raw: number | undefined): number {
+  if (policy === "operator") {
+    const clamped = Math.min(Math.max(raw ?? OPERATOR_MAX_REDIRECT_HOPS, 0), OPERATOR_MAX_REDIRECT_HOPS);
+    if (!Number.isInteger(clamped)) throw new TypeError(`max_redirects must be an integer, got ${raw}`);
+    return clamped;
+  }
+  const clamped = Math.min(Math.max(raw ?? EGRESS_DEFAULT_MAX_REDIRECTS, 0), EGRESS_MAX_REDIRECT_HOPS);
+  if (!Number.isInteger(clamped))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `egress max_redirects must be an integer, got ${raw}`,
+      culprit: "caller",
+    });
+  return clamped;
+}
+
 async function executeHttp(req: CoreHttpRequest): Promise<PinnedHttpResponse> {
-  const deadlineMs = req.timeout_ms === undefined ? undefined : Date.now() + req.timeout_ms;
+  const totalDeadlineMs = req.timeout_ms === undefined ? undefined : Date.now() + req.timeout_ms;
   let current = req;
   for (let hop = 0; ; hop += 1) {
+    if (current.transport.authorize_hop !== undefined) {
+      new URL(current.url);
+      await current.transport.authorize_hop(current.url, hop);
+    }
+    const deadlineMs =
+      current.transport.timeout_scope === "hop" && current.timeout_ms !== undefined ? Date.now() + current.timeout_ms : totalDeadlineMs;
     const res = await executeOnce(current, deadlineMs);
     if (!REDIRECT_STATUSES.includes(res.status) || current.redirect === "manual") return res;
     const location = res.headers["location"];
     if (current.redirect === "error")
       throw mapHttpError(namedError("Error", `unexpected redirect ${res.status}`, "UnexpectedRedirect"), "request", req.policy);
-    if (location === undefined || location.length === 0) return res;
-    if (hop >= MAX_REDIRECT_HOPS)
+    if (location === undefined || location.length === 0) {
+      if (req.policy === "egress") throw ssrfRedirectError("redirect without location");
+      return res;
+    }
+    if (hop >= current.max_redirects) {
+      if (req.policy === "egress") throw ssrfRedirectError("redirect limit exceeded");
       throw mapHttpError(namedError("Error", "redirect limit exceeded", "TooManyRedirects"), "request", req.policy);
+    }
     current = redirectRequest(current, res, location);
   }
 }
@@ -391,6 +452,7 @@ export async function pinnedHttpRequest(req: PinnedHttpRequest, opts: PinnedTran
     signal: req.signal,
     tls: req.tls,
     redirect: req.redirect ?? "manual",
+    max_redirects: resolveMaxRedirects("egress", req.max_redirects),
     policy: "egress",
     https_only: req.https_only,
     egress_hosts: req.egress_hosts,
@@ -412,6 +474,7 @@ export async function operatorHttpRequest(req: OperatorHttpRequest): Promise<Ope
       signal: req.signal,
       tls: req.tls,
       redirect: req.redirect ?? "error",
+      max_redirects: resolveMaxRedirects("operator", req.max_redirects),
       policy: "operator",
       https_only: false,
       egress_hosts: undefined,

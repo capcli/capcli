@@ -1,14 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type JcsObject, type JcsValue, canonicalizeJcs } from "@capcli/protocol";
+import {
+  DEFAULT_SYSTEM_BLOBS,
+  DEFAULT_SYSTEM_LIMITS,
+  type JcsObject,
+  type JcsValue,
+  canonicalizeJcs,
+  isKernelRightCore,
+  matchPermitRightCore,
+} from "@capcli/protocol";
+import { findApprovalGateCandidatesCore } from "../src/permit-authorize.wire.js";
 import {
   assertActivePermitCore,
   assertAgentIntentCore,
   assertPermitRowActiveCore,
   buildNewPermitRecordCore,
   canSatisfyTaintCore,
-  findApprovalGateCandidatesCore,
-  isKernelRightCore,
-  matchPermitRightCore,
   narrowScopeKey,
   parseRightsJsonCore,
 } from "../src/permit.wire.js";
@@ -183,7 +189,7 @@ describe("registry decode", () => {
     expect(() => parseRegistryJsonCore(mutate(["external_views", "billing.report", "view"], "other"))).toThrow("external_views key");
     expect(() => parseRegistryJsonCore(mutate(["external_views", "billing.report", "sim_mock"], {}))).toThrow("sim_mock must be an array");
     expect(() => parseRegistryJsonCore(mutate(["cells", "order", "concurrency"], { mode: "weird" }))).toThrow("concurrency.mode");
-    expect(() => parseRegistryJsonCore(mutate(["cells", "order", "transitions"], { create: [["init"]] }))).toThrow("[string, string]");
+    expect(() => parseRegistryJsonCore(mutate(["cells", "order", "transitions"], { create: [["init"]] }))).toThrow("must be a pair");
     expect(() => parseRegistryJsonCore(mutate(["cells", "order", "indexes"], [5]))).toThrow("indexes entries");
     expect(() => parseRegistryJsonCore(mutate(["cells", "order", "indexes"], "status"))).toThrow("indexes must be array");
     const fixedPath = ["cells", "order", "prefetch", "summary", "params", "fixed"] as const;

@@ -1,4 +1,13 @@
-import { DiagCode, type Diagnostic, type ModuleManifestEntry, dirOfPath, joinPosix, normPosix } from "@capcli/protocol";
+import {
+  DiagCode,
+  type Diagnostic,
+  type ModuleManifestEntry,
+  dirOfPath,
+  hasNamespaceWildcardCore,
+  joinPosix,
+  normPosix,
+  qualifiedModuleOfCore,
+} from "@capcli/protocol";
 import ts from "typescript";
 import {
   ALLOWED_IMPORTS,
@@ -19,14 +28,7 @@ import {
   memberOfAliasedCall,
   spanOf,
 } from "./ast.core.js";
-import {
-  type ModuleIndexCore,
-  buildModuleIndexCore,
-  diagCore,
-  isPrivateModuleEntityCore,
-  moduleOwnerOfPathCore,
-  qualifiedModuleOfCore,
-} from "./modules.core.js";
+import { type ModuleIndexCore, buildModuleIndexCore, diagCore, isPrivateModuleEntityCore, moduleOwnerOfPathCore } from "./modules.core.js";
 
 const CELL_PATH_RE = /(?:^|\/)cells\/([^/]+)(?:\.ts|\/.*\.ts)$/;
 const NON_CELL_RE = /(?:^|\/)(?:resources|scenarios)\/[^/]+\.ts$/;
@@ -140,7 +142,7 @@ const rightsBuilderDiags = (ctx: PurityCtx, node: ts.CallExpression): readonly D
   const out: Diagnostic[] = [];
   for (const el of arg0.elements) {
     const folded = foldStaticString(el);
-    if (folded !== null && /__\*($|\.)/.test(folded))
+    if (folded !== null && hasNamespaceWildcardCore(folded))
       out.push(
         purityDiag(ctx.sf, el, `.rights() namespace wildcard ${folded} forbidden; declare explicit entity rights`, DiagCode.E_VERIFY_SCOPE),
       );

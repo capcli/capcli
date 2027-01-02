@@ -21,7 +21,7 @@ const compareKvRows = (a: KvRow, b: KvRow): number => {
   return 0;
 };
 
-const kvIndex: ViewExtensionSpec<"kv_index", KvStore> = viewExtension("kv_index")
+const kvIndex: ViewExtensionSpec<"kv_index"> = viewExtension("kv_index")
   .doc("Pure-TS derived KV title index (swap open() for a napi-rs addon in prod)")
   .mode("state")
   .source({

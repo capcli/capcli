@@ -736,34 +736,38 @@ export interface RiskPolicyRow {
   readonly freeze_captures: boolean;
 }
 
-const numValue = (value: unknown): number | undefined =>
-  typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0) ? value : undefined;
-
-const readRow = <T>(row: JcsObject | undefined, fn: (row: JcsObject) => T | undefined): T | undefined => {
-  if (row === undefined) return undefined;
-  try {
-    return fn(row);
-  } catch {
-    return undefined;
-  }
+const malformedRow = (view: string, field: string, value: unknown): never => {
+  throw new Error(`malformed ${view} row: ${field} must be a valid view column value, got ${JSON.stringify(value) ?? String(value)}`);
 };
 
-export const readBuyerRisk = (row: JcsObject | undefined): BuyerRiskRow | undefined =>
-  readRow(row, (row) => {
-    const account_id = row["account_id"];
-    const blocked = numValue(row["blocked"]);
-    const manual_review = numValue(row["manual_review"]);
-    if (typeof account_id !== "string" || blocked === undefined || manual_review === undefined) return undefined;
-    return { account_id, blocked: blocked === 1, manual_review: manual_review === 1 };
-  });
+const flagValue = (view: string, field: string, value: unknown): boolean => {
+  if (value !== 0 && value !== 1) return malformedRow(view, field, value);
+  return value === 1;
+};
 
-export const readRiskPolicy = (row: JcsObject | undefined): RiskPolicyRow | undefined =>
-  readRow(row, (row) => {
-    const high_value_cents = numValue(row["high_value_cents"]);
-    const freeze_captures = numValue(row["freeze_captures"]);
-    if (high_value_cents === undefined || freeze_captures === undefined) return undefined;
-    return { high_value_cents, freeze_captures: freeze_captures === 1 };
-  });
+const centsValue = (view: string, field: string, value: unknown): number => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return malformedRow(view, field, value);
+  return value;
+};
+
+export const readBuyerRisk = (row: JcsObject | undefined): BuyerRiskRow | undefined => {
+  if (row === undefined) return undefined;
+  const account_id = row["account_id"];
+  if (typeof account_id !== "string" || account_id.length === 0) return malformedRow("buyer_risk_profile", "account_id", account_id);
+  return {
+    account_id,
+    blocked: flagValue("buyer_risk_profile", "blocked", row["blocked"]),
+    manual_review: flagValue("buyer_risk_profile", "manual_review", row["manual_review"]),
+  };
+};
+
+export const readRiskPolicy = (row: JcsObject | undefined): RiskPolicyRow | undefined => {
+  if (row === undefined) return undefined;
+  return {
+    high_value_cents: centsValue("risk_policy_current", "high_value_cents", row["high_value_cents"]),
+    freeze_captures: flagValue("risk_policy_current", "freeze_captures", row["freeze_captures"]),
+  };
+};
 
 export const approvalReason = (
   policy: RiskPolicyRow | undefined,
@@ -1073,7 +1077,7 @@ const msg = <TSchema, TExtra extends object>(
   extra?: TExtra,
 ) => ({ schema, require_clean, transitions, ...extra });
 const findBuyerRisk = (items: readonly JcsObject[], accountId: string): BuyerRiskRow | undefined =>
-  readBuyerRisk(items.find((r) => r["account_id"] === accountId));
+  items.map((r) => readBuyerRisk(r)).find((r) => r?.account_id === accountId);
 type FraudArgs = CellTurnHandlerArgs<
   "partitioned",
   EscrowOrderState,

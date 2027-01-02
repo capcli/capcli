@@ -1,17 +1,23 @@
-import { CapcliDomainError, DiagCode } from "@capcli/protocol";
+import { CapcliDomainError, DiagCode, failCore } from "@capcli/protocol";
 import { type VaultBackend, type VaultRef, assertSafeRelativePath, decodeUtf8 } from "@capcli/protocol";
 import { extractErrCode, isEnoent, isPortableRelativePathCore, normalizeVaultBackendCore, utf8Bytes } from "@capcli/protocol";
-import { acquireExclusiveFileLock, aes256GcmDecrypt, aes256GcmEncrypt, assertPrivateKeyFileMode, decodeBase64 } from "@capcli/runtime";
+import {
+  acquireExclusiveFileLock,
+  aes256GcmDecrypt,
+  aes256GcmEncrypt,
+  assertPrivateKeyFileMode,
+  decodeBase64,
+  readPrivateKeyFile,
+} from "@capcli/runtime";
 import { encodeBase64, ensureDir, joinPath, lstat, parentDir, pathExists, randomBytes, readConfinedBytes } from "@capcli/runtime";
-import { readEnvVar, readEnvVarStrict, readFileBytes, sha256Bytes, sha256Hex, walkDir, writeConfinedFile } from "@capcli/runtime";
+import { readEnvVar, readEnvVarStrict, sha256Bytes, sha256Hex, walkDir, writeConfinedFile } from "@capcli/runtime";
 import { writeNewFile, writeStderrJsonLog } from "@capcli/runtime";
 import type { ResolvedVaultSecrets, SecretLeakForms, VaultCache, VaultFileFingerprint, VaultOptions } from "./driver.types.js";
 import type { VaultSecretSource } from "./driver.types.js";
-import { ioFail as fail } from "./io.core.js";
 import { HEADER_BYTES, KEY_ID_BYTES, NONCE_BYTES, TAG_BYTES, VAULT_MAGIC, type VaultKeyMaterial, type VaultKeys } from "./vault.core.js";
 import { buildLeakFormsCore, isEncryptedVaultBytesCore, primaryVaultEnvKeyCore, readVaultCacheCore } from "./vault.core.js";
 
-export function buildSecretLeakFormsCore(secret: string): SecretLeakForms {
+export function buildSecretLeakForms(secret: string): SecretLeakForms {
   return buildLeakFormsCore(secret, encodeBase64);
 }
 
@@ -19,7 +25,7 @@ export function leakFormsOf(cache: Map<string, SecretLeakForms>, secret: string)
   const key = sha256Hex(secret);
   const hit = cache.get(key);
   if (hit !== undefined) return hit;
-  const built = buildSecretLeakFormsCore(secret);
+  const built = buildSecretLeakForms(secret);
   cache.set(key, built);
   return built;
 }
@@ -44,9 +50,10 @@ export const decodeVaultKey = (raw: string, label: string): Uint8Array => {
     }
   }
   if (out === null || out.byteLength !== 32 || encodeBase64(out) !== trimmed)
-    throw fail(
+    failCore(
       DiagCode.E_MISSING_SECRET,
       `${label} must be base64-encoded 32 bytes (44 base64 chars, optional trailing newline in a key file); hex and raw bytes are not accepted`,
+      "caller",
     );
   return out;
 };
@@ -60,7 +67,7 @@ export const readVaultKeyFile = (state_dir: string): Uint8Array | null => {
   assertPrivateKeyFileMode(keyPath, "vault key file");
   let text = "";
   try {
-    text = decodeUtf8(readFileBytes(keyPath, { noFollow: true, maxBytes: 4096 }));
+    text = decodeUtf8(readPrivateKeyFile(keyPath, "vault key file", { maxBytes: 4096 }));
   } catch {
     text = "";
   }
@@ -133,20 +140,21 @@ function decryptVaultSecret(
   keys: VaultKeys | null,
 ): { readonly value: string; readonly usedPreviousKey: boolean } {
   if (keys === null)
-    throw fail(DiagCode.E_MISSING_SECRET, "encrypted vault secret requires CAPCLI_VAULT_KEY or <state>/private/keys/vault.key");
+    failCore(DiagCode.E_MISSING_SECRET, "encrypted vault secret requires CAPCLI_VAULT_KEY or <state>/private/keys/vault.key", "caller");
   if (bytes.byteLength < HEADER_BYTES || !isEncryptedVaultBytesCore(bytes))
-    throw fail(DiagCode.E_SCHEMA_DRIFT, "corrupt encrypted vault secret", "engine");
+    failCore(DiagCode.E_SCHEMA_DRIFT, "corrupt encrypted vault secret", "engine");
   let keyId: string;
   try {
     keyId = decodeUtf8(bytes.subarray(VAULT_MAGIC.byteLength, VAULT_MAGIC.byteLength + KEY_ID_BYTES));
   } catch {
-    throw fail(DiagCode.E_SCHEMA_DRIFT, "corrupt encrypted vault secret", "engine");
+    failCore(DiagCode.E_SCHEMA_DRIFT, "corrupt encrypted vault secret", "engine");
   }
   const material = [keys.current, keys.previous].find((entry) => entry !== undefined && entry.id === keyId);
   if (material === undefined)
-    throw fail(
+    failCore(
       DiagCode.E_MISSING_SECRET,
       "vault secret was encrypted with a different vault key; set CAPCLI_VAULT_KEY to the original key, or set CAPCLI_VAULT_KEY to the new key plus CAPCLI_VAULT_KEY_PREVIOUS to the original key and run capcli permit secret-reload to re-encrypt",
+      "caller",
     );
   const nonce = bytes.subarray(VAULT_MAGIC.byteLength + KEY_ID_BYTES, VAULT_MAGIC.byteLength + KEY_ID_BYTES + NONCE_BYTES);
   const tag = bytes.subarray(VAULT_MAGIC.byteLength + KEY_ID_BYTES + NONCE_BYTES, HEADER_BYTES);
@@ -154,7 +162,7 @@ function decryptVaultSecret(
     const plain = aes256GcmDecrypt(material.key, nonce, bytes.subarray(HEADER_BYTES), tag, { aad: utf8Bytes(relPath) });
     return { value: decodeUtf8(plain), usedPreviousKey: keys.previous !== undefined && material.id === keys.previous.id };
   } catch {
-    throw fail(DiagCode.E_SCHEMA_DRIFT, "vault secret decryption failed (tampered, swapped, or wrong key)", "engine");
+    failCore(DiagCode.E_SCHEMA_DRIFT, "vault secret decryption failed (tampered, swapped, or wrong key)", "engine");
   }
 }
 
@@ -164,7 +172,7 @@ const MAX_VAULT_FILE_BYTES: number = MAX_SECRET_BYTES + 1_024;
 const vaultRelPathOf = (ref: VaultRef): string => {
   const rel = assertSafeRelativePath(ref.replace(/^vault:\/\//, ""));
   if (!isPortableRelativePathCore(rel))
-    throw fail(DiagCode.E_CONTRACT_VIOLATION, `vault ref path is not portable across filesystems: ${ref}`);
+    failCore(DiagCode.E_CONTRACT_VIOLATION, `vault ref path is not portable across filesystems: ${ref}`, "caller");
   return rel;
 };
 
@@ -172,7 +180,7 @@ const resolveEnvSecret = (rel: string, ref: VaultRef): string | undefined => {
   const envKey = primaryVaultEnvKeyCore(rel);
   const raw = readEnvVar(envKey);
   if (raw !== undefined && raw.length === 0)
-    throw fail(DiagCode.E_MISSING_SECRET, `${envKey} is set but empty for ${ref}; set it to the secret value or unset it`);
+    failCore(DiagCode.E_MISSING_SECRET, `${envKey} is set but empty for ${ref}; set it to the secret value or unset it`, "caller");
   return raw;
 };
 
@@ -188,9 +196,10 @@ function loadVaultKeys(state_dir: string): VaultKeys | null {
   const currentBytes = envKey !== undefined ? decodeVaultKey(envKey, "CAPCLI_VAULT_KEY") : readVaultKeyFile(state_dir);
   if (currentBytes === null) {
     if (previousRaw !== undefined)
-      throw fail(
+      failCore(
         DiagCode.E_MISSING_SECRET,
         "CAPCLI_VAULT_KEY_PREVIOUS is set without a current vault key; set CAPCLI_VAULT_KEY to the new key",
+        "caller",
       );
     return null;
   }
@@ -203,18 +212,20 @@ const resolveVaultBackend = (opts: VaultOptions, keys: VaultKeys | null): VaultB
   const envBackend = vaultBackendFromEnv();
   const configured = opts.backend === undefined ? null : normalizeVaultBackendCore(opts.backend, "instance config vault.backend");
   if (configured !== null && envBackend !== null && configured !== envBackend)
-    throw fail(
+    failCore(
       DiagCode.E_CONTRACT_VIOLATION,
       `CAPCLI_VAULT_BACKEND=${envBackend} conflicts with instance config vault.backend=${configured}; align them or unset CAPCLI_VAULT_BACKEND`,
+      "caller",
     );
   return configured ?? envBackend ?? (keys !== null ? "aes256gcm" : "plaintext");
 };
 
 const assertVaultBackendKeyReady = (backend: VaultBackend, keys: VaultKeys | null): void => {
   if (backend === "aes256gcm" && keys === null)
-    throw fail(
+    failCore(
       DiagCode.E_MISSING_SECRET,
       "vault backend aes256gcm requires a vault key: set CAPCLI_VAULT_KEY to base64-encoded 32 bytes or create <state>/private/keys/vault.key (base64-encoded 32 bytes; POSIX mode 0600 or stricter, Windows ACLs govern); plaintext storage is never used under aes256gcm",
+      "caller",
     );
 };
 
@@ -278,9 +289,10 @@ const resolveVaultFileSecret = (input: ResolveVaultFileSecretInput): string => {
   assertVaultBackendKeyReady(backend, keys);
   const bytes = readVaultFileBytesOrNull(state_dir, rel);
   if (bytes === null)
-    throw fail(
+    failCore(
       DiagCode.E_MISSING_SECRET,
       `missing vault secret ${ref}; provision it with: capcli permit secret-set ${ref} < secret_file, or set ${primaryVaultEnvKeyCore(rel)}`,
+      "caller",
     );
   const cacheKey = vaultCacheKeyOf(state_dir, ref, backend, keys);
   const fingerprint = fingerprintVaultFile(`${vaultRootOf(state_dir)}/${rel}`, bytes);
@@ -291,7 +303,7 @@ const resolveVaultFileSecret = (input: ResolveVaultFileSecretInput): string => {
   }
   if (isEncryptedVaultBytesCore(bytes)) {
     const decrypted = decryptVaultSecret(bytes, rel, keys);
-    if (decrypted.value.length === 0) throw fail(DiagCode.E_MISSING_SECRET, `missing vault secret ${ref}`);
+    if (decrypted.value.length === 0) failCore(DiagCode.E_MISSING_SECRET, `missing vault secret ${ref}`, "caller");
     if (decrypted.usedPreviousKey && keys !== null)
       return rewriteEncryptedVaultSecret({ state_dir, rel, value: decrypted.value, keys, cacheKey, cache });
     cache.secrets.set(cacheKey, { value: decrypted.value, fingerprint });
@@ -299,7 +311,7 @@ const resolveVaultFileSecret = (input: ResolveVaultFileSecretInput): string => {
     return decrypted.value;
   }
   if (backend === "aes256gcm")
-    throw fail(
+    failCore(
       DiagCode.E_SCHEMA_DRIFT,
       `plaintext vault secret ${ref} found under aes256gcm backend; refusing plaintext substitution. Re-provision it with capcli permit secret-set under the aes256gcm backend, or set vault.backend to plaintext`,
       "engine",
@@ -308,9 +320,9 @@ const resolveVaultFileSecret = (input: ResolveVaultFileSecretInput): string => {
   try {
     value = decodeUtf8(bytes).replace(/\r?\n$/, "");
   } catch {
-    throw fail(DiagCode.E_SCHEMA_DRIFT, `vault secret ${ref} is not valid UTF-8 plaintext or encrypted vault data`, "engine");
+    failCore(DiagCode.E_SCHEMA_DRIFT, `vault secret ${ref} is not valid UTF-8 plaintext or encrypted vault data`, "engine");
   }
-  if (value.length === 0) throw fail(DiagCode.E_MISSING_SECRET, `missing vault secret ${ref}`);
+  if (value.length === 0) failCore(DiagCode.E_MISSING_SECRET, `missing vault secret ${ref}`, "caller");
   cache.secrets.set(cacheKey, { value, fingerprint });
   leakFormsOf(cache.leakForms, value);
   return value;
@@ -318,13 +330,14 @@ const resolveVaultFileSecret = (input: ResolveVaultFileSecretInput): string => {
 
 const assertNoEnvVaultFileCollision = (state_dir: string, ref: VaultRef, rel: string): void => {
   if (readVaultFileBytesOrNull(state_dir, rel) === null) return;
-  throw fail(
+  failCore(
     DiagCode.E_CONTRACT_VIOLATION,
     `${primaryVaultEnvKeyCore(rel)} collides with existing vault_file for ${ref}; unset the env secret or remove the vault file, never shadow one with the other`,
+    "caller",
   );
 };
 
-export function resolveVaultSecretsWithSources(...args: VaultRefsArgs): ResolvedVaultSecrets {
+export function resolveVaultSecrets(...args: VaultRefsArgs): ResolvedVaultSecrets {
   const [vaultRefs, state_dir, opts, cache] = args;
   const rels = vaultRefs.map((ref) => vaultRelPathOf(ref));
   const { keys, backend } = vaultContextOf(state_dir, opts);
@@ -347,10 +360,6 @@ export function resolveVaultSecretsWithSources(...args: VaultRefsArgs): Resolved
   return { values, sources };
 }
 
-export function resolveVaultSecrets(...args: VaultRefsArgs): Readonly<Record<string, string>> {
-  return resolveVaultSecretsWithSources(...args).values;
-}
-
 function assertVaultKeyMatchesExisting(state_dir: string, keys: VaultKeys): void {
   for (const rel of listVaultFileRefs(state_dir)) {
     const bytes = readVaultFileBytesOrNull(state_dir, rel);
@@ -359,9 +368,10 @@ function assertVaultKeyMatchesExisting(state_dir: string, keys: VaultKeys): void
       decryptVaultSecret(bytes, rel, keys);
     } catch (err) {
       if (err instanceof CapcliDomainError && err.diagnostic.code === DiagCode.E_MISSING_SECRET)
-        throw fail(
+        failCore(
           DiagCode.E_MISSING_SECRET,
           `vault key does not match existing encrypted vault secret vault://${rel}; refusing secret-set with a different key. Set CAPCLI_VAULT_KEY to the original key, or set CAPCLI_VAULT_KEY to the new key plus CAPCLI_VAULT_KEY_PREVIOUS to the original key and run capcli permit secret-reload to re-encrypt first`,
+          "caller",
         );
       throw err;
     }
@@ -371,14 +381,15 @@ function assertVaultKeyMatchesExisting(state_dir: string, keys: VaultKeys): void
 export function writeVaultSecret(state_dir: string, vaultRef: VaultRef, secretValue: string, opts: VaultOptions, cache: VaultCache): void {
   const lock = acquireExclusiveFileLock(joinPath(state_dir, "private", "vault-write.lock"));
   try {
-    if (secretValue.length === 0) throw fail(DiagCode.E_CONTRACT_VIOLATION, `empty secret for ${vaultRef}`);
+    if (secretValue.length === 0) failCore(DiagCode.E_CONTRACT_VIOLATION, `empty secret for ${vaultRef}`, "caller");
     if (utf8Bytes(secretValue).byteLength > MAX_SECRET_BYTES)
-      throw fail(DiagCode.E_EGRESS_OVERFLOW, `vault secret ${vaultRef} exceeds ${MAX_SECRET_BYTES} bytes`);
+      failCore(DiagCode.E_EGRESS_OVERFLOW, `vault secret ${vaultRef} exceeds ${MAX_SECRET_BYTES} bytes`, "caller");
     const rel = vaultRelPathOf(vaultRef);
     if (resolveEnvSecret(rel, vaultRef) !== undefined)
-      throw fail(
+      failCore(
         DiagCode.E_CONTRACT_VIOLATION,
         `${primaryVaultEnvKeyCore(rel)} is set for ${vaultRef}; unset the env secret before writing a vault_file for the same ref`,
+        "caller",
       );
     const { context, aesKeys } = aesContextOf(state_dir, opts);
     if (aesKeys !== null) assertVaultKeyMatchesExisting(state_dir, aesKeys);
@@ -407,7 +418,7 @@ export function reloadVaultCache(...args: VaultRefsArgs): {
   if (aesKeys !== null)
     for (const rel of listVaultFileRefs(state_dir))
       resolveVaultFileSecret({ state_dir, ref: `vault://${rel}`, rel, backend: context.backend, keys: aesKeys, cache });
-  const resolved = resolveVaultSecretsWithSources(vaultRefs, state_dir, opts, cache);
+  const resolved = resolveVaultSecrets(vaultRefs, state_dir, opts, cache);
   return {
     reloadedCount: vaultRefs.length,
     envSourcedRefs: vaultRefs.filter((ref) => resolved.sources[ref] === "env"),
@@ -474,7 +485,7 @@ export function resolveAllVaultLeakForms(
   for (const ref of extraRefs) {
     if (fileRefSet.has(ref)) continue;
     try {
-      push(resolveVaultSecrets([ref], state_dir, opts, cache)[ref]);
+      push(resolveVaultSecrets([ref], state_dir, opts, cache).values[ref]);
     } catch (err) {
       if (err instanceof CapcliDomainError && err.diagnostic.code === DiagCode.E_MISSING_SECRET) continue;
       throw err;

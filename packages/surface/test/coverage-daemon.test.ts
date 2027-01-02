@@ -26,7 +26,7 @@ import { dispatchVerb } from "../src/dispatch.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "../src/permit.wire.js";
 import { AWAITING_APPROVAL, projectAttentionSnapshot } from "../src/projection.core.js";
-import { isStaleSocketCleanupAllowed, normalizeRpcSocketPath, startRpcSocketServer } from "../src/rpc-socket.wire.js";
+import { normalizeRpcSocketPath, startRpcSocketServer } from "../src/rpc-socket.wire.js";
 import { startRpcHttpServer } from "../src/rpc.wire.js";
 import {
   type RpcTransportHandler,
@@ -37,7 +37,7 @@ import {
   trustedUidFromPeer,
 } from "../src/rpc.wire.js";
 import type { LocalSurfaceContext, SurfaceContext } from "../src/surface.types.js";
-import { assertHmacKeyPermissions, buildSyncCryptoProvider, loadOrCreateHmacKey, openSyncCacheDb } from "../src/sync-cache.wire.js";
+import { buildSyncCryptoProvider, loadOrCreateHmacKey, openSyncCacheDb } from "../src/sync-cache.wire.js";
 import { buildSyncDbConfig } from "../src/sync.core.js";
 
 const roots: string[] = [];
@@ -410,9 +410,6 @@ describe("rpc server units", () => {
     release?.();
     expect(gate.tryAcquire()).not.toBeNull();
     expect(normalizeRpcSocketPath(join(ws, "x.sock"))).toContain("x.sock");
-    expect(isStaleSocketCleanupAllowed("linux", join(ws, "x.sock"), { isSocket: true, isFile: false })).toBe(true);
-    expect(isStaleSocketCleanupAllowed("linux", join(ws, "x.sock"), { isSocket: false, isFile: true })).toBe(false);
-    expect(isStaleSocketCleanupAllowed("win32", join(ws, "x.sock"), { isSocket: false, isFile: true })).toBe(true);
   });
 
   test("line handler transport/control/malformed + unix & http listeners", async () => {
@@ -876,7 +873,7 @@ describe("sync cache db + hmac key", () => {
     const openPath = join(dir, "open.key");
     writeFileSync(openPath, "abc123", { mode: 0o644 });
     chmodSync(openPath, 0o644);
-    await expect(loadOrCreateHmacKey(openPath)).rejects.toThrow(/permissions too open/);
+    await expect(loadOrCreateHmacKey(openPath)).rejects.toThrow(/mode 0600 or stricter.*chmod 600/);
     await expect(loadOrCreateHmacKey(dir)).rejects.toThrow(/regular file/);
     writeBusToken(dir, "bus-token-1");
     expect(readBusToken(dir)).toBe("bus-token-1");
@@ -901,8 +898,5 @@ describe("sync cache db + hmac key", () => {
     expect(key).toMatch(/^[0-9a-f]{64}$/);
     expect(readFileSync(keyPath, "utf8")).toBe(key);
     expect(await loadOrCreateHmacKey(keyPath, "win32")).toBe(key);
-    expect(() => assertHmacKeyPermissions(keyPath, 0o666, "win32")).not.toThrow();
-    expect(() => assertHmacKeyPermissions(keyPath, 0o600, "linux")).not.toThrow();
-    expect(() => assertHmacKeyPermissions(keyPath, 0o644, "linux")).toThrow(/permissions too open.*chmod 600/);
   });
 });

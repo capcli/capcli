@@ -33,7 +33,7 @@ const isQueryOutput = (value: unknown): value is ViewQueryOutput<JcsObject> => i
 
 const viewLabel = (req: QueryRouteRequest): string => registeredViewKeyCore(req.provider, req.view);
 
-const resolveViewDef = (spec: ViewExtensionSpec<string, unknown>, state: QueryState, req: QueryRouteRequest): ResolvedViewDef => {
+const resolveViewDef = (spec: ViewExtensionSpec<string>, state: QueryState, req: QueryRouteRequest): ResolvedViewDef => {
   if (state.rebuilding)
     throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `view ${spec.id} rebuilding`, culprit: "caller", retryable: true });
   if (req.provider !== spec.id)
@@ -123,7 +123,7 @@ const assertTaintAllowed = (def: ResolvedViewDef, req: QueryRouteRequest, taint:
 };
 
 export async function executeQuery(
-  spec: ViewExtensionSpec<string, unknown>,
+  spec: ViewExtensionSpec<string>,
   state: QueryState,
   handle: unknown,
   req: QueryRouteRequest,

@@ -11,10 +11,12 @@ import {
   cmpLex,
   createDiagnostic,
   failCore,
+  hasNamespaceWildcardCore,
   isModuleIdCore,
   isModuleIdQualifiedCore,
   isModuleSourcePath,
   objectEntries,
+  qualifiedModuleOfCore,
 } from "@capcli/protocol";
 
 export const diagCore = (code: DiagnosticCode, remedy: string, extra?: DiagnosticOptions): Diagnostic =>
@@ -73,9 +75,6 @@ export function buildModuleIndexCore(modules: readonly ModuleManifestEntry[] | u
   };
 }
 
-export const qualifiedModuleOfCore = (entityId: string): string | undefined =>
-  isModuleIdQualifiedCore(entityId) ? entityId.slice(0, entityId.indexOf("__")) : undefined;
-
 export function isPrivateModuleEntityCore(
   index: ModuleIndexCore,
   kind: ModuleEntityKind,
@@ -128,7 +127,6 @@ export function checkEntityPrefixCore(
   );
 }
 
-const NAMESPACE_WILDCARD_RE = /__\*($|\.)/;
 const WILDCARD_RIGHTS: readonly string[] = Object.freeze(["*", "emit:*", "view:*", "io:*"]);
 
 const ioReplyResourcesOf = (node: SchemaNode | null): readonly string[] => {
@@ -176,7 +174,7 @@ const checkTopicRefCore = (
 
 const checkRightCore = (index: ModuleIndexCore, cellId: string, callerModule: string | undefined, right: string): readonly Diagnostic[] => {
   const label = `cell ${cellId} required_rights`;
-  if (NAMESPACE_WILDCARD_RE.test(right))
+  if (hasNamespaceWildcardCore(right))
     return [scopeDiagCore(`${label} declares namespace wildcard right ${right}; declare explicit entity rights`)];
   if (callerModule !== undefined && WILDCARD_RIGHTS.includes(right))
     return [scopeDiagCore(`${label} in module ${callerModule} declares wildcard right ${right}; declare explicit entity rights`)];
@@ -229,7 +227,7 @@ const checkMessageScopeCore = (
   msg: string,
   spec: RegistryJson["cells"][string]["messages"][string],
 ): readonly Diagnostic[] => [
-  ...(spec.require_right !== undefined && NAMESPACE_WILDCARD_RE.test(spec.require_right)
+  ...(spec.require_right !== undefined && hasNamespaceWildcardCore(spec.require_right)
     ? [scopeDiagCore(`cell ${cellId}.${msg} require_right declares namespace wildcard ${spec.require_right}`)]
     : []),
   ...checkPrefetchCore(index, cellId, caller, spec.prefetch),
@@ -377,16 +375,4 @@ function ownerModuleOfCore(index: ModuleIndexCore, kind: ModuleEntityKind, entit
   const head = kind === "external_views" ? (entityKey.split(".")[0] ?? "") : entityKey;
   const namespace = qualifiedModuleOfCore(head);
   return namespace !== undefined && index.by_id.has(namespace) ? namespace : undefined;
-}
-
-export function entityVisibleCore(
-  index: ModuleIndexCore,
-  audience: { readonly kind: "public" } | { readonly kind: "module"; readonly module_id: string },
-  kind: ModuleEntityKind,
-  entityKey: string,
-): boolean {
-  const owner = ownerModuleOfCore(index, kind, entityKey);
-  if (owner === undefined) return true;
-  if (audience.kind === "module" && audience.module_id === owner) return true;
-  return index.exports[kind].has(entityKey);
 }

@@ -10,6 +10,7 @@ import {
   type QueryRouteResult,
   RESERVED_VIEW_PARAMS,
   type RegistryJson,
+  SecretLeakError,
   type StatusCommandOptions,
   type SyncFrameShape,
   TOKEN_CAGE,
@@ -27,7 +28,7 @@ import {
   stripUndefined,
 } from "@capcli/protocol";
 import { readPayloadText, sha256Hex } from "@capcli/runtime";
-import { type JsonObject, type ScopeMetadata, type TransportInvocationInput, ViewSigError } from "@dyffr/contracts";
+import { type ScopeMetadata, type TransportInvocationInput, ViewSigError } from "@dyffr/contracts";
 import { parseToken } from "@dyffr/viewsig";
 import { createSurfaceBusClient } from "./bus.wire.js";
 import {
@@ -36,7 +37,6 @@ import {
   assertStatusModuleSliceCore,
   extractFenceTargetKeyCore,
   fail,
-  toJcsObjectCore,
 } from "./policy.core.js";
 import { CAPS_VIEW_ENTRY, computeSnapshotSha, toCapsSyncEntitiesCore } from "./projection.core.js";
 import { buildCapsSnapshot } from "./projection.wire.js";
@@ -56,11 +56,11 @@ export async function runCapsSyncCycle(args: {
   readonly deps: CapcliTransportDeps;
   readonly input: TransportInvocationInput;
   readonly auth: AuthenticatedPermit;
-  readonly scopeKey: string;
+  readonly scope_key: string;
   readonly opts: StatusCommandOptions;
   readonly effectiveTty: boolean;
 }): Promise<VerbResult> {
-  const { deps, input, auth, scopeKey, opts, effectiveTty } = args;
+  const { deps, input, auth, scope_key: scopeKey, opts, effectiveTty } = args;
   assertStatusModuleSliceCore(readActiveRegistry(deps.store), opts);
   const {
     caps: fullCaps,
@@ -70,7 +70,7 @@ export async function runCapsSyncCycle(args: {
   const caps = opts.attention ? { ...fullCaps, servers: fullCaps.servers.filter((server) => server.status !== "up") } : fullCaps;
   const entities = toCapsSyncEntitiesCore(caps);
   assertFieldsKnownCore("caps", input.sync.fields, CAPS_VIEW_ENTRY);
-  const params: JsonObject = {
+  const params: JcsObject = {
     attention: Boolean(opts.attention),
     permit_id: auth.id,
     ...(opts.slice !== undefined ? { slice: opts.slice } : {}),
@@ -82,7 +82,7 @@ export async function runCapsSyncCycle(args: {
     viewEntry: CAPS_VIEW_ENTRY,
     params,
     principal: auth.principal,
-    scopeKey,
+    scope_key: scopeKey,
     writeSeq,
     effectiveTty,
     activeBundleSha,
@@ -94,7 +94,7 @@ export async function runCapsSyncCycle(args: {
       view_sha256: computeSnapshotSha("caps", entities, sha256Hex),
       pagination: { has_more: false, next_cursor: null },
     }),
-    buildData: () => toJcsObjectCore(caps),
+    buildData: () => stripUndefined(caps),
   });
 }
 
@@ -107,7 +107,7 @@ const RESERVED_PARAM_REMEDIES: Readonly<Record<string, string>> = {
   cut_key: "view param cut_key is reserved",
 };
 
-function assertUnreservedViewParams(explicitParams: JsonObject): void {
+function assertUnreservedViewParams(explicitParams: JcsObject): void {
   for (const key of Object.keys(RESERVED_PARAM_REMEDIES)) {
     if (Object.hasOwn(explicitParams, key)) fail(DiagCode.E_CONTRACT_VIOLATION, RESERVED_PARAM_REMEDIES[key] ?? key, { culprit: "caller" });
   }
@@ -118,10 +118,10 @@ function assertUnreservedViewParams(explicitParams: JsonObject): void {
 }
 
 function resolveQueryParams(
-  explicitParams: JsonObject,
+  explicitParams: JcsObject,
   verb: Extract<CapcliTransportVerb, "query" | "inspect">,
   limitArg: number | undefined,
-): { readonly params: JsonObject; readonly limit: number | undefined } {
+): { readonly params: JcsObject; readonly limit: number | undefined } {
   assertUnreservedViewParams(explicitParams);
   const rawLimit = explicitParams["limit"];
   if (rawLimit === undefined) return { params: explicitParams, limit: limitArg };
@@ -142,9 +142,9 @@ interface QueryCycleInput extends SyncCycleActor {
 }
 
 export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult> {
-  const { deps, input, verb, viewId, inspectParams, principal, scopeKey, effectiveTty, limit } = cycle;
+  const { deps, input, verb, viewId, inspectParams, principal, scope_key: scopeKey, effectiveTty, limit } = cycle;
   const rawParams = input.args["params"];
-  let explicitParams: JsonObject = {};
+  let explicitParams: JcsObject = {};
   if (typeof rawParams === "string") {
     try {
       explicitParams = assertJcsObject(parseJcs(rawParams));
@@ -164,7 +164,7 @@ export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult>
       target: viewId,
       params: { ...resolved.params, ...inspectParams },
       principal,
-      scopeKey,
+      scope_key: scopeKey,
       effectiveTty,
       limit: resolved.limit,
     });
@@ -173,14 +173,14 @@ export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult>
   const registry = readActiveRegistry(deps.store);
   const viewEntry = resolveRegisteredViewEntryCore(registry, viewId);
   assertFieldsKnownCore(viewId, input.sync.fields, viewEntry);
-  const params: JsonObject = { ...resolved.params, ...inspectParams };
+  const params: JcsObject = { ...resolved.params, ...inspectParams };
   return runQueryEntitySyncCycle(deps, input, {
     verb,
     viewId,
     viewEntry,
     params,
     principal,
-    scopeKey,
+    scope_key: scopeKey,
     effectiveTty,
     meta,
     loadSnapshot: () =>
@@ -188,7 +188,7 @@ export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult>
         store: deps.store,
         state_dir: deps.state_dir,
         viewId,
-        scopeKey,
+        scope_key: scopeKey,
         params,
         entry: viewEntry,
         afterKey: input.sync.after,
@@ -202,7 +202,7 @@ export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult>
 
 interface ExternalQueryInput extends SyncCycleActor {
   readonly target: string;
-  readonly params: JsonObject;
+  readonly params: JcsObject;
 }
 
 async function routeQuery(deps: CapcliTransportDeps, req: QueryRouteRequest): Promise<QueryRouteResult> {
@@ -221,18 +221,21 @@ async function routeQuery(deps: CapcliTransportDeps, req: QueryRouteRequest): Pr
 }
 
 async function assertNoVaultLeakViaIoServer(deps: CapcliTransportDeps, text: string): Promise<void> {
-  const leaked =
+  const scan =
     deps.supervisor !== undefined
-      ? (await deps.supervisor.vault_scan(text)).leaked
-      : (await createSurfaceBusClient(deps.state_dir).vault_scan({ text })).leaked;
-  if (leaked)
-    fail(DiagCode.E_SECRET_LEAK, "external view rows contain a vault secret literal; quarantined by surface leak scan", {
-      culprit: "engine",
-    });
+      ? await deps.supervisor.vault_scan(text)
+      : await createSurfaceBusClient(deps.state_dir).vault_scan({ text });
+  if (scan.leaked)
+    throw new SecretLeakError(
+      scan.confidence ?? "high",
+      scan.kind ?? "raw",
+      "engine",
+      "external view rows contain a vault secret literal; quarantined by surface leak scan",
+    );
 }
 
 export async function runExternalQueryCycle(cycle: ExternalQueryInput): Promise<VerbResult> {
-  const { deps, input, target, params, principal, scopeKey, effectiveTty } = cycle;
+  const { deps, input, target, params, principal, scope_key: scopeKey, effectiveTty } = cycle;
   const parsed = parseExternalViewTargetCore(target);
   if (parsed === undefined) fail(DiagCode.E_CONTRACT_VIOLATION, `invalid external view target ${target}`, { culprit: "caller" });
   const registry = readActiveRegistry(deps.store);
@@ -277,7 +280,7 @@ export async function runExternalQueryCycle(cycle: ExternalQueryInput): Promise<
     viewEntry,
     params,
     principal,
-    scopeKey,
+    scope_key: scopeKey,
     effectiveTty,
     meta,
     loadSnapshot: async () => ({
@@ -363,7 +366,7 @@ export async function checkEmitPreFlight(
     session: {
       protocol_ver: deps.sync_db.protocol_ver,
       principal,
-      scopeKey,
+      scope_key: scopeKey,
       crypto: await buildSyncCryptoProvider(deps.sync_db_handle),
       sync_db: sync_db,
       active_bundle_sha: meta.active_bundle_sha ?? "",
@@ -380,7 +383,7 @@ export async function checkEmitPreFlight(
         store: deps.store,
         state_dir: deps.state_dir,
         viewId: scopeMeta.command,
-        scopeKey,
+        scope_key: scopeKey,
         params: scopedParams,
         entry: viewEntry,
         afterKey: tok.viewSig?.afterKey,
@@ -395,10 +398,10 @@ export async function runPostEmitSyncFrame(args: {
   readonly input: TransportInvocationInput;
   readonly scopeMeta: ScopeMetadata;
   readonly principal: string;
-  readonly scopeKey: string;
+  readonly scope_key: string;
   readonly effectiveTty: boolean;
 }): Promise<{ readonly sync_frame: SyncFrameShape | undefined; readonly entities: readonly JcsObject[] | undefined }> {
-  const { deps, input, scopeMeta, principal, scopeKey, effectiveTty } = args;
+  const { deps, input, scopeMeta, principal, scope_key: scopeKey, effectiveTty } = args;
   const viewId = scopeMeta.command;
   const nextInput: TransportInvocationInput = {
     ...input,
@@ -412,7 +415,7 @@ export async function runPostEmitSyncFrame(args: {
     viewId,
     inspectParams: {},
     principal,
-    scopeKey,
+    scope_key: scopeKey,
     effectiveTty,
   });
   return { sync_frame: cycle.sync_frame, entities: cycle.render_entities };

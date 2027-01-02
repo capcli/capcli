@@ -1,4 +1,13 @@
-import type { Culprit, Diagnostic, DiagnosticCode, DiagnosticDomain, DiagnosticInput, DiagnosticOptions, ExitCode } from "./wire.types.js";
+import type {
+  Culprit,
+  Diagnostic,
+  DiagnosticCode,
+  DiagnosticDomain,
+  DiagnosticInput,
+  DiagnosticOptions,
+  ExitCode,
+  SecretLeakConfidence,
+} from "./wire.types.js";
 
 export const frozen = <const T extends Record<string, unknown>>(value: T): Readonly<T> => Object.freeze(value);
 
@@ -247,23 +256,88 @@ export function mirrorChunkMissingError(offset: number): CapcliDomainError {
   return createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: `mirror wal chunk missing at offset ${offset}`, culprit: "engine" });
 }
 
-export function vaultScanUnavailableError(): CapcliDomainError {
-  return createCapcliError({
-    code: DiagCode.E_SECRET_LEAK,
-    remedy:
-      "vault secret scan unavailable: active registry declares vault refs but no io-server vault.scan callback is wired; refusing to proceed (fail-closed)",
-    culprit: "engine",
-  });
+export class SecretLeakError extends CapcliDomainError {
+  public readonly leak_confidence: SecretLeakConfidence;
+  public readonly leak_kind: string;
+
+  public constructor(confidence: SecretLeakConfidence, kind: string, culprit: Culprit, remedy: string, next_command?: string) {
+    const base = createCapcliError({
+      code: DiagCode.E_SECRET_LEAK,
+      remedy,
+      culprit,
+      ...(next_command !== undefined ? { next_command } : {}),
+    });
+    super(base.name, base.exit_code, base.diagnostic, base.message);
+    this.leak_confidence = confidence === "low" ? "low" : "high";
+    this.leak_kind = typeof kind === "string" && kind.length > 0 ? kind : "raw";
+  }
 }
 
-export function vaultLeakDetectedError(confidence: string | undefined, kind: string | undefined): CapcliDomainError {
-  return createCapcliError({
-    code: DiagCode.E_SECRET_LEAK,
-    remedy: `vault secret detected in payload (confidence=${confidence ?? "high"} kind=${kind ?? "raw"})`,
-    culprit: "cell",
-  });
+export const leakConfidenceOfErrorCore = (err: unknown): SecretLeakConfidence | null => {
+  if (err instanceof SecretLeakError) return err.leak_confidence === "low" ? "low" : "high";
+  if (err instanceof CapcliDomainError && err.diagnostic.code === DiagCode.E_SECRET_LEAK) return "high";
+  return null;
+};
+
+export const leakKindOfErrorCore = (err: unknown): string | null =>
+  err instanceof SecretLeakError && typeof err.leak_kind === "string" && err.leak_kind.length > 0 ? err.leak_kind : null;
+
+export function vaultScanUnavailableError(): SecretLeakError {
+  return new SecretLeakError(
+    "high",
+    "scan_unavailable",
+    "engine",
+    "vault secret scan unavailable: active registry declares vault refs but no io-server vault.scan callback is wired; refusing to proceed (fail-closed)",
+  );
+}
+
+export function vaultLeakDetectedError(
+  confidence: SecretLeakConfidence | undefined,
+  kind: string | undefined,
+  culprit: Culprit = "cell",
+): SecretLeakError {
+  return new SecretLeakError(confidence ?? "high", kind ?? "raw", culprit, "vault secret detected in payload");
 }
 
 export function rethrowDomainOrError(err: unknown, fallback: CapcliDomainError): never {
   throw err instanceof CapcliDomainError ? err : fallback;
 }
+
+export function editDistance(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      row.push(Math.min((prev[j] ?? 0) + 1, (row[j - 1] ?? 0) + 1, (prev[j - 1] ?? 0) + cost));
+    }
+    prev = row;
+  }
+  return prev[b.length] ?? Number.MAX_SAFE_INTEGER;
+}
+
+export function didYouMean(input: string, candidates: readonly string[]): string | undefined {
+  const clean = input.replace(/^--/, "").toLowerCase();
+  if (clean.length < 3) return undefined;
+  let best: string | undefined;
+  let bestDist = Number.MAX_SAFE_INTEGER;
+  let prefix: string | undefined;
+  for (const cand of candidates) {
+    const bare = cand.replace(/^--/, "").toLowerCase();
+    if (bare === clean) return cand;
+    if (bare.startsWith(clean) && (prefix === undefined || cand.length < prefix.length)) prefix = cand;
+    if (bare[0] !== clean[0]) continue;
+    const dist = editDistance(clean, bare);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = cand;
+    }
+  }
+  if (bestDist <= Math.max(2, Math.floor(clean.length / 3))) return best;
+  return prefix;
+}
+
+export const suggestionSuffix = (input: string, candidates: readonly string[]): string => {
+  const hit = didYouMean(input, candidates);
+  return hit !== undefined && hit !== input ? `; did you mean ${hit}?` : "";
+};

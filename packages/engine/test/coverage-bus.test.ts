@@ -13,8 +13,8 @@ import {
   utf8Bytes,
   writeU32BeCore,
 } from "@capcli/protocol";
-import { assertSocketPathFitsCore, busSocketPath, chanSocketPath } from "../src/bus.core.js";
-import { serverBinCmdCore } from "../src/bus.core.js";
+import { assertSocketPathFitsCore, busSocketPath, chanSocketPath, serverBinCmdCore } from "../src/bus-launch.core.js";
+
 import { type KernelBusOptions, createKernelBus } from "../src/bus.wire.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { grantPermit } from "../src/permit.wire.js";

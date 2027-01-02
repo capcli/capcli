@@ -21,6 +21,7 @@ export {
   readFileSize,
   readFreeDiskPct,
   readOptionalTextFile,
+  readPrivateKeyFile,
   readTextFile,
   removeTree,
   renameWithRetry,
@@ -70,7 +71,8 @@ export {
   verifyEd25519Sync,
 } from "./crypto.adapter.js";
 
-export { zstdCompressBytes, zstdDecompressBytesCapped } from "./crypto.adapter.js";
+export { assertSingleZstdFrame, inspectZstdFrame, zstdCompressBytes, zstdDecompressBytesCapped } from "./crypto.adapter.js";
+export type { ZstdFrameInfo, ZstdFrameInspection } from "./crypto.adapter.js";
 export {
   assertSqliteFileShape,
   assertSqliteQuickCheck,
@@ -100,6 +102,7 @@ export { loadTlsEnv, loadTlsMaterial, materializeTlsOptions } from "./tls.wire.j
 
 export {
   awaitListenerReady,
+  claimStaleSocketPath,
   connectSocket,
   createSocketWriter,
   ensurePrivateSocketDir,
@@ -117,6 +120,9 @@ export {
   serveIpcSocket,
   unixSocketRequest,
 } from "./ipc-transport.wire.js";
+export type { IpcServeHandle, IpcServeHandler, IpcServeOptions } from "./ipc-transport.wire.js";
+export { invokeRpcControl, invokeRpcHttp, invokeRpcLine, invokeRpcUnix } from "./rpc-transport.wire.js";
+export type { RpcControlOptions, RpcControlResult, RpcTransportOptions } from "./rpc-transport.wire.js";
 
 export { detectStoreIsolation, prepareWorkerSpawn, probeWorkerSandbox } from "./sandbox.adapter.js";
 export type { StoreIsolationDeps, WorkerSpawnPlan } from "./sandbox.adapter.js";
@@ -144,7 +150,7 @@ export {
   writeStderrJsonLog,
 } from "./process.adapter.js";
 export type { SpawnedProcess } from "./process.adapter.js";
-export { assertRuntimeEnvConfigCore, homeDir, readEnvMap, readEnvVar, readEnvVarStrict, tempDir } from "./process.adapter.js";
+export { assertRuntimeEnvConfig, homeDir, readEnvMap, readEnvVar, readEnvVarStrict, tempDir } from "./process.adapter.js";
 export { collectCappedBytes, fdIsOpen, readCappedStream, readFdText, readStdinLines, writeFdText } from "./stream.adapter.js";
 export type { TimerHandle } from "./process.adapter.js";
 export { acquireExclusiveFileLock } from "./lock.adapter.js";
@@ -155,8 +161,6 @@ export { resolveAnchoredAssetsDir, verifyAnchoredDirectory } from "./manifest-an
 
 export {
   collectArchiveEntries,
-  decodeTransportArchive,
-  encodeTransportArchive,
   readBlobSource,
   readConfinedBlobBytes,
   readPayloadText,
@@ -164,4 +168,4 @@ export {
   resolveClientPayloadInput,
   walkArchiveEntries,
 } from "./archive.wire.js";
-export type { ArchiveCollectOptions, ArchiveEntryFilter, ArchiveWalkOptions, ConfinedBlobOptions } from "./archive.wire.js";
+export type { ArchiveCollectOptions, ArchiveWalkOptions, ConfinedBlobOptions } from "./archive.wire.js";

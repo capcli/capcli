@@ -557,6 +557,92 @@ const PLANTS: readonly Plant[] = [
     hits: 0,
   },
   {
+    rel: "packages/engine/src/prose-canonical.wire.ts",
+    source: 'export const high = (reason: string): boolean => reason.includes("confidence=high");\n',
+    rule: "no-prose-scraping",
+    hits: 1,
+  },
+  {
+    rel: "packages/engine/src/prose-concat.wire.ts",
+    source: 'export const at = (remedy: string): number => remedy.indexOf("confi" + "dence=");\n',
+    rule: "no-prose-scraping",
+    hits: 1,
+  },
+  {
+    rel: "packages/engine/src/prose-const-key.wire.ts",
+    source: 'const KEY = "confidence=";\nexport const parts = (message: string): string[] => message.split(KEY);\n',
+    rule: "no-prose-scraping",
+    hits: 1,
+  },
+  {
+    rel: "packages/engine/src/prose-template.wire.ts",
+    source: "export const hit = (reason: string, level: string): boolean => reason.startsWith(`confidence=${level}`);\n",
+    rule: "no-prose-scraping",
+    hits: 1,
+  },
+  {
+    rel: "packages/engine/src/prose-regex.wire.ts",
+    source: "export const parse = (reason: string): unknown => /confidence=(high|low)/.exec(reason);\n",
+    rule: "no-prose-scraping",
+    hits: 1,
+  },
+  {
+    rel: "packages/engine/src/prose-regexp-ctor.wire.ts",
+    source: 'export const parse = (reason: string): unknown => new RegExp("confidence=(\\\\w+)").exec(reason);\n',
+    rule: "no-prose-scraping",
+    hits: 1,
+  },
+  {
+    rel: "packages/engine/src/prose-of-reason.wire.ts",
+    source: "export const secretLeakConfidenceOfReasonCore = (reason: string): string => reason;\n",
+    rule: "no-prose-scraping",
+    hits: 1,
+  },
+  {
+    rel: "packages/engine/src/prose-of-reason-member.wire.ts",
+    source: 'declare const registry: Record<string, unknown>;\nexport const parse = registry["secretLeak" + "ConfidenceOfReasonCore"];\n',
+    rule: "no-prose-scraping",
+    hits: 1,
+  },
+  {
+    rel: "packages/surface/src/prose-machine-fact.wire.ts",
+    source: 'export const stale = (outcome: { readonly reason: string }): boolean => outcome.reason.includes("epoch=3");\n',
+    rule: "no-prose-scraping",
+    hits: 1,
+  },
+  {
+    rel: "packages/engine/src/prose-producer-clean.wire.ts",
+    source:
+      'export const remedyOf = (confidence: string): string => `vault secret detected in payload (confidence=${confidence} kind=raw)`;\nexport const fixture = { reason: "vault secret detected in payload (confidence=high kind=raw)" };\n',
+    rule: "no-prose-scraping",
+    hits: 0,
+  },
+  {
+    rel: "packages/client/src/prose-legit-clean.core.ts",
+    source:
+      'export const fmt = (token: string): boolean => token.startsWith("--format=");\nexport const pair = (url: string): boolean => url.includes("a=b");\nexport const named = (remedy: string): boolean => remedy.includes("unknown");\nexport const relabel = (remedy: string): string => remedy.replace(/^permit/, "x");\nexport const corrupt = (reason: string): boolean => reason.startsWith("corrupt:");\nexport const typed = (err: { readonly leak_confidence: string }): boolean => err.leak_confidence === "high";\n',
+    rule: "no-prose-scraping",
+    hits: 0,
+  },
+  {
+    rel: "packages/engine/src/derived-instance.wire.ts",
+    source: "declare class Box {\n  readonly value: string;\n}\nexport type BoxValue = InstanceType<typeof Box>;\n",
+    rule: "no-derived-type-operator",
+    hits: 1,
+  },
+  {
+    rel: "packages/engine/src/derived-ctor-params.wire.ts",
+    source: "declare class Box {\n  constructor(value: string);\n}\nexport type BoxArgs = ConstructorParameters<typeof Box>;\n",
+    rule: "no-derived-type-operator",
+    hits: 1,
+  },
+  {
+    rel: "packages/sdk/src/derived-noinfer-clean.core.ts",
+    source: "export interface Holder<T> {\n  readonly value: NoInfer<T>;\n}\n",
+    rule: "no-derived-type-operator",
+    hits: 0,
+  },
+  {
     rel: "packages/protocol/src/module-resolution.core.ts",
     source:
       "export interface ModuleResolution {\n  readonly module?: string | undefined;\n  readonly visibility?: string | undefined;\n}\n",
@@ -771,6 +857,181 @@ describe("dedup-6 gate locks", () => {
       checkDedup6Locks(entries, program.getTypeChecker(), issues);
       const hits = issues.filter((issue) => issue.rule === "svc-isolation").length;
       expect(`${scenario.name} ${hits}`).toBe(`${scenario.name} ${scenario.hits}`);
+    }
+  });
+
+  test("daemon boot closure stays governance-free statically and allows lazy bundle/init import", () => {
+    const daemon = "packages/surface/src/daemon.wire.ts";
+    const control = "packages/surface/src/daemon-control.wire.ts";
+    const channel = "packages/cli/src/channel.wire.ts";
+    const clean: readonly (readonly [string, string])[] = [
+      [daemon, 'import { engineThing } from "@capcli/engine";\nexport const boot = engineThing;\n'],
+      [control, 'import { boot } from "./daemon.wire.js";\nexport const run = boot;\n'],
+      [channel, 'export const load = (): Promise<unknown> => import("./svc.wire.js");\n'],
+      ["packages/engine/src/index.ts", 'export { engineThing } from "./thing.wire.js";\n'],
+      ["packages/engine/src/thing.wire.ts", "export const engineThing = 1;\n"],
+    ];
+    const scenarios: readonly { readonly name: string; readonly files: readonly (readonly [string, string])[]; readonly hits: number }[] = [
+      { name: "clean-boot", files: clean, hits: 0 },
+      {
+        name: "lazy-bundle-init-governance",
+        files: [
+          [daemon, 'export const verbs = (): Promise<unknown>[] => [import("./bundle.wire.js"), import("./init.wire.js")];\n'],
+          [control, "export const run = 1;\n"],
+          [channel, "export const load = 1;\n"],
+          ["packages/surface/src/bundle.wire.ts", 'import { applyThing } from "@capcli/governance";\nexport const bundle = applyThing;\n'],
+          ["packages/surface/src/init.wire.ts", 'import { applyThing } from "@capcli/governance";\nexport const init = applyThing;\n'],
+        ],
+        hits: 0,
+      },
+      {
+        name: "type-only-governance",
+        files: [
+          [daemon, 'import type { EntityStampCore } from "@capcli/governance";\nexport type Stamp = EntityStampCore;\n'],
+          [control, 'import { type EntityStampCore } from "@capcli/governance";\nexport type Stamp = EntityStampCore;\n'],
+          [channel, 'export type { EntityStampCore } from "@capcli/governance";\n'],
+        ],
+        hits: 0,
+      },
+      {
+        name: "direct-governance",
+        files: [
+          [daemon, 'import { applyThing } from "@capcli/governance";\nexport const boot = applyThing;\n'],
+          [control, "export const run = 1;\n"],
+          [channel, "export const load = 1;\n"],
+        ],
+        hits: 1,
+      },
+      {
+        name: "transitive-engine-reexport",
+        files: [...clean.slice(0, 3), ["packages/engine/src/index.ts", 'export { applyThing } from "@capcli/governance";\n']],
+        hits: 1,
+      },
+      {
+        name: "relative-governance-path",
+        files: [
+          [daemon, "export const boot = 1;\n"],
+          [control, 'import { thing } from "../../governance/src/thing.wire.js";\nexport const run = thing;\n'],
+          [channel, "export const load = 1;\n"],
+          ["packages/governance/src/thing.wire.ts", "export const thing = 1;\n"],
+        ],
+        hits: 1,
+      },
+      {
+        name: "require-governance",
+        files: [
+          [daemon, "export const boot = 1;\n"],
+          [control, "export const run = 1;\n"],
+          [channel, 'declare function require(spec: string): unknown;\nexport const gov = require("@capcli/" + "governance");\n'],
+        ],
+        hits: 1,
+      },
+      {
+        name: "mixed-type-and-value-governance",
+        files: [
+          [
+            daemon,
+            'import { applyThing, type EntityStampCore } from "@capcli/governance";\nexport const boot: EntityStampCore | typeof applyThing = applyThing;\n',
+          ],
+          [control, "export const run = 1;\n"],
+          [channel, "export const load = 1;\n"],
+        ],
+        hits: 1,
+      },
+      {
+        name: "missing-daemon-root",
+        files: [
+          [control, "export const run = 1;\n"],
+          [channel, "export const load = 1;\n"],
+        ],
+        hits: 1,
+      },
+    ];
+    for (const scenario of scenarios) {
+      const dir = mkdtempSync(join(tmpdir(), "capcli-dedup6-daemon-"));
+      const protocolPath = writeStub(dir, "protocol.ts", PROTOCOL_STUB);
+      writeStub(dir, "runtime.ts", RUNTIME_STUB);
+      writeStub(dir, "wrap.ts", WRAP_STUB);
+      writeStub(dir, "governance.ts", GOVERNANCE_STUB);
+      writeStub(dir, "engine.ts", ENGINE_STUB);
+      writeStub(dir, "surface.ts", SURFACE_STUB);
+      const paths = scenario.files.map(([, source], index) => writeStub(dir, `daemon-${index}.ts`, source));
+      const program = programFor(dir, [protocolPath, ...paths]);
+      const entries: SourceEntry[] = [
+        {
+          rel: "packages/protocol/src/diagnostics.core.ts",
+          sf: program.getSourceFile(protocolPath) ?? ts.createSourceFile(protocolPath, PROTOCOL_STUB, ts.ScriptTarget.ESNext, true),
+        },
+      ];
+      scenario.files.forEach(([rel], index) => {
+        const sf = program.getSourceFile(paths[index] ?? "");
+        if (sf !== undefined) entries.push({ rel, sf });
+      });
+      const issues: GateIssue[] = [];
+      checkDedup6Locks(entries, program.getTypeChecker(), issues);
+      const hits = issues.filter((issue) => issue.rule === "daemon-governance-closure").length;
+      expect(`${scenario.name} ${hits}`).toBe(`${scenario.name} ${scenario.hits}`);
+    }
+  });
+
+  test("ci workflow lock forbids test/build needing gate in every needs form", () => {
+    const variants: readonly { readonly name: string; readonly workflow: string; readonly hits: number }[] = [
+      {
+        name: "independent",
+        workflow:
+          "jobs:\n  gate:\n    runs-on: ubuntu-latest\n  test:\n    runs-on: ubuntu-latest\n  build:\n    needs: test\n    runs-on: ubuntu-latest\n",
+        hits: 0,
+      },
+      {
+        name: "inline-scalar",
+        workflow:
+          "jobs:\n  gate:\n    runs-on: ubuntu-latest\n  test:\n    needs: gate\n    runs-on: ubuntu-latest\n  build:\n    runs-on: ubuntu-latest\n",
+        hits: 1,
+      },
+      {
+        name: "inline-list",
+        workflow:
+          'jobs:\n  gate:\n    runs-on: ubuntu-latest\n  test:\n    runs-on: ubuntu-latest\n  build:\n    needs: [test, "gate"]\n    runs-on: ubuntu-latest\n',
+        hits: 1,
+      },
+      {
+        name: "block-list",
+        workflow:
+          "jobs:\n  gate:\n    runs-on: ubuntu-latest\n  test:\n    needs:\n      - gate\n    runs-on: ubuntu-latest\n  build:\n    needs:\n      - 'gate'\n    runs-on: ubuntu-latest\n",
+        hits: 2,
+      },
+      {
+        name: "missing-gate-job",
+        workflow: "jobs:\n  test:\n    runs-on: ubuntu-latest\n  build:\n    runs-on: ubuntu-latest\n",
+        hits: 1,
+      },
+    ];
+    const wireTypes = ts.createSourceFile(
+      "wire.types.ts",
+      "export interface SignalRecord { readonly id: string; }\n",
+      ts.ScriptTarget.ESNext,
+      true,
+    );
+    const engineTypes = ts.createSourceFile(
+      "engine.types.ts",
+      "export interface RuntimeMetaRow { readonly id: 1; }\n",
+      ts.ScriptTarget.ESNext,
+      true,
+    );
+    const programSfs = new Map<string, ts.SourceFile>([
+      ["packages/protocol/src/wire.types.ts", wireTypes],
+      ["packages/protocol/src/engine.types.ts", engineTypes],
+    ]);
+    for (const variant of variants) {
+      const root = mkdtempSync(join(tmpdir(), "capcli-dedup6-ci-"));
+      mkdirSync(join(root, "docs"), { recursive: true });
+      mkdirSync(join(root, "scripts", "gate"), { recursive: true });
+      mkdirSync(join(root, ".github", "workflows"), { recursive: true });
+      writeFileSync(join(root, ".github", "workflows", "ci.yml"), variant.workflow);
+      const issues: GateIssue[] = [];
+      checkDocsAndGateLocks(root, programSfs, issues);
+      const hits = issues.filter((issue) => issue.rule === "ci-needs-lock").length;
+      expect(`${variant.name} ${hits}`).toBe(`${variant.name} ${variant.hits}`);
     }
   });
 

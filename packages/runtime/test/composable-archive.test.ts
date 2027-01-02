@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { collectArchiveEntries, decodeTransportArchive, encodeTransportArchive } from "../src/archive.wire.js";
+import { collectArchiveEntries } from "../src/archive.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {
@@ -33,12 +33,6 @@ const seedTree = (): string => {
 };
 
 const pathsOf = (dir: string): readonly string[] => collectArchiveEntries(dir).map((entry) => entry.path);
-
-const b64 = (text: string): string => Buffer.from(text, "utf8").toString("base64");
-const transport = (paths: readonly string[], slice?: string): { slice_cell?: string; entries: { path: string; b64: string }[] } => ({
-  ...(slice !== undefined ? { slice_cell: slice } : {}),
-  entries: paths.map((path) => ({ path, b64: b64(path) })),
-});
 
 describe("generic archive collection", () => {
   test("collects every non-skipped file sorted, normalize drops root markers", () => {
@@ -79,35 +73,5 @@ describe("generic archive collection", () => {
     const dir = makeDir();
     for (let i = 0; i < 1025; i += 1) put(dir, `cells/cell_${i}.ts`, "x");
     expect(() => collectArchiveEntries(dir)).toThrow("archive exceeds 1024 files");
-  });
-});
-
-describe("generic transport archive decode", () => {
-  test("round trip preserves entries and slice", () => {
-    const archive = { entries: collectArchiveEntries(seedTree()), slice: "kb" };
-    const decoded = decodeTransportArchive(encodeTransportArchive(archive));
-    expect(decoded?.slice).toBe("kb");
-    expect(decoded?.entries.map((entry) => entry.path)).toEqual(archive.entries.map((entry) => entry.path));
-  });
-
-  test("filter callback receives entries and slice before normalize", () => {
-    const decoded = decodeTransportArchive(
-      transport(["system.manifest", "cells/orders.ts", "modules/kb/cells/node.ts"], "kb"),
-      (entries, slice) => entries.filter((entry) => entry.path === "system.manifest" || entry.path.startsWith(`modules/${slice}/`)),
-    );
-    expect(decoded?.entries.map((entry) => entry.path)).toEqual(["modules/kb/cells/node.ts", "system.manifest"]);
-  });
-
-  test("decode rejects escapes and folded duplicates", () => {
-    expect(() => decodeTransportArchive(transport(["../outside.ts"]))).toThrow("forbidden archive path ../outside.ts");
-    expect(() => decodeTransportArchive(transport(["/etc/passwd"]))).toThrow("forbidden archive path");
-    expect(() => decodeTransportArchive(transport(["modules\\kb\\cells\\node.ts"]))).toThrow("unsafe relative path");
-    expect(() => decodeTransportArchive(transport(["cells/Orders.ts", "cells/orders.ts"]))).toThrow("duplicate archive path");
-    expect(() => decodeTransportArchive(transport(["cells/con.ts"]))).toThrow("forbidden archive path");
-  });
-
-  test("decode file cap rejects oversized crafted archives", () => {
-    const paths = Array.from({ length: 1025 }, (_, i) => `cells/cell_${i}.ts`);
-    expect(() => decodeTransportArchive(transport(paths))).toThrow("archive exceeds 1024 files");
   });
 });

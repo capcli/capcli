@@ -42,7 +42,7 @@ const objSchema = {
   meta: {},
 };
 
-const registryJson = (): string =>
+const registry_json = (): string =>
   canonicalizeJcs({
     bundle_sha256: sha64,
     limits: DEFAULT_SYSTEM_LIMITS,
@@ -123,7 +123,7 @@ const makeFixture = (): Fixture => {
   withStoreDb(store, "rw", (db) => {
     db.run(
       "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', X'', 1000)",
-      [sha64, registryJson()],
+      [sha64, registry_json()],
     );
     db.run("UPDATE runtime_meta SET active_bundle_sha = ? WHERE id = 1", [sha64]);
   });

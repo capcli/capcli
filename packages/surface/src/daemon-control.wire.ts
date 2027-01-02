@@ -4,14 +4,12 @@ import {
   authenticatePermit,
   handleLogSnapshot,
   handleLogTail,
-  matchPermitRightCore,
   narrowScopeKey,
   readActiveBundle,
   readActiveRegistry,
   readInstanceConfig,
 } from "@capcli/engine";
-import { loadStagedBundle } from "@capcli/engine";
-import { emitContractsDtsCore } from "@capcli/governance";
+import { assertBusRightCore, emitContractsDtsCore, loadStagedBundle } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
   DiagCode,
@@ -23,8 +21,10 @@ import {
   assertSha256Hex,
   contractFail,
   decodeStruct,
+  matchPermitRightCore,
   pickJsonField,
   stripBearerPrefix,
+  stripUndefined,
   utf8Bytes,
 } from "@capcli/protocol";
 import { decodeBase64, encodeBase64, nowMs, registerShutdownHook, writeConfinedFile } from "@capcli/runtime";
@@ -33,7 +33,7 @@ import { openExistingStore, scheduleAfterReply } from "./bus.wire.js";
 import { resolveWorkspaceMirror } from "./daemon-runtime.wire.js";
 import { runUpDaemon } from "./daemon.wire.js";
 import { uploadWorkspaceBlob } from "./data.wire.js";
-import { assertKnownSliceOrModuleCore, fail, moduleIdsOfRegistryCore, toJcsObjectCore, verbOk } from "./policy.core.js";
+import { assertKnownSliceOrModuleCore, fail, moduleIdsOfRegistryCore, verbOk } from "./policy.core.js";
 import { parseBundleSchemaPayloadCore, projectBundleSchemaCore } from "./projection.core.js";
 import { resolveDaemonBindSocket, trustedUidFromPeer } from "./rpc.wire.js";
 import type { SurfaceContext, SyncDbHandle, UpBindPlan, UpCommandEmit } from "./surface.types.js";
@@ -131,11 +131,7 @@ const handleBundleSchema = (activeStore: EngineStore, auth: AuthenticatedPermit,
     filters,
     match_right: (requiredRight) => matchPermitRightCore(auth.rights, requiredRight),
   });
-  return { state_modified: false, data: toJcsObjectCore({ ...projection }) };
-};
-
-const assertJournalRight = (auth: AuthenticatedPermit, verb: string): void => {
-  if (!matchPermitRightCore(auth.rights, "view:journal")) fail(DiagCode.E_PERMISSION_DENIED, `${verb} requires the view:journal right`);
+  return { state_modified: false, data: stripUndefined({ ...projection }) };
 };
 
 interface LogControlParams {
@@ -188,14 +184,14 @@ const logRequestBase = (params: LogControlParams, scopeKeys: readonly string[] |
 
 const handleLogSnapshotVerb = (activeStore: EngineStore, auth: AuthenticatedPermit, payload: JcsObject) => {
   const params = parseLogPayloadCore("log.snapshot", payload);
-  assertJournalRight(auth, "log.snapshot");
+  assertBusRightCore(auth.rights, "log.snapshot", {});
   const result = handleLogSnapshot(activeStore, {
     ...logRequestBase(params, logScopeKeys(auth, params.scope_key)),
     ...(params.after_key !== undefined ? { after_key: params.after_key } : {}),
   });
   return {
     state_modified: false,
-    data: toJcsObjectCore({
+    data: stripUndefined({
       entries: result.entries,
       snapshot_commit_seq: result.snapshot_commit_seq,
       bundle_sha: result.bundle_sha,
@@ -207,12 +203,12 @@ const handleLogSnapshotVerb = (activeStore: EngineStore, auth: AuthenticatedPerm
 
 const handleLogTailVerb = (activeStore: EngineStore, auth: AuthenticatedPermit, payload: JcsObject) => {
   const params = parseLogPayloadCore("log.tail", payload);
-  assertJournalRight(auth, "log.tail");
+  assertBusRightCore(auth.rights, "log.tail", {});
   const result = handleLogTail(activeStore, {
     ...logRequestBase(params, logScopeKeys(auth, params.scope_key)),
     after_seq: params.after_seq,
   });
-  return { state_modified: false, data: toJcsObjectCore({ entries: result.entries, high_water_commit_seq: result.high_water_commit_seq }) };
+  return { state_modified: false, data: stripUndefined({ entries: result.entries, high_water_commit_seq: result.high_water_commit_seq }) };
 };
 
 export async function handleDaemonControlVerb(input: {

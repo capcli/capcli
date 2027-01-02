@@ -2,11 +2,13 @@ import {
   DiagCode,
   type Effect,
   FROZEN_LIMITS,
+  IO_REQUEST_SPEC,
   type InstanceConfig,
   type JcsObject,
   type JcsValue,
   type RegistryJson,
   type ResolvedViewSpec,
+  SecretLeakError,
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
   type TurnViewData,
@@ -19,6 +21,7 @@ import {
   computeViewResultHashCore,
   createCapcliError,
   decodePrecondition,
+  decodeStruct,
   decodeUtf8Lossy,
   errorMessageOfCore,
   failCore,
@@ -30,7 +33,6 @@ import {
   parseJcs,
   rethrowDomainOrError,
   utf8Bytes,
-  vaultLeakDetectedError,
   vaultScanUnavailableError,
 } from "@capcli/protocol";
 import {
@@ -54,83 +56,97 @@ import type {
   WorkerMode,
   WorkerRunOptions,
 } from "./engine.types.js";
+import { resolveWorkerSandboxMode } from "./instance-config.wire.js";
 import { readActiveRegistry } from "./instance.wire.js";
 import { deriveStateDirFromDbPathCore } from "./store-schema.core.js";
-import { resolveWorkerSandboxMode } from "./store.wire.js";
 import { readInstanceConfig, readStoreConfig, writeStoreConfig } from "./store.wire.js";
 
-const reqEffectStr = (e: JcsObject, key: string): string => {
-  const value = e[key];
-  if (typeof value !== "string" || value.length === 0) failCore(DiagCode.E_CONTRACT_VIOLATION, `${key} must be a non-empty string`, "cell");
-  return value;
-};
-
-const optEffectField = <T extends JcsValue>(
-  e: JcsObject,
-  key: string,
-  isValid: (value: JcsValue) => value is T,
-  expectation: string,
-): T | undefined => {
-  const value = e[key];
-  if (value === undefined) return undefined;
-  if (!isValid(value)) failCore(DiagCode.E_CONTRACT_VIOLATION, `${key} must be ${expectation}`, "cell");
-  return value;
-};
-
-const optEffectStr = (e: JcsObject, key: string): string | undefined =>
-  optEffectField(e, key, (value): value is string => typeof value === "string", "a string");
-
-const optEffectNum = (e: JcsObject, key: string): number | undefined =>
-  optEffectField(
-    e,
-    key,
-    (value): value is number => typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0),
-    "a finite number",
-  );
+const EFFECT_OPTS = { label: "effect", code: DiagCode.E_CONTRACT_VIOLATION, culprit: "cell" as const };
 
 const EFFECT_DECODERS: Readonly<Record<string, (e: JcsObject) => Effect>> = {
   Mutate: (e) => {
-    if (e["mode"] === "delete") return { kind: "Mutate", mode: "delete" };
-    if (e["mode"] === "set" && Object.hasOwn(e, "next_state")) return { kind: "Mutate", mode: "set", next_state: e["next_state"] ?? null };
-    failCore(DiagCode.E_CONTRACT_VIOLATION, "invalid Mutate effect", "cell");
+    const obj = decodeStruct(
+      e,
+      {
+        kind: { kind: "enum", values: ["Mutate"] as const },
+        mode: { kind: "enum", values: ["set", "delete"] as const },
+        next_state: { kind: "jcs", optional: true },
+      },
+      EFFECT_OPTS,
+    );
+    if (obj.mode === "delete") {
+      if (Object.hasOwn(e, "next_state")) failCore(DiagCode.E_CONTRACT_VIOLATION, "Mutate delete must not carry next_state", "cell");
+      return { kind: "Mutate", mode: "delete" };
+    }
+    if (!Object.hasOwn(e, "next_state")) failCore(DiagCode.E_CONTRACT_VIOLATION, "Mutate set missing next_state", "cell");
+    return { kind: "Mutate", mode: "set", next_state: obj.next_state ?? null };
   },
   Send: (e) => {
-    if (!Object.hasOwn(e, "payload")) failCore(DiagCode.E_CONTRACT_VIOLATION, "Send missing payload", "cell");
-    const pre = e["precondition"];
-    if (pre !== undefined && !isJcsObject(pre)) failCore(DiagCode.E_CONTRACT_VIOLATION, "Send precondition must be object", "cell");
-    const deliver_at = optEffectNum(e, "deliver_at");
-    const replyTo = optEffectStr(e, "reply_to");
-    const cancelKey = optEffectStr(e, "cancel_key");
-    const dedupKey = optEffectStr(e, "dedup_key");
+    const obj = decodeStruct(
+      e,
+      {
+        kind: { kind: "enum", values: ["Send"] as const },
+        target: { kind: "string", non_empty: true },
+        payload: { kind: "jcs" },
+        deliver_at: { kind: "number", optional: true },
+        reply_to: { kind: "string", optional: true },
+        cancel_key: { kind: "string", optional: true },
+        dedup_key: { kind: "string", optional: true },
+        precondition: {
+          kind: "custom",
+          optional: true,
+          decode: (value) => {
+            if (!isJcsObject(value)) failCore(DiagCode.E_CONTRACT_VIOLATION, "Send precondition must be object", "cell");
+            return decodePrecondition(value, "Send.precondition", { culprit: "cell" });
+          },
+        },
+      },
+      EFFECT_OPTS,
+    );
     return {
       kind: "Send",
-      target: reqEffectStr(e, "target"),
-      payload: e["payload"] ?? null,
-      ...(deliver_at !== undefined ? { deliver_at: deliver_at } : {}),
-      ...(replyTo !== undefined ? { reply_to: replyTo } : {}),
-      ...(cancelKey !== undefined ? { cancel_key: cancelKey } : {}),
-      ...(dedupKey !== undefined ? { dedup_key: dedupKey } : {}),
-      ...(pre !== undefined ? { precondition: decodePrecondition(pre, "Send.precondition", { culprit: "cell" }) } : {}),
+      target: obj.target,
+      payload: obj.payload,
+      ...(obj.deliver_at !== undefined ? { deliver_at: obj.deliver_at } : {}),
+      ...(obj.reply_to !== undefined ? { reply_to: obj.reply_to } : {}),
+      ...(obj.cancel_key !== undefined ? { cancel_key: obj.cancel_key } : {}),
+      ...(obj.dedup_key !== undefined ? { dedup_key: obj.dedup_key } : {}),
+      ...(obj.precondition !== undefined ? { precondition: obj.precondition } : {}),
     };
   },
   Cancel: (e) => {
-    const mk = e["match_kind"];
-    if (mk !== "cancel_key" && mk !== "corr_id") failCore(DiagCode.E_CONTRACT_VIOLATION, "invalid Cancel match_kind", "cell");
-    return { kind: "Cancel", match_kind: mk, match_value: reqEffectStr(e, "match_value") };
+    const obj = decodeStruct(
+      e,
+      {
+        kind: { kind: "enum", values: ["Cancel"] as const },
+        match_kind: { kind: "enum", values: ["cancel_key", "corr_id"] as const },
+        match_value: { kind: "string", non_empty: true },
+      },
+      EFFECT_OPTS,
+    );
+    return { kind: "Cancel", match_kind: obj.match_kind, match_value: obj.match_value };
   },
   Io: (e) => {
-    if (!Object.hasOwn(e, "request")) failCore(DiagCode.E_CONTRACT_VIOLATION, "Io missing request", "cell");
-    return {
-      kind: "Io",
-      resource_id: reqEffectStr(e, "resource_id"),
-      op: reqEffectStr(e, "op"),
-      request: e["request"] ?? null,
-      reply_to: reqEffectStr(e, "reply_to"),
-    };
+    const obj = decodeStruct(
+      e,
+      {
+        kind: { kind: "enum", values: ["Io"] as const },
+        ...IO_REQUEST_SPEC,
+      },
+      EFFECT_OPTS,
+    );
+    return { kind: "Io", resource_id: obj.resource_id, op: obj.op, request: obj.request, reply_to: obj.reply_to };
   },
   Fail: (e) => {
-    if (typeof e["terminal_reason"] !== "string") failCore(DiagCode.E_CONTRACT_VIOLATION, "invalid Fail reason", "cell");
-    return { kind: "Fail", terminal_reason: e["terminal_reason"] };
+    const obj = decodeStruct(
+      e,
+      {
+        kind: { kind: "enum", values: ["Fail"] as const },
+        terminal_reason: { kind: "string" },
+      },
+      EFFECT_OPTS,
+    );
+    return { kind: "Fail", terminal_reason: obj.terminal_reason };
   },
 };
 
@@ -176,10 +192,15 @@ export function cellWorkerPath(bundleDir: string, cellId: string): string {
   return `${bundleDir}/cells/${assertEntityId(cellId, "cell id")}.js`;
 }
 
+const scanLeakError = (result: VaultScanResponse): SecretLeakError => {
+  const kind = result.kind ?? "raw";
+  return new SecretLeakError(result.confidence ?? "high", kind, "cell", `vault secret detected in payload (kind=${kind})`);
+};
+
 const assertScanClean = async (vault_scan: VaultScanFn | null | undefined, text: string): Promise<void> => {
   if (vault_scan === undefined || vault_scan === null) return;
   const result = await vault_scan(text);
-  if (result.leaked) throw vaultLeakDetectedError(result.confidence, result.kind);
+  if (result.leaked) throw scanLeakError(result);
 };
 
 async function encodeTurnWorkerInput(
@@ -207,7 +228,7 @@ interface SpawnBunWorkerInput {
   readonly plan: WorkerSpawnPlan;
   readonly redactStderr: (text: string) => Promise<{
     readonly text: string;
-    readonly match: Required<Pick<VaultScanResponse, "confidence" | "kind">> | null;
+    readonly match: { readonly confidence: "high" | "low"; readonly kind: string } | null;
   }>;
 }
 
@@ -250,10 +271,11 @@ async function spawnBunWorker(input: SpawnBunWorkerInput): Promise<string> {
     const stderrText = decodeUtf8Lossy(err).trim();
     const redacted = await redactStderr(stderrText);
     if (redacted.match !== null) {
-      failCore(
-        DiagCode.E_SECRET_LEAK,
-        `vault secret detected in worker stderr (confidence=${redacted.match.confidence} kind=${redacted.match.kind}): ${redacted.text.slice(0, 512)}`,
+      throw new SecretLeakError(
+        redacted.match.confidence,
+        redacted.match.kind,
         "cell",
+        `vault secret detected in worker stderr (kind=${redacted.match.kind}): ${redacted.text.slice(0, 512)}`,
       );
     }
     if (timedOut)
@@ -324,7 +346,7 @@ interface ColdCellWorkerArgs {
 }
 
 export const coldWorkerArgs = (
-  prep: { readonly turnCtx: ClaimedTurnContext; readonly workerOpts: WorkerRunOptions },
+  prep: { readonly turn_ctx: ClaimedTurnContext; readonly worker_opts: WorkerRunOptions },
   workerFile: string,
   input: TurnInputEnvelope,
   timeoutMs: number,
@@ -333,9 +355,9 @@ export const coldWorkerArgs = (
   workerFile,
   input,
   timeoutMs,
-  maxEgressBytes: prep.turnCtx.wireBytesCeiling,
+  maxEgressBytes: prep.turn_ctx.wire_bytes_ceiling,
   vault_scan,
-  opts: prep.workerOpts,
+  opts: prep.worker_opts,
 });
 
 export async function runColdCellWorker(args: ColdCellWorkerArgs): Promise<TurnOutputEnvelope> {
@@ -395,7 +417,7 @@ export interface ExecutionContext {
   readonly stateDir: string;
   readonly config: () => InstanceConfig;
   readonly registry: () => RegistryJson | null;
-  readonly workerOpts: () => WorkerRunOptions;
+  readonly worker_opts: () => WorkerRunOptions;
   readonly deps: EngineExecDeps;
   readonly vaultScanRequired: () => boolean;
 }
@@ -407,7 +429,7 @@ export function governanceSnapshotWorkerOpts(store: EngineStore): WorkerRunOptio
     vault_scan: null,
     sql_view_query: null,
     require_vault_scan: false,
-  }).workerOpts();
+  }).worker_opts();
 }
 
 export function loadExecutionContext(store: EngineStore, deps: EngineExecDeps): ExecutionContext {
@@ -423,7 +445,7 @@ export function loadExecutionContext(store: EngineStore, deps: EngineExecDeps): 
     stateDir,
     config: loadConfig,
     registry: () => readActiveRegistry(store),
-    workerOpts: () => ({ sandbox: loadConfig().worker?.sandbox, env: loadConfig().env }),
+    worker_opts: () => ({ sandbox: loadConfig().worker?.sandbox, env: loadConfig().env }),
     deps,
     vaultScanRequired: () =>
       deps.require_vault_scan ||
@@ -433,10 +455,11 @@ export function loadExecutionContext(store: EngineStore, deps: EngineExecDeps): 
 
 const scanFault = (exec: ExecutionContext, err: unknown): VaultScanResponse => {
   if (exec.vaultScanRequired())
-    failCore(
-      DiagCode.E_SECRET_LEAK,
-      `vault secret scan failed (confidence=high kind=scan_unavailable): ${errorMessageOfCore(err)}`,
+    throw new SecretLeakError(
+      "high",
+      "scan_unavailable",
       "engine",
+      `vault secret scan failed (kind=scan_unavailable): ${errorMessageOfCore(err)}`,
     );
   return { leaked: false };
 };
@@ -460,7 +483,7 @@ export function assertVaultScanAvailable(exec: ExecutionContext): void {
 
 export async function assertVaultScanClean(exec: ExecutionContext, text: string): Promise<void> {
   const result = await scanVaultText(exec, text);
-  if (result.leaked) throw vaultLeakDetectedError(result.confidence, result.kind);
+  if (result.leaked) throw scanLeakError(result);
 }
 
 export async function redactVaultText(exec: ExecutionContext, text: string): Promise<string> {
@@ -483,12 +506,12 @@ const sqlViewQueryOf = (deps: EngineExecDeps): NonNullable<EngineExecDeps["sql_v
 export async function executeTurnPrefetches(
   deps: EngineExecDeps,
   scope_key: string,
-  prefetchDefs: readonly ClaimedPrefetchRequest[],
+  prefetch_defs: readonly ClaimedPrefetchRequest[],
   maxPrefetchBytes: number,
 ): Promise<Readonly<Record<string, TurnViewData>>> {
   const out: Record<string, TurnViewData> = {};
   let totalBytes = 0;
-  for (const req of prefetchDefs) {
+  for (const req of prefetch_defs) {
     const res = await sqlViewQueryOf(deps)({ def: req.def, scope_key: scope_key, params: req.params });
     const entry: TurnViewData = { items: res.items, result_sha256: res.result_sha256, view_id: req.def.id, params: req.params };
     totalBytes += utf8Bytes(canonicalizeJcs(entry)).byteLength;
@@ -519,21 +542,21 @@ export const redactPrefetchedViews = (prefetched: Readonly<Record<string, TurnVi
 export async function resolveFenceViewSha(
   deps: EngineExecDeps,
   bundleDir: string,
-  viewFence: ViewFenceSpec,
+  view_fence: ViewFenceSpec,
   scope_key: string,
   registry: RegistryJson | null,
 ): Promise<string> {
-  const viewId = viewFence.view_id;
+  const viewId = view_fence.view_id;
   const sql = requireResolvedSqlCore(
     readOptionalTextFile(`${bundleDir}/views/${viewId}.sql`) ?? null,
     `no sql resolvable for fence view ${viewId}`,
   );
   const def = buildFenceViewDefCore(viewId, sql, registry);
-  const win = viewFence.window;
+  const win = view_fence.window;
   const envelope = await sqlViewQueryOf(deps)({
     def,
     scope_key: scope_key,
-    params: viewFence.params,
+    params: view_fence.params,
     ...(win?.after_key !== undefined ? { after_key: win.after_key } : {}),
     ...(win?.cut_key !== undefined ? { cut_key: win.cut_key } : {}),
   });

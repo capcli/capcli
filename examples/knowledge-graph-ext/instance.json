@@ -8,7 +8,6 @@
   "servers": [
     {
       "bin": "private/extensions/graph/entry.js",
-      "bin_sha256": "REPLACE_WITH_COMPILED_BIN_SHA256",
       "data_dir": "private/servers/graph",
       "id": "graph",
       "kind": "view",

@@ -31,7 +31,7 @@ import type {
   SchemaStateCore,
   SignalRow,
   SignalSqlRow,
-} from "./engine.types.js";
+} from "./store-rows.types.js";
 
 const SIGNALS_PARTITION_INDEX_SQL =
   "CREATE INDEX IF NOT EXISTS idx_signals_partition ON signals(status, target_cell, partition_key) WHERE partition_key IS NOT NULL";
@@ -127,14 +127,86 @@ export function schemaBootKindCore(state: SchemaStateCore): "fresh" | "current" 
   return "current";
 }
 
-const normalizeSchemaSqlCore = (sql: string): string =>
-  sql
-    .replace(/\bIF NOT EXISTS\b/gi, "")
+const splitSqlLiterals = (sql: string): readonly { readonly text: string; readonly literal: boolean }[] => {
+  const parts: { readonly text: string; readonly literal: boolean }[] = [];
+  let i = 0;
+  while (i < sql.length) {
+    const quote = sql.indexOf("'", i);
+    if (quote === -1) {
+      parts.push({ text: sql.slice(i), literal: false });
+      break;
+    }
+    if (quote > i) parts.push({ text: sql.slice(i, quote), literal: false });
+    let j = quote + 1;
+    for (;;) {
+      const end = sql.indexOf("'", j);
+      if (end === -1) {
+        j = sql.length;
+        break;
+      }
+      if (sql[end + 1] === "'") {
+        j = end + 2;
+        continue;
+      }
+      j = end + 1;
+      break;
+    }
+    parts.push({ text: sql.slice(quote, j), literal: true });
+    i = j;
+  }
+  return parts;
+};
+
+const normalizeSqlSegment = (segment: string): string =>
+  segment
+    .replace(/"([A-Za-z_][A-Za-z0-9_]*)"/g, "$1")
+    .replace(/\[([A-Za-z_][A-Za-z0-9_]*)\]/g, "$1")
+    .replace(/`([A-Za-z_][A-Za-z0-9_]*)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .replace(/\bif not exists\b/gi, "")
     .replace(/\s+/g, " ")
     .replace(/\s*([(),;=])\s*/g, "$1")
-    .trim()
-    .replace(/;$/, "")
     .toLowerCase();
+
+const sortTableColumnDefs = (normalized: string): string => {
+  if (!normalized.startsWith("create table ")) return normalized;
+  const open = normalized.indexOf("(");
+  if (open === -1 || !normalized.endsWith(")")) return normalized;
+  const body = normalized.slice(open + 1, -1);
+  const defs: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let inLiteral = false;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i] ?? "";
+    if (inLiteral) {
+      if (ch === "'") {
+        if (body[i + 1] === "'") i += 1;
+        else inLiteral = false;
+      }
+      continue;
+    }
+    if (ch === "'") inLiteral = true;
+    else if (ch === "(") depth += 1;
+    else if (ch === ")") depth -= 1;
+    else if (ch === "," && depth === 0) {
+      defs.push(body.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  defs.push(body.slice(start).trim());
+  return `${normalized.slice(0, open)}(${[...defs].sort().join(",")})`;
+};
+
+const normalizeSchemaSqlCore = (sql: string): string =>
+  sortTableColumnDefs(
+    splitSqlLiterals(sql)
+      .map((part) => (part.literal ? part.text : normalizeSqlSegment(part.text)))
+      .join("")
+      .trim()
+      .replace(/;$/, "")
+      .trim(),
+  );
 
 const schemaFingerprintCore = (schema_sql: readonly string[], sha256: HashFn): string =>
   sha256([...schema_sql].map(normalizeSchemaSqlCore).sort().join("\n"));

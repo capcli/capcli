@@ -5,7 +5,6 @@ import {
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
   authenticatePermit,
-  matchPermitRightCore,
   narrowScopeKey,
   openEngineStore,
   readActiveRegistry,
@@ -26,7 +25,7 @@ import {
   type VerbResult,
   axisFlagFieldsCore,
   buildDivergenceConflict,
-  isOutputFormat,
+  matchPermitRightCore,
   parsedCommandOfWireCore,
   pickOneOf,
   positionalKeysForCore,
@@ -36,12 +35,10 @@ import {
 } from "@capcli/protocol";
 import { detectStoreIsolation, fileExists, nowMs, writeStderrJsonLog } from "@capcli/runtime";
 import type { AxisFlags, TransportInvocationInput } from "@dyffr/contracts";
-import { runApplyVerb, runVerifyVerb } from "./bundle.wire.js";
 import { openExistingStore } from "./bus.wire.js";
 import { resolveWorkspaceMirror } from "./daemon-runtime.wire.js";
 import { runDataVerb } from "./data.wire.js";
 import { runEmitVerb } from "./emit.wire.js";
-import { runInitVerb } from "./init.wire.js";
 import { runInspectTargetProjection } from "./inspect.wire.js";
 import { DENIAL_CODES, recordDenialForFailure, runPermitVerb } from "./permit.wire.js";
 import {
@@ -75,12 +72,8 @@ export function parseTransportInvocationCore(
     if (typeof value === "string" && value.length > 0) positional.push(value);
   }
   const parsed = parsedCommandOfWireCore(verb, positional, args);
-  const str = (key: string): string | undefined => (typeof sync[key] === "string" ? sync[key] : undefined);
-  const axis: AxisFlags = {
-    ...axisFlagFieldsCore(sync),
-    ...(isOutputFormat(sync["format"]) ? { format: sync["format"] } : {}),
-    ...(str("if_state") !== undefined ? { ifState: str("if_state") } : {}),
-  };
+  const { if_state, ...axisFields } = axisFlagFieldsCore(sync);
+  const axis: AxisFlags = { ...axisFields, ...(if_state !== undefined ? { ifState: if_state } : {}) };
   return { parsed, sync: axis };
 }
 
@@ -109,6 +102,20 @@ function dispatchSubVerb<S extends string>(input: {
   return input.run(sub);
 }
 
+async function loadLazyVerbModule<T>(load: () => Promise<T>): Promise<T> {
+  try {
+    return await load();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    const quoted = message.split("'")[1] ?? message.split('"')[1];
+    if (message.startsWith("Cannot find") && quoted !== undefined)
+      fail(DiagCode.E_IO_UPSTREAM, `missing dependency ${quoted}; reinstall @capcli/cli with its dependencies`, {
+        culprit: "engine",
+      });
+    throw error;
+  }
+}
+
 export function dispatchControlVerb(
   store: EngineStore,
   ctx: SurfaceContext,
@@ -124,14 +131,16 @@ export function dispatchControlVerb(
     case "emit":
       return runEmitVerb(store, target, arg2, ctx, parsed.options);
     case "verify":
-      return runVerifyVerb(
-        store,
-        ctx,
-        { ...parsed.options, slice: parsed.options.slice ?? (target.length > 0 ? target : undefined) },
-        remoteArchive,
+      return loadLazyVerbModule(() => import("./bundle.wire.js")).then((m) =>
+        m.runVerifyVerb(
+          store,
+          ctx,
+          { ...parsed.options, slice: parsed.options.slice ?? (target.length > 0 ? target : undefined) },
+          remoteArchive,
+        ),
       );
     case "apply":
-      return runApplyVerb(store, ctx, parsed.options, target);
+      return loadLazyVerbModule(() => import("./bundle.wire.js")).then((m) => m.runApplyVerb(store, ctx, parsed.options, target));
     case "permit":
       return dispatchSubVerb({
         subcommands: PERMIT_SUBCOMMANDS,
@@ -180,7 +189,7 @@ async function runQueryInspectVerb(
       viewId: targetArg,
       inspectParams: {},
       principal: auth.principal,
-      scopeKey: readScope,
+      scope_key: readScope,
       effectiveTty,
     });
   }
@@ -194,7 +203,7 @@ async function runQueryInspectVerb(
     viewId: dispatched.viewId,
     inspectParams: dispatched.params,
     principal: auth.principal,
-    scopeKey: readScope,
+    scope_key: readScope,
     effectiveTty,
     limit: dispatched.limit,
   });
@@ -234,7 +243,8 @@ async function routeRemoteLifecycleVerb(
   permit_token: string | undefined,
   rpc: RemoteControlRpc,
 ): Promise<VerbResult | undefined> {
-  if (parsed.verb === "init") return runInitVerb(ctx, parsed.options, parsed.positional, rpc);
+  if (parsed.verb === "init")
+    return loadLazyVerbModule(() => import("./init.wire.js")).then((m) => m.runInitVerb(ctx, parsed.options, parsed.positional, rpc));
   if (parsed.verb === "down") return routeDownVerb(ctx, parsed, permit_token, rpc);
   if (TRANSPORT_ONLY_VERBS.includes(parsed.verb)) {
     fail(DiagCode.E_CONTRACT_VIOLATION, `${parsed.verb} routes through daemon/TransportApp`);
@@ -300,7 +310,7 @@ async function dispatchVerbRoute(env: VerbRouteEnv, verb: CliCommandSpec["verb"]
   if (verb === "query" || verb === "inspect") return runQueryInspectVerb(env, verb, parsed.positional[0] ?? "");
   if (parsed.verb === "status" && (parsed.options.caps || parsed.options.attention)) {
     const scope = narrowScopeKey(auth.scope_key, parsed.options.scope_key);
-    return runCapsSyncCycle({ deps, input, auth, scopeKey: scope, opts: parsed.options, effectiveTty });
+    return runCapsSyncCycle({ deps, input, auth, scope_key: scope, opts: parsed.options, effectiveTty });
   }
   return dispatchControlVerb(deps.store, ctx, parsed, remoteArchive);
 }
@@ -370,7 +380,7 @@ async function runPostEmitOutcome(args: {
       input,
       scopeMeta: preFlight.scopeMeta,
       principal: auth.principal,
-      scopeKey: preFlight.scopeKey,
+      scope_key: preFlight.scope_key,
       effectiveTty,
     });
     if (input.sync.format === "json") {
@@ -410,7 +420,7 @@ async function runControlVerb(args: VerbRouteEnv): Promise<CommandRunOutcome> {
       result: buildDivergenceConflict(preFlight.code, preFlight.message, preFlight.divergenceText, preFlight.nextToken, input.traceId),
     };
   }
-  const effectiveParsed = preFlight === undefined ? parsed : withSharedOptions(parsed, { scope_key: preFlight.scopeKey });
+  const effectiveParsed = preFlight === undefined ? parsed : withSharedOptions(parsed, { scope_key: preFlight.scope_key });
   const effectiveCtx = preFlight?.view_fence !== undefined ? { ...ctx, view_fence: preFlight.view_fence } : ctx;
   const result = await dispatchControlVerb(deps.store, effectiveCtx, effectiveParsed, remoteArchive);
   if (parsed.verb === "emit" && parsed.options.wait && preFlight !== undefined && result.ok) {

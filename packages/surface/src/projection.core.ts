@@ -33,7 +33,9 @@ import {
   objectSchemaPropertiesCore,
   partitionByOfCore,
   projectServerHealthCore,
+  qualifiedModuleOwnerCore,
   resolveModuleFieldsCore,
+  stripUndefined,
   unwrapSchemaMeta,
   utf8Bytes,
   viewColCore,
@@ -44,8 +46,6 @@ import {
   isPrivateResourceCore,
   isPrivateViewCore,
   moduleIdsOfRegistryCore,
-  qualifiedModuleOwnerCore,
-  toJcsObjectCore,
 } from "./policy.core.js";
 import type { CellCoverageSummary, CoveragePermitInput } from "./surface.types.js";
 
@@ -307,7 +307,7 @@ function diffRecordKind<T>(
 }
 
 function modifiedDetailCore<T extends Partial<Record<keyof T, unknown>>>(_id: string, nextVal: T, prevVal: T): string | null {
-  return canonicalizeJcs(toJcsObjectCore(nextVal)) === canonicalizeJcs(toJcsObjectCore(prevVal)) ? null : "modified";
+  return canonicalizeJcs(stripUndefined(nextVal)) === canonicalizeJcs(stripUndefined(prevVal)) ? null : "modified";
 }
 
 export function projectDrift(candidate: RegistryJson | null, active: RegistryJson | null): readonly DriftEntry[] {
@@ -319,7 +319,7 @@ export function projectDrift(candidate: RegistryJson | null, active: RegistryJso
       if (msgDelta !== 0) parts.push(`${msgDelta > 0 ? "+" : ""}${msgDelta} handles`);
       const fixDelta = n.fixtures.length - p.fixtures.length;
       if (fixDelta !== 0) parts.push(`${fixDelta > 0 ? "+" : ""}${fixDelta} fixtures`);
-      if (parts.length === 0 && canonicalizeJcs(toJcsObjectCore(n)) !== canonicalizeJcs(toJcsObjectCore(p))) parts.push("modified");
+      if (parts.length === 0 && canonicalizeJcs(stripUndefined(n)) !== canonicalizeJcs(stripUndefined(p))) parts.push("modified");
       return parts.length > 0 ? parts.join(", ") : null;
     }),
     ...diffRecordKind("view", candidate?.views ?? {}, active?.views ?? {}, modifiedDetailCore),

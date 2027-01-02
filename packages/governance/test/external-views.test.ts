@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initRuntimeMeta, openEngineStore, readRuntimeMeta } from "@capcli/engine";
+import { emitContractsDtsCore } from "@capcli/engine";
 import {
   DEFAULT_SYSTEM_BLOBS,
   DEFAULT_SYSTEM_LIMITS,
@@ -18,7 +19,6 @@ import { commitStagedBundleCutover } from "../src/apply.wire.js";
 import { checkCellAstPurityCore } from "../src/ast-purity.core.js";
 import { parseTsSource } from "../src/ast.core.js";
 import { buildManifestSeedJsonCore, emitRegistryJsonCore, isRuntimeArchiveEntry } from "../src/bundle.core.js";
-import { emitContractsDtsCore } from "../src/bundle.core.js";
 import { CELL_BOOTSTRAP } from "../src/bundler.wire.js";
 import { parseLoadResult } from "../src/bundler.wire.js";
 import { parseLoadedExternalViewsCore } from "../src/bundler.wire.js";

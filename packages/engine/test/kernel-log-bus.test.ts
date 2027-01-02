@@ -2,19 +2,29 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapcliDomainError, DiagCode, type QueryRouteRequest, type ServerConfig, utf8Bytes } from "@capcli/protocol";
+import {
+  CapcliDomainError,
+  DiagCode,
+  type QueryRouteRequest,
+  type ServerConfig,
+  isKernelRightCore,
+  matchPermitRightCore,
+  utf8Bytes,
+} from "@capcli/protocol";
 import { zstdCompressBytes } from "@capcli/runtime";
-import { assertServerDataDirCore } from "../src/bus.core.js";
+import { assertServerDataDirCore } from "../src/bus-launch.core.js";
+
 import { createKernelBus } from "../src/bus.wire.js";
-import type { EngineStore, JournalInsert } from "../src/engine.types.js";
+import type { EngineStore } from "../src/engine.types.js";
+import { parseRuntimeInstanceConfigCore } from "../src/instance-config.wire.js";
 import { initRuntimeMeta, openEngineStore } from "../src/instance.wire.js";
 import { insertJournalInTxn } from "../src/journal.wire.js";
 import { handleLogSnapshot, handleLogTail } from "../src/log.wire.js";
 import { waitForCondition } from "../src/log.wire.js";
 import { claimOutboxLeases, settleOutbox } from "../src/outbox.wire.js";
-import { grantPermit, isKernelRightCore, matchPermitRightCore, recordDenialAndCheckThrash } from "../src/permit.wire.js";
+import { grantPermit, recordDenialAndCheckThrash } from "../src/permit.wire.js";
 import { formatAmzDateCore } from "../src/s3.core.js";
-import { parseRuntimeInstanceConfigCore } from "../src/store.wire.js";
+import type { JournalInsert } from "../src/store-rows.types.js";
 import { bumpMutationSeq, inImmediateTxn, withReadonlyViewDb } from "../src/store.wire.js";
 
 const roots: string[] = [];
@@ -52,7 +62,7 @@ const codeOf = (fn: () => unknown): string => {
     return err instanceof CapcliDomainError ? err.diagnostic.code : `RAW:${err instanceof Error ? err.message : String(err)}`;
   }
 };
-const journalRow = (over: Partial<JournalInsert>): JournalInsert => ({
+const journal_row = (over: Partial<JournalInsert>): JournalInsert => ({
   turn_id: "turn_1",
   signal_id: "sig_1",
   corr_id: "corr_1",
@@ -80,7 +90,7 @@ const journalRow = (over: Partial<JournalInsert>): JournalInsert => ({
 const commitCell = (store: EngineStore, over: Partial<JournalInsert>, postState: string | null): number =>
   inImmediateTxn(store, (db) => {
     const seq = bumpMutationSeq(db, "state");
-    const row = journalRow(over);
+    const row = journal_row(over);
     insertJournalInTxn(db, {
       ...row,
       commit_seq: seq,
@@ -113,7 +123,7 @@ describe("log snapshot/tail changefeed", () => {
       const s3 = inImmediateTxn(store, (db) => {
         const seq = bumpMutationSeq(db, "state");
         insertJournalInTxn(db, {
-          ...journalRow({}),
+          ...journal_row({}),
           turn_id: `bundle_changed_${seq}`,
           signal_id: "",
           corr_id: "",

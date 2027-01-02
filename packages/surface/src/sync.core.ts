@@ -39,7 +39,6 @@ import {
   type DyffrErrorDetails,
   type EntityPolicyConfig,
   type EntityRecord,
-  type JsonObject,
   type JsonValue,
   type ScopeMetadata,
   type TransportInvocationInput,
@@ -322,7 +321,7 @@ export function buildAuthzIdentityCore(principal: string, scopeKey: string): Aut
 export function buildAuthzIdentityKeyCore(principal: string, scopeKey: string): string {
   return `${principal}:${scopeKey}`;
 }
-export function buildQueryFiltersCore(viewId: string, scopeKey: string, params: JsonObject = {}): JsonObject {
+export function buildQueryFiltersCore(viewId: string, scopeKey: string, params: JcsObject = {}): JcsObject {
   return { view: viewId, scope_key: scopeKey, params };
 }
 function parseKnownFieldsCore(raw: JsonValue | undefined): Readonly<Record<string, readonly string[]>> | undefined {
@@ -369,7 +368,7 @@ export function mergeKnownFieldsCore(
   return { ...(existing ?? {}), [fieldsEntry[0]]: fieldsEntry[1] };
 }
 
-export function extractScopeParamsCore(scopeMeta: ScopeMetadata): JsonObject {
+export function extractScopeParamsCore(scopeMeta: ScopeMetadata): JcsObject {
   const filters = scopeMeta.canonical_filters;
   return isJcsObject(filters) && isJcsObject(filters["params"]) ? filters["params"] : {};
 }

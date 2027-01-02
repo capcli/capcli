@@ -15,6 +15,7 @@ import {
   readStagedBundleDir,
   signStagedBundle,
   stateDirFromBundlesDir,
+  verifyHydratedBundleDir,
   verifyStagedBundleSignature,
 } from "@capcli/engine";
 import {
@@ -31,14 +32,13 @@ import {
 import { type SqliteSession, generateEd25519KeyPairSync, openSqliteDatabase } from "@capcli/runtime";
 import { applyBundleCutover, assertBundleVaultSecretsResolvable, resolveQueuedApply } from "../src/apply.wire.js";
 import { collectPendingUpcasts } from "../src/apply.wire.js";
-import { materializeBundleDir, promotePublicSdkContracts, readBundleDirFiles, writeContractsDts } from "../src/bundle.wire.js";
+import { materializeBundleDir, promotePublicSdkContracts, writeContractsDts } from "../src/bundle.wire.js";
 import {
   buildBundleMetadata,
   bundleArtifactsWithSig,
   materializeStagedBundle,
   stageArchiveToDir,
   verifyAndSignBundle,
-  verifyHydratedBundleDir,
 } from "../src/bundle.wire.js";
 import { bundleCellWorkers, loadStagedExports, runScenarioBundle } from "../src/bundler.wire.js";
 import {
@@ -217,7 +217,7 @@ describe("staging and bundle fs", () => {
     materializeBundleDir(bundlesDir, staged);
     const read = readStagedBundleDir(bundlesDir, sha);
     expect(read.contracts_dts).toContain("export");
-    expect(readBundleDirFiles(join(bundlesDir, sha))["registry.json"]?.byteLength).toBeGreaterThan(0);
+    expect(read.registry_text.length).toBeGreaterThan(0);
     promotePublicSdkContracts(bundlesDir, "export type X = 1;\n");
     writeContractsDts(join(stateDir, "contracts.d.ts"), "export {};\n");
     expect(readBundleTrustEnv()).toMatchObject({ allow_unsigned: true });

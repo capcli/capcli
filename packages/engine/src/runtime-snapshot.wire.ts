@@ -51,15 +51,15 @@ export interface RuntimeSnapshot extends Pick<InstanceConfig, "endpoints" | "env
 
 const RESERVED_BUNDLE_FILES: readonly string[] = ["registry.json", "contracts.d.ts", "vault_refs.json", "bundle.sig.json"];
 
-const vaultRefsOfRegistryJson = (registryJson: string): readonly string[] => {
-  const parsed: unknown = parseJcs(registryJson);
+const vaultRefsOfRegistryJson = (registry_json: string): readonly string[] => {
+  const parsed: unknown = parseJcs(registry_json);
   if (!isJcsObject(parsed)) return [];
   const resources = parsed["resources"];
   if (!isJcsObject(resources)) return [];
   const refs = objectValues(resources).flatMap((resource) => {
     if (!isJcsObject(resource)) return [];
-    const vaultRefs = resource["vault_refs"];
-    return isArrayOf(vaultRefs) ? vaultRefs.filter((ref): ref is string => typeof ref === "string") : [];
+    const vault_refs = resource["vault_refs"];
+    return isArrayOf(vault_refs) ? vault_refs.filter((ref): ref is string => typeof ref === "string") : [];
   });
   return [...new Set(refs)].sort(cmpLex);
 };
@@ -111,8 +111,8 @@ function webhookEntriesOf(registry: RegistryJson | null): readonly WebhookEntry[
   for (const res of objectValues(registry?.resources ?? {})) {
     if (res.webhook === undefined) continue;
     const parsed = parseSignalTarget(res.webhook.target);
-    const msgSpec = parsed.kind === "cell" ? registry?.cells[parsed.cell_id]?.messages[parsed.msg_name] : undefined;
-    if (msgSpec !== undefined) entries.push({ resource: res, target_schema: msgSpec.schema, require_clean: msgSpec.require_clean });
+    const msg_spec = parsed.kind === "cell" ? registry?.cells[parsed.cell_id]?.messages[parsed.msg_name] : undefined;
+    if (msg_spec !== undefined) entries.push({ resource: res, target_schema: msg_spec.schema, require_clean: msg_spec.require_clean });
   }
   return entries;
 }

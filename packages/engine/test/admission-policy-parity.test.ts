@@ -2,74 +2,75 @@ import { describe, expect, test } from "bun:test";
 import { DiagCode } from "@capcli/protocol";
 import type { SimulateTurnInput } from "@capcli/protocol";
 import { assertPreTurnPolicyCore, collectPreTurnDenialsCore, evaluateAdmissionFenceCore } from "../src/admit.core.js";
-import type { AdmissionContext, CellRow, ClaimedTurnContext, PreTurnPolicyInput, SignalRow } from "../src/engine.types.js";
+import type { AdmissionContext, ClaimedTurnContext, PreTurnPolicyInput } from "../src/engine.types.js";
 import { evaluateDryRunWouldDenyCore } from "../src/exec.core.js";
 import { assertPreTurnPermitCore, buildClaimedTurnContextCore } from "../src/exec.core.js";
+import type { CellRow, SignalRow } from "../src/store-rows.types.js";
 
 const NOW = 1_000;
 const base: PreTurnPolicyInput = {
-  permitRevoked: false,
-  rootRevoked: false,
-  permitExpiresAt: null,
-  permitPausedUntil: null,
-  permitBudget: 5,
-  rootBudget: 5,
+  permit_revoked: false,
+  root_revoked: false,
+  permit_expires_at: null,
+  permit_paused_until: null,
+  permit_budget: 5,
+  root_budget: 5,
   continuation: false,
-  permitScopeKey: "tenant_acme",
+  permit_scope_key: "tenant_acme",
   scope_key: "tenant_acme",
-  requiredRight: "emit:ledger.append",
-  permitRights: ["emit:ledger.append"],
+  required_right: "emit:ledger.append",
+  permit_rights: ["emit:ledger.append"],
   taint: "clean",
-  requireClean: true,
+  require_clean: true,
   target: "ledger.append",
-  cellQuarantined: false,
+  cell_quarantined: false,
   expected_epoch: 3,
-  liveEpoch: 3,
-  fenceViewId: "ledger_queue",
-  fenceMatch: true,
+  live_epoch: 3,
+  fence_view_id: "ledger_queue",
+  fence_match: true,
   nowMs: NOW,
 };
 
 const scenarios: readonly { readonly label: string; readonly input: PreTurnPolicyInput; readonly codes: readonly string[] }[] = [
   { label: "clean", input: base, codes: [] },
-  { label: "revoked leaf", input: { ...base, permitRevoked: true }, codes: [DiagCode.E_PERMIT_REVOKED] },
-  { label: "revoked root", input: { ...base, rootRevoked: true }, codes: [DiagCode.E_PERMIT_REVOKED] },
-  { label: "expired", input: { ...base, permitExpiresAt: NOW }, codes: [DiagCode.E_PERMIT_INVALID] },
-  { label: "paused", input: { ...base, permitPausedUntil: NOW + 1 }, codes: [DiagCode.E_THRASH_COOLDOWN] },
-  { label: "leaf budget", input: { ...base, permitBudget: 0 }, codes: [DiagCode.E_BUDGET_EXHAUSTED] },
-  { label: "root budget", input: { ...base, rootBudget: 0 }, codes: [DiagCode.E_BUDGET_EXHAUSTED] },
+  { label: "revoked leaf", input: { ...base, permit_revoked: true }, codes: [DiagCode.E_PERMIT_REVOKED] },
+  { label: "revoked root", input: { ...base, root_revoked: true }, codes: [DiagCode.E_PERMIT_REVOKED] },
+  { label: "expired", input: { ...base, permit_expires_at: NOW }, codes: [DiagCode.E_PERMIT_INVALID] },
+  { label: "paused", input: { ...base, permit_paused_until: NOW + 1 }, codes: [DiagCode.E_THRASH_COOLDOWN] },
+  { label: "leaf budget", input: { ...base, permit_budget: 0 }, codes: [DiagCode.E_BUDGET_EXHAUSTED] },
+  { label: "root budget", input: { ...base, root_budget: 0 }, codes: [DiagCode.E_BUDGET_EXHAUSTED] },
   { label: "scope escape", input: { ...base, scope_key: "tenant_other" }, codes: [DiagCode.E_SCOPE_DENIED] },
-  { label: "empty permit scope", input: { ...base, permitScopeKey: "" }, codes: [DiagCode.E_SCOPE_DENIED] },
-  { label: "empty requested scope", input: { ...base, permitScopeKey: "*", scope_key: "" }, codes: [DiagCode.E_SCOPE_DENIED] },
-  { label: "missing right", input: { ...base, permitRights: [] }, codes: [DiagCode.E_PERMISSION_DENIED] },
+  { label: "empty permit scope", input: { ...base, permit_scope_key: "" }, codes: [DiagCode.E_SCOPE_DENIED] },
+  { label: "empty requested scope", input: { ...base, permit_scope_key: "*", scope_key: "" }, codes: [DiagCode.E_SCOPE_DENIED] },
+  { label: "missing right", input: { ...base, permit_rights: [] }, codes: [DiagCode.E_PERMISSION_DENIED] },
   { label: "taint", input: { ...base, taint: "untrusted" }, codes: [DiagCode.E_TAINT_REJECTED] },
-  { label: "quarantined", input: { ...base, cellQuarantined: true }, codes: [DiagCode.E_CONTRACT_VIOLATION] },
+  { label: "quarantined", input: { ...base, cell_quarantined: true }, codes: [DiagCode.E_CONTRACT_VIOLATION] },
   { label: "epoch fence", input: { ...base, expected_epoch: 2 }, codes: [DiagCode.E_STALE_FENCE] },
-  { label: "view fence", input: { ...base, fenceMatch: false }, codes: [DiagCode.E_CAS_DRIFT] },
+  { label: "view fence", input: { ...base, fence_match: false }, codes: [DiagCode.E_CAS_DRIFT] },
   {
     label: "continuation exempt from leaf expiry and budget",
-    input: { ...base, continuation: true, permitExpiresAt: 1, permitBudget: 0 },
+    input: { ...base, continuation: true, permit_expires_at: 1, permit_budget: 0 },
     codes: [],
   },
   {
     label: "continuation still bound by root budget",
-    input: { ...base, continuation: true, permitExpiresAt: 1, permitBudget: 0, rootBudget: 0 },
+    input: { ...base, continuation: true, permit_expires_at: 1, permit_budget: 0, root_budget: 0 },
     codes: [DiagCode.E_BUDGET_EXHAUSTED],
   },
   {
     label: "multi denial order",
     input: {
       ...base,
-      permitRevoked: true,
-      permitExpiresAt: 1,
-      permitPausedUntil: NOW + 1,
-      permitBudget: 0,
+      permit_revoked: true,
+      permit_expires_at: 1,
+      permit_paused_until: NOW + 1,
+      permit_budget: 0,
       scope_key: "tenant_other",
-      permitRights: [],
+      permit_rights: [],
       taint: "untrusted",
-      cellQuarantined: true,
+      cell_quarantined: true,
       expected_epoch: 2,
-      fenceMatch: false,
+      fence_match: false,
     },
     codes: [
       DiagCode.E_PERMIT_REVOKED,
@@ -117,7 +118,7 @@ describe("admission pre-turn policy parity", () => {
   });
 
   test("permit and fence stages partition the same ordered denial list", () => {
-    const input: PreTurnPolicyInput = { ...base, permitRevoked: true, expected_epoch: 2, fenceMatch: false };
+    const input: PreTurnPolicyInput = { ...base, permit_revoked: true, expected_epoch: 2, fence_match: false };
     expect(collectPreTurnDenialsCore(input, "permit").map((d) => d.code)).toEqual([DiagCode.E_PERMIT_REVOKED]);
     expect(collectPreTurnDenialsCore(input, "fence").map((d) => d.code)).toEqual([DiagCode.E_STALE_FENCE, DiagCode.E_CAS_DRIFT]);
     expect(thrown(() => assertPreTurnPolicyCore(input, "fence")).code).toBe(DiagCode.E_STALE_FENCE);
@@ -151,54 +152,54 @@ const signalRow = (overrides: Partial<SignalRow>): SignalRow => ({
 
 interface TurnCtxPatch {
   readonly quarantined?: boolean;
-  readonly permitRevoked?: boolean;
-  readonly permitRights?: readonly string[];
-  readonly permitScopeKey?: string;
-  readonly signalTaint?: "clean" | "untrusted";
+  readonly permit_revoked?: boolean;
+  readonly permit_rights?: readonly string[];
+  readonly permit_scope_key?: string;
+  readonly signal_taint?: "clean" | "untrusted";
 }
 
-const turnCtx = (patch: TurnCtxPatch): ClaimedTurnContext => {
+const turn_ctx = (patch: TurnCtxPatch): ClaimedTurnContext => {
   const built = buildClaimedTurnContextCore(
     signalRow({}),
     null,
-    { cell: null, permit: null, rootPermit: null, corrTurnCount: 0, registryJson: null },
+    { cell: null, permit: null, root_permit: null, corr_turn_count: 0, registry_json: null },
     { max_attempts: 3, max_call_egress_bytes: 65_536 },
   );
   return {
     ...built,
     quarantined: patch.quarantined ?? false,
-    permitScopeKey: patch.permitScopeKey ?? "tenant_acme",
-    permitRights: patch.permitRights ?? ["emit:ledger.append"],
-    permitRevoked: patch.permitRevoked ?? false,
-    permitPausedUntil: null,
-    permitBudget: 5,
-    permitExpiresAt: null,
-    rootRevoked: false,
-    rootBudget: 5,
-    fenceSpec: null,
-    liveEpoch: 3,
-    inboundRequireRight: "emit:ledger.append",
-    requireClean: true,
-    signalTaint: patch.signalTaint ?? "clean",
+    permit_scope_key: patch.permit_scope_key ?? "tenant_acme",
+    permit_rights: patch.permit_rights ?? ["emit:ledger.append"],
+    permit_revoked: patch.permit_revoked ?? false,
+    permit_paused_until: null,
+    permit_budget: 5,
+    permit_expires_at: null,
+    root_revoked: false,
+    root_budget: 5,
+    fence_spec: null,
+    live_epoch: 3,
+    inbound_require_right: "emit:ledger.append",
+    require_clean: true,
+    signal_taint: patch.signal_taint ?? "clean",
   };
 };
 
 const admissionCtx = (ctx: ClaimedTurnContext): AdmissionContext => ({
-  instanceEnv: "dev",
+  instance_env: "dev",
   resolved_target: "ledger.append",
   cell_type: "ledger",
   partition_key: "",
-  liveEpoch: ctx.liveEpoch,
-  fenceCols: [],
-  targetKey: "ledger.append",
-  permitScopeKey: ctx.permitScopeKey,
-  permitRights: ctx.permitRights,
-  requiredRight: ctx.inboundRequireRight ?? "emit:ledger.append",
+  live_epoch: ctx.live_epoch,
+  fence_cols: [],
+  target_key: "ledger.append",
+  permit_scope_key: ctx.permit_scope_key,
+  permit_rights: ctx.permit_rights,
+  required_right: ctx.inbound_require_right ?? "emit:ledger.append",
   root_id: "perm_root",
-  corrTurnCount: 0,
-  turnBudgetCeiling: null,
-  queueFull: false,
-  vaultRefs: [],
+  corr_turn_count: 0,
+  turn_budget_ceiling: null,
+  queue_full: false,
+  vault_refs: [],
 });
 
 const dryInput = (ctx: ClaimedTurnContext): SimulateTurnInput => ({
@@ -206,20 +207,20 @@ const dryInput = (ctx: ClaimedTurnContext): SimulateTurnInput => ({
   payload: {},
   permit_id: "perm_leaf",
   scope_key: "tenant_acme",
-  taint: ctx.signalTaint,
+  taint: ctx.signal_taint,
   expected_epoch: 3,
 });
 
 describe("live pre-turn and dry-run caller parity", () => {
   const cases: readonly { readonly label: string; readonly ctx: ClaimedTurnContext; readonly rawCell: CellRow | null }[] = [
-    { label: "clean", ctx: turnCtx({}), rawCell: null },
-    { label: "revoked", ctx: turnCtx({ permitRevoked: true }), rawCell: null },
-    { label: "missing right", ctx: turnCtx({ permitRights: [] }), rawCell: null },
-    { label: "taint", ctx: turnCtx({ signalTaint: "untrusted" }), rawCell: null },
-    { label: "scope", ctx: turnCtx({ permitScopeKey: "tenant_other" }), rawCell: null },
+    { label: "clean", ctx: turn_ctx({}), rawCell: null },
+    { label: "revoked", ctx: turn_ctx({ permit_revoked: true }), rawCell: null },
+    { label: "missing right", ctx: turn_ctx({ permit_rights: [] }), rawCell: null },
+    { label: "taint", ctx: turn_ctx({ signal_taint: "untrusted" }), rawCell: null },
+    { label: "scope", ctx: turn_ctx({ permit_scope_key: "tenant_other" }), rawCell: null },
     {
       label: "quarantined",
-      ctx: turnCtx({ quarantined: true }),
+      ctx: turn_ctx({ quarantined: true }),
       rawCell: {
         cell_type: "ledger",
         scope_key: "tenant_acme",
@@ -241,13 +242,13 @@ describe("live pre-turn and dry-run caller parity", () => {
       const dry = evaluateDryRunWouldDenyCore({
         input: dryInput(ctx),
         adm: admissionCtx(ctx),
-        turnCtx: ctx,
-        signal: signalRow({ taint: ctx.signalTaint }),
+        turn_ctx: ctx,
+        signal: signalRow({ taint: ctx.signal_taint }),
         rawCell,
         actualViewFenceSha256: null,
         nowMs: NOW,
       });
-      const live = thrown(() => assertPreTurnPermitCore(ctx, signalRow({ taint: ctx.signalTaint }), NOW));
+      const live = thrown(() => assertPreTurnPermitCore(ctx, signalRow({ taint: ctx.signal_taint }), NOW));
       if (dry.length === 0) {
         expect(`${label}:${live.code}`).toBe(`${label}:NO_ERROR`);
       } else {
@@ -257,31 +258,31 @@ describe("live pre-turn and dry-run caller parity", () => {
   });
 
   test("dry-run fence denial matches live fence stage code", () => {
-    const ctx = turnCtx({});
-    const viewFence = { view_id: "ledger_queue", params: {}, expected_result_sha256: "expected_sha" };
+    const ctx = turn_ctx({});
+    const view_fence = { view_id: "ledger_queue", params: {}, expected_result_sha256: "expected_sha" };
     const dry = evaluateDryRunWouldDenyCore({
-      input: { ...dryInput(ctx), expected_epoch: 2, view_fence: viewFence },
+      input: { ...dryInput(ctx), expected_epoch: 2, view_fence: view_fence },
       adm: admissionCtx(ctx),
-      turnCtx: ctx,
+      turn_ctx: ctx,
       signal: signalRow({}),
       rawCell: null,
       actualViewFenceSha256: "actual_sha",
       nowMs: NOW,
     });
     expect(dry).toEqual([DiagCode.E_STALE_FENCE, DiagCode.E_CAS_DRIFT]);
-    const liveEpoch = evaluateAdmissionFenceCore({
+    const live_epoch = evaluateAdmissionFenceCore({
       kind: "epoch",
       expected_epoch: 2,
-      liveEpoch: ctx.liveEpoch,
-      targetKey: "ledger.append",
-      fenceCols: [],
+      live_epoch: ctx.live_epoch,
+      target_key: "ledger.append",
+      fence_cols: [],
     });
-    const liveView = evaluateAdmissionFenceCore({ kind: "view", viewFence, actualResultSha256: "actual_sha" });
-    expect([liveEpoch?.code, liveView?.code]).toEqual([...dry]);
+    const liveView = evaluateAdmissionFenceCore({ kind: "view", view_fence, actual_result_sha256: "actual_sha" });
+    expect([live_epoch?.code, liveView?.code]).toEqual([...dry]);
     expect(
-      evaluateAdmissionFenceCore({ kind: "epoch", expected_epoch: 3, liveEpoch: 3, targetKey: "ledger.append", fenceCols: [] }),
+      evaluateAdmissionFenceCore({ kind: "epoch", expected_epoch: 3, live_epoch: 3, target_key: "ledger.append", fence_cols: [] }),
     ).toBeNull();
-    expect(evaluateAdmissionFenceCore({ kind: "view", viewFence, actualResultSha256: "expected_sha" })).toBeNull();
-    expect(evaluateAdmissionFenceCore({ kind: "view", viewFence: null, actualResultSha256: null })).toBeNull();
+    expect(evaluateAdmissionFenceCore({ kind: "view", view_fence, actual_result_sha256: "expected_sha" })).toBeNull();
+    expect(evaluateAdmissionFenceCore({ kind: "view", view_fence: null, actual_result_sha256: null })).toBeNull();
   });
 });

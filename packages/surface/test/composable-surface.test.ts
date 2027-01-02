@@ -2,8 +2,9 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initRuntimeMeta, matchPermitRightCore, openEngineStore } from "@capcli/engine";
-import { computeModuleDigestCore } from "@capcli/governance";
+import { initRuntimeMeta, openEngineStore } from "@capcli/engine";
+import { computeModuleDigestCore } from "@capcli/engine";
+import { matchPermitRightCore } from "@capcli/protocol";
 import {
   CapcliDomainError,
   DEFAULT_SYSTEM_BLOBS,
@@ -644,7 +645,7 @@ describe("private runtime surface gates", () => {
         viewId: "kb__secret_view",
         inspectParams: {},
         principal: "human",
-        scopeKey: "tenant",
+        scope_key: "tenant",
         effectiveTty: false,
       }).then(
         () => null,
@@ -657,7 +658,7 @@ describe("private runtime surface gates", () => {
         target: "kb__graph.hidden",
         params: {},
         principal: "human",
-        scopeKey: "tenant",
+        scope_key: "tenant",
         effectiveTty: false,
       }).then(
         () => null,

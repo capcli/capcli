@@ -13,15 +13,9 @@ import {
   type VerbResult,
   rankApprovalGateMessage,
 } from "@capcli/protocol";
+import { claimStaleSocketPath } from "@capcli/runtime";
 import type { TransportInvocationInput } from "@dyffr/contracts";
-import {
-  type RpcSocketFileDeps,
-  assertRpcSocketUnbound,
-  cleanupRpcSocketFile,
-  isStaleSocketCleanupAllowed,
-  normalizeRpcSocketPath,
-  startRpcSocketServer,
-} from "../src/rpc-socket.wire.js";
+import { normalizeRpcSocketPath, startRpcSocketServer } from "../src/rpc-socket.wire.js";
 import { createDaemonRpcLineHandler, trustedUidFromPeer } from "../src/rpc.wire.js";
 
 import { parseTransportInvocationCore } from "../src/dispatch.wire.js";
@@ -115,15 +109,6 @@ describe("rpc socket path and stale cleanup", () => {
     expect(normalizeRpcSocketPath("/tmp/capcli.sock")).toBe("/tmp/capcli.sock");
   });
 
-  test("stale cleanup qualifies socket files, plus win32 regular .sock files only", () => {
-    expect(isStaleSocketCleanupAllowed("linux", "/tmp/rpc.sock", { isSocket: true, isFile: false })).toBe(true);
-    expect(isStaleSocketCleanupAllowed("win32", "C:\\state\\rpc.sock", { isSocket: true, isFile: false })).toBe(true);
-    expect(isStaleSocketCleanupAllowed("win32", "C:\\state\\rpc.sock", { isSocket: false, isFile: true })).toBe(true);
-    expect(isStaleSocketCleanupAllowed("linux", "/tmp/rpc.sock", { isSocket: false, isFile: true })).toBe(false);
-    expect(isStaleSocketCleanupAllowed("win32", "C:\\state\\rpc.txt", { isSocket: false, isFile: true })).toBe(false);
-    expect(isStaleSocketCleanupAllowed("win32", "C:\\state\\rpc.sock", { isSocket: false, isFile: false })).toBe(false);
-  });
-
   test("live socket is never unlinked; stale regular .sock handling is platform-exact", async () => {
     const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-sock-live-"));
     roots.push(dir);
@@ -140,7 +125,7 @@ describe("rpc socket path and stale cleanup", () => {
       const rebound = await startRpcSocketServer(sockPath, handler, formatError);
       await rebound.stop();
     } else {
-      await expect(startRpcSocketServer(sockPath, handler, formatError)).rejects.toThrow(/refusing non-socket rpc path/);
+      await expect(startRpcSocketServer(sockPath, handler, formatError)).rejects.toThrow(/refusing non-socket path/);
       expect(readFileSync(sockPath, "utf8")).toBe("not a socket\n");
     }
   }, 15_000);
@@ -166,119 +151,26 @@ describe("rpc socket path and stale cleanup", () => {
     await server.stop();
   }, 15_000);
 
-  test("win32 lstat EACCES: live socket held, probe-dead stale socket cleaned, unprovable socket never unlinked", async () => {
-    const denied = (): Error => Object.assign(new Error("lstat EACCES"), { code: "EACCES" });
-    const makeDeps = (over: Partial<RpcSocketFileDeps>): { deps: RpcSocketFileDeps; removed: string[] } => {
-      const removed: string[] = [];
-      return {
-        removed,
-        deps: {
-          platform: "win32",
-          stat: () => {
-            throw denied();
-          },
-          probe: async () => false,
-          remove: async (p) => {
-            removed.push(p);
-          },
-          ...over,
-        },
-      };
-    };
-    const live = makeDeps({ probe: async () => true });
-    await expect(assertRpcSocketUnbound("C:\\state\\rpc.sock", live.deps)).rejects.toThrow(/already bound by live daemon/);
-    expect(live.removed).toEqual([]);
-    const stale = makeDeps({});
-    await assertRpcSocketUnbound("C:\\state\\rpc.sock", stale.deps);
-    expect(stale.removed).toEqual(["C:\\state\\rpc.sock"]);
-    const unprovable = makeDeps({
-      probe: async () => {
-        throw denied();
-      },
-    });
-    await expect(assertRpcSocketUnbound("C:\\state\\rpc.sock", unprovable.deps)).rejects.toThrow(
-      /held by another process.*stop the daemon holding it/,
-    );
-    expect(unprovable.removed).toEqual([]);
-    const posixDenied = makeDeps({ platform: "linux" });
-    await expect(assertRpcSocketUnbound("/tmp/rpc.sock", posixDenied.deps)).rejects.toThrow(/held by another process/);
-    expect(posixDenied.removed).toEqual([]);
-    const ioErr = makeDeps({
-      stat: () => {
-        throw Object.assign(new Error("lstat EIO"), { code: "EIO" });
-      },
-    });
-    await expect(assertRpcSocketUnbound("C:\\state\\rpc.sock", ioErr.deps)).rejects.toThrow(/cannot inspect rpc socket file.*EIO/);
-    const gone = makeDeps({
-      stat: () => {
-        throw Object.assign(new Error("lstat ENOENT"), { code: "ENOENT" });
-      },
-      probe: async () => {
-        throw new Error("probe must not run for a missing socket file");
-      },
-    });
-    await assertRpcSocketUnbound("C:\\state\\rpc.sock", gone.deps);
-    expect(gone.removed).toEqual([]);
-    const removeDenied = makeDeps({
-      remove: async () => {
-        throw Object.assign(new Error("unlink EACCES"), { code: "EACCES" });
-      },
-    });
-    await assertRpcSocketUnbound("C:\\state\\rpc.sock", removeDenied.deps);
-    const cleanupRemoveDenied = makeDeps({
-      remove: async () => {
-        throw Object.assign(new Error("unlink EPERM"), { code: "EPERM" });
-      },
-    });
-    await cleanupRpcSocketFile("C:\\state\\rpc.sock", cleanupRemoveDenied.deps);
-  });
-
-  test("stop cleanup: win32 EACCES and regular .sock removed, POSIX regular file and missing file left alone", async () => {
-    const denied = (): Error => Object.assign(new Error("lstat EACCES"), { code: "EACCES" });
-    const makeDeps = (over: Partial<RpcSocketFileDeps>): { deps: RpcSocketFileDeps; removed: string[] } => {
-      const removed: string[] = [];
-      return {
-        removed,
-        deps: {
-          platform: "win32",
-          stat: () => ({ isSocket: false, isFile: true }),
-          probe: async () => false,
-          remove: async (p) => {
-            removed.push(p);
-          },
-          ...over,
-        },
-      };
-    };
-    const winRegular = makeDeps({});
-    await cleanupRpcSocketFile("C:\\state\\rpc.sock", winRegular.deps);
-    expect(winRegular.removed).toEqual(["C:\\state\\rpc.sock"]);
-    const winDenied = makeDeps({
-      stat: () => {
-        throw denied();
-      },
-    });
-    await cleanupRpcSocketFile("C:\\state\\rpc.sock", winDenied.deps);
-    expect(winDenied.removed).toEqual(["C:\\state\\rpc.sock"]);
-    const posixRegular = makeDeps({ platform: "linux" });
-    await cleanupRpcSocketFile("/tmp/rpc.sock", posixRegular.deps);
-    expect(posixRegular.removed).toEqual([]);
-    const posixDenied = makeDeps({
-      platform: "linux",
-      stat: () => {
-        throw denied();
-      },
-    });
-    await expect(cleanupRpcSocketFile("/tmp/rpc.sock", posixDenied.deps)).rejects.toThrow(/held by another process/);
-    expect(posixDenied.removed).toEqual([]);
-    const gone = makeDeps({
-      stat: () => {
-        throw Object.assign(new Error("lstat ENOENT"), { code: "ENOENT" });
-      },
-    });
-    await cleanupRpcSocketFile("C:\\state\\rpc.sock", gone.deps);
-    expect(gone.removed).toEqual([]);
-  });
+  test("claimStaleSocketPath: missing is a no-op, regular file refused and preserved, stale socket claimed", async () => {
+    const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "capcli-sock-claim-"));
+    roots.push(dir);
+    await claimStaleSocketPath(join(dir, "missing.sock"));
+    const regular = join(dir, "regular.sock");
+    writeFileSync(regular, "not a socket\n");
+    if (process.platform === "win32") {
+      await claimStaleSocketPath(regular);
+      expect(existsSync(regular)).toBe(false);
+    } else {
+      await expect(claimStaleSocketPath(regular)).rejects.toThrow(/refusing non-socket path/);
+      expect(readFileSync(regular, "utf8")).toBe("not a socket\n");
+    }
+    const sockPath = join(dir, "stale.sock");
+    const server = await startRpcSocketServer(sockPath, handler, formatError);
+    await expect(claimStaleSocketPath(sockPath)).rejects.toThrow(/already bound by live daemon/);
+    expect(existsSync(sockPath)).toBe(true);
+    await server.stop();
+    expect(existsSync(sockPath)).toBe(false);
+  }, 15_000);
 });
 
 describe("ParsedCommand discrimination", () => {

@@ -11,6 +11,7 @@ import {
   canonicalizeJcs,
   createCapcliError,
   decodeTransportResult,
+  encodeTransportArchive,
   errorMessageOfCore,
   filterArchiveEntries,
   hasRequestedOutFileCore,
@@ -22,7 +23,6 @@ import {
 } from "@capcli/protocol";
 import {
   collectArchiveEntries,
-  encodeTransportArchive,
   readConfinedBlobBytes,
   readEnvMap,
   readFdText,
@@ -35,7 +35,7 @@ import {
   writeConfinedFile,
 } from "@capcli/runtime";
 import type { TransportInvocationInput } from "@dyffr/contracts";
-import { invocationWithTransportArg, resolveSessionId } from "./cli-parse.core.js";
+import { invocationWithTransportArg, resolveSessionId, wireSyncOfAxisCore } from "./cli-parse.core.js";
 import type { BlobPutResult, ClientInvocation } from "./client.types.js";
 import { formatControlResult } from "./format.core.js";
 import { isDryRunInput, uploadBlob } from "./rpc.wire.js";
@@ -174,16 +174,7 @@ export async function buildTransportRpcLine(
     ...(hdr_out !== undefined ? { [TRANSPORT_HEADERS.OUT]: relativizePath(workspace_dir, hdr_out, { realpathBase: true }) } : {}),
     ...(session !== undefined && input.headers?.[TRANSPORT_HEADERS.SESSION] === undefined ? { [TRANSPORT_HEADERS.SESSION]: session } : {}),
   };
-  const sync = stripUndefined({
-    format: input.sync.format,
-    fields: input.sync.fields !== undefined ? [...input.sync.fields] : undefined,
-    since: input.sync.since,
-    have: input.sync.have,
-    repair: input.sync.repair,
-    budget: input.sync.budget,
-    after: input.sync.after,
-    ifState: input.sync.ifState,
-  });
+  const sync = wireSyncOfAxisCore(input.sync);
   return canonicalizeJcs(
     buildWireEnvelopeCore("transport", archive !== undefined ? { archive: encodeTransportArchive(archive) } : {}, {
       command: input.command,
